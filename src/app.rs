@@ -404,6 +404,7 @@ pub struct VSCodeClone {
     line_numbers_enabled: bool,
     auto_save: bool,
     update_state: std::sync::Arc<std::sync::Mutex<updater::UpdateState>>,
+    pending_go_definition: bool,
     completion_open: bool,
     completion_selected: usize,
     completion_explicit: bool,
@@ -491,6 +492,7 @@ impl VSCodeClone {
             line_numbers_enabled: true,
             auto_save: false,
             update_state: updater::spawn(),
+            pending_go_definition: false,
             completion_open: false,
             completion_selected: 0,
             completion_explicit: false,
@@ -2170,6 +2172,7 @@ impl VSCodeClone {
                     });
                 self.editor_scroll = scroll_output.state.clamped_offset().y;
                 let mut output = scroll_output.inner;
+                if output.response.clicked() && ui.input(|i| i.modifiers.ctrl) { self.pending_go_definition = true; }
                 if let Some(cursor) = output.cursor_range {
                     let ccursor = cursor.primary;
                     let before = tab.content.chars().take(ccursor.index.0).collect::<String>();
@@ -2261,6 +2264,10 @@ impl VSCodeClone {
                     }
                 }
             });
+        }
+        if self.pending_go_definition {
+            self.pending_go_definition = false;
+            self.go_to_definition();
         }
     }
 

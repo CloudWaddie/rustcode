@@ -746,6 +746,7 @@ impl VSCodeClone {
         let mut move_line: Option<i32> = None;
         let mut next_tab = false;
         let mut previous_tab = false;
+        let mut go_definition = false;
         ctx.input(|input| {
             for event in &input.events {
                 if let egui::Event::Key { key, pressed: true, modifiers, .. } = event {
@@ -788,12 +789,14 @@ impl VSCodeClone {
                     }
                     if modifiers.ctrl && !modifiers.shift && *key == Key::F { self.find_visible = true; self.find_needs_focus = true; }
                     if modifiers.ctrl && *key == Key::H { self.find_visible = true; self.find_replace_open = true; self.find_needs_focus = true; }
+                    if *key == Key::F12 { go_definition = true; }
                     if *key == Key::Escape && self.find_visible { self.find_visible = false; }
                     else if *key == Key::Escape && self.command_palette { self.command_palette = false; }
                 }
             }
         });
         if save { self.save_active(); }
+        if go_definition { self.go_to_definition(); }
         if palette {
             self.command_palette = !self.command_palette;
             self.command_selected = 0;
@@ -2893,6 +2896,34 @@ Log (Extension Host): No extension host running".to_string(),
         }
         if Self::text_button(ui, cancel_rect, "Cancel", "confirm-cancel", false) || ui.input(|i| i.key_pressed(Key::Escape)) {
             self.confirm_close = None;
+        }
+    }
+
+    fn go_to_definition(&mut self) {
+        let Some((word, current_path)) = self.tabs.get(self.active_tab).and_then(|tab| {
+            let word = word_at(&tab.content, tab.cursor_line, tab.cursor_col);
+            if word.is_empty() { None } else { Some((word, tab.path.clone())) }
+        }) else { return; };
+        let mut candidates = Vec::new();
+        if let Some(path) = current_path { candidates.push(path); }
+        for path in self.workspace_files() {
+            if !candidates.contains(&path) { candidates.push(path); }
+        }
+        let patterns = [format!("fn {word}"), format!("struct {word}"), format!("enum {word}"), format!("trait {word}"), format!("const {word}"), format!("static {word}"), format!("let {word}")];
+        for path in candidates {
+            let Ok(content) = fs::read_to_string(&path) else { continue; };
+            for (line_index, line) in content.lines().enumerate() {
+                if patterns.iter().any(|pattern| line.contains(pattern)) {
+                    let col = line.find(&word).unwrap_or(0);
+                    self.open_file(path);
+                    if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                        tab.cursor_line = line_index;
+                        tab.cursor_col = col;
+                    }
+                    self.editor_scroll_target = Some((line_index as f32 * LINE_H - 95.0).max(0.0));
+                    return;
+                }
+            }
         }
     }
 

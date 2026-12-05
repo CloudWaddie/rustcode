@@ -1501,7 +1501,7 @@ impl VSCodeClone {
                     let trimmed = line.trim_start();
                     let is_rs = tab.path.as_ref().and_then(|path| path.extension()).is_some_and(|extension| extension == "rs");
                     let name = if is_rs && ["fn ", "struct ", "enum ", "trait ", "impl ", "const ", "static "].iter().any(|prefix| trimmed.starts_with(prefix) || trimmed.starts_with(&format!("pub {prefix}")) || trimmed.starts_with(&format!("pub(crate) {prefix}"))) {
-                        trimmed.trim_start_matches("pub(crate) ").trim_start_matches("pub ").split_whitespace().nth(1).map(|text| text.trim_end_matches(|ch: char| ch == '(' || ch == '<' || ch == ':' || ch == '{').to_string())
+                        trimmed.trim_start_matches("pub(crate) ").trim_start_matches("pub ").split_whitespace().nth(1).map(|text| text.chars().take_while(|ch| ch.is_alphanumeric() || *ch == '_').collect::<String>())
                     } else if trimmed.starts_with('#') {
                         Some(trimmed.trim_start_matches('#').trim().to_string())
                     } else { None };

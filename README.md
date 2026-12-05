@@ -28,13 +28,27 @@ Measurements from this development machine (Ubuntu Linux, no GPU attached) with 
 
 | Metric | VS Code reference | rust-code | Difference |
 |---|---:|---:|---:|
-| Installed/application size | 1.1 GB | 3.3 MB source tree; 24 MB release executable | about 33× smaller source tree / 8.9× smaller executable |
-| Main executable size | 214 MB | 24 MB | about 8.9× smaller |
-| Resident memory after opening workspace | 1.46–1.83 GB | 125 MB release build | about 11.7–14.7× lower |
+| Installed/application footprint | 1.1 GB | 26 MB release executable | about 42× smaller |
+| Main executable size | 214 MB | 26 MB | about 8.2× smaller |
+| Resident memory after opening workspace | 1.46–1.83 GB | 129 MB release build | about 11.3–14.2× lower |
 | Process count | 9–11 | 1 | 8–10 fewer |
 | Cold start until window title appears | 5,335 ms | 184 ms | about 29× faster |
 
 Startup measurements are single-sample informal measurements on this machine. The VS Code measurement used a fresh `--user-data-dir` and a small copied workspace; rust-code implements far less functionality, so these comparisons demonstrate implementation footprint rather than equivalent-editor performance.
+
+## Releases and auto-update
+
+Every push to `main` runs the GitHub Actions release workflow in `.github/workflows/release.yml`. The workflow increments the patch version from the newest public `vX.Y.Z` tag, builds a release binary on both `ubuntu-latest` and `windows-latest`, publishes a GitHub Release, and attaches:
+
+- `rust-code-linux-x86_64`
+- `rust-code-windows-x86_64.exe`
+- `SHA256SUMS.txt`
+
+The release binaries embed the workflow-generated version in `RUST_CODE_VERSION`; the repository `Cargo.toml` intentionally remains at the base development version.
+
+On startup, distributed binaries query `https://api.github.com/repos/CloudWaddie/rustcode/releases/latest` without authentication because the repository and releases are public. If the latest semantic version is newer, rust-code downloads the asset for the host operating system. Linux binaries are swapped into place after download and take effect on restart. On Windows the replacement is staged beside the executable and a small update helper applies it after the app exits, then relaunches rust-code. Update failures are deliberately non-blocking and never interrupt editing.
+
+Development executables under Cargo's `target/` directory are not overwritten. Set `RUST_CODE_DISABLE_UPDATE=1` to disable checks or `RUST_CODE_UPDATE_LOG=1` to surface update errors in the status area.
 
 ## Implemented workbench features
 

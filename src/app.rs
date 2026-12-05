@@ -1,5 +1,6 @@
 use crate::icons;
 use crate::theme::*;
+use crate::updater;
 use eframe::egui;
 use egui::{
     Align, Align2, Color32, CornerRadius, FontFamily, FontId, Frame, Key, Layout, Margin, Pos2,
@@ -259,6 +260,7 @@ pub struct VSCodeClone {
     minimap_enabled: bool,
     line_numbers_enabled: bool,
     auto_save: bool,
+    update_state: std::sync::Arc<std::sync::Mutex<updater::UpdateState>>,
 }
 
 impl VSCodeClone {
@@ -331,6 +333,7 @@ impl VSCodeClone {
             minimap_enabled: true,
             line_numbers_enabled: true,
             auto_save: false,
+            update_state: updater::spawn(),
         }
     }
 
@@ -2177,6 +2180,11 @@ Log (Extension Host): No extension host running".to_string(),
         p.text(pill.left_center() + Vec2::new(17.0, 0.0), Align2::CENTER_CENTER, icons::SHIELD.to_string(), font(13.0), Color32::WHITE);
         p.text(pill.left_center() + Vec2::new(31.0, 0.0), Align2::LEFT_CENTER, "Restricted Mode", font(11.0), Color32::WHITE);
         p.text(rect.left_center() + Vec2::new(177.0, 0.0), Align2::LEFT_CENTER, format!("{} 0   {} 0", icons::ERROR, icons::WARNING), font(13.0), FG_DIM);
+        if let Ok(update) = self.update_state.lock() {
+            if update.update_ready {
+                p.text(rect.left_center() + Vec2::new(256.0, 0.0), Align2::LEFT_CENTER, update.detail.clone(), font(11.0), ACCENT);
+            }
+        }
 
         let (line, col, lang) = self.tabs.get(self.active_tab).map(|t| {
             let lang = if t.welcome { "" } else if t.title.ends_with(".md") { "Markdown" } else if t.title.ends_with(".rs") { "Rust" } else { "Plain Text" };

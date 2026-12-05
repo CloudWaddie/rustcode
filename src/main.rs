@@ -3,6 +3,7 @@
 mod app;
 mod icons;
 mod theme;
+mod updater;
 
 use app::VSCodeClone;
 use eframe::egui;

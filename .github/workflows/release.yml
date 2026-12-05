@@ -1,0 +1,110 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          latest="$(git ls-remote --tags origin 'refs/tags/v[0-9]*.[0-9]*.[0-9]*' | awk -F/ '{print $3}' | sort -V | tail -n 1)"
+          if [ -z "$latest" ]; then
+            major=0
+            minor=1
+            patch=0
+          else
+            IFS=. read -r major minor patch <<< "${latest#v}"
+          fi
+          patch=$((patch + 1))
+          version="${major}.${minor}.${patch}"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            binary: rust-code
+            asset: rust-code-linux-x86_64
+          - platform: windows
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            binary: rust-code.exe
+            asset: rust-code-windows-x86_64.exe
+    runs-on: ${{ matrix.os }}
+    env:
+      RUST_CODE_VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release binary
+        shell: bash
+        run: cargo build --release --locked --target "${{ matrix.target }}"
+      - name: Stage platform asset
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp "target/${{ matrix.target }}/release/${{ matrix.binary }}" "${{ matrix.asset }}"
+          ls -lh "${{ matrix.asset }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binary-${{ matrix.platform }}
+          path: ${{ matrix.asset }}
+          if-no-files-found: error
+          retention-days: 1
+
+  release:
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: binary-*
+          merge-multiple: true
+      - name: Create checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          ls -lh rust-code-*
+          sha256sum rust-code-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Publish GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.version.outputs.tag }}
+          name: rust-code ${{ needs.version.outputs.tag }}
+          body: |
+            Automated release built from ${{ github.sha }}.
+
+            rust-code checks the public GitHub Releases API on startup and downloads the matching asset for Linux or Windows. Windows updates are staged and applied by the update helper after the app exits; Linux updates are swapped into place and require an application restart.
+          files: |
+            rust-code-linux-x86_64
+            rust-code-windows-x86_64.exe
+            SHA256SUMS.txt
+          make_latest: true
+          prerelease: false

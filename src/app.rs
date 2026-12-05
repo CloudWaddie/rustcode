@@ -3645,6 +3645,10 @@ Log (Extension Host): No extension host running".to_string(),
                 ("View: Focus Source Control", "source-control"),
                 ("View: Focus Run and Debug", "run"),
                 ("View: Focus Extensions", "extensions"),
+                ("Format Document", "format-document"),
+                ("Go to Definition", "go-definition"),
+                ("References: Find All References", "find-references"),
+                ("Rename Symbol", "rename-symbol"),
                 ("Preferences: Open Settings", "settings"),
                 ("Terminal: Create New Terminal", "terminal"),
                 ("Markdown: Open Preview", "markdown-preview"),
@@ -3746,6 +3750,10 @@ Log (Extension Host): No extension host running".to_string(),
                 "run" => { self.activity = Activity::Run; self.sidebar_visible = true; }
                 "extensions" => { self.activity = Activity::Extensions; self.sidebar_visible = true; }
                 "settings" => self.open_settings(),
+                "format-document" => self.format_active_document(),
+                "go-definition" => self.go_to_definition(),
+                "find-references" => self.find_references(),
+                "rename-symbol" => self.open_symbol_rename(),
                 "markdown-preview" => self.preview_visible = !self.preview_visible,
                 "find" => { self.find_visible = true; self.find_needs_focus = true; }
                 "welcome" => {

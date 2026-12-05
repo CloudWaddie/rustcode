@@ -747,6 +747,7 @@ impl VSCodeClone {
         let mut next_tab = false;
         let mut previous_tab = false;
         let mut go_definition = false;
+        let mut format_document = false;
         ctx.input(|input| {
             for event in &input.events {
                 if let egui::Event::Key { key, pressed: true, modifiers, .. } = event {
@@ -790,6 +791,7 @@ impl VSCodeClone {
                     if modifiers.ctrl && !modifiers.shift && *key == Key::F { self.find_visible = true; self.find_needs_focus = true; }
                     if modifiers.ctrl && *key == Key::H { self.find_visible = true; self.find_replace_open = true; self.find_needs_focus = true; }
                     if *key == Key::F12 { go_definition = true; }
+                    if modifiers.alt && modifiers.shift && *key == Key::F { format_document = true; }
                     if *key == Key::Escape && self.find_visible { self.find_visible = false; }
                     else if *key == Key::Escape && self.command_palette { self.command_palette = false; }
                 }
@@ -797,6 +799,7 @@ impl VSCodeClone {
         });
         if save { self.save_active(); }
         if go_definition { self.go_to_definition(); }
+        if format_document { self.format_active_document(); }
         if palette {
             self.command_palette = !self.command_palette;
             self.command_selected = 0;
@@ -2896,6 +2899,29 @@ Log (Extension Host): No extension host running".to_string(),
         }
         if Self::text_button(ui, cancel_rect, "Cancel", "confirm-cancel", false) || ui.input(|i| i.key_pressed(Key::Escape)) {
             self.confirm_close = None;
+        }
+    }
+
+    fn format_active_document(&mut self) {
+        let Some(tab) = self.tabs.get_mut(self.active_tab) else { return; };
+        let is_rust = tab.path.as_ref().and_then(|path| path.extension()).is_some_and(|extension| extension == "rs");
+        if !is_rust || tab.welcome || tab.settings_ui { return; }
+        let Ok(mut child) = std::process::Command::new("rustfmt")
+            .arg("--emit").arg("stdout")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn() else { return; };
+        if let Some(mut stdin) = child.stdin.take() {
+            use std::io::Write;
+            let _ = stdin.write_all(tab.content.as_bytes());
+        }
+        if let Ok(output) = child.wait_with_output() {
+            if output.status.success() {
+                if let Ok(formatted) = String::from_utf8(output.stdout) {
+                    tab.content = formatted;
+                }
+            }
         }
     }
 

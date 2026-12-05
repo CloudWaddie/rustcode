@@ -10,6 +10,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use regex::RegexBuilder;
+use portable_pty::PtySystem;
 
 const CODE_ICON_PNG: &[u8] = include_bytes!("../assets/code-32.png");
 
@@ -53,6 +54,33 @@ fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     let t = t.clamp(0.0, 1.0);
     let f = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t) as u8;
     Color32::from_rgb(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()))
+}
+
+
+fn terminal_color(color: vt100::Color, default: Color32) -> Color32 {
+    match color {
+        vt100::Color::Default => default,
+        vt100::Color::Rgb(r, g, b) => Color32::from_rgb(r, g, b),
+        vt100::Color::Idx(index) => {
+            const ANSI: [(u8, u8, u8); 16] = [
+                (12, 12, 12), (197, 15, 31), (19, 161, 14), (193, 156, 0),
+                (0, 55, 218), (136, 23, 152), (58, 150, 221), (204, 204, 204),
+                (118, 118, 118), (231, 72, 86), (22, 198, 12), (234, 198, 0),
+                (59, 120, 255), (180, 0, 158), (17, 168, 205), (255, 255, 255),
+            ];
+            let (r, g, b) = if index < 16 {
+                ANSI[index as usize]
+            } else if index < 232 {
+                let n = index - 16;
+                let scale = |v: u8| if v == 0 { 0 } else { 55 + v * 40 };
+                (scale(n / 36), scale((n / 6) % 6), scale(n % 6))
+            } else {
+                let v = 8 + (index - 232) * 10;
+                (v, v, v)
+            };
+            Color32::from_rgb(r, g, b)
+        }
+    }
 }
 
 fn hline(p: &egui::Painter, rect: Rect, y: f32, color: Color32) {
@@ -240,12 +268,14 @@ pub struct VSCodeClone {
     git_status_dirty: bool,
     chat_input: String,
     chat_messages: Vec<(String, String)>,
-    terminal_output: String,
-    terminal_input: String,
     terminal_cwd: PathBuf,
-    terminal_child: Option<std::process::Child>,
-    terminal_stdin: Option<std::process::ChildStdin>,
-    terminal_rx: Option<std::sync::mpsc::Receiver<String>>,
+    terminal_child: Option<Box<dyn portable_pty::Child + Send + Sync>>,
+    terminal_master: Option<Box<dyn portable_pty::MasterPty + Send>>,
+    terminal_stdin: Option<Box<dyn std::io::Write + Send>>,
+    terminal_rx: Option<std::sync::mpsc::Receiver<Vec<u8>>>,
+    terminal_parser: std::sync::Arc<std::sync::Mutex<vt100::Parser>>,
+    terminal_focused: bool,
+    terminal_size: (u16, u16),
     status_save_flash: f32,
     new_file_name: String,
     creating_file: bool,
@@ -321,12 +351,14 @@ impl VSCodeClone {
             git_status_dirty: true,
             chat_input: String::new(),
             chat_messages: Vec::new(),
-            terminal_output: String::new(),
-            terminal_input: String::new(),
             terminal_cwd,
             terminal_child: None,
+            terminal_master: None,
             terminal_stdin: None,
             terminal_rx: None,
+            terminal_parser: std::sync::Arc::new(std::sync::Mutex::new(vt100::Parser::new(24, 100, 1000))),
+            terminal_focused: false,
+            terminal_size: (24, 100),
             status_save_flash: 0.0,
             new_file_name: String::new(),
             creating_file: false,
@@ -1048,8 +1080,8 @@ impl VSCodeClone {
         if Self::text_button(ui, button, "Run and Debug", "run-debug", true) {
             self.panel_visible = true;
             self.bottom_tab = 3;
-            self.terminal_input = if self.workspace.join("Cargo.toml").exists() { "cargo run".into() } else { "echo Nothing to run".into() };
-            self.run_terminal_command();
+            let command = if self.workspace.join("Cargo.toml").exists() { "cargo run" } else { "echo Nothing to run" };
+            self.terminal_write_line(command);
         }
         p.text(Pos2::new(rect.left() + 16.0, rect.top() + 91.0), Align2::LEFT_CENTER, "To customize Run and Debug,", font(11.0), FG_DIM);
         p.text(Pos2::new(rect.left() + 16.0, rect.top() + 108.0), Align2::LEFT_CENTER, "create a launch.json file.", font(11.0), FG_DIM);
@@ -2072,45 +2104,74 @@ impl VSCodeClone {
         if let Some(child) = &mut self.terminal_child {
             if matches!(child.try_wait(), Ok(Some(_))) {
                 self.terminal_child = None;
+                self.terminal_master = None;
                 self.terminal_stdin = None;
                 self.terminal_rx = None;
             }
         }
         if self.terminal_child.is_some() { return; }
-        let shell = if cfg!(windows) { "cmd" } else { "sh" };
-        let mut command = std::process::Command::new(shell);
-        command
-            .current_dir(&self.terminal_cwd)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped());
-        let mut child = match command.spawn() {
+        let (rows, cols) = self.terminal_size;
+        let pty_system = portable_pty::native_pty_system();
+        let pair = match pty_system.openpty(portable_pty::PtySize { rows, cols, pixel_width: 0, pixel_height: 0 }) {
+            Ok(pair) => pair,
+            Err(error) => {
+                if let Ok(mut parser) = self.terminal_parser.lock() {
+                    parser.process(format!("failed to open terminal: {error}\r\n").as_bytes());
+                }
+                return;
+            }
+        };
+        #[cfg(windows)]
+        let shell = "cmd.exe".to_string();
+        #[cfg(not(windows))]
+        let shell = std::env::var("SHELL").unwrap_or_else(|_| "bash".to_string());
+        let mut command = portable_pty::CommandBuilder::new(shell);
+        command.cwd(&self.terminal_cwd);
+        command.env("TERM", "xterm-256color");
+        command.env("COLORTERM", "truecolor");
+        let child = match pair.slave.spawn_command(command) {
             Ok(child) => child,
             Err(error) => {
-                self.terminal_output.push_str(&format!("failed to start terminal: {error}\n"));
+                if let Ok(mut parser) = self.terminal_parser.lock() {
+                    parser.process(format!("failed to start terminal: {error}\r\n").as_bytes());
+                }
+                return;
+            }
+        };
+        let reader = match pair.master.try_clone_reader() {
+            Ok(reader) => reader,
+            Err(error) => {
+                if let Ok(mut parser) = self.terminal_parser.lock() {
+                    parser.process(format!("failed to read terminal: {error}\r\n").as_bytes());
+                }
+                return;
+            }
+        };
+        let writer = match pair.master.take_writer() {
+            Ok(writer) => writer,
+            Err(error) => {
+                if let Ok(mut parser) = self.terminal_parser.lock() {
+                    parser.process(format!("failed to write terminal: {error}\r\n").as_bytes());
+                }
                 return;
             }
         };
         let (tx, rx) = std::sync::mpsc::channel();
-        let stdout = child.stdout.take().map(|stream| Box::new(stream) as Box<dyn std::io::Read + Send>);
-        let stderr = child.stderr.take().map(|stream| Box::new(stream) as Box<dyn std::io::Read + Send>);
-        for stream in [stdout, stderr] {
-            let Some(mut stream) = stream else { continue; };
-            let tx = tx.clone();
-            std::thread::spawn(move || {
-                let mut buffer = [0u8; 4096];
-                loop {
-                    match std::io::Read::read(&mut stream, &mut buffer) {
-                        Ok(0) => break,
-                        Ok(read) => {
-                            if tx.send(String::from_utf8_lossy(&buffer[..read]).to_string()).is_err() { break; }
-                        }
-                        Err(_) => break,
+        std::thread::spawn(move || {
+            let mut reader = reader;
+            let mut buffer = [0u8; 8192];
+            loop {
+                match std::io::Read::read(&mut reader, &mut buffer) {
+                    Ok(0) => break,
+                    Ok(read) => {
+                        if tx.send(buffer[..read].to_vec()).is_err() { break; }
                     }
+                    Err(_) => break,
                 }
-            });
-        }
-        self.terminal_stdin = child.stdin.take();
+            }
+        });
+        self.terminal_stdin = Some(writer);
+        self.terminal_master = Some(pair.master);
         self.terminal_child = Some(child);
         self.terminal_rx = Some(rx);
     }
@@ -2118,42 +2179,86 @@ impl VSCodeClone {
     fn poll_terminal(&mut self) {
         if self.bottom_tab == 3 && self.panel_visible { self.ensure_terminal(); }
         if let Some(rx) = &self.terminal_rx {
-            let mut output = String::new();
-            while let Ok(chunk) = rx.try_recv() { output.push_str(&chunk); }
+            let mut output = Vec::new();
+            while let Ok(chunk) = rx.try_recv() { output.extend_from_slice(&chunk); }
             if !output.is_empty() {
-                self.terminal_output.push_str(&output);
-                if self.terminal_output.len() > 120_000 {
-                    let keep = self.terminal_output.len() - 80_000;
-                    self.terminal_output.replace_range(..keep, "");
-                }
+                if let Ok(mut parser) = self.terminal_parser.lock() { parser.process(&output); }
             }
         }
     }
 
-    fn run_terminal_command(&mut self) {
-        let command = self.terminal_input.trim_end().to_string();
-        if command.is_empty() { return; }
-        self.terminal_input.clear();
-        if command == "clear" || command == "cls" {
-            self.terminal_output.clear();
-            return;
+    fn resize_terminal(&mut self, rows: u16, cols: u16) {
+        if rows == 0 || cols == 0 || self.terminal_size == (rows, cols) { return; }
+        self.terminal_size = (rows, cols);
+        if let Ok(mut parser) = self.terminal_parser.lock() { parser.set_size(rows, cols); }
+        if let Some(master) = &self.terminal_master {
+            let _ = master.resize(portable_pty::PtySize { rows, cols, pixel_width: 0, pixel_height: 0 });
         }
-        self.terminal_output.push_str(&format!("$ {command}\n"));
+    }
+
+    fn terminal_write_bytes(&mut self, bytes: &[u8]) {
         self.ensure_terminal();
-        if command == "cd" || command.starts_with("cd ") {
-            let target = command.strip_prefix("cd").unwrap_or("").trim();
-            let base = if target.is_empty() { PathBuf::from("/home/ubuntu") } else if target.starts_with('/') { PathBuf::from(target) } else { self.terminal_cwd.join(target) };
-            if target.is_empty() || base.is_dir() { self.terminal_cwd = base; }
-        }
         if let Some(stdin) = &mut self.terminal_stdin {
             use std::io::Write;
-            if let Err(error) = writeln!(stdin, "{command}") {
-                self.terminal_output.push_str(&format!("terminal write failed: {error}\n"));
+            if stdin.write_all(bytes).is_err() {
                 self.terminal_child = None;
+                self.terminal_master = None;
                 self.terminal_stdin = None;
                 self.terminal_rx = None;
+            } else {
+                let _ = stdin.flush();
             }
         }
+    }
+
+    fn terminal_write_line(&mut self, command: &str) {
+        let bytes = format!("{command}\r").into_bytes();
+        self.terminal_write_bytes(&bytes);
+    }
+
+    fn handle_terminal_input(&mut self, ui: &mut Ui, body: Rect) {
+        let response = ui.interact(body, ui.id().with("terminal-input-area"), Sense::click());
+        if response.clicked() { self.terminal_focused = true; }
+        if ui.input(|i| i.pointer.any_click()) {
+            if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
+                if !body.contains(pos) { self.terminal_focused = false; }
+            }
+        }
+        if !self.terminal_focused { return; }
+        let events = ui.input(|i| i.events.clone());
+        let mut bytes = Vec::new();
+        for event in events {
+            match event {
+                egui::Event::Text(text) => bytes.extend_from_slice(text.as_bytes()),
+                egui::Event::Key { key, pressed: true, modifiers, .. } => {
+                    if modifiers.ctrl {
+                        match key {
+                            Key::C => bytes.push(3),
+                            Key::D => bytes.push(4),
+                            Key::L => bytes.extend_from_slice(b"\x0c"),
+                            Key::V => {},
+                            _ => {}
+                        }
+                    } else {
+                        match key {
+                            Key::Enter => bytes.push(b'\r'),
+                            Key::Backspace => bytes.push(0x7f),
+                            Key::Tab => bytes.push(b'\t'),
+                            Key::ArrowUp => bytes.extend_from_slice(b"\x1b[A"),
+                            Key::ArrowDown => bytes.extend_from_slice(b"\x1b[B"),
+                            Key::ArrowRight => bytes.extend_from_slice(b"\x1b[C"),
+                            Key::ArrowLeft => bytes.extend_from_slice(b"\x1b[D"),
+                            Key::Home => bytes.extend_from_slice(b"\x1b[H"),
+                            Key::End => bytes.extend_from_slice(b"\x1b[F"),
+                            Key::Escape => bytes.push(0x1b),
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !bytes.is_empty() { self.terminal_write_bytes(&bytes); }
     }
 
     fn draw_bottom_panel(&mut self, ui: &mut Ui, rect: Rect) {
@@ -2184,32 +2289,61 @@ impl VSCodeClone {
         if Self::draw_icon_button(ui, close_rect, icons::CLOSE, "panel-close", false) {
             self.panel_visible = false;
         }
-        let input_rect = Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - 28.0), rect.max);
-        let body = Rect::from_min_max(Pos2::new(rect.left(), rect.top() + 38.0), Pos2::new(rect.right(), input_rect.top()));
-        let body_text = match self.bottom_tab {
-            0 => "No problems have been detected in the workspace.".to_string(),
-            1 => "Log (Window): Ready
-Log (Extension Host): No extension host running".to_string(),
-            2 => "Debug console is ready. Start a debug session to evaluate expressions.".to_string(),
-            3 => {
-                let lines = self.terminal_output.lines().count().max(1);
-                let max_lines = ((body.height() - 10.0) / 16.0).max(1.0) as usize;
-                let start = lines.saturating_sub(max_lines);
-                self.terminal_output.lines().skip(start).collect::<Vec<_>>().join("\n")
-            }
-            _ => "No ports are currently forwarded.".to_string(),
-        };
-        p.text(body.left_top() + Vec2::new(18.0, 8.0), Align2::LEFT_TOP, body_text, mono(11.5), FG_DIM);
+        let body = Rect::from_min_max(Pos2::new(rect.left(), rect.top() + 38.0), rect.max);
         if self.bottom_tab == 3 {
-            hline(&p, rect, input_rect.top(), BORDER);
-            p.text(input_rect.left_center() + Vec2::new(18.0, 0.0), Align2::LEFT_CENTER, "$", mono(11.5), FG_DIM);
-            let edit_rect = Rect::from_min_max(Pos2::new(rect.left() + 34.0, input_rect.top() + 3.0), Pos2::new(rect.right() - 12.0, input_rect.bottom() - 3.0));
-            ui.scope_builder(UiBuilder::new().max_rect(edit_rect).layout(Layout::left_to_right(Align::Center)), |ui| {
-                let response = ui.add(egui::TextEdit::singleline(&mut self.terminal_input).frame(Frame::NONE).margin(Margin::ZERO).font(mono(11.5)).text_color(FG).desired_width(edit_rect.width()));
-                if response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                    self.run_terminal_command();
+            let char_w = 7.0;
+            let row_h = 16.0;
+            let rows = ((body.height() - 9.0) / row_h).floor().max(1.0) as u16;
+            let cols = ((body.width() - 24.0) / char_w).floor().max(1.0) as u16;
+            self.resize_terminal(rows, cols);
+            self.handle_terminal_input(ui, body);
+            let origin = body.left_top() + Vec2::new(12.0, 5.0);
+            if let Ok(parser) = self.terminal_parser.lock() {
+                let screen = parser.screen();
+                for row in 0..rows {
+                    for col in 0..cols {
+                        let Some(cell) = screen.cell(row, col) else { continue; };
+                        if cell.is_wide_continuation() { continue; }
+                        let cell_rect = Rect::from_min_size(origin + Vec2::new(col as f32 * char_w, row as f32 * row_h), Vec2::new(char_w * if cell.is_wide() { 2.0 } else { 1.0 }, row_h));
+                        let default_fg = FG_DIM;
+                        let default_bg = BG;
+                        let mut fg = terminal_color(cell.fgcolor(), default_fg);
+                        let mut bg = terminal_color(cell.bgcolor(), default_bg);
+                        if cell.inverse() { std::mem::swap(&mut fg, &mut bg); }
+                        if bg != default_bg { p.rect_filled(cell_rect, CornerRadius::ZERO, bg); }
+                        let contents = cell.contents();
+                        if !contents.trim().is_empty() {
+                            let font_id = if cell.bold() { mono(11.5) } else { mono(11.5) };
+                            p.text(cell_rect.left_top(), Align2::LEFT_TOP, contents, font_id, fg);
+                            if cell.underline() {
+                                p.line_segment([cell_rect.left_bottom() + Vec2::new(0.0, -2.0), cell_rect.right_bottom() + Vec2::new(0.0, -2.0)], Stroke::new(1.0, fg));
+                            }
+                        }
+                    }
                 }
-            });
+                if !screen.hide_cursor() {
+                    let (cursor_row, cursor_col) = screen.cursor_position();
+                    if cursor_row < rows && cursor_col < cols {
+                        let cursor_rect = Rect::from_min_size(origin + Vec2::new(cursor_col as f32 * char_w, cursor_row as f32 * row_h + 1.0), Vec2::new(char_w, row_h - 2.0));
+                        if self.terminal_focused {
+                            p.rect_filled(cursor_rect, CornerRadius::ZERO, Color32::from_white_alpha(72));
+                        } else {
+                            p.rect_stroke(cursor_rect, CornerRadius::ZERO, Stroke::new(1.0, FG_DIM), StrokeKind::Inside);
+                        }
+                    }
+                }
+            }
+        } else {
+            let input_rect = Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - 28.0), rect.max);
+            let body = Rect::from_min_max(Pos2::new(rect.left(), rect.top() + 38.0), Pos2::new(rect.right(), input_rect.top()));
+            let body_text = match self.bottom_tab {
+                0 => "No problems have been detected in the workspace.".to_string(),
+                1 => "Log (Window): Ready
+Log (Extension Host): No extension host running".to_string(),
+                2 => "Debug console is ready. Start a debug session to evaluate expressions.".to_string(),
+                _ => "No ports are currently forwarded.".to_string(),
+            };
+            p.text(body.left_top() + Vec2::new(18.0, 8.0), Align2::LEFT_TOP, body_text, mono(11.5), FG_DIM);
         }
     }
 

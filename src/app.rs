@@ -256,6 +256,38 @@ fn completion_items(content: &str, prefix: &str, extension: &str) -> Vec<(String
     out
 }
 
+
+fn word_at(text: &str, line: usize, col: usize) -> String {
+    let Some(line_text) = text.lines().nth(line) else { return String::new(); };
+    let chars: Vec<char> = line_text.chars().collect();
+    if chars.is_empty() { return String::new(); }
+    let mut index = col.min(chars.len().saturating_sub(1));
+    if index < chars.len() && !(chars[index].is_alphanumeric() || chars[index] == '_') && index > 0 { index -= 1; }
+    if index >= chars.len() || !(chars[index].is_alphanumeric() || chars[index] == '_') { return String::new(); }
+    let mut start = index;
+    while start > 0 && (chars[start - 1].is_alphanumeric() || chars[start - 1] == '_') { start -= 1; }
+    let mut end = index + 1;
+    while end < chars.len() && (chars[end].is_alphanumeric() || chars[end] == '_') { end += 1; }
+    chars[start..end].iter().collect()
+}
+
+fn completion_documentation(word: &str) -> Option<(&'static str, &'static str)> {
+    match word {
+        "fn" => Some(("fn name(arguments) -> return_type", "Declares a Rust function.")),
+        "let" => Some(("let binding = value", "Creates an immutable local binding.")),
+        "mut" => Some(("mut binding", "Marks a binding or reference as mutable.")),
+        "impl" => Some(("impl Type", "Defines inherent or trait implementations.")),
+        "struct" => Some(("struct Name", "Defines a nominal record type.")),
+        "enum" => Some(("enum Name", "Defines a tagged union type.")),
+        "match" => Some(("match value", "Matches a value against exhaustive patterns.")),
+        "println" | "println!" => Some(("println!(format, args...)", "Prints formatted text followed by a newline.")),
+        "format" | "format!" => Some(("format!(format, args...)", "Creates a formatted String.")),
+        "vec" | "vec!" => Some(("vec![elements...]", "Creates a Vec containing the elements.")),
+        "main" => Some(("fn main()", "Program entry point.")),
+        _ => None,
+    }
+}
+
 struct Row {
     path: PathBuf,
     name: String,
@@ -2091,6 +2123,25 @@ impl VSCodeClone {
                     let before = tab.content.chars().take(ccursor.index.0).collect::<String>();
                     tab.cursor_line = before.matches('\n').count();
                     tab.cursor_col = before.rsplit('\n').next().map(|s| s.chars().count()).unwrap_or(0);
+                }
+                if completion_popup.is_none() {
+                    if let Some(hover_pos) = output.response.hover_pos() {
+                        let char_w = ui.fonts_mut(|f| f.glyph_width(&mono(14.0), 'm'));
+                        let hover_line = ((hover_pos.y - rect.top() + self.editor_scroll) / LINE_H).floor().max(0.0) as usize;
+                        let hover_col = ((hover_pos.x - rect.left() - gutter_w) / char_w).floor().max(0.0) as usize;
+                        let word = word_at(&tab.content, hover_line, hover_col);
+                        if let Some((signature, documentation)) = completion_documentation(&word) {
+                            let width = 315.0;
+                            let height = 62.0;
+                            let x = (hover_pos.x + 9.0).min(rect.right() - width - 8.0);
+                            let y = (hover_pos.y + 15.0).min(rect.bottom() - height - 8.0);
+                            let tip = Rect::from_min_size(Pos2::new(x, y), Vec2::new(width, height));
+                            p.rect_filled(tip, CornerRadius::same(4), Color32::from_rgb(0x25, 0x26, 0x27));
+                            p.rect_stroke(tip, CornerRadius::same(4), Stroke::new(1.0, BORDER), StrokeKind::Inside);
+                            p.text(tip.left_top() + Vec2::new(11.0, 16.0), Align2::LEFT_CENTER, signature, mono(11.5), EDITOR_FG);
+                            p.text(tip.left_top() + Vec2::new(11.0, 39.0), Align2::LEFT_CENTER, documentation, font(10.5), FG_DIM);
+                        }
+                    }
                 }
                 if let Some((items, pos, popup_prefix_start, popup_cursor_byte)) = &completion_popup {
                     let width = 278.0;

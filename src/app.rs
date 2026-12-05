@@ -569,7 +569,7 @@ impl VSCodeClone {
             explorer_clipboard: None,
             renaming_path: None,
             rename_name: String::new(),
-            outline_expanded: true,
+            outline_expanded: false,
             sidebar_width: SIDEBAR_W,
             chat_width: CHAT_W,
             panel_height: 190.0,

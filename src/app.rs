@@ -425,6 +425,7 @@ pub struct VSCodeClone {
     bottom_tab: usize,
     git_status_cache: String,
     git_branch_cache: String,
+    git_diff_cache: HashMap<PathBuf, Vec<(usize, char)>>,
     git_commit_message: String,
     git_status_dirty: bool,
     chat_input: String,
@@ -460,6 +461,7 @@ pub struct VSCodeClone {
     logo_texture: Option<egui::TextureHandle>,
     settings_query: String,
     minimap_enabled: bool,
+    inlay_hints_enabled: bool,
     line_numbers_enabled: bool,
     auto_save: bool,
     update_state: std::sync::Arc<std::sync::Mutex<updater::UpdateState>>,
@@ -550,6 +552,7 @@ impl VSCodeClone {
             bottom_tab: 3,
             git_status_cache: String::new(),
             git_branch_cache: String::new(),
+            git_diff_cache: HashMap::new(),
             git_commit_message: String::new(),
             git_status_dirty: true,
             chat_input: String::new(),
@@ -585,6 +588,7 @@ impl VSCodeClone {
             logo_texture: None,
             settings_query: String::new(),
             minimap_enabled: true,
+            inlay_hints_enabled: false,
             line_numbers_enabled: true,
             auto_save: false,
             update_state: updater::spawn(),
@@ -832,6 +836,7 @@ impl VSCodeClone {
     }
 
     fn save_active(&mut self) {
+        self.git_status_dirty = true;
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
             if tab.path.is_none() && !tab.welcome {
                 let path = self.workspace.join(format!("{}.txt", tab.title));
@@ -1594,6 +1599,35 @@ impl VSCodeClone {
                 .filter(|output| output.status.success())
                 .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
                 .unwrap_or_default();
+            self.git_diff_cache.clear();
+            if let Ok(diff_output) = std::process::Command::new("git")
+                .arg("-C").arg(&self.workspace)
+                .args(["diff", "--unified=0", "--"])
+                .output()
+            {
+                let diff = String::from_utf8_lossy(&diff_output.stdout);
+                let mut current_path: Option<PathBuf> = None;
+                for line in diff.lines() {
+                    if let Some(path) = line.strip_prefix("+++ b/") {
+                        current_path = Some(PathBuf::from(path));
+                    } else if line.starts_with("@@") {
+                        let Some(path) = current_path.clone() else { continue; };
+                        let Some((_, added)) = line.split_once('+') else { continue; };
+                        let added_spec = added.split_whitespace().next().unwrap_or("");
+                        let mut parts = added_spec.split(',');
+                        let start = parts.next().and_then(|value| value.parse::<usize>().ok()).unwrap_or(0);
+                        let count = parts.next().and_then(|value| value.parse::<usize>().ok()).unwrap_or(1);
+                        let deleted = line.split_once('-').and_then(|(_, spec)| spec.split_whitespace().next()).unwrap_or("0");
+                        let old_count = deleted.split(',').nth(1).and_then(|value| value.parse::<usize>().ok()).unwrap_or(1);
+                        if count == 0 {
+                            self.git_diff_cache.entry(path).or_default().push((start.saturating_sub(1), '-'));
+                        } else {
+                            let marker = if old_count == 0 { '+' } else { '~' };
+                            for changed in start..start + count { self.git_diff_cache.entry(path.clone()).or_default().push((changed, marker)); }
+                        }
+                    }
+                }
+            }
             self.git_status_dirty = false;
         }
         self.git_status_cache.clone()
@@ -1998,8 +2032,9 @@ impl VSCodeClone {
         p.text(Pos2::new(x, y + 57.0), Align2::LEFT_CENTER, "Files", bold(11.5), FG_DIM);
         p.text(Pos2::new(x, y + 85.0), Align2::LEFT_CENTER, "Workbench", bold(11.5), FG_DIM);
         let query = self.settings_query.to_lowercase();
-        let rows: [(&str, &str, &str); 4] = [
+        let rows: [(&str, &str, &str); 5] = [
             ("editor.minimap.enabled", "Editor: Minimap Enabled", "Controls whether the minimap is shown."),
+            ("editor.inlayHints.enabled", "Editor: Inlay Hints Enabled", "Controls whether editor inlay hints are shown."),
             ("editor.lineNumbers", "Editor: Line Numbers", "Controls the display of line numbers."),
             ("files.autoSave", "Files: Auto Save", "Save dirty editors automatically."),
             ("workbench.colorTheme", "Workbench: Color Theme", "Specifies the color theme used in the workbench."),
@@ -2021,6 +2056,7 @@ impl VSCodeClone {
                 let checked = match id {
                     "editor.minimap.enabled" => self.minimap_enabled,
                     "editor.lineNumbers" => self.line_numbers_enabled,
+                    "editor.inlayHints.enabled" => self.inlay_hints_enabled,
                     _ => self.auto_save,
                 };
                 let check_rect = Rect::from_center_size(Pos2::new(row.right() - 24.0, row.top() + 27.0), Vec2::new(17.0, 17.0));
@@ -2031,6 +2067,7 @@ impl VSCodeClone {
                     match id {
                         "editor.minimap.enabled" => self.minimap_enabled = !self.minimap_enabled,
                         "editor.lineNumbers" => self.line_numbers_enabled = !self.line_numbers_enabled,
+                        "editor.inlayHints.enabled" => self.inlay_hints_enabled = !self.inlay_hints_enabled,
                         _ => self.auto_save = !self.auto_save,
                     }
                 }
@@ -2217,7 +2254,7 @@ impl VSCodeClone {
         if let Some(path) = inlay_path.clone() {
             let start_line = first_line / 20 * 20;
             let key = (path.clone(), start_line);
-            if self.lsp_inlay_request.is_none() && self.lsp_inlay_last.as_ref() != Some(&key) {
+            if self.inlay_hints_enabled && self.lsp_inlay_request.is_none() && self.lsp_inlay_last.as_ref() != Some(&key) {
                 if let Some(lsp) = &mut self.lsp {
                     if let Some(id) = lsp.inlay_hints(&path, start_line, (start_line + 80).min(line_count)) {
                         self.lsp_inlay_request = Some(id);
@@ -2237,12 +2274,24 @@ impl VSCodeClone {
                 }
             }
         }
+        let diff_marks = self.tabs.get(self.active_tab)
+            .and_then(|tab| tab.path.as_ref().and_then(|path| path.strip_prefix(&self.workspace).ok()).and_then(|relative| self.git_diff_cache.get(relative)))
+            .cloned()
+            .unwrap_or_default();
         let line_scroll_remainder = self.editor_scroll - first_line as f32 * LINE_H;
         for visual_line in 0..((rect.height() / LINE_H) as usize + 2) {
             let line = first_line + visual_line;
             if line >= line_count { break; }
             let y = rect.top() + visual_line as f32 * LINE_H - line_scroll_remainder + LINE_H * 0.5;
             let active = line == cursor_line;
+            if let Some((_, marker)) = diff_marks.iter().find(|(changed, marker)| (*marker == '-' && *changed == line) || (*marker != '-' && *changed == line + 1)) {
+                let color = match *marker {
+                    '+' => Color32::from_rgb(0x4d, 0x78, 0x37),
+                    '~' => Color32::from_rgb(0x2d, 0x6f, 0x9f),
+                    _ => Color32::from_rgb(0x9d, 0x3b, 0x36),
+                };
+                p.rect_filled(Rect::from_min_size(Pos2::new(rect.left() + 2.0, y - LINE_H * 0.5), Vec2::new(2.0, LINE_H)), CornerRadius::ZERO, color);
+            }
             if self.line_numbers_enabled {
                 p.text(Pos2::new(rect.left() + 46.0, y + 1.0), Align2::RIGHT_CENTER, (line + 1).to_string(), mono(12.0), if active { EDITOR_FG } else { Color32::from_rgb(0x85, 0x88, 0x89) });
             }
@@ -2418,7 +2467,7 @@ impl VSCodeClone {
                     tab.cursor_line = before.matches('\n').count();
                     tab.cursor_col = before.rsplit('\n').next().map(|s| s.chars().count()).unwrap_or(0);
                 }
-                for (hint_line, hint_col, hint_text) in visible_inlay_hints.iter().take(80) {
+                for (hint_line, hint_col, hint_text) in visible_inlay_hints.iter().take(if self.inlay_hints_enabled { 80 } else { 0 }) {
                     let char_w = ui.fonts_mut(|f| f.glyph_width(&mono(14.0), 'm'));
                     let x = rect.left() + gutter_w + *hint_col as f32 * char_w + 2.0;
                     let y = rect.top() + *hint_line as f32 * LINE_H - self.editor_scroll + LINE_H * 0.5;

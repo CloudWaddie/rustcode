@@ -424,6 +424,7 @@ pub struct VSCodeClone {
     find_match_index: usize,
     bottom_tab: usize,
     git_status_cache: String,
+    git_branch_cache: String,
     git_commit_message: String,
     git_status_dirty: bool,
     chat_input: String,
@@ -548,6 +549,7 @@ impl VSCodeClone {
             find_match_index: 0,
             bottom_tab: 3,
             git_status_cache: String::new(),
+            git_branch_cache: String::new(),
             git_commit_message: String::new(),
             git_status_dirty: true,
             chat_input: String::new(),
@@ -1584,6 +1586,14 @@ impl VSCodeClone {
                 Ok(output) if output.status.success() => String::from_utf8_lossy(&output.stdout).to_string(),
                 _ => String::new(),
             };
+            self.git_branch_cache = std::process::Command::new("git")
+                .arg("-C").arg(&self.workspace)
+                .args(["branch", "--show-current"])
+                .output()
+                .ok()
+                .filter(|output| output.status.success())
+                .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
+                .unwrap_or_default();
             self.git_status_dirty = false;
         }
         self.git_status_cache.clone()
@@ -3302,7 +3312,13 @@ Log (Extension Host): No extension host running".to_string(),
         p.text(pill.left_center() + Vec2::new(17.0, 0.0), Align2::CENTER_CENTER, icons::SHIELD.to_string(), font(13.0), Color32::WHITE);
         p.text(pill.left_center() + Vec2::new(31.0, 0.0), Align2::LEFT_CENTER, "Restricted Mode", font(11.0), Color32::WHITE);
         let problem_count = self.active_diagnostics().iter().filter(|diagnostic| diagnostic.5 == 1).count();
-        p.text(rect.left_center() + Vec2::new(177.0, 0.0), Align2::LEFT_CENTER, format!("{} {}   {} 0", icons::ERROR, problem_count, icons::WARNING), font(13.0), FG_DIM);
+        let branch = if self.git_status_dirty { String::new() } else { self.git_branch_cache.clone() };
+        let mut status_x = 177.0;
+        if !branch.is_empty() {
+            p.text(rect.left_center() + Vec2::new(status_x, 0.0), Align2::LEFT_CENTER, format!("{} {}", icons::SOURCE_CONTROL, branch), font(11.5), FG_DIM);
+            status_x += 30.0 + branch.len() as f32 * 6.5;
+        }
+        p.text(rect.left_center() + Vec2::new(status_x, 0.0), Align2::LEFT_CENTER, format!("{} {}   {} 0", icons::ERROR, problem_count, icons::WARNING), font(13.0), FG_DIM);
         if let Ok(update) = self.update_state.lock() {
             if update.update_ready {
                 p.text(rect.left_center() + Vec2::new(256.0, 0.0), Align2::LEFT_CENTER, update.detail.clone(), font(11.0), ACCENT);

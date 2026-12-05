@@ -467,6 +467,7 @@ pub struct VSCodeClone {
     lsp_completion_request: Option<(u64, PathBuf, usize, usize)>,
     lsp_last_completion: Option<(PathBuf, usize, usize)>,
     lsp_completions: Vec<(String, &'static str)>,
+    lsp_completion_edits: HashMap<String, String>,
     lsp_diagnostics: HashMap<PathBuf, Vec<(usize, usize, usize, usize, String, u64)>>,
     lsp_hover_request: Option<(u64, PathBuf, usize, usize)>,
     lsp_hover_last: Option<(PathBuf, usize, usize)>,
@@ -476,6 +477,8 @@ pub struct VSCodeClone {
     lsp_signature_request: Option<(u64, PathBuf, usize, usize)>,
     lsp_signature_last: Option<(PathBuf, usize, usize)>,
     lsp_signature_text: Option<(PathBuf, usize, usize, String, String)>,
+    lsp_references_request: Option<u64>,
+    reference_results: Option<Vec<(PathBuf, usize, String)>>,
     pending_lsp_signature: Option<(PathBuf, usize, usize)>,
     pending_go_definition: bool,
     completion_open: bool,
@@ -574,6 +577,7 @@ impl VSCodeClone {
             lsp_completion_request: None,
             lsp_last_completion: None,
             lsp_completions: Vec::new(),
+            lsp_completion_edits: HashMap::new(),
             lsp_diagnostics: HashMap::new(),
             lsp_hover_request: None,
             lsp_hover_last: None,
@@ -583,6 +587,8 @@ impl VSCodeClone {
             lsp_signature_request: None,
             lsp_signature_last: None,
             lsp_signature_text: None,
+            lsp_references_request: None,
+            reference_results: None,
             pending_lsp_signature: None,
             pending_go_definition: false,
             completion_open: false,
@@ -896,16 +902,7 @@ impl VSCodeClone {
         if save { self.save_active(); }
         if go_definition { self.go_to_definition(); }
         if format_document { self.format_active_document(); }
-        if find_references {
-            if let Some(tab) = self.tabs.get(self.active_tab) {
-                let word = word_at(&tab.content, tab.cursor_line, tab.cursor_col);
-                if !word.is_empty() {
-                    self.search_query = word;
-                    self.activity = Activity::Search;
-                    self.sidebar_visible = true;
-                }
-            }
-        }
+        if find_references { self.find_references(); }
         if palette {
             self.command_palette = !self.command_palette;
             self.command_selected = 0;
@@ -1593,7 +1590,7 @@ impl VSCodeClone {
         }
         let mut result_y = replace_input.bottom() + 16.0;
         if !self.search_query.is_empty() {
-            let results = self.search_files();
+            let results = self.reference_results.clone().unwrap_or_else(|| self.search_files());
             p.text(Pos2::new(rect.left() + 16.0, result_y), Align2::LEFT_CENTER, format!("{} results in {} files", results.len(), results.iter().map(|r| r.0.clone()).collect::<HashSet<_>>().len()), font(11.0), FG_DIM);
             result_y += 21.0;
             for (path, line_no, line) in results.into_iter().take(24) {
@@ -2420,6 +2417,7 @@ impl VSCodeClone {
                     }
                 }
                 if let Some((start, end, item)) = completion_apply {
+                    let item = self.lsp_completion_edits.get(&item).cloned().unwrap_or(item);
                     if start <= end && end <= tab.content.len() {
                         tab.content.replace_range(start..end, &item);
                         let new_byte = start + item.len();
@@ -2651,6 +2649,7 @@ impl VSCodeClone {
             if let Some((request_id, _, _, _)) = self.lsp_completion_request {
                 if id == Some(request_id) {
                     let mut items = Vec::new();
+                    let mut edits = HashMap::new();
                     let result = message.get("result").cloned().unwrap_or(serde_json::Value::Null);
                     let list = if result.is_array() { result.as_array().cloned().unwrap_or_default() } else { result.get("items").and_then(serde_json::Value::as_array).cloned().unwrap_or_default() };
                     for item in list {
@@ -2661,10 +2660,15 @@ impl VSCodeClone {
                             15 => "macro",
                             _ => "symbol",
                         };
+                        let insert_text = item.get("textEdit").and_then(|edit| edit.get("newText")).and_then(serde_json::Value::as_str)
+                            .or_else(|| item.get("insertText").and_then(serde_json::Value::as_str))
+                            .unwrap_or(label);
+                        edits.insert(label.to_string(), insert_text.to_string());
                         items.push((label.to_string(), kind));
                         if items.len() >= 30 { break; }
                     }
                     self.lsp_completions = items;
+                    self.lsp_completion_edits = edits;
                     self.lsp_completion_request = None;
                 }
             }
@@ -2701,6 +2705,24 @@ impl VSCodeClone {
                     }
                     self.lsp_signature_request = None;
                 }
+            }
+            if self.lsp_references_request == id {
+                let mut results = Vec::new();
+                for location in message.get("result").and_then(serde_json::Value::as_array).into_iter().flatten() {
+                    let Some(uri) = location.get("uri").and_then(serde_json::Value::as_str) else { continue; };
+                    let Some(path) = path_from_file_uri(uri) else { continue; };
+                    let start = location.get("range").and_then(|range| range.get("start")).cloned().unwrap_or_default();
+                    let line = start.get("line").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
+                    let line_text = self.tabs.iter().find(|tab| tab.path.as_ref() == Some(&path))
+                        .and_then(|tab| tab.content.lines().nth(line).map(str::to_string))
+                        .or_else(|| fs::read_to_string(&path).ok().and_then(|content| content.lines().nth(line).map(str::to_string)))
+                        .unwrap_or_default();
+                    results.push((path, line + 1, line_text));
+                }
+                results.sort();
+                results.dedup();
+                self.reference_results = Some(results);
+                self.lsp_references_request = None;
             }
             if let Some((request_id, _)) = self.lsp_definition_request {
                 if id == Some(request_id) {
@@ -3302,6 +3324,23 @@ Log (Extension Host): No extension host running".to_string(),
             }
         }
         self.fallback_go_to_definition();
+    }
+
+    fn find_references(&mut self) {
+        let Some(tab) = self.tabs.get(self.active_tab) else { return; };
+        let word = word_at(&tab.content, tab.cursor_line, tab.cursor_col);
+        if word.is_empty() { return; }
+        self.search_query = word;
+        self.activity = Activity::Search;
+        self.sidebar_visible = true;
+        self.reference_results = None;
+        if tab.path.as_ref().and_then(|path| path.extension()).is_some_and(|extension| extension == "rs") {
+            if let (Some(path), Some(lsp)) = (tab.path.clone(), self.lsp.as_mut()) {
+                if let Some(id) = lsp.references(&path, tab.cursor_line, tab.cursor_col) {
+                    self.lsp_references_request = Some(id);
+                }
+            }
+        }
     }
 
     fn fallback_go_to_definition(&mut self) {

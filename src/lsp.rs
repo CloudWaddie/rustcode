@@ -155,6 +155,14 @@ impl LspClient {
         })).ok()
     }
 
+    pub fn references(&mut self, path: &Path, line: usize, character: usize) -> Option<u64> {
+        self.request("textDocument/references", json!({
+            "textDocument": {"uri": file_uri(path)},
+            "position": {"line": line, "character": character},
+            "context": {"includeDeclaration": true}
+        })).ok()
+    }
+
     pub fn definition(&mut self, path: &Path, line: usize, character: usize) -> Option<u64> {
         self.request("textDocument/definition", json!({
             "textDocument": {"uri": file_uri(path)},

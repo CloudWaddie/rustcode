@@ -147,6 +147,21 @@ impl LspClient {
         })).ok()
     }
 
+    pub fn signature_help(&mut self, path: &Path, line: usize, character: usize) -> Option<u64> {
+        self.request("textDocument/signatureHelp", json!({
+            "textDocument": {"uri": file_uri(path)},
+            "position": {"line": line, "character": character},
+            "context": {"triggerKind": 1, "isRetrigger": false}
+        })).ok()
+    }
+
+    pub fn definition(&mut self, path: &Path, line: usize, character: usize) -> Option<u64> {
+        self.request("textDocument/definition", json!({
+            "textDocument": {"uri": file_uri(path)},
+            "position": {"line": line, "character": character}
+        })).ok()
+    }
+
     pub fn completion(&mut self, path: &Path, line: usize, character: usize) -> Option<u64> {
         self.request("textDocument/completion", json!({
             "textDocument": {"uri": file_uri(path)},

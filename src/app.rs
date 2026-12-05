@@ -472,6 +472,11 @@ pub struct VSCodeClone {
     lsp_hover_last: Option<(PathBuf, usize, usize)>,
     lsp_hover_text: Option<(PathBuf, usize, usize, String)>,
     pending_lsp_hover: Option<(PathBuf, usize, usize)>,
+    lsp_definition_request: Option<(u64, std::time::Instant)>,
+    lsp_signature_request: Option<(u64, PathBuf, usize, usize)>,
+    lsp_signature_last: Option<(PathBuf, usize, usize)>,
+    lsp_signature_text: Option<(PathBuf, usize, usize, String, String)>,
+    pending_lsp_signature: Option<(PathBuf, usize, usize)>,
     pending_go_definition: bool,
     completion_open: bool,
     completion_selected: usize,
@@ -574,6 +579,11 @@ impl VSCodeClone {
             lsp_hover_last: None,
             lsp_hover_text: None,
             pending_lsp_hover: None,
+            lsp_definition_request: None,
+            lsp_signature_request: None,
+            lsp_signature_last: None,
+            lsp_signature_text: None,
+            pending_lsp_signature: None,
             pending_go_definition: false,
             completion_open: false,
             completion_selected: 0,
@@ -2305,9 +2315,23 @@ impl VSCodeClone {
                         let before_cursor: String = line_text.chars().take(tab.cursor_col).collect();
                         if let Some(open_paren) = before_cursor.rfind('(') {
                             let callee: String = before_cursor[..open_paren].chars().rev().take_while(|ch| ch.is_alphanumeric() || *ch == '_' || *ch == '!').collect::<String>().chars().rev().collect();
-                            if let Some((signature, documentation)) = completion_documentation(&callee) {
-                                let active_arg = before_cursor[open_paren + 1..].matches(',').count() + 1;
-                                let width = 350.0;
+                            let active_arg = before_cursor[open_paren + 1..].matches(',').count() + 1;
+                            let mut display = completion_documentation(&callee).map(|(signature, documentation)| (signature.to_string(), format!("argument {active_arg} — {documentation}")));
+                            if is_rust_file {
+                                if let Some(path) = tab.path.clone() {
+                                    let key = (path, tab.cursor_line, tab.cursor_col);
+                                    if let Some((cached_path, cached_line, cached_col, signature, info)) = &self.lsp_signature_text {
+                                        if (cached_path.clone(), *cached_line, *cached_col) == key {
+                                            display = Some((signature.clone(), info.clone()));
+                                        }
+                                    }
+                                    if self.lsp_signature_last.as_ref().is_none_or(|last| *last != key) {
+                                        self.pending_lsp_signature = Some(key);
+                                    }
+                                }
+                            }
+                            if let Some((signature, documentation)) = display {
+                                let width = 430.0;
                                 let height = 70.0;
                                 let char_w = ui.fonts_mut(|f| f.glyph_width(&mono(14.0), 'm'));
                                 let x = (rect.left() + gutter_w + tab.cursor_col as f32 * char_w - 24.0).clamp(rect.left() + 8.0, rect.right() - width - 8.0);
@@ -2315,8 +2339,8 @@ impl VSCodeClone {
                                 let tip = Rect::from_min_size(Pos2::new(x, y), Vec2::new(width, height));
                                 p.rect_filled(tip, CornerRadius::same(4), Color32::from_rgb(0x25, 0x26, 0x27));
                                 p.rect_stroke(tip, CornerRadius::same(4), Stroke::new(1.0, BORDER), StrokeKind::Inside);
-                                p.text(tip.left_top() + Vec2::new(11.0, 17.0), Align2::LEFT_CENTER, signature, mono(11.5), EDITOR_FG);
-                                p.text(tip.left_top() + Vec2::new(11.0, 39.0), Align2::LEFT_CENTER, format!("argument {active_arg} — {documentation}"), font(10.5), FG_DIM);
+                                p.text(tip.left_top() + Vec2::new(11.0, 17.0), Align2::LEFT_CENTER, signature.chars().take(74).collect::<String>(), mono(11.5), EDITOR_FG);
+                                p.text(tip.left_top() + Vec2::new(11.0, 39.0), Align2::LEFT_CENTER, documentation.chars().take(82).collect::<String>(), font(10.5), FG_DIM);
                             }
                         }
                     }
@@ -2409,6 +2433,16 @@ impl VSCodeClone {
                     }
                 }
             });
+        }
+        if let Some((path, line, col)) = self.pending_lsp_signature.take() {
+            if self.lsp_signature_last.as_ref().is_none_or(|last| *last != (path.clone(), line, col)) {
+                if let Some(lsp) = &mut self.lsp {
+                    if let Some(id) = lsp.signature_help(&path, line, col) {
+                        self.lsp_signature_request = Some((id, path.clone(), line, col));
+                        self.lsp_signature_last = Some((path, line, col));
+                    }
+                }
+            }
         }
         if let Some((path, line, col)) = self.pending_lsp_hover.take() {
             if self.lsp_hover_last.as_ref().is_none_or(|last| *last != (path.clone(), line, col)) {
@@ -2579,6 +2613,10 @@ impl VSCodeClone {
                 }
             }
         }
+        if self.lsp_definition_request.as_ref().is_some_and(|(_, started)| started.elapsed() > std::time::Duration::from_millis(1200)) {
+            self.lsp_definition_request = None;
+            self.fallback_go_to_definition();
+        }
         let messages = self.lsp.as_mut().map(|lsp| lsp.poll()).unwrap_or_default();
         for message in messages {
             if std::env::var_os("RUST_CODE_LSP_LOG").is_some() {
@@ -2642,6 +2680,48 @@ impl VSCodeClone {
                         self.lsp_hover_text = if text.is_empty() { None } else { Some((path, line, col, text)) };
                     }
                     self.lsp_hover_request = None;
+                }
+            }
+            if let Some((request_id, path, line, col)) = self.lsp_signature_request.clone() {
+                if id == Some(request_id) {
+                    if message.get("error").is_some() {
+                        self.lsp_signature_last = None;
+                        self.lsp_signature_text = None;
+                    } else {
+                        let result = message.get("result").cloned().unwrap_or(serde_json::Value::Null);
+                        let signatures = result.get("signatures").and_then(serde_json::Value::as_array).cloned().unwrap_or_default();
+                        let active = result.get("activeSignature").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
+                        if let Some(signature) = signatures.get(active).or_else(|| signatures.first()) {
+                            let label = signature.get("label").and_then(serde_json::Value::as_str).unwrap_or("").to_string();
+                            let docs = plain_hover_text(&lsp_markup_text(&signature.get("documentation").cloned().unwrap_or(serde_json::Value::Null)));
+                            let parameter = result.get("activeParameter").or_else(|| signature.get("activeParameter")).and_then(serde_json::Value::as_u64).unwrap_or(0) + 1;
+                            let info = if docs.is_empty() { format!("parameter {parameter}") } else { format!("parameter {parameter} — {}", docs.lines().next().unwrap_or("")) };
+                            self.lsp_signature_text = if label.is_empty() { None } else { Some((path, line, col, label, info)) };
+                        } else { self.lsp_signature_text = None; }
+                    }
+                    self.lsp_signature_request = None;
+                }
+            }
+            if let Some((request_id, _)) = self.lsp_definition_request {
+                if id == Some(request_id) {
+                    self.lsp_definition_request = None;
+                    let result = message.get("result").cloned().unwrap_or(serde_json::Value::Null);
+                    let first = if result.is_array() { result.as_array().and_then(|items| items.first()).cloned().unwrap_or(serde_json::Value::Null) } else { result };
+                    let uri = first.get("targetUri").or_else(|| first.get("uri")).and_then(serde_json::Value::as_str);
+                    let range = first.get("targetSelectionRange").or_else(|| first.get("range")).cloned().unwrap_or(serde_json::Value::Null);
+                    if let Some(path) = uri.and_then(path_from_file_uri) {
+                        if path.is_file() {
+                            let start = range.get("start").cloned().unwrap_or_default();
+                            let line = start.get("line").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
+                            let col = start.get("character").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
+                            self.open_file(path);
+                            if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                                tab.cursor_line = line;
+                                tab.cursor_col = col;
+                            }
+                            self.editor_scroll_target = Some((line as f32 * LINE_H - 95.0).max(0.0));
+                        } else { self.fallback_go_to_definition(); }
+                    } else { self.fallback_go_to_definition(); }
                 }
             }
         }
@@ -3208,6 +3288,23 @@ Log (Extension Host): No extension host running".to_string(),
     }
 
     fn go_to_definition(&mut self) {
+        let definition_position = self.tabs.get(self.active_tab).and_then(|tab| {
+            if tab.path.as_ref().and_then(|path| path.extension()).is_some_and(|extension| extension == "rs") {
+                tab.path.clone().map(|path| (path, tab.cursor_line, tab.cursor_col))
+            } else { None }
+        });
+        if let Some((path, line, col)) = definition_position {
+            if let Some(lsp) = &mut self.lsp {
+                if let Some(id) = lsp.definition(&path, line, col) {
+                    self.lsp_definition_request = Some((id, std::time::Instant::now()));
+                    return;
+                }
+            }
+        }
+        self.fallback_go_to_definition();
+    }
+
+    fn fallback_go_to_definition(&mut self) {
         let Some((word, current_path)) = self.tabs.get(self.active_tab).and_then(|tab| {
             let word = word_at(&tab.content, tab.cursor_line, tab.cursor_col);
             if word.is_empty() { None } else { Some((word, tab.path.clone())) }

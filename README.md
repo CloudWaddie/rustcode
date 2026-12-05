@@ -74,7 +74,7 @@ Development executables under Cargo's `target/` directory are not overwritten. S
 - Animated sidebar, chat, panel, activity-state, and hover transitions.
 - Explorer tree with expansion, file-type icons, selection, new file/folder creation, rename, delete, cut/copy/paste, context menu, drag-and-drop file opening, refresh, and collapse-all.
 - Multi-tab editor with tab close/reorder, numbered tab shortcuts, dirty-state confirmation, save/save-all, untitled-file save behavior, cursor-line highlight, line numbers, indentation guides, minimap, viewport scrollbar, and editor scrolling.
-- Text editing with syntax highlighting for Markdown, Rust, JSON/TOML, Python, JavaScript, and TypeScript; rust-analyzer-backed semantic completions, hover documentation, diagnostics, editor squiggles, Problems-panel entries, and statusbar error counts; an IntelliSense-style completion popup with keyboard acceptance/mouse selection, call signature help, F12/Ctrl+Click rust-analyzer go-to-definition with workspace-symbol fallback, Shift+Alt+F rustfmt document formatting, and Shift+F12 rust-analyzer semantic references with workspace-text fallback. rust-code starts `rust-analyzer` automatically and attempts a one-time `rustup component add rust-analyzer` when it is unavailable.
+- Text editing with syntax highlighting for Markdown, Rust, JSON/TOML, Python, JavaScript, and TypeScript; rust-analyzer-backed semantic completions, hover documentation, diagnostics, editor squiggles, Problems-panel entries, and statusbar error counts; an IntelliSense-style completion popup with keyboard acceptance/mouse selection, call signature help, F12/Ctrl+Click rust-analyzer go-to-definition with workspace-symbol fallback, Shift+Alt+F rustfmt document formatting, F2 rust-analyzer workspace rename, and Shift+F12 rust-analyzer semantic references with workspace-text fallback. rust-code starts `rust-analyzer` automatically and attempts a one-time `rustup component add rust-analyzer` when it is unavailable.
 - Editor line operations: toggle comment, delete line, copy line up/down, and move line up/down.
 - Find and replace inside the active editor, including match highlighting, navigation, and scrolling.
 - Workspace search with case-sensitive, whole-word, and regular-expression modes plus mode-aware replace-all.
@@ -109,6 +109,6 @@ The script prints per-region MAE and exact/near-exact pixel percentages and writ
 
 ## Remaining parity gaps
 
-rust-code is not yet a complete VS Code implementation. Major gaps include a real extension host, non-Rust language servers, complete terminal selection/mouse protocol behavior, full refactoring/code-action support, debugging, native dialogs, full keybinding coverage, remote development, accounts/Copilot integration, and complete TextMate grammar fidelity.
+rust-code is not yet a complete VS Code implementation. Major gaps include a real extension host, non-Rust language servers, complete terminal selection/mouse protocol behavior, additional refactoring/code-action support, debugging, native dialogs, full keybinding coverage, remote development, accounts/Copilot integration, and complete TextMate grammar fidelity.
 
 This project is an independent interface clone for engineering experimentation and is not affiliated with or endorsed by Microsoft.

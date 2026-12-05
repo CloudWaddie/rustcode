@@ -155,6 +155,14 @@ impl LspClient {
         })).ok()
     }
 
+    pub fn rename(&mut self, path: &Path, line: usize, character: usize, new_name: &str) -> Option<u64> {
+        self.request("textDocument/rename", json!({
+            "textDocument": {"uri": file_uri(path)},
+            "position": {"line": line, "character": character},
+            "newName": new_name
+        })).ok()
+    }
+
     pub fn references(&mut self, path: &Path, line: usize, character: usize) -> Option<u64> {
         self.request("textDocument/references", json!({
             "textDocument": {"uri": file_uri(path)},

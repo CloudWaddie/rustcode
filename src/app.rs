@@ -479,6 +479,10 @@ pub struct VSCodeClone {
     lsp_signature_text: Option<(PathBuf, usize, usize, String, String)>,
     lsp_references_request: Option<u64>,
     reference_results: Option<Vec<(PathBuf, usize, String)>>,
+    rename_symbol_open: bool,
+    rename_symbol_name: String,
+    rename_symbol_origin: Option<(PathBuf, usize, usize)>,
+    lsp_rename_request: Option<u64>,
     pending_lsp_signature: Option<(PathBuf, usize, usize)>,
     pending_go_definition: bool,
     completion_open: bool,
@@ -589,6 +593,10 @@ impl VSCodeClone {
             lsp_signature_text: None,
             lsp_references_request: None,
             reference_results: None,
+            rename_symbol_open: false,
+            rename_symbol_name: String::new(),
+            rename_symbol_origin: None,
+            lsp_rename_request: None,
             pending_lsp_signature: None,
             pending_go_definition: false,
             completion_open: false,
@@ -849,6 +857,7 @@ impl VSCodeClone {
         let mut go_definition = false;
         let mut format_document = false;
         let mut find_references = false;
+        let mut rename_symbol = false;
         ctx.input(|input| {
             for event in &input.events {
                 if let egui::Event::Key { key, pressed: true, modifiers, .. } = event {
@@ -893,6 +902,7 @@ impl VSCodeClone {
                     if modifiers.ctrl && *key == Key::H { self.find_visible = true; self.find_replace_open = true; self.find_needs_focus = true; }
                     if modifiers.shift && *key == Key::F12 { find_references = true; }
                     else if *key == Key::F12 { go_definition = true; }
+                    if *key == Key::F2 { rename_symbol = true; }
                     if modifiers.alt && modifiers.shift && *key == Key::F { format_document = true; }
                     if *key == Key::Escape && self.find_visible { self.find_visible = false; }
                     else if *key == Key::Escape && self.command_palette { self.command_palette = false; }
@@ -903,6 +913,7 @@ impl VSCodeClone {
         if go_definition { self.go_to_definition(); }
         if format_document { self.format_active_document(); }
         if find_references { self.find_references(); }
+        if rename_symbol { self.open_symbol_rename(); }
         if palette {
             self.command_palette = !self.command_palette;
             self.command_selected = 0;
@@ -996,6 +1007,7 @@ impl VSCodeClone {
         self.draw_command_palette(ui, rect);
         self.draw_confirm_close(ui, rect);
         self.draw_rename_dialog(ui, rect);
+        self.draw_symbol_rename(ui, rect);
     }
 
     fn draw_titlebar(&mut self, ui: &mut Ui, rect: Rect) {
@@ -2706,6 +2718,13 @@ impl VSCodeClone {
                     self.lsp_signature_request = None;
                 }
             }
+            if self.lsp_rename_request == id {
+                if message.get("error").is_none() {
+                    let result = message.get("result").cloned().unwrap_or(serde_json::Value::Null);
+                    self.apply_rename_workspace_edit(&result);
+                }
+                self.lsp_rename_request = None;
+            }
             if self.lsp_references_request == id {
                 let mut results = Vec::new();
                 for location in message.get("result").and_then(serde_json::Value::as_array).into_iter().flatten() {
@@ -3223,6 +3242,96 @@ Log (Extension Host): No extension host running".to_string(),
                 if !rect.contains(pos) { self.open_menu = None; }
             }
         }
+    }
+
+    fn open_symbol_rename(&mut self) {
+        let Some(tab) = self.tabs.get(self.active_tab) else { return; };
+        if !tab.path.as_ref().and_then(|path| path.extension()).is_some_and(|extension| extension == "rs") { return; }
+        let word = word_at(&tab.content, tab.cursor_line, tab.cursor_col);
+        if word.is_empty() { return; }
+        self.rename_symbol_name = word;
+        self.rename_symbol_origin = tab.path.clone().map(|path| (path, tab.cursor_line, tab.cursor_col));
+        self.rename_symbol_open = self.rename_symbol_origin.is_some();
+    }
+
+    fn draw_symbol_rename(&mut self, ui: &mut Ui, root: Rect) {
+        if !self.rename_symbol_open { return; }
+        let width = 360.0;
+        let rect = Rect::from_min_size(Pos2::new(root.center().x - width / 2.0, root.top() + 118.0), Vec2::new(width, 64.0));
+        let p = ui.painter().clone();
+        p.rect_filled(rect, CornerRadius::same(5), Color32::from_rgb(0x25, 0x26, 0x27));
+        p.rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, BORDER), StrokeKind::Inside);
+        p.text(rect.left_top() + Vec2::new(12.0, 16.0), Align2::LEFT_CENTER, "Rename Symbol", bold(11.5), FG);
+        let input = Rect::from_min_size(rect.left_top() + Vec2::new(11.0, 30.0), Vec2::new(width - 22.0, 24.0));
+        p.rect_filled(input, CornerRadius::same(2), BG);
+        p.rect_stroke(input, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER), StrokeKind::Inside);
+        let mut confirmed = false;
+        let mut cancelled = false;
+        ui.scope_builder(UiBuilder::new().max_rect(input.shrink2(Vec2::new(7.0, 2.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
+            let output = ui.add(egui::TextEdit::singleline(&mut self.rename_symbol_name).frame(Frame::NONE).margin(Margin::ZERO).font(mono(11.5)).text_color(FG).desired_width(input.width() - 14.0).id_salt("symbol-rename-input"));
+            if !output.has_focus() { output.request_focus(); }
+            confirmed = ui.input(|i| i.key_pressed(Key::Enter));
+            cancelled = ui.input(|i| i.key_pressed(Key::Escape));
+        });
+        if cancelled { self.rename_symbol_open = false; return; }
+        if confirmed && !self.rename_symbol_name.trim().is_empty() {
+            if let Some((path, line, col)) = self.rename_symbol_origin.clone() {
+                if let Some(lsp) = &mut self.lsp {
+                    if let Some(id) = lsp.rename(&path, line, col, self.rename_symbol_name.trim()) {
+                        self.lsp_rename_request = Some(id);
+                    }
+                }
+            }
+            self.rename_symbol_open = false;
+        }
+    }
+
+    fn apply_rename_workspace_edit(&mut self, edit: &serde_json::Value) -> bool {
+        let mut grouped: HashMap<PathBuf, Vec<serde_json::Value>> = HashMap::new();
+        if let Some(changes) = edit.get("changes").and_then(serde_json::Value::as_object) {
+            for (uri, edits) in changes {
+                if let Some(path) = path_from_file_uri(uri) {
+                    grouped.entry(path).or_default().extend(edits.as_array().cloned().unwrap_or_default());
+                }
+            }
+        }
+        for change in edit.get("documentChanges").and_then(serde_json::Value::as_array).into_iter().flatten() {
+            let Some(uri) = change.get("textDocument").and_then(|document| document.get("uri")).and_then(serde_json::Value::as_str) else { continue; };
+            if let Some(path) = path_from_file_uri(uri) {
+                grouped.entry(path).or_default().extend(change.get("edits").and_then(serde_json::Value::as_array).cloned().unwrap_or_default());
+            }
+        }
+        if grouped.is_empty() { return false; }
+        for (path, mut edits) in grouped {
+            let mut content = self.tabs.iter().find(|tab| tab.path.as_ref() == Some(&path)).map(|tab| tab.content.clone())
+                .or_else(|| fs::read_to_string(&path).ok()).unwrap_or_default();
+            edits.sort_by_key(|text_edit| {
+                let start = text_edit.get("range").and_then(|range| range.get("start")).cloned().unwrap_or_default();
+                (usize::MAX - start.get("line").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize,
+                 usize::MAX - start.get("character").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize)
+            });
+            for text_edit in edits {
+                let range = text_edit.get("range").cloned().unwrap_or_default();
+                let start = range.get("start").cloned().unwrap_or_default();
+                let end = range.get("end").cloned().unwrap_or_default();
+                let start_line = start.get("line").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
+                let start_col = start.get("character").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
+                let end_line = end.get("line").and_then(serde_json::Value::as_u64).unwrap_or(start_line as u64) as usize;
+                let end_col = end.get("character").and_then(serde_json::Value::as_u64).unwrap_or(start_col as u64) as usize;
+                let start_byte = byte_index_at(&content, start_line, start_col);
+                let end_byte = byte_index_at(&content, end_line, end_col);
+                let new_text = text_edit.get("newText").and_then(serde_json::Value::as_str).unwrap_or("");
+                if start_byte <= end_byte && end_byte <= content.len() {
+                    content.replace_range(start_byte..end_byte, new_text);
+                }
+            }
+            if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.path.as_ref() == Some(&path)) {
+                tab.content = content;
+            } else if fs::write(&path, content).is_err() {
+                return false;
+            }
+        }
+        true
     }
 
     fn draw_rename_dialog(&mut self, ui: &mut Ui, root: Rect) {

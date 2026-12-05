@@ -243,6 +243,9 @@ pub struct VSCodeClone {
     terminal_output: String,
     terminal_input: String,
     terminal_cwd: PathBuf,
+    terminal_child: Option<std::process::Child>,
+    terminal_stdin: Option<std::process::ChildStdin>,
+    terminal_rx: Option<std::sync::mpsc::Receiver<String>>,
     status_save_flash: f32,
     new_file_name: String,
     creating_file: bool,
@@ -318,9 +321,12 @@ impl VSCodeClone {
             git_status_dirty: true,
             chat_input: String::new(),
             chat_messages: Vec::new(),
-            terminal_output: "$ cargo run\n   Compiling vscode-clone\n    Finished dev profile\n".into(),
+            terminal_output: String::new(),
             terminal_input: String::new(),
             terminal_cwd,
+            terminal_child: None,
+            terminal_stdin: None,
+            terminal_rx: None,
             status_save_flash: 0.0,
             new_file_name: String::new(),
             creating_file: false,
@@ -2049,36 +2055,91 @@ impl VSCodeClone {
         }
     }
 
+
+    fn ensure_terminal(&mut self) {
+        if let Some(child) = &mut self.terminal_child {
+            if matches!(child.try_wait(), Ok(Some(_))) {
+                self.terminal_child = None;
+                self.terminal_stdin = None;
+                self.terminal_rx = None;
+            }
+        }
+        if self.terminal_child.is_some() { return; }
+        let shell = if cfg!(windows) { "cmd" } else { "sh" };
+        let mut command = std::process::Command::new(shell);
+        command
+            .current_dir(&self.terminal_cwd)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let mut child = match command.spawn() {
+            Ok(child) => child,
+            Err(error) => {
+                self.terminal_output.push_str(&format!("failed to start terminal: {error}\n"));
+                return;
+            }
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let stdout = child.stdout.take().map(|stream| Box::new(stream) as Box<dyn std::io::Read + Send>);
+        let stderr = child.stderr.take().map(|stream| Box::new(stream) as Box<dyn std::io::Read + Send>);
+        for stream in [stdout, stderr] {
+            let Some(mut stream) = stream else { continue; };
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let mut buffer = [0u8; 4096];
+                loop {
+                    match std::io::Read::read(&mut stream, &mut buffer) {
+                        Ok(0) => break,
+                        Ok(read) => {
+                            if tx.send(String::from_utf8_lossy(&buffer[..read]).to_string()).is_err() { break; }
+                        }
+                        Err(_) => break,
+                    }
+                }
+            });
+        }
+        self.terminal_stdin = child.stdin.take();
+        self.terminal_child = Some(child);
+        self.terminal_rx = Some(rx);
+    }
+
+    fn poll_terminal(&mut self) {
+        if self.bottom_tab == 3 && self.panel_visible { self.ensure_terminal(); }
+        if let Some(rx) = &self.terminal_rx {
+            let mut output = String::new();
+            while let Ok(chunk) = rx.try_recv() { output.push_str(&chunk); }
+            if !output.is_empty() {
+                self.terminal_output.push_str(&output);
+                if self.terminal_output.len() > 120_000 {
+                    let keep = self.terminal_output.len() - 80_000;
+                    self.terminal_output.replace_range(..keep, "");
+                }
+            }
+        }
+    }
+
     fn run_terminal_command(&mut self) {
-        let command = self.terminal_input.trim().to_string();
+        let command = self.terminal_input.trim_end().to_string();
         if command.is_empty() { return; }
-        self.terminal_output.push_str(&format!("$ {}\n", command));
         self.terminal_input.clear();
         if command == "clear" || command == "cls" {
             self.terminal_output.clear();
             return;
         }
+        self.terminal_output.push_str(&format!("$ {command}\n"));
+        self.ensure_terminal();
         if command == "cd" || command.starts_with("cd ") {
             let target = command.strip_prefix("cd").unwrap_or("").trim();
             let base = if target.is_empty() { PathBuf::from("/home/ubuntu") } else if target.starts_with('/') { PathBuf::from(target) } else { self.terminal_cwd.join(target) };
             if target.is_empty() || base.is_dir() { self.terminal_cwd = base; }
-            else { self.terminal_output.push_str("cd: no such file or directory
-"); }
-            return;
         }
-        match std::process::Command::new("sh")
-            .arg("-c")
-            .arg(&command)
-            .current_dir(&self.terminal_cwd)
-            .output()
-        {
-            Ok(output) => {
-                self.terminal_output.push_str(&String::from_utf8_lossy(&output.stdout));
-                self.terminal_output.push_str(&String::from_utf8_lossy(&output.stderr));
-                if !self.terminal_output.ends_with('\n') { self.terminal_output.push('\n'); }
-            }
-            Err(error) => {
-                self.terminal_output.push_str(&format!("{}\n", error));
+        if let Some(stdin) = &mut self.terminal_stdin {
+            use std::io::Write;
+            if let Err(error) = writeln!(stdin, "{command}") {
+                self.terminal_output.push_str(&format!("terminal write failed: {error}\n"));
+                self.terminal_child = None;
+                self.terminal_stdin = None;
+                self.terminal_rx = None;
             }
         }
     }
@@ -2660,6 +2721,7 @@ impl eframe::App for VSCodeClone {
         let focus_right = self.editor_split && self.focused_editor_group == 1;
         if focus_right { self.swap_editor_groups(); }
         self.handle_keys(ctx);
+        self.poll_terminal();
         self.status_save_flash = (self.status_save_flash - ctx.input(|i| i.stable_dt)).max(0.0);
         egui::CentralPanel::default().frame(Frame::NONE).show(root_ui, |ui| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;

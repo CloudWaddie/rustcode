@@ -45,6 +45,7 @@ pub fn spawn() -> Arc<Mutex<UpdateState>> {
                 state.detail.clear();
             }
             Err(error) => {
+                if std::env::var_os("RUST_CODE_UPDATE_LOG").is_some() { eprintln!("rust-code update check failed: {error}"); }
                 // Update failure must never interrupt editing. Keep the status quiet unless verbose diagnostics are requested.
                 state.detail.clear();
                 if std::env::var_os("RUST_CODE_UPDATE_LOG").is_some() {

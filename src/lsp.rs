@@ -79,6 +79,7 @@ impl LspClient {
                     "synchronization": {"didOpen": true, "didChange": 1},
                     "completion": {"completionItem": {"snippetSupport": false, "documentationFormat": ["plaintext", "markdown"]}},
                     "hover": {"contentFormat": ["plaintext", "markdown"]},
+                    "inlayHint": {},
                     "publishDiagnostics": {}
                 },
                 "workspace": {"workspaceFolders": true}
@@ -152,6 +153,13 @@ impl LspClient {
             "textDocument": {"uri": file_uri(path)},
             "position": {"line": line, "character": character},
             "context": {"triggerKind": 1, "isRetrigger": false}
+        })).ok()
+    }
+
+    pub fn inlay_hints(&mut self, path: &Path, start_line: usize, end_line: usize) -> Option<u64> {
+        self.request("textDocument/inlayHint", json!({
+            "textDocument": {"uri": file_uri(path)},
+            "range": {"start": {"line": start_line, "character": 0}, "end": {"line": end_line, "character": 0}}
         })).ok()
     }
 

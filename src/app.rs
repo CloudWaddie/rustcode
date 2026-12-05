@@ -486,6 +486,9 @@ pub struct VSCodeClone {
     lsp_rename_request: Option<u64>,
     lsp_code_action_request: Option<u64>,
     lsp_code_actions: Vec<(String, serde_json::Value)>,
+    lsp_inlay_request: Option<u64>,
+    lsp_inlay_last: Option<(PathBuf, usize)>,
+    lsp_inlay_hints: HashMap<PathBuf, Vec<(usize, usize, String)>>,
     code_action_open: bool,
     pending_lsp_signature: Option<(PathBuf, usize, usize)>,
     pending_go_definition: bool,
@@ -604,6 +607,9 @@ impl VSCodeClone {
             lsp_rename_request: None,
             lsp_code_action_request: None,
             lsp_code_actions: Vec::new(),
+            lsp_inlay_request: None,
+            lsp_inlay_last: None,
+            lsp_inlay_hints: HashMap::new(),
             code_action_open: false,
             pending_lsp_signature: None,
             pending_go_definition: false,
@@ -2191,6 +2197,20 @@ impl VSCodeClone {
             p.rect_filled(Rect::from_min_size(Pos2::new(rect.left(), y), Vec2::new(rect.width(), LINE_H)), CornerRadius::ZERO, LINE_HIGHLIGHT);
         }
         let first_line = (self.editor_scroll / LINE_H).floor().max(0.0) as usize;
+        let inlay_path = self.tabs.get(self.active_tab).and_then(|tab| tab.path.clone()).filter(|path| path.extension().is_some_and(|extension| extension == "rs"));
+        if let Some(path) = inlay_path.clone() {
+            let start_line = first_line / 20 * 20;
+            let key = (path.clone(), start_line);
+            if self.lsp_inlay_request.is_none() && self.lsp_inlay_last.as_ref() != Some(&key) {
+                if let Some(lsp) = &mut self.lsp {
+                    if let Some(id) = lsp.inlay_hints(&path, start_line, (start_line + 80).min(line_count)) {
+                        self.lsp_inlay_request = Some(id);
+                        self.lsp_inlay_last = Some(key);
+                    }
+                }
+            }
+        }
+        let visible_inlay_hints = inlay_path.as_ref().and_then(|path| self.lsp_inlay_hints.get(path)).cloned().unwrap_or_default();
         let line_scroll_remainder = self.editor_scroll - first_line as f32 * LINE_H;
         for visual_line in 0..((rect.height() / LINE_H) as usize + 2) {
             let line = first_line + visual_line;
@@ -2363,6 +2383,14 @@ impl VSCodeClone {
                     let before = tab.content.chars().take(ccursor.index.0).collect::<String>();
                     tab.cursor_line = before.matches('\n').count();
                     tab.cursor_col = before.rsplit('\n').next().map(|s| s.chars().count()).unwrap_or(0);
+                }
+                for (hint_line, hint_col, hint_text) in visible_inlay_hints.iter().take(80) {
+                    let char_w = ui.fonts_mut(|f| f.glyph_width(&mono(14.0), 'm'));
+                    let x = rect.left() + gutter_w + *hint_col as f32 * char_w + 2.0;
+                    let y = rect.top() + *hint_line as f32 * LINE_H - self.editor_scroll + LINE_H * 0.5;
+                    if y > rect.top() && y < rect.bottom() {
+                        p.text(Pos2::new(x, y), Align2::LEFT_CENTER, hint_text, font(10.5), Color32::from_rgb(0x8a, 0x8e, 0x91));
+                    }
                 }
                 if completion_popup.is_none() {
                     if let Some(line_text) = tab.content.lines().nth(tab.cursor_line) {
@@ -2763,7 +2791,26 @@ impl VSCodeClone {
                     self.lsp_signature_request = None;
                 }
             }
-            if self.lsp_code_action_request == id {
+            if self.lsp_inlay_request.is_some() && self.lsp_inlay_request == id {
+                if message.get("error").is_some() { self.lsp_inlay_last = None; }
+                if message.get("error").is_none() {
+                if let Some((_, path, _, _)) = self.lsp_inlay_last.clone().map(|(path, start)| ((), path, start, 0)) {
+                    let mut hints = Vec::new();
+                    for hint in message.get("result").and_then(serde_json::Value::as_array).into_iter().flatten() {
+                        let position = hint.get("position").cloned().unwrap_or_default();
+                        let line = position.get("line").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
+                        let col = position.get("character").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
+                        let label = hint.get("label").cloned().unwrap_or(serde_json::Value::Null);
+                        let text = if let Some(text) = label.as_str() { text.to_string() } else { label.as_array().map(|parts| parts.iter().filter_map(|part| part.get("value").and_then(serde_json::Value::as_str)).collect::<String>()).unwrap_or_default() };
+                        if !text.is_empty() { hints.push((line, col, text)); }
+                    }
+                    if std::env::var_os("RUST_CODE_LSP_LOG").is_some() { eprintln!("stored {} inlay hints for {:?}", hints.len(), path); }
+                    self.lsp_inlay_hints.insert(path, hints);
+                }
+                }
+                self.lsp_inlay_request = None;
+            }
+            if self.lsp_code_action_request.is_some() && self.lsp_code_action_request == id {
                 let mut actions = Vec::new();
                 for action in message.get("result").and_then(serde_json::Value::as_array).into_iter().flatten() {
                     let Some(title) = action.get("title").and_then(serde_json::Value::as_str) else { continue; };
@@ -2775,14 +2822,14 @@ impl VSCodeClone {
                 self.lsp_code_actions = actions;
                 self.lsp_code_action_request = None;
             }
-            if self.lsp_rename_request == id {
+            if self.lsp_rename_request.is_some() && self.lsp_rename_request == id {
                 if message.get("error").is_none() {
                     let result = message.get("result").cloned().unwrap_or(serde_json::Value::Null);
                     self.apply_rename_workspace_edit(&result);
                 }
                 self.lsp_rename_request = None;
             }
-            if self.lsp_references_request == id {
+            if self.lsp_references_request.is_some() && self.lsp_references_request == id {
                 let mut results = Vec::new();
                 for location in message.get("result").and_then(serde_json::Value::as_array).into_iter().flatten() {
                     let Some(uri) = location.get("uri").and_then(serde_json::Value::as_str) else { continue; };

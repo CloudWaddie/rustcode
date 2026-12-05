@@ -272,6 +272,42 @@ fn word_at(text: &str, line: usize, col: usize) -> String {
     chars[start..end].iter().collect()
 }
 
+fn word_span_at(text: &str, line: usize, col: usize) -> Option<(usize, usize, String)> {
+    let line_text = text.lines().nth(line)?;
+    let chars: Vec<char> = line_text.chars().collect();
+    if chars.is_empty() { return None; }
+    let mut index = col.min(chars.len().saturating_sub(1));
+    if index < chars.len() && !(chars[index].is_alphanumeric() || chars[index] == '_') && index > 0 { index -= 1; }
+    if index >= chars.len() || !(chars[index].is_alphanumeric() || chars[index] == '_') { return None; }
+    let mut start = index;
+    while start > 0 && (chars[start - 1].is_alphanumeric() || chars[start - 1] == '_') { start -= 1; }
+    let mut end = index + 1;
+    while end < chars.len() && (chars[end].is_alphanumeric() || chars[end] == '_') { end += 1; }
+    Some((start, end, chars[start..end].iter().collect()))
+}
+
+fn lsp_markup_text(value: &serde_json::Value) -> String {
+    if let Some(text) = value.as_str() { return text.to_string(); }
+    if let Some(text) = value.get("value").and_then(serde_json::Value::as_str) { return text.to_string(); }
+    if let Some(items) = value.as_array() {
+        return items.iter().map(lsp_markup_text).filter(|text| !text.is_empty()).collect::<Vec<_>>().join("\n\n");
+    }
+    String::new()
+}
+
+fn plain_hover_text(markdown: &str) -> String {
+    let mut lines = Vec::new();
+    let mut in_fence = false;
+    for line in markdown.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("```") { in_fence = !in_fence; continue; }
+        let cleaned = trimmed.trim_start_matches("# ").trim_start_matches("## ");
+        if !cleaned.is_empty() { lines.push(cleaned.replace('`', "")); }
+        if lines.len() >= 7 { break; }
+    }
+    lines.join("\n")
+}
+
 fn completion_documentation(word: &str) -> Option<(&'static str, &'static str)> {
     match word {
         "fn" => Some(("fn name(arguments) -> return_type", "Declares a Rust function.")),
@@ -432,6 +468,10 @@ pub struct VSCodeClone {
     lsp_last_completion: Option<(PathBuf, usize, usize)>,
     lsp_completions: Vec<(String, &'static str)>,
     lsp_diagnostics: HashMap<PathBuf, Vec<(usize, usize, usize, usize, String, u64)>>,
+    lsp_hover_request: Option<(u64, PathBuf, usize, usize)>,
+    lsp_hover_last: Option<(PathBuf, usize, usize)>,
+    lsp_hover_text: Option<(PathBuf, usize, usize, String)>,
+    pending_lsp_hover: Option<(PathBuf, usize, usize)>,
     pending_go_definition: bool,
     completion_open: bool,
     completion_selected: usize,
@@ -530,6 +570,10 @@ impl VSCodeClone {
             lsp_last_completion: None,
             lsp_completions: Vec::new(),
             lsp_diagnostics: HashMap::new(),
+            lsp_hover_request: None,
+            lsp_hover_last: None,
+            lsp_hover_text: None,
+            pending_lsp_hover: None,
             pending_go_definition: false,
             completion_open: false,
             completion_selected: 0,
@@ -2223,6 +2267,7 @@ impl VSCodeClone {
         }
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
             let extension = tab.path.as_ref().and_then(|p| p.extension().map(|e| e.to_string_lossy().to_string())).unwrap_or_default();
+            let is_rust_file = extension == "rs";
             let mut layouter = move |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap_width: f32| {
                 let mut job = highlight_job(buf.as_str(), &extension);
                 job.wrap.max_width = wrap_width;
@@ -2277,21 +2322,45 @@ impl VSCodeClone {
                     }
                 }
                 if completion_popup.is_none() {
-                    if let Some(hover_pos) = output.response.hover_pos() {
+                    if let Some(hover_pos) = output.response.hover_pos().or_else(|| ui.ctx().input(|input| input.pointer.hover_pos()).filter(|pos| rect.contains(*pos))) {
                         let char_w = ui.fonts_mut(|f| f.glyph_width(&mono(14.0), 'm'));
                         let hover_line = ((hover_pos.y - rect.top() + self.editor_scroll) / LINE_H).floor().max(0.0) as usize;
                         let hover_col = ((hover_pos.x - rect.left() - gutter_w) / char_w).floor().max(0.0) as usize;
-                        let word = word_at(&tab.content, hover_line, hover_col);
-                        if let Some((signature, documentation)) = completion_documentation(&word) {
-                            let width = 315.0;
-                            let height = 62.0;
-                            let x = (hover_pos.x + 9.0).min(rect.right() - width - 8.0);
-                            let y = (hover_pos.y + 15.0).min(rect.bottom() - height - 8.0);
-                            let tip = Rect::from_min_size(Pos2::new(x, y), Vec2::new(width, height));
-                            p.rect_filled(tip, CornerRadius::same(4), Color32::from_rgb(0x25, 0x26, 0x27));
-                            p.rect_stroke(tip, CornerRadius::same(4), Stroke::new(1.0, BORDER), StrokeKind::Inside);
-                            p.text(tip.left_top() + Vec2::new(11.0, 16.0), Align2::LEFT_CENTER, signature, mono(11.5), EDITOR_FG);
-                            p.text(tip.left_top() + Vec2::new(11.0, 39.0), Align2::LEFT_CENTER, documentation, font(10.5), FG_DIM);
+                        if let Some((word_start, _, word)) = word_span_at(&tab.content, hover_line, hover_col) {
+                            let mut hover_lines = None;
+                            if is_rust_file {
+                                if let Some(path) = tab.path.clone() {
+                                    let key = (path, hover_line, word_start + 1);
+                                    if let Some((cached_path, cached_line, cached_col, text)) = &self.lsp_hover_text {
+                                        if (cached_path.clone(), *cached_line, *cached_col) == key {
+                                            hover_lines = Some(text.lines().map(str::to_string).collect::<Vec<_>>());
+                                        }
+                                    }
+                                    if hover_lines.is_none() && self.lsp_hover_last.as_ref().is_none_or(|last| *last != key) {
+                                        if std::env::var_os("RUST_CODE_LSP_LOG").is_some() { eprintln!("hover detect {hover_line}:{hover_col} word {word} key {}:{}", key.1, key.2); }
+                                        self.pending_lsp_hover = Some(key);
+                                    }
+                                }
+                            }
+                            if hover_lines.is_none() {
+                                if let Some((signature, documentation)) = completion_documentation(&word) {
+                                    hover_lines = Some(vec![signature.to_string(), documentation.to_string()]);
+                                }
+                            }
+                            if let Some(lines) = hover_lines {
+                                let width = 365.0;
+                                let height = 22.0 + lines.len() as f32 * 17.0;
+                                let x = (hover_pos.x + 9.0).min(rect.right() - width - 8.0);
+                                let y = (hover_pos.y + 15.0).min(rect.bottom() - height - 8.0);
+                                let tip = Rect::from_min_size(Pos2::new(x, y), Vec2::new(width, height));
+                                p.rect_filled(tip, CornerRadius::same(4), Color32::from_rgb(0x25, 0x26, 0x27));
+                                p.rect_stroke(tip, CornerRadius::same(4), Stroke::new(1.0, BORDER), StrokeKind::Inside);
+                                for (line_index, line) in lines.iter().take(7).enumerate() {
+                                    let font_id = if line_index == 0 { mono(11.5) } else { font(10.5) };
+                                    let color = if line_index == 0 { EDITOR_FG } else { FG_DIM };
+                                    p.text(tip.left_top() + Vec2::new(11.0, 15.0 + line_index as f32 * 17.0), Align2::LEFT_CENTER, line.chars().take(70).collect::<String>(), font_id, color);
+                                }
+                            }
                         }
                     }
                 }
@@ -2340,6 +2409,17 @@ impl VSCodeClone {
                     }
                 }
             });
+        }
+        if let Some((path, line, col)) = self.pending_lsp_hover.take() {
+            if self.lsp_hover_last.as_ref().is_none_or(|last| *last != (path.clone(), line, col)) {
+                if let Some(lsp) = &mut self.lsp {
+                    if let Some(id) = lsp.hover(&path, line, col) {
+                        if std::env::var_os("RUST_CODE_LSP_LOG").is_some() { eprintln!("lsp hover request {id} at {line}:{col}"); }
+                        self.lsp_hover_request = Some((id, path.clone(), line, col));
+                        self.lsp_hover_last = Some((path, line, col));
+                    }
+                }
+            }
         }
         if self.pending_go_definition {
             self.pending_go_definition = false;
@@ -2548,6 +2628,20 @@ impl VSCodeClone {
                     }
                     self.lsp_completions = items;
                     self.lsp_completion_request = None;
+                }
+            }
+            if let Some((request_id, path, line, col)) = self.lsp_hover_request.clone() {
+                if id == Some(request_id) {
+                    if message.get("error").is_some() {
+                        self.lsp_hover_last = None;
+                        self.lsp_hover_text = None;
+                    } else {
+                        let result = message.get("result").cloned().unwrap_or(serde_json::Value::Null);
+                        let contents = result.get("contents").cloned().unwrap_or(serde_json::Value::Null);
+                        let text = plain_hover_text(&lsp_markup_text(&contents));
+                        self.lsp_hover_text = if text.is_empty() { None } else { Some((path, line, col, text)) };
+                    }
+                    self.lsp_hover_request = None;
                 }
             }
         }

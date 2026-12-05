@@ -140,6 +140,13 @@ impl LspClient {
         let _ = self.notify("textDocument/didChange", json!({"textDocument": {"uri": uri, "version": version}, "contentChanges": [{"text": text}]}));
     }
 
+    pub fn hover(&mut self, path: &Path, line: usize, character: usize) -> Option<u64> {
+        self.request("textDocument/hover", json!({
+            "textDocument": {"uri": file_uri(path)},
+            "position": {"line": line, "character": character}
+        })).ok()
+    }
+
     pub fn completion(&mut self, path: &Path, line: usize, character: usize) -> Option<u64> {
         self.request("textDocument/completion", json!({
             "textDocument": {"uri": file_uri(path)},

@@ -1,0 +1,16 @@
+[package]
+name = "rust-code"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+eframe = "0.38.0"
+egui = "0.38.0"
+image = { version = "0.25", default-features = false, features = ["png"] }
+regex = "1.11"
+
+[profile.release]
+opt-level = 2
+debug = false
+strip = true
+lto = "thin"

@@ -1,0 +1,85 @@
+#![windows_subsystem = "windows"]
+
+mod app;
+mod icons;
+mod theme;
+
+use app::VSCodeClone;
+use eframe::egui;
+use egui::{FontData, FontDefinitions, FontFamily};
+use std::sync::Arc;
+
+fn install_fonts(ctx: &egui::Context) {
+    let mut fonts = FontDefinitions::default();
+    fonts.font_data.insert(
+        "DejaVuSans".into(),
+        Arc::new(FontData::from_static(include_bytes!("../assets/DejaVuSans.ttf"))),
+    );
+    fonts.font_data.insert(
+        "DejaVuSansBold".into(),
+        Arc::new(FontData::from_static(include_bytes!("../assets/DejaVuSans-Bold.ttf"))),
+    );
+    fonts.font_data.insert(
+        "DejaVuSansOblique".into(),
+        Arc::new(FontData::from_static(include_bytes!("../assets/DejaVuSans-Oblique.ttf"))),
+    );
+    fonts.font_data.insert(
+        "DejaVuSansMono".into(),
+        Arc::new(FontData::from_static(include_bytes!("../assets/LiberationMono-Regular.ttf"))),
+    );
+    fonts.font_data.insert(
+        "seti".into(),
+        Arc::new(FontData::from_static(include_bytes!("../assets/seti.ttf"))),
+    );
+    fonts.font_data.insert(
+        "codicon".into(),
+        Arc::new(FontData::from_static(include_bytes!("../assets/codicon.ttf"))),
+    );
+    for family in [FontFamily::Proportional, FontFamily::Monospace] {
+        let list = fonts.families.entry(family.clone()).or_default();
+        list.insert(0, "codicon".into());
+        list.push("seti".into());
+        if family == FontFamily::Proportional {
+            list.insert(1, "DejaVuSans".into());
+        } else {
+            list.insert(1, "DejaVuSansMono".into());
+        }
+    }
+    fonts.families.insert(
+        FontFamily::Name("seti".into()),
+        vec!["seti".into()],
+    );
+    fonts.families.insert(
+        FontFamily::Name("italic".into()),
+        vec!["DejaVuSansOblique".into(), "DejaVuSans".into(), "codicon".into(), "seti".into()],
+    );
+    fonts.families.insert(
+        FontFamily::Name("bold".into()),
+        vec!["DejaVuSansBold".into(), "DejaVuSans".into(), "codicon".into(), "seti".into()],
+    );
+    ctx.set_fonts(fonts);
+}
+
+fn main() -> eframe::Result<()> {
+    let workspace = std::env::args()
+        .nth(1)
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("/home/ubuntu/repos/vscode-clone-sample"));
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("Visual Studio Code")
+            .with_inner_size([1440.0, 900.0])
+            .with_min_inner_size([800.0, 520.0])
+            .with_decorations(false)
+            .with_resizable(true),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "Visual Studio Code",
+        options,
+        Box::new(move |cc| {
+            install_fonts(&cc.egui_ctx);
+            Ok(Box::new(VSCodeClone::new(workspace)))
+        }),
+    )
+}

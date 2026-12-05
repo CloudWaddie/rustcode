@@ -1,0 +1,2764 @@
+use crate::icons;
+use crate::theme::*;
+use eframe::egui;
+use egui::{
+    Align, Align2, Color32, CornerRadius, FontFamily, FontId, Frame, Key, Layout, Margin, Pos2,
+    Rect, Response, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, ViewportCommand,
+};
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+use regex::RegexBuilder;
+
+const CODE_ICON_PNG: &[u8] = include_bytes!("../assets/code-32.png");
+
+fn font(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Proportional)
+}
+
+fn bold(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("bold".into()))
+}
+
+fn italic(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("italic".into()))
+}
+
+fn mono(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Monospace)
+}
+
+fn seti_font(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("seti".into()))
+}
+
+fn file_icon(name: &str) -> (char, Color32) {
+    let lower = name.to_lowercase();
+    if lower.starts_with("readme") { (icons::SETI_INFO, Color32::from_rgb(0x51, 0x9a, 0xba)) }
+    else if lower.ends_with(".rs") { (icons::SETI_RUST, Color32::from_rgb(0x6d, 0x80, 0x86)) }
+    else if lower.ends_with(".md") { (icons::SETI_MARKDOWN, Color32::from_rgb(0x51, 0x9a, 0xba)) }
+    else if lower.ends_with(".json") || lower.ends_with(".toml") { (icons::SETI_JSON, Color32::from_rgb(0xcb, 0xcb, 0x41)) }
+    else if lower.ends_with(".py") { (icons::SETI_PYTHON, Color32::from_rgb(0x51, 0x9a, 0xba)) }
+    else if lower.ends_with(".ts") { (icons::SETI_TYPESCRIPT, Color32::from_rgb(0x51, 0x9a, 0xba)) }
+    else if lower.ends_with(".js") { (icons::SETI_JAVASCRIPT, Color32::from_rgb(0xcb, 0xcb, 0x41)) }
+    else { (icons::SETI_FILE, Color32::from_rgb(0xd4, 0xd7, 0xd6)) }
+}
+
+fn overlay_alpha(base: u8, t: f32) -> Color32 {
+    Color32::from_white_alpha((base as f32 * t.clamp(0.0, 1.0)) as u8)
+}
+
+fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let f = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t) as u8;
+    Color32::from_rgb(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()))
+}
+
+fn hline(p: &egui::Painter, rect: Rect, y: f32, color: Color32) {
+    p.line_segment(
+        [Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)],
+        Stroke::new(1.0, color),
+    );
+}
+
+fn vline(p: &egui::Painter, rect: Rect, x: f32, color: Color32) {
+    p.line_segment(
+        [Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())],
+        Stroke::new(1.0, color),
+    );
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Activity {
+    Explorer,
+    Search,
+    SourceControl,
+    Run,
+    Extensions,
+}
+
+#[derive(Clone)]
+struct FileNode {
+    path: PathBuf,
+    name: String,
+    is_dir: bool,
+    children: Vec<FileNode>,
+}
+
+impl FileNode {
+    fn read(path: &Path) -> Vec<FileNode> {
+        let mut nodes = Vec::new();
+        if let Ok(entries) = fs::read_dir(path) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let name = entry.file_name().to_string_lossy().to_string();
+                if name.starts_with('.') || name == "target" || name == "node_modules" {
+                    continue;
+                }
+                let is_dir = path.is_dir();
+                let children = if is_dir { Self::read(&path) } else { Vec::new() };
+                nodes.push(FileNode { path, name, is_dir, children });
+            }
+        }
+        nodes.sort_by(|a, b| match (a.is_dir, b.is_dir) {
+            (true, false) => std::cmp::Ordering::Less,
+            (false, true) => std::cmp::Ordering::Greater,
+            _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+        });
+        nodes
+    }
+}
+
+struct EditorTab {
+    title: String,
+    path: Option<PathBuf>,
+    content: String,
+    saved: String,
+    welcome: bool,
+    settings_ui: bool,
+    cursor_line: usize,
+    cursor_col: usize,
+}
+
+impl EditorTab {
+    fn welcome() -> Self {
+        Self {
+            title: "Welcome".into(),
+            path: None,
+            content: String::new(),
+            saved: String::new(),
+            welcome: true,
+            settings_ui: false,
+            cursor_line: 0,
+            cursor_col: 0,
+        }
+    }
+
+    fn file(path: PathBuf) -> Self {
+        let content = fs::read_to_string(&path).unwrap_or_default();
+        let title = path.file_name().unwrap_or_default().to_string_lossy().to_string();
+        Self {
+            title,
+            path: Some(path),
+            saved: content.clone(),
+            content,
+            welcome: false,
+            settings_ui: false,
+            cursor_line: 0,
+            cursor_col: 0,
+        }
+    }
+
+    fn untitled(index: usize) -> Self {
+        Self {
+            title: format!("Untitled-{index}"),
+            path: None,
+            content: String::new(),
+            saved: String::new(),
+            welcome: false,
+            settings_ui: false,
+            cursor_line: 0,
+            cursor_col: 0,
+        }
+    }
+
+    fn settings() -> Self {
+        Self {
+            title: "Settings".into(),
+            path: None,
+            content: String::new(),
+            saved: String::new(),
+            welcome: false,
+            settings_ui: true,
+            cursor_line: 0,
+            cursor_col: 0,
+        }
+    }
+
+    fn dirty(&self) -> bool {
+        !self.welcome && self.content != self.saved
+    }
+}
+
+struct Row {
+    path: PathBuf,
+    name: String,
+    is_dir: bool,
+    depth: usize,
+}
+
+fn collect_rows(nodes: &[FileNode], expanded: &HashSet<PathBuf>, depth: usize, out: &mut Vec<Row>) {
+    for node in nodes {
+        out.push(Row {
+            path: node.path.clone(),
+            name: node.name.clone(),
+            is_dir: node.is_dir,
+            depth,
+        });
+        if node.is_dir && expanded.contains(&node.path) {
+            collect_rows(&node.children, expanded, depth + 1, out);
+        }
+    }
+}
+
+pub struct VSCodeClone {
+    workspace: PathBuf,
+    workspace_name: String,
+    tree: Vec<FileNode>,
+    expanded: HashSet<PathBuf>,
+    activity: Activity,
+    sidebar_visible: bool,
+    chat_visible: bool,
+    panel_visible: bool,
+    info_visible: bool,
+    tabs: Vec<EditorTab>,
+    active_tab: usize,
+    open_menu: Option<&'static str>,
+    command_palette: bool,
+    confirm_close: Option<usize>,
+    command_query: String,
+    command_selected: usize,
+    search_query: String,
+    extensions_query: String,
+    search_case_sensitive: bool,
+    search_whole_word: bool,
+    search_regex: bool,
+    replace_query: String,
+    find_visible: bool,
+    find_replace_open: bool,
+    find_query: String,
+    find_needs_focus: bool,
+    untitled_count: usize,
+    editor_scroll: f32,
+    editor_scroll_target: Option<f32>,
+    find_match_index: usize,
+    bottom_tab: usize,
+    git_status_cache: String,
+    git_commit_message: String,
+    git_status_dirty: bool,
+    chat_input: String,
+    chat_messages: Vec<(String, String)>,
+    terminal_output: String,
+    terminal_input: String,
+    terminal_cwd: PathBuf,
+    status_save_flash: f32,
+    new_file_name: String,
+    creating_file: bool,
+    creating_folder: bool,
+    explorer_menu: Option<(PathBuf, Pos2)>,
+    explorer_clipboard: Option<(PathBuf, bool)>,
+    renaming_path: Option<PathBuf>,
+    rename_name: String,
+    sidebar_width: f32,
+    chat_width: f32,
+    panel_height: f32,
+    preview_visible: bool,
+    editor_split: bool,
+    logo_texture: Option<egui::TextureHandle>,
+    settings_query: String,
+    minimap_enabled: bool,
+    line_numbers_enabled: bool,
+    auto_save: bool,
+}
+
+impl VSCodeClone {
+    pub fn new(workspace: PathBuf) -> Self {
+        let original_workspace = workspace.clone();
+        let workspace = workspace.canonicalize().unwrap_or(original_workspace);
+        let workspace_name = workspace
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "workspace".into());
+        let tree = FileNode::read(&workspace);
+        let terminal_cwd = workspace.clone();
+        let mut expanded = HashSet::new();
+        expanded.insert(workspace.clone());
+        Self {
+            workspace,
+            workspace_name,
+            tree,
+            expanded,
+            activity: Activity::Explorer,
+            sidebar_visible: true,
+            chat_visible: true,
+            panel_visible: false,
+            info_visible: true,
+            tabs: vec![EditorTab::welcome()],
+            active_tab: 0,
+            open_menu: None,
+            command_palette: false,
+            confirm_close: None,
+            command_query: String::new(),
+            command_selected: 0,
+            search_query: String::new(),
+            extensions_query: String::new(),
+            search_case_sensitive: false,
+            search_whole_word: false,
+            search_regex: false,
+            replace_query: String::new(),
+            find_visible: false,
+            find_replace_open: false,
+            find_query: String::new(),
+            find_needs_focus: false,
+            untitled_count: 0,
+            editor_scroll: 0.0,
+            editor_scroll_target: None,
+            find_match_index: 0,
+            bottom_tab: 3,
+            git_status_cache: String::new(),
+            git_commit_message: String::new(),
+            git_status_dirty: true,
+            chat_input: String::new(),
+            chat_messages: Vec::new(),
+            terminal_output: "$ cargo run\n   Compiling vscode-clone\n    Finished dev profile\n".into(),
+            terminal_input: String::new(),
+            terminal_cwd,
+            status_save_flash: 0.0,
+            new_file_name: String::new(),
+            creating_file: false,
+            creating_folder: false,
+            explorer_menu: None,
+            explorer_clipboard: None,
+            renaming_path: None,
+            rename_name: String::new(),
+            sidebar_width: SIDEBAR_W,
+            chat_width: CHAT_W,
+            panel_height: 190.0,
+            preview_visible: false,
+            editor_split: false,
+            logo_texture: None,
+            settings_query: String::new(),
+            minimap_enabled: true,
+            line_numbers_enabled: true,
+            auto_save: false,
+        }
+    }
+
+    fn refresh_files(&mut self) {
+        self.tree = FileNode::read(&self.workspace);
+        self.git_status_dirty = true;
+    }
+
+    fn open_settings(&mut self) {
+        if let Some(index) = self.tabs.iter().position(|tab| tab.settings_ui) {
+            self.active_tab = index;
+        } else {
+            self.tabs.push(EditorTab::settings());
+            self.active_tab = self.tabs.len() - 1;
+        }
+    }
+
+    fn open_file(&mut self, path: PathBuf) {
+        if let Some(index) = self.tabs.iter().position(|t| t.path.as_ref() == Some(&path)) {
+            self.active_tab = index;
+            return;
+        }
+        self.tabs.push(EditorTab::file(path));
+        self.active_tab = self.tabs.len() - 1;
+        self.editor_scroll = 0.0;
+    }
+
+    fn move_tab(&mut self, from: usize, to: usize) {
+        if from >= self.tabs.len() || to >= self.tabs.len() || from == to { return; }
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        if self.active_tab == from {
+            self.active_tab = to;
+        } else if from < self.active_tab && to >= self.active_tab {
+            self.active_tab -= 1;
+        } else if from > self.active_tab && to <= self.active_tab {
+            self.active_tab += 1;
+        }
+    }
+
+    fn close_tab(&mut self, index: usize) {
+        if index < self.tabs.len() {
+            let dirty = !self.tabs[index].welcome && self.tabs[index].content != self.tabs[index].saved;
+            if dirty {
+                self.confirm_close = Some(index);
+                return;
+            }
+            self.remove_tab(index);
+        }
+    }
+
+    fn remove_tab(&mut self, index: usize) {
+        if index < self.tabs.len() {
+            self.tabs.remove(index);
+            if self.tabs.is_empty() {
+                self.tabs.push(EditorTab::welcome());
+                self.active_tab = 0;
+            } else if self.active_tab >= self.tabs.len() {
+                self.active_tab = self.tabs.len() - 1;
+            } else if index < self.active_tab {
+                self.active_tab -= 1;
+            }
+        }
+    }
+
+
+    fn active_line_range(content: &str, line: usize) -> Option<(usize, usize, String)> {
+        let mut start = 0;
+        for (index, existing) in content.split_inclusive('\n').enumerate() {
+            let end = start + existing.len();
+            if index == line {
+                let text = existing.trim_end_matches('\n').to_string();
+                return Some((start, end, text));
+            }
+            start = end;
+        }
+        if line == content.lines().count() && content.ends_with('\n') {
+            Some((content.len(), content.len(), String::new()))
+        } else { None }
+    }
+
+    fn replace_active_line<F>(&mut self, mutate: F) where F: FnOnce(String) -> Option<String> {
+        let Some(tab) = self.tabs.get_mut(self.active_tab) else { return; };
+        if tab.welcome { return; }
+        let Some((start, end, line)) = Self::active_line_range(&tab.content, tab.cursor_line) else { return; };
+        let had_newline = end > start && tab.content[..end].ends_with('\n');
+        if let Some(mut replacement) = mutate(line) {
+            if had_newline && !replacement.is_empty() { replacement.push('\n'); }
+            tab.content.replace_range(start..end, &replacement);
+        }
+    }
+
+    fn toggle_active_line_comment(&mut self) {
+        let Some(tab) = self.tabs.get(self.active_tab) else { return; };
+        let prefix = match tab.path.as_ref().and_then(|p| p.extension()).and_then(|e| e.to_str()) {
+            Some("py") | Some("sh") | Some("toml") | Some("yaml") | Some("yml") => "#",
+            _ => "//",
+        };
+        self.replace_active_line(|line| {
+            let indent = line.len() - line.trim_start().len();
+            let body = &line[indent..];
+            if let Some(rest) = body.strip_prefix(prefix) {
+                let rest = rest.strip_prefix(' ').unwrap_or(rest);
+                Some(format!("{}{rest}", &line[..indent]))
+            } else if body.trim().is_empty() {
+                Some(line)
+            } else {
+                Some(format!("{}{prefix} {body}", &line[..indent]))
+            }
+        });
+    }
+
+    fn delete_active_line(&mut self) {
+        let Some(tab) = self.tabs.get_mut(self.active_tab) else { return; };
+        if tab.welcome { return; }
+        if let Some((start, end, _)) = Self::active_line_range(&tab.content, tab.cursor_line) {
+            tab.content.replace_range(start..end, "");
+            let max = tab.content.lines().count().saturating_sub(1);
+            tab.cursor_line = tab.cursor_line.min(max);
+            tab.cursor_col = 0;
+        }
+    }
+
+    fn copy_active_line(&mut self, direction: i32) {
+        let Some(tab) = self.tabs.get(self.active_tab) else { return; };
+        let line_index = tab.cursor_line;
+        let Some((_, _, line)) = Self::active_line_range(&tab.content, line_index) else { return; };
+        let insertion = line + "\n";
+        let Some(tab) = self.tabs.get_mut(self.active_tab) else { return; };
+        if tab.welcome { return; }
+        if let Some((start, end, _)) = Self::active_line_range(&tab.content, line_index) {
+            let at = if direction > 0 { end } else { start };
+            tab.content.insert_str(at, &insertion);
+            if direction < 0 { tab.cursor_line += 1; }
+        }
+    }
+
+    fn move_active_line(&mut self, direction: i32) {
+        let Some(tab) = self.tabs.get_mut(self.active_tab) else { return; };
+        if tab.welcome { return; }
+        let mut lines: Vec<String> = tab.content.split_inclusive('\n').map(str::to_string).collect();
+        if lines.is_empty() { return; }
+        let line = tab.cursor_line.min(lines.len() - 1);
+        let target = line as i32 + direction;
+        if target < 0 || target as usize >= lines.len() { return; }
+        lines.swap(line, target as usize);
+        tab.content = lines.concat();
+        tab.cursor_line = target as usize;
+    }
+
+
+    fn save_all(&mut self) {
+        for tab in &mut self.tabs {
+            if !tab.welcome && tab.content != tab.saved {
+                if let Some(path) = &tab.path {
+                    if fs::write(path, &tab.content).is_ok() {
+                        tab.saved = tab.content.clone();
+                    }
+                }
+            }
+        }
+        self.status_save_flash = 1.0;
+    }
+
+    fn save_active(&mut self) {
+        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            if tab.path.is_none() && !tab.welcome {
+                let path = self.workspace.join(format!("{}.txt", tab.title));
+                tab.path = Some(path);
+                tab.title = tab.path.as_ref().unwrap().file_name().unwrap_or_default().to_string_lossy().to_string();
+            }
+            if let Some(path) = tab.path.clone() {
+                if fs::write(path, &tab.content).is_ok() {
+                    tab.saved = tab.content.clone();
+                    self.status_save_flash = 1.0;
+                    self.refresh_files();
+                }
+            }
+        }
+    }
+
+    fn handle_keys(&mut self, ctx: &egui::Context) {
+        let dropped = ctx.input(|i| i.raw.dropped_files.clone());
+        for file in dropped {
+            let path = file.path().to_path_buf();
+            if path.is_file() { self.open_file(path); }
+        }
+        let mut save = false;
+        let mut palette = false;
+        let mut palette_command_mode = false;
+        let mut sidebar = false;
+        let mut panel = false;
+        let mut close = false;
+        let mut find = false;
+        let mut new_file = false;
+        let mut explorer = false;
+        let mut extensions = false;
+        let mut settings = false;
+        let mut go_line = false;
+        let mut tab_number = None;
+        let mut source_control = false;
+        let mut run_view = false;
+        let mut terminal_toggle = false;
+        let mut toggle_comment = false;
+        let mut delete_line = false;
+        let mut copy_line: Option<i32> = None;
+        let mut move_line: Option<i32> = None;
+        let mut next_tab = false;
+        let mut previous_tab = false;
+        ctx.input(|input| {
+            for event in &input.events {
+                if let egui::Event::Key { key, pressed: true, modifiers, .. } = event {
+                    if modifiers.ctrl && *key == Key::S { save = true; }
+                    if modifiers.ctrl && modifiers.shift && *key == Key::P { palette = true; palette_command_mode = true; }
+                    if modifiers.ctrl && !modifiers.shift && *key == Key::P { palette = true; }
+                    if modifiers.ctrl && *key == Key::B { sidebar = true; }
+                    if modifiers.ctrl && *key == Key::J { panel = true; }
+                    if modifiers.ctrl && *key == Key::W { close = true; }
+                    if modifiers.ctrl && modifiers.shift && *key == Key::F { find = true; }
+                    if modifiers.ctrl && !modifiers.shift && *key == Key::N { new_file = true; }
+                    if modifiers.ctrl && modifiers.shift && *key == Key::E { explorer = true; }
+                    if modifiers.ctrl && modifiers.shift && *key == Key::X { extensions = true; }
+                    if modifiers.ctrl && modifiers.shift && *key == Key::G { source_control = true; }
+                    if modifiers.ctrl && modifiers.shift && *key == Key::D { run_view = true; }
+                    if modifiers.ctrl && *key == Key::Slash { toggle_comment = true; }
+                    if modifiers.ctrl && modifiers.shift && *key == Key::K { delete_line = true; }
+                    if modifiers.alt && modifiers.shift && *key == Key::ArrowDown { copy_line = Some(1); }
+                    if modifiers.alt && modifiers.shift && *key == Key::ArrowUp { copy_line = Some(-1); }
+                    if modifiers.alt && !modifiers.shift && *key == Key::ArrowDown { move_line = Some(1); }
+                    if modifiers.alt && !modifiers.shift && *key == Key::ArrowUp { move_line = Some(-1); }
+                    if modifiers.ctrl && *key == Key::Backtick { terminal_toggle = true; }
+                    if modifiers.ctrl && modifiers.shift && *key == Key::Tab { previous_tab = true; }
+                    if modifiers.ctrl && !modifiers.shift && *key == Key::Tab { next_tab = true; }
+                    if modifiers.ctrl && *key == Key::Comma { settings = true; }
+                    if modifiers.ctrl && !modifiers.shift && *key == Key::G { go_line = true; }
+                    if modifiers.ctrl && !modifiers.shift {
+                        tab_number = match key {
+                            Key::Num1 => Some(0),
+                            Key::Num2 => Some(1),
+                            Key::Num3 => Some(2),
+                            Key::Num4 => Some(3),
+                            Key::Num5 => Some(4),
+                            Key::Num6 => Some(5),
+                            Key::Num7 => Some(6),
+                            Key::Num8 => Some(7),
+                            Key::Num9 => Some(8),
+                            _ => tab_number,
+                        };
+                    }
+                    if modifiers.ctrl && !modifiers.shift && *key == Key::F { self.find_visible = true; self.find_needs_focus = true; }
+                    if modifiers.ctrl && *key == Key::H { self.find_visible = true; self.find_replace_open = true; self.find_needs_focus = true; }
+                    if *key == Key::Escape && self.find_visible { self.find_visible = false; }
+                    else if *key == Key::Escape && self.command_palette { self.command_palette = false; }
+                }
+            }
+        });
+        if save { self.save_active(); }
+        if palette {
+            self.command_palette = !self.command_palette;
+            self.command_selected = 0;
+            self.command_query = if palette_command_mode { ">".into() } else { String::new() };
+        }
+        if sidebar { self.sidebar_visible = !self.sidebar_visible; }
+        if panel { self.panel_visible = !self.panel_visible; }
+        if close { let ix = self.active_tab; self.close_tab(ix); }
+        if find { self.activity = Activity::Search; self.sidebar_visible = true; }
+        if new_file {
+            self.untitled_count += 1;
+            self.tabs.push(EditorTab::untitled(self.untitled_count));
+            self.active_tab = self.tabs.len() - 1;
+        }
+        if explorer { self.activity = Activity::Explorer; self.sidebar_visible = true; }
+        if extensions { self.activity = Activity::Extensions; self.sidebar_visible = true; }
+        if source_control { self.activity = Activity::SourceControl; self.sidebar_visible = true; }
+        if run_view { self.activity = Activity::Run; self.sidebar_visible = true; }
+        if terminal_toggle { self.panel_visible = !self.panel_visible; self.bottom_tab = 3; }
+        if next_tab && !self.tabs.is_empty() { self.active_tab = (self.active_tab + 1) % self.tabs.len(); }
+        if previous_tab && !self.tabs.is_empty() { self.active_tab = (self.active_tab + self.tabs.len() - 1) % self.tabs.len(); }
+        if toggle_comment { self.toggle_active_line_comment(); }
+        if delete_line { self.delete_active_line(); }
+        if let Some(direction) = copy_line { self.copy_active_line(direction); }
+        if let Some(direction) = move_line { self.move_active_line(direction); }
+        if settings { self.open_settings(); }
+        if go_line { self.command_palette = true; self.command_query = ":".into(); self.command_selected = 0; }
+        if let Some(index) = tab_number {
+            if index < self.tabs.len() { self.active_tab = index; }
+        }
+    }
+
+    fn hover_response(ui: &mut Ui, rect: Rect, salt: &str) -> Response {
+        ui.interact(rect, ui.id().with(salt), Sense::click())
+    }
+
+    fn paint_hover(ui: &Ui, response: &Response, rect: Rect, radius: u8, alpha: u8) {
+        let t = ui.ctx().animate_bool(response.id, response.hovered());
+        if t > 0.01 {
+            ui.painter().rect_filled(rect, CornerRadius::same(radius), overlay_alpha(alpha, t));
+        }
+    }
+
+    fn draw_icon_button(ui: &mut Ui, rect: Rect, icon: char, salt: &str, active: bool) -> bool {
+        Self::draw_icon_button_sized(ui, rect, icon, salt, active, 16.0)
+    }
+
+    fn draw_icon_button_sized(ui: &mut Ui, rect: Rect, icon: char, salt: &str, active: bool, size: f32) -> bool {
+        let response = Self::hover_response(ui, rect, salt);
+        Self::paint_hover(ui, &response, rect, 4, 0x18);
+        if active {
+            ui.painter().rect_filled(rect, CornerRadius::same(4), ACTIVE);
+        }
+        ui.painter().text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            icon.to_string(),
+            font(size),
+            if active { FG } else { FG_DIM },
+        );
+        response.clicked()
+    }
+
+    fn text_button(ui: &mut Ui, rect: Rect, label: &str, salt: &str, primary: bool) -> bool {
+        let response = Self::hover_response(ui, rect, salt);
+        let t = ui.ctx().animate_bool(response.id, response.hovered());
+        let fill = if primary { mix(BUTTON, BUTTON_HOVER, t) } else { mix(PANEL_ALT, HOVER, t) };
+        ui.painter().rect_filled(rect, CornerRadius::same(3), fill);
+        if !primary {
+            ui.painter().rect_stroke(rect, CornerRadius::same(3), Stroke::new(1.0, INPUT_BORDER), StrokeKind::Inside);
+        }
+        ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, font(11.5), if primary { Color32::WHITE } else { FG });
+        response.clicked()
+    }
+
+    fn draw_root(&mut self, ui: &mut Ui, rect: Rect) {
+        let painter = ui.painter().clone();
+        painter.rect_filled(rect, CornerRadius::ZERO, BG);
+
+        self.draw_titlebar(ui, Rect::from_min_size(rect.min, Vec2::new(rect.width(), TITLE_H)));
+        let mut y = rect.top() + TITLE_H;
+        if self.info_visible {
+            self.draw_info_bar(ui, Rect::from_min_size(Pos2::new(rect.left(), y), Vec2::new(rect.width(), INFO_H)));
+            y += INFO_H;
+        }
+        let status_y = rect.bottom() - STATUS_H;
+        let content = Rect::from_min_max(Pos2::new(rect.left(), y), Pos2::new(rect.right(), status_y));
+        self.draw_workbench(ui, content);
+        self.draw_statusbar(ui, Rect::from_min_max(Pos2::new(rect.left(), status_y), rect.max));
+        self.draw_menu_overlay(ui, rect);
+        self.draw_command_palette(ui, rect);
+        self.draw_confirm_close(ui, rect);
+        self.draw_rename_dialog(ui, rect);
+    }
+
+    fn draw_titlebar(&mut self, ui: &mut Ui, rect: Rect) {
+        let p = ui.painter().clone();
+        p.rect_filled(rect, CornerRadius::ZERO, BG);
+        hline(&p, rect, rect.bottom() - 0.5, BORDER);
+
+        let drag = ui.interact(rect, ui.id().with("title-drag"), Sense::drag());
+        if drag.drag_started() {
+            ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
+        }
+
+        let icon_rect = Rect::from_center_size(Pos2::new(rect.left() + 18.0, rect.center().y), Vec2::splat(17.0));
+        if self.logo_texture.is_none() {
+            if let Ok(image) = image::load_from_memory(CODE_ICON_PNG) {
+                let rgba = image.to_rgba8();
+                let size = [rgba.width() as usize, rgba.height() as usize];
+                self.logo_texture = Some(ui.ctx().load_texture(
+                    "vscode-logo",
+                    egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()),
+                    egui::TextureOptions::LINEAR,
+                ));
+            }
+        }
+        if let Some(texture) = &self.logo_texture {
+            p.image(
+                texture.id(),
+                icon_rect,
+                Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        }
+
+        let menus = ["File", "Edit", "Selection", "View", "Go", "Run", "..."];
+        let menu_centers = [54.0, 94.0, 152.0, 213.0, 253.0, 291.0, 331.0];
+        for (menu_index, name) in menus.iter().enumerate() {
+            let width = match *name { "Selection" => 58.0, "File" | "Edit" | "View" => 38.0, "Go" | "Run" => 34.0, _ => 26.0 };
+            let item = Rect::from_center_size(Pos2::new(rect.left() + menu_centers[menu_index], rect.center().y), Vec2::new(width, rect.height()));
+            let response = Self::hover_response(ui, item, &format!("menu-{name}"));
+            let open = self.open_menu == Some(name);
+            if response.hovered() || open {
+                p.rect_filled(item.shrink2(Vec2::new(2.0, 5.0)), CornerRadius::same(4), HOVER);
+            }
+            p.text(Pos2::new(item.center().x, item.center().y - 1.5), Align2::CENTER_CENTER, name, font(11.5), if open { FG } else { FG_DIM });
+            if response.clicked() {
+                self.open_menu = if open { None } else { Some(name) };
+            }
+        }
+
+        // VS Code's command center is a wide, left-aligned breadcrumb field.
+        // At 1440px its outer border is exactly x472..1019, y6..29.
+        let center_left = rect.left() + 472.0;
+        let center_right = (rect.right() - 420.0).max(center_left + 260.0);
+        let center_rect = Rect::from_min_max(
+            Pos2::new(center_left, rect.top() + 6.0),
+            Pos2::new(center_right, rect.top() + 30.0),
+        );
+        p.rect_filled(center_rect, CornerRadius::same(5), BG);
+        p.rect_stroke(center_rect, CornerRadius::same(5), Stroke::new(1.0, Color32::from_rgb(0x2e, 0x30, 0x31)), StrokeKind::Inside);
+        let cc = ui.interact(center_rect, ui.id().with("command-center"), Sense::click());
+        if cc.clicked() {
+            self.command_palette = true;
+            self.command_selected = 0;
+        }
+        let mut title_x = center_rect.left() + 12.0;
+        for ch in self.workspace_name.chars() {
+            p.text(Pos2::new(title_x, center_rect.center().y - 1.5), Align2::LEFT_CENTER, ch.to_string(), font(11.5), FG_DIM);
+            title_x += ui.fonts_mut(|f| f.glyph_width(&font(11.5), ch)) + 0.82;
+        }
+        p.line_segment(
+            [center_rect.right_center() + Vec2::new(-57.0, -7.0), center_rect.right_center() + Vec2::new(-57.0, 7.0)],
+            Stroke::new(1.0, Color32::from_rgb(0x2e, 0x30, 0x31)),
+        );
+        p.text(center_rect.right_center() + Vec2::new(-36.0, 0.0), Align2::CENTER_CENTER, icons::CHAT_SPARKLE.to_string(), font(14.0), FG_DIM);
+        p.text(center_rect.right_center() + Vec2::new(-14.0, 0.0), Align2::CENTER_CENTER, icons::CHEVRON_DOWN.to_string(), font(10.0), FG_DIM);
+        for (i, icon) in [icons::ARROW_LEFT, icons::ARROW_RIGHT].iter().enumerate() {
+            let center = Pos2::new(center_rect.left() - 46.0 + i as f32 * 22.0, rect.center().y);
+            let r = Rect::from_center_size(center, Vec2::splat(20.0));
+            if Self::draw_icon_button(ui, r, *icon, &format!("nav-{i}"), false) && !self.tabs.is_empty() {
+                if i == 0 { self.active_tab = (self.active_tab + self.tabs.len() - 1) % self.tabs.len(); }
+                else { self.active_tab = (self.active_tab + 1) % self.tabs.len(); }
+            }
+        }
+
+        let controls_w = 32.0 * 3.0;
+        let right = rect.right() - controls_w;
+        // Sign-in button and the small agent/code action before it.
+        let sign_rect = Rect::from_min_size(Pos2::new(rect.left() + 1052.0, rect.top() + 7.0), Vec2::new(59.0, 22.0));
+        if Self::text_button(ui, sign_rect, "Sign In", "sign-in", true) {
+            self.command_palette = true;
+        }
+        p.text(Pos2::new(sign_rect.left() - 18.0, rect.center().y), Align2::CENTER_CENTER, icons::VSCODE.to_string(), font(14.0), FG_DIM);
+
+        let layout_icons = [icons::LAYOUT, icons::LAYOUT_SIDEBAR_LEFT, icons::LAYOUT_PANEL, icons::LAYOUT_SIDEBAR_RIGHT];
+        for (i, icon) in layout_icons.iter().enumerate() {
+            let center_x = rect.left() + 1251.0 + i as f32 * 26.0;
+            let r = Rect::from_center_size(Pos2::new(center_x, rect.center().y), Vec2::splat(24.0));
+            if Self::draw_icon_button(ui, r, *icon, &format!("layout-{i}"), false) {
+                match i {
+                    1 => self.sidebar_visible = !self.sidebar_visible,
+                    2 => self.panel_visible = !self.panel_visible,
+                    3 => self.chat_visible = !self.chat_visible,
+                    _ => {}
+                }
+            }
+        }
+
+        for (i, (icon, action)) in [(icons::CHROME_MINIMIZE, 0), (icons::CHROME_MAXIMIZE, 1), (icons::CHROME_CLOSE, 2)].iter().enumerate() {
+            let r = Rect::from_min_size(Pos2::new(right + i as f32 * 32.0, rect.top()), Vec2::new(32.0, rect.height() - 1.0));
+            let response = Self::hover_response(ui, r, &format!("window-{i}"));
+            if response.hovered() {
+                p.rect_filled(r, CornerRadius::ZERO, if *action == 2 { Color32::from_rgb(0xe8, 0x11, 0x23) } else { HOVER });
+            }
+            let col = if response.hovered() && *action == 2 { Color32::WHITE } else { FG_DIM };
+            let c = r.center();
+            match action {
+                0 => { p.line_segment([c + Vec2::new(-5.0, 0.0), c + Vec2::new(5.0, 0.0)], Stroke::new(1.0, col)); }
+                1 => { p.rect_stroke(Rect::from_center_size(c, Vec2::splat(9.0)), CornerRadius::ZERO, Stroke::new(1.0, col), StrokeKind::Inside); }
+                _ => {
+                    p.line_segment([c + Vec2::new(-4.5, -4.5), c + Vec2::new(4.5, 4.5)], Stroke::new(1.0, col));
+                    p.line_segment([c + Vec2::new(-4.5, 4.5), c + Vec2::new(4.5, -4.5)], Stroke::new(1.0, col));
+                }
+            }
+            let _ = icon;
+            if response.clicked() {
+                match action {
+                    0 => ui.ctx().send_viewport_cmd(ViewportCommand::Minimized(true)),
+                    1 => ui.ctx().send_viewport_cmd(ViewportCommand::Maximized(!ui.input(|i| i.viewport().maximized.unwrap_or(false)))),
+                    _ => ui.ctx().send_viewport_cmd(ViewportCommand::Close),
+                }
+            }
+        }
+    }
+
+    fn draw_info_bar(&mut self, ui: &mut Ui, rect: Rect) {
+        let p = ui.painter().clone();
+        p.rect_filled(rect, CornerRadius::ZERO, Color32::from_rgb(0x36, 0x37, 0x38));
+        p.text(rect.left_center() + Vec2::new(17.0, 0.0), Align2::CENTER_CENTER, icons::CIRCLE_SLASH.to_string(), font(13.0), ACCENT);
+        p.text(rect.left_center() + Vec2::new(32.0, -1.5), Align2::LEFT_CENTER, "Restricted Mode is intended for safe code browsing. Trust this folder to enable all features.", font(12.0), FG);
+        p.text(rect.left_center() + Vec2::new(591.0, -1.5), Align2::LEFT_CENTER, "Manage", font(12.0), FG);
+        p.text(rect.left_center() + Vec2::new(657.0, -1.5), Align2::LEFT_CENTER, "Learn More", font(12.0), FG);
+        p.line_segment([Pos2::new(rect.left() + 591.0, rect.top() + 18.0), Pos2::new(rect.left() + 638.0, rect.top() + 18.0)], Stroke::new(1.0, FG));
+        p.line_segment([Pos2::new(rect.left() + 657.0, rect.top() + 18.0), Pos2::new(rect.left() + 723.0, rect.top() + 18.0)], Stroke::new(1.0, FG));
+        let close_rect = Rect::from_center_size(rect.right_center() + Vec2::new(-20.0, 0.0), Vec2::splat(24.0));
+        if Self::draw_icon_button(ui, close_rect, icons::CLOSE, "close-info", false) {
+            self.info_visible = false;
+        }
+    }
+
+    fn draw_workbench(&mut self, ui: &mut Ui, rect: Rect) {
+        let mut x = rect.left();
+        let activity_rect = Rect::from_min_size(rect.min, Vec2::new(ACTIVITY_W, rect.height()));
+        self.draw_activity_bar(ui, activity_rect);
+        x += ACTIVITY_W;
+
+        let sidebar_t = ui.ctx().animate_bool(ui.id().with("sidebar-visible"), self.sidebar_visible);
+        let sidebar_w = self.sidebar_width * sidebar_t;
+        if sidebar_w > 0.5 {
+            let side_rect = Rect::from_min_size(Pos2::new(x, rect.top()), Vec2::new(self.sidebar_width, rect.height()));
+            if sidebar_t > 0.92 {
+                self.draw_sidebar(ui, side_rect);
+            } else {
+                ui.painter().rect_filled(Rect::from_min_size(side_rect.min, Vec2::new(sidebar_w, side_rect.height())), CornerRadius::ZERO, BG);
+            }
+            x += sidebar_w;
+        }
+
+        let chat_t = ui.ctx().animate_bool(ui.id().with("chat-visible"), self.chat_visible);
+        let chat_w = self.chat_width * chat_t;
+        let chat_rect = Rect::from_min_max(Pos2::new(rect.right() - chat_w, rect.top()), rect.max);
+        if chat_w > 0.5 {
+            if chat_t > 0.92 {
+                self.draw_chat(ui, Rect::from_min_max(Pos2::new(rect.right() - self.chat_width, rect.top()), rect.max));
+            } else {
+                ui.painter().rect_filled(chat_rect, CornerRadius::ZERO, BG);
+            }
+        }
+
+        if sidebar_w > 4.0 {
+            let sash = Rect::from_min_size(Pos2::new(x - 2.0, rect.top()), Vec2::new(5.0, rect.height()));
+            let response = ui.interact(sash, ui.id().with("sidebar-sash"), Sense::drag());
+            if response.hovered() || response.dragged() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+            }
+            if response.dragged() {
+                self.sidebar_width = (self.sidebar_width + response.drag_delta().x).clamp(210.0, 480.0);
+            }
+        }
+        if chat_w > 4.0 {
+            let sash = Rect::from_min_size(Pos2::new(rect.right() - chat_w - 2.0, rect.top()), Vec2::new(5.0, rect.height()));
+            let response = ui.interact(sash, ui.id().with("chat-sash"), Sense::drag());
+            if response.hovered() || response.dragged() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+            }
+            if response.dragged() {
+                self.chat_width = (self.chat_width - response.drag_delta().x).clamp(240.0, 520.0);
+            }
+        }
+
+        let editor_right = rect.right() - chat_w;
+        let panel_t = ui.ctx().animate_bool(ui.id().with("panel-visible"), self.panel_visible);
+        let bottom_panel_h = self.panel_height * panel_t;
+        if bottom_panel_h > 4.0 {
+            let sash = Rect::from_min_size(Pos2::new(x, rect.bottom() - bottom_panel_h - 2.0), Vec2::new(editor_right - x, 5.0));
+            let response = ui.interact(sash, ui.id().with("panel-sash"), Sense::drag());
+            if response.hovered() || response.dragged() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+            }
+            if response.dragged() {
+                self.panel_height = (self.panel_height - response.drag_delta().y).clamp(110.0, 420.0);
+            }
+        }
+        let editor_rect = Rect::from_min_max(Pos2::new(x, rect.top()), Pos2::new(editor_right, rect.bottom() - bottom_panel_h));
+        if self.editor_split {
+            let left = Rect::from_min_max(editor_rect.min, Pos2::new(editor_rect.left() + editor_rect.width() * 0.5, editor_rect.bottom()));
+            let right = Rect::from_min_max(Pos2::new(left.right(), editor_rect.top()), editor_rect.max);
+            ui.push_id("editor-left", |ui| self.draw_editor_group(ui, left));
+            ui.painter().line_segment([left.right_top(), left.right_bottom()], Stroke::new(1.0, BORDER));
+            ui.push_id("editor-right", |ui| self.draw_editor_group(ui, right));
+        } else {
+            self.draw_editor_group(ui, editor_rect);
+        }
+        if bottom_panel_h > 0.5 {
+            let panel_rect = Rect::from_min_max(Pos2::new(x, editor_rect.bottom()), Pos2::new(editor_right, rect.bottom()));
+            if panel_t > 0.92 {
+                self.draw_bottom_panel(ui, panel_rect);
+            } else {
+                ui.painter().rect_filled(panel_rect, CornerRadius::ZERO, BG);
+            }
+        }
+    }
+
+    fn draw_activity_bar(&mut self, ui: &mut Ui, rect: Rect) {
+        let p = ui.painter().clone();
+        p.rect_filled(rect, CornerRadius::ZERO, BG);
+        vline(&p, rect, rect.right() - 0.5, BORDER);
+        let items = [
+            (icons::FILES, Activity::Explorer),
+            (icons::SEARCH, Activity::Search),
+            (icons::SOURCE_CONTROL, Activity::SourceControl),
+            (icons::RUN, Activity::Run),
+            (icons::EXTENSIONS, Activity::Extensions),
+        ];
+        for (i, (icon, activity)) in items.iter().enumerate() {
+            let r = Rect::from_min_size(Pos2::new(rect.left() + 6.0, rect.top() + 4.0 + i as f32 * 44.0), Vec2::splat(36.0));
+            let active = self.activity == *activity && self.sidebar_visible;
+            let response = Self::hover_response(ui, r, &format!("activity-{i}"));
+            let t = ui.ctx().animate_bool(response.id.with("activity-active"), active);
+            if t > 0.01 {
+                p.rect_filled(r.shrink(2.0).translate(Vec2::new(2.0, 0.0)), CornerRadius::same(7), mix(BG, ACTIVE, t));
+            }
+            Self::paint_hover(ui, &response, r.shrink(2.0), 7, 0x10);
+            p.text(r.center() + Vec2::new(2.0, 1.5), Align2::CENTER_CENTER, icon.to_string(), font(24.0), if active { FG_BRIGHT } else { FG_DIM });
+            if response.clicked() {
+                if self.activity == *activity {
+                    self.sidebar_visible = !self.sidebar_visible;
+                } else {
+                    self.activity = *activity;
+                    self.sidebar_visible = true;
+                }
+            }
+        }
+        for (i, icon) in [icons::ACCOUNT, icons::SETTINGS_GEAR].iter().enumerate() {
+            let top = rect.bottom() - 84.0 + i as f32 * 44.0;
+            let r = Rect::from_min_size(Pos2::new(rect.left() + 6.0, top), Vec2::splat(36.0));
+            if Self::draw_icon_button_sized(ui, r, *icon, &format!("activity-bottom-{i}"), false, 24.0) {
+                if i == 1 { self.open_menu = Some("gear"); }
+            }
+        }
+    }
+
+    fn draw_sidebar(&mut self, ui: &mut Ui, rect: Rect) {
+        let p = ui.painter().clone();
+        p.rect_filled(rect, CornerRadius::ZERO, BG);
+        vline(&p, rect, rect.right() - 0.5, BORDER);
+        match self.activity {
+            Activity::Explorer => self.draw_explorer(ui, rect),
+            Activity::Search => self.draw_search_sidebar(ui, rect),
+            Activity::SourceControl => self.draw_source_control_sidebar(ui, rect),
+            Activity::Run => self.draw_run_sidebar(ui, rect),
+            Activity::Extensions => self.draw_extensions_sidebar(ui, rect),
+        }
+    }
+
+    fn draw_run_sidebar(&mut self, ui: &mut Ui, rect: Rect) {
+        let p = ui.painter().clone();
+        p.text(Pos2::new(rect.left() + 16.0, rect.top() + 16.0), Align2::LEFT_CENTER, "Run and Debug", bold(12.5), FG);
+        let button = Rect::from_min_size(Pos2::new(rect.left() + 16.0, rect.top() + 43.0), Vec2::new(rect.width() - 32.0, 28.0));
+        if Self::text_button(ui, button, "Run and Debug", "run-debug", true) {
+            self.panel_visible = true;
+            self.bottom_tab = 3;
+            self.terminal_input = if self.workspace.join("Cargo.toml").exists() { "cargo run".into() } else { "echo Nothing to run".into() };
+            self.run_terminal_command();
+        }
+        p.text(Pos2::new(rect.left() + 16.0, rect.top() + 91.0), Align2::LEFT_CENTER, "To customize Run and Debug,", font(11.0), FG_DIM);
+        p.text(Pos2::new(rect.left() + 16.0, rect.top() + 108.0), Align2::LEFT_CENTER, "create a launch.json file.", font(11.0), FG_DIM);
+        let mut y = rect.top() + 145.0;
+        for section in ["Variables", "Watch", "Call Stack", "Breakpoints"] {
+            hline(&p, rect, y - 10.0, BORDER);
+            p.text(Pos2::new(rect.left() + 17.0, y), Align2::CENTER_CENTER, icons::CHEVRON_RIGHT.to_string(), font(10.5), FG_DIM);
+            p.text(Pos2::new(rect.left() + 34.0, y), Align2::LEFT_CENTER, section, font(11.5), FG_DIM);
+            y += 27.0;
+        }
+    }
+
+    fn draw_explorer(&mut self, ui: &mut Ui, rect: Rect) {
+        let p = ui.painter().clone();
+        p.text(Pos2::new(rect.left() + 16.0, rect.top() + 16.0), Align2::LEFT_CENTER, "Explorer", bold(12.5), FG);
+        let more = Rect::from_center_size(Pos2::new(rect.right() - 19.0, rect.top() + 18.0), Vec2::splat(22.0));
+        Self::draw_icon_button(ui, more, icons::ELLIPSIS, "explorer-more", false);
+
+        let section_y = rect.top() + 37.0;
+        p.text(Pos2::new(rect.left() + 17.0, section_y + 10.0), Align2::CENTER_CENTER, icons::CHEVRON_DOWN.to_string(), font(11.0), FG);
+        p.text(Pos2::new(rect.left() + 33.0, section_y + 10.0), Align2::LEFT_CENTER, self.workspace_name.clone(), bold(11.5), FG);
+
+        let toolbar = [icons::NEW_FILE, icons::NEW_FOLDER, icons::REFRESH, icons::COLLAPSE_ALL];
+        for (i, icon) in toolbar.iter().enumerate() {
+            let r = Rect::from_center_size(Pos2::new(rect.right() - 92.0 + i as f32 * 24.0, section_y + 10.0), Vec2::splat(20.0));
+            if Self::draw_icon_button(ui, r, *icon, &format!("explorer-tool-{i}"), false) {
+                match i {
+                    0 => { self.creating_file = true; self.creating_folder = false; self.new_file_name.clear(); }
+                    1 => { self.creating_file = true; self.creating_folder = true; self.new_file_name.clear(); }
+                    2 => self.refresh_files(),
+                    3 => self.expanded.retain(|p| p == &self.workspace),
+                    _ => {}
+                }
+            }
+        }
+
+        let mut rows = Vec::new();
+        if self.expanded.contains(&self.workspace) {
+            collect_rows(&self.tree, &self.expanded, 0, &mut rows);
+        }
+        let row_h = 22.0;
+        let mut y = section_y + 22.0;
+        if self.creating_file {
+            let input_rect = Rect::from_min_size(Pos2::new(rect.left() + 25.0, y + 1.0), Vec2::new(rect.width() - 38.0, 20.0));
+            ui.scope_builder(UiBuilder::new().max_rect(input_rect).layout(Layout::left_to_right(Align::Center)), |ui| {
+                let edit = egui::TextEdit::singleline(&mut self.new_file_name)
+                    .frame(Frame::NONE)
+                    .margin(Margin::ZERO)
+                    .font(font(11.5))
+                    .text_color(FG)
+                    .desired_width(input_rect.width());
+                let out = ui.add(edit);
+                out.request_focus();
+            });
+            p.rect_stroke(input_rect, CornerRadius::same(2), Stroke::new(1.0, ACCENT), StrokeKind::Inside);
+            if ui.input(|i| i.key_pressed(Key::Enter)) && !self.new_file_name.trim().is_empty() {
+                let path = self.workspace.join(self.new_file_name.trim());
+                let created = if self.creating_folder {
+                    fs::create_dir_all(&path).is_ok()
+                } else {
+                    fs::write(&path, "").is_ok()
+                };
+                if created {
+                    self.refresh_files();
+                    if self.creating_folder { self.expanded.insert(path); } else { self.open_file(path); }
+                }
+                self.creating_file = false;
+                self.creating_folder = false;
+            }
+            y += row_h;
+        }
+
+        let active_path = self.tabs.get(self.active_tab).and_then(|t| t.path.clone());
+        for row in rows {
+            if y > rect.bottom() - 62.0 { break; }
+            let row_rect = Rect::from_min_size(Pos2::new(rect.left() + 7.0, y), Vec2::new(rect.width() - 15.0, row_h));
+            let selected = active_path.as_ref() == Some(&row.path);
+            let response = Self::hover_response(ui, row_rect, &format!("row-{}", row.path.display()));
+            if selected {
+                p.rect_filled(row_rect, CornerRadius::same(4), Color32::from_rgb(0x36, 0x37, 0x38));
+                p.rect_stroke(row_rect, CornerRadius::same(4), Stroke::new(1.0, ACCENT), StrokeKind::Inside);
+            } else {
+                Self::paint_hover(ui, &response, row_rect, 4, 0x14);
+            }
+            let indent = 18.0 + row.depth as f32 * 14.0;
+            if row.is_dir {
+                let expanded = self.expanded.contains(&row.path);
+                p.text(Pos2::new(row_rect.left() + indent, row_rect.center().y), Align2::CENTER_CENTER, if expanded { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT }.to_string(), font(10.5), FG_DIM);
+                p.text(Pos2::new(row_rect.left() + indent + 15.0, row_rect.center().y), Align2::LEFT_CENTER, row.name.clone(), font(11.5), FG);
+            } else {
+                let (icon, icon_color) = file_icon(&row.name);
+                p.text(Pos2::new(row_rect.left() + indent + 7.0, row_rect.center().y), Align2::CENTER_CENTER, icon.to_string(), seti_font(18.0), icon_color);
+                p.text(Pos2::new(row_rect.left() + indent + 22.0, row_rect.center().y), Align2::LEFT_CENTER, row.name.clone(), font(11.5), if selected { FG_BRIGHT } else { FG });
+            }
+            if response.clicked() {
+                if row.is_dir {
+                    if self.expanded.contains(&row.path) { self.expanded.remove(&row.path); } else { self.expanded.insert(row.path.clone()); }
+                } else {
+                    self.open_file(row.path.clone());
+                }
+            }
+            if response.secondary_clicked() {
+                self.explorer_menu = Some((row.path.clone(), response.interact_pointer_pos().unwrap_or(row_rect.center())));
+            }
+            y += row_h;
+        }
+
+        let mut menu_action = None;
+        if let Some((menu_path, menu_pos)) = self.explorer_menu.clone() {
+            let menu_rect = Rect::from_min_size(menu_pos, Vec2::new(168.0, 192.0));
+            p.rect_filled(menu_rect, CornerRadius::same(4), PANEL_ALT);
+            p.rect_stroke(menu_rect, CornerRadius::same(4), Stroke::new(1.0, BORDER), StrokeKind::Inside);
+            for (i, (label, action)) in [
+                ("Open", "open"),
+                ("New File...", "new-file"),
+                ("New Folder...", "new-folder"),
+                ("Cut", "cut"),
+                ("Copy", "copy"),
+                ("Paste", "paste"),
+                ("Rename...", "rename"),
+                ("Delete", "delete"),
+            ].iter().enumerate() {
+                let item = Rect::from_min_size(Pos2::new(menu_rect.left() + 4.0, menu_rect.top() + 5.0 + i as f32 * 26.0), Vec2::new(menu_rect.width() - 8.0, 24.0));
+                let response = Self::hover_response(ui, item, &format!("explorer-menu-{i}"));
+                Self::paint_hover(ui, &response, item, 3, 0x18);
+                p.text(item.left_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER, *label, font(11.5), FG);
+                if response.clicked() { menu_action = Some((menu_path.clone(), *action)); }
+            }
+            if ui.input(|i| i.pointer.any_click()) {
+                if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
+                    if !menu_rect.contains(pos) { self.explorer_menu = None; }
+                }
+            }
+        }
+        if let Some((path, action)) = menu_action {
+            match action {
+                "open" if path.is_file() => self.open_file(path),
+                "new-file" => { self.creating_file = true; self.creating_folder = false; self.new_file_name.clear(); }
+                "new-folder" => { self.creating_file = true; self.creating_folder = true; self.new_file_name.clear(); }
+                "cut" => self.explorer_clipboard = Some((path, true)),
+                "copy" => self.explorer_clipboard = Some((path, false)),
+                "paste" => self.paste_explorer_clipboard(path),
+                "rename" => {
+                    self.rename_name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
+                    self.renaming_path = Some(path);
+                }
+                "delete" => {
+                    if path.is_dir() { let _ = fs::remove_dir_all(&path); } else { let _ = fs::remove_file(&path); }
+                    if let Some(index) = self.tabs.iter().position(|tab| tab.path.as_ref() == Some(&path)) { self.close_tab(index); }
+                    self.refresh_files();
+                }
+                _ => {}
+            }
+            self.explorer_menu = None;
+        }
+
+        let section_h = 27.0;
+        let outline = Rect::from_min_size(Pos2::new(rect.left(), rect.bottom() - section_h * 2.0), Vec2::new(rect.width(), section_h));
+        let timeline = Rect::from_min_size(Pos2::new(rect.left(), rect.bottom() - section_h), Vec2::new(rect.width(), section_h));
+        for (i, (r, label)) in [(outline, "Outline"), (timeline, "Timeline")].iter().enumerate() {
+            hline(&p, rect, r.top(), BORDER);
+            p.text(r.left_center() + Vec2::new(16.0, 0.0), Align2::CENTER_CENTER, icons::CHEVRON_RIGHT.to_string(), font(10.5), FG_DIM);
+            p.text(r.left_center() + Vec2::new(33.0, 0.0), Align2::LEFT_CENTER, *label, font(11.5), FG_DIM);
+            let _ = i;
+        }
+    }
+
+
+    fn paste_explorer_clipboard(&mut self, target: PathBuf) {
+        let Some((source, cut)) = self.explorer_clipboard.clone() else { return; };
+        let directory = if target.is_dir() { target } else { target.parent().unwrap_or(&self.workspace).to_path_buf() };
+        let Some(name) = source.file_name() else { return; };
+        let mut destination = directory.join(name);
+        if destination == source { return; }
+        if destination.exists() {
+            let stem = destination.file_stem().unwrap_or_default().to_string_lossy().to_string();
+            let extension = destination.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+            destination = directory.join(format!("{stem} copy{extension}"));
+        }
+        fn copy_recursive(source: &Path, destination: &Path) -> std::io::Result<()> {
+            if source.is_dir() {
+                fs::create_dir_all(destination)?;
+                for entry in fs::read_dir(source)? {
+                    let entry = entry?;
+                    copy_recursive(&entry.path(), &destination.join(entry.file_name()))?;
+                }
+            } else {
+                fs::copy(source, destination)?;
+            }
+            Ok(())
+        }
+        let ok = if cut {
+            fs::rename(&source, &destination).is_ok()
+        } else {
+            !source.starts_with(&destination) && copy_recursive(&source, &destination).is_ok()
+        };
+        if ok {
+            if cut { self.explorer_clipboard = None; }
+            self.refresh_files();
+        }
+    }
+
+    fn git_status(&mut self) -> String {
+        if self.git_status_dirty {
+            let output = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&self.workspace)
+                .args(["status", "--short"])
+                .output();
+            self.git_status_cache = match output {
+                Ok(output) if output.status.success() => String::from_utf8_lossy(&output.stdout).to_string(),
+                _ => String::new(),
+            };
+            self.git_status_dirty = false;
+        }
+        self.git_status_cache.clone()
+    }
+
+    fn draw_source_control_sidebar(&mut self, ui: &mut Ui, rect: Rect) {
+        let p = ui.painter().clone();
+        p.text(Pos2::new(rect.left() + 16.0, rect.top() + 18.0), Align2::LEFT_CENTER, "Source Control", bold(12.5), FG);
+        let status = self.git_status();
+        if status.trim().is_empty() {
+            p.text(Pos2::new(rect.left() + 16.0, rect.top() + 56.0), Align2::LEFT_CENTER, "No source control providers registered.", font(11.5), FG_DIM);
+            return;
+        }
+        let input = Rect::from_min_size(Pos2::new(rect.left() + 14.0, rect.top() + 40.0), Vec2::new(rect.width() - 28.0, 54.0));
+        p.rect_filled(input, CornerRadius::same(2), BG);
+        p.rect_stroke(input, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER), StrokeKind::Inside);
+        ui.scope_builder(UiBuilder::new().max_rect(input.shrink2(Vec2::new(8.0, 5.0))).layout(Layout::top_down(Align::Min)), |ui| {
+            ui.add(egui::TextEdit::multiline(&mut self.git_commit_message).frame(Frame::NONE).margin(Margin::ZERO).font(font(11.0)).text_color(FG).hint_text("Message").desired_width(input.width() - 16.0).desired_rows(2));
+        });
+        let commit_rect = Rect::from_min_size(Pos2::new(input.left(), input.bottom() + 7.0), Vec2::new(input.width(), 24.0));
+        if Self::text_button(ui, commit_rect, "Commit", "git-commit", true) && !self.git_commit_message.trim().is_empty() {
+            let message = self.git_commit_message.trim().to_string();
+            let script = format!("git add -A && git commit -m {}", shlex_quote(&message));
+            let _ = std::process::Command::new("sh").arg("-c").arg(script).current_dir(&self.workspace).output();
+            self.git_commit_message.clear();
+            self.git_status_dirty = true;
+        }
+        let changed = status.lines().count();
+        p.text(Pos2::new(rect.left() + 16.0, input.bottom() + 47.0), Align2::LEFT_CENTER, format!("Changes  {changed}"), bold(11.0), FG_DIM);
+        let mut y = input.bottom() + 67.0;
+        for line in status.lines().take(24) {
+            let path_text = line.get(3..).unwrap_or(line).trim();
+            if path_text.is_empty() { continue; }
+            let row = Rect::from_min_size(Pos2::new(rect.left() + 8.0, y), Vec2::new(rect.width() - 16.0, 21.0));
+            let response = Self::hover_response(ui, row, &format!("git-{line}"));
+            Self::paint_hover(ui, &response, row, 3, 0x12);
+            let status_color = if line.starts_with(" M") || line.starts_with("M") { Color32::from_rgb(0xd7,0xba,0x7d) } else { Color32::from_rgb(0x7d,0xb5,0x88) };
+            p.text(row.left_center() + Vec2::new(12.0, 0.0), Align2::LEFT_CENTER, path_text.to_string(), font(11.0), FG);
+            p.text(row.right_center() + Vec2::new(-10.0, 0.0), Align2::RIGHT_CENTER, line.chars().take(2).collect::<String>().trim().to_string(), font(10.0), status_color);
+            if response.clicked() {
+                let path = self.workspace.join(path_text);
+                if path.is_file() { self.open_file(path); }
+            }
+            y += 21.0;
+        }
+    }
+
+    fn draw_search_sidebar(&mut self, ui: &mut Ui, rect: Rect) {
+        let p = ui.painter().clone();
+        p.text(Pos2::new(rect.left() + 16.0, rect.top() + 18.0), Align2::LEFT_CENTER, "Search", bold(12.5), FG);
+        let input = Rect::from_min_size(Pos2::new(rect.left() + 16.0, rect.top() + 40.0), Vec2::new(rect.width() - 32.0, 25.0));
+        p.rect_filled(input, CornerRadius::same(2), BG);
+        p.rect_stroke(input, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER), StrokeKind::Inside);
+        ui.scope_builder(UiBuilder::new().max_rect(input.shrink2(Vec2::new(6.0, 2.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
+            ui.add(egui::TextEdit::singleline(&mut self.search_query).frame(Frame::NONE).margin(Margin::ZERO).font(font(11.5)).text_color(FG).hint_text("Search"));
+        });
+        for (i, icon) in [icons::CASE_SENSITIVE, icons::WHOLE_WORD, icons::REGEX].iter().enumerate() {
+            let r = Rect::from_center_size(Pos2::new(input.right() - 51.0 + i as f32 * 17.0, input.center().y), Vec2::splat(16.0));
+            let active = match i { 0 => self.search_case_sensitive, 1 => self.search_whole_word, _ => self.search_regex };
+            if Self::draw_icon_button_sized(ui, r, *icon, &format!("search-mode-{i}"), active, 10.0) {
+                match i { 0 => self.search_case_sensitive = !self.search_case_sensitive, 1 => self.search_whole_word = !self.search_whole_word, _ => self.search_regex = !self.search_regex }
+            }
+        }
+        let replace_input = Rect::from_min_size(Pos2::new(input.left(), input.bottom() + 4.0), Vec2::new(input.width() - 76.0, 25.0));
+        p.rect_filled(replace_input, CornerRadius::same(2), BG);
+        p.rect_stroke(replace_input, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER), StrokeKind::Inside);
+        ui.scope_builder(UiBuilder::new().max_rect(replace_input.shrink2(Vec2::new(6.0, 2.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
+            ui.add(egui::TextEdit::singleline(&mut self.replace_query).frame(Frame::NONE).margin(Margin::ZERO).font(font(11.5)).text_color(FG).hint_text("Replace"));
+        });
+        let replace_button = Rect::from_min_size(Pos2::new(replace_input.right() + 5.0, replace_input.top()), Vec2::new(71.0, 25.0));
+        if Self::text_button(ui, replace_button, "Replace All", "replace-all", false) && !self.search_query.is_empty() {
+            self.replace_all_files();
+        }
+        let mut result_y = replace_input.bottom() + 16.0;
+        if !self.search_query.is_empty() {
+            let results = self.search_files();
+            p.text(Pos2::new(rect.left() + 16.0, result_y), Align2::LEFT_CENTER, format!("{} results in {} files", results.len(), results.iter().map(|r| r.0.clone()).collect::<HashSet<_>>().len()), font(11.0), FG_DIM);
+            result_y += 21.0;
+            for (path, line_no, line) in results.into_iter().take(24) {
+                let rr = Rect::from_min_size(Pos2::new(rect.left() + 8.0, result_y), Vec2::new(rect.width() - 16.0, 21.0));
+                let response = Self::hover_response(ui, rr, &format!("search-result-{path:?}-{line_no}"));
+                Self::paint_hover(ui, &response, rr, 3, 0x14);
+                p.text(rr.left_center() + Vec2::new(18.0, 0.0), Align2::LEFT_CENTER, format!("{}:{}", path.file_name().unwrap_or_default().to_string_lossy(), line_no), font(11.0), LINK);
+                p.text(rr.left_center() + Vec2::new(115.0, 0.0), Align2::LEFT_CENTER, line.trim().chars().take(28).collect::<String>(), font(11.0), FG);
+                if response.clicked() {
+                    self.open_file(path.clone());
+                    if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                        tab.cursor_line = line_no.saturating_sub(1);
+                        tab.cursor_col = 0;
+                        self.editor_scroll_target = Some((tab.cursor_line as f32 * LINE_H - 95.0).max(0.0));
+                    }
+                }
+                result_y += 21.0;
+            }
+        }
+    }
+
+    fn replace_all_files(&mut self) {
+        if self.search_query.is_empty() { return; }
+        let source = if self.search_regex { self.search_query.clone() } else { regex::escape(&self.search_query) };
+        let source = if self.search_whole_word { format!(r"\b(?:{source})\b") } else { source };
+        let Some(re) = RegexBuilder::new(&source).case_insensitive(!self.search_case_sensitive).build().ok() else { return; };
+        let replacement = self.replace_query.clone();
+        fn walk(path: &Path, re: &regex::Regex, replacement: &str) {
+            if let Ok(entries) = fs::read_dir(path) {
+                for entry in entries.flatten() {
+                    let p = entry.path();
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    if name.starts_with('.') || name == "target" || name == "node_modules" { continue; }
+                    if p.is_dir() { walk(&p, re, replacement); }
+                    else if p.is_file() && p.metadata().map(|m| m.len() < 512_000).unwrap_or(false) {
+                        if let Ok(text) = fs::read_to_string(&p) {
+                            if re.is_match(&text) {
+                                let _ = fs::write(&p, re.replace_all(&text, replacement).as_ref());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        walk(&self.workspace, &re, &replacement);
+        self.refresh_files();
+        for tab in &mut self.tabs {
+            if let Some(path) = &tab.path {
+                if let Ok(text) = fs::read_to_string(path) {
+                    tab.content = text.clone();
+                    tab.saved = text;
+                }
+            }
+        }
+    }
+
+    fn search_files(&self) -> Vec<(PathBuf, usize, String)> {
+        let mut lines = Vec::new();
+        fn walk(path: &Path, out: &mut Vec<(PathBuf, usize, String)>) {
+            if out.len() > 5_000 { return; }
+            if let Ok(entries) = fs::read_dir(path) {
+                for entry in entries.flatten() {
+                    let p = entry.path();
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    if name.starts_with('.') || name == "target" || name == "node_modules" { continue; }
+                    if p.is_dir() { walk(&p, out); }
+                    else if p.is_file() && p.metadata().map(|m| m.len() < 512_000).unwrap_or(false) {
+                        if let Ok(text) = fs::read_to_string(&p) {
+                            for (i, line) in text.lines().enumerate() { out.push((p.clone(), i + 1, line.to_string())); }
+                        }
+                    }
+                }
+            }
+        }
+        walk(&self.workspace, &mut lines);
+        let query = self.search_query.clone();
+        let regex = if self.search_regex {
+            RegexBuilder::new(&query).case_insensitive(!self.search_case_sensitive).build().ok()
+        } else { None };
+        lines.into_iter().filter(|(_, _, line)| {
+            if let Some(re) = &regex { return re.is_match(line); }
+            let (haystack, needle) = if self.search_case_sensitive { (line.clone(), query.clone()) } else { (line.to_lowercase(), query.to_lowercase()) };
+            if !self.search_whole_word { return haystack.contains(&needle); }
+            haystack.match_indices(&needle).any(|(index, _)| {
+                let before = haystack[..index].chars().last();
+                let after = haystack[index + needle.len()..].chars().next();
+                let word = |c: Option<char>| c.map(|c| c.is_alphanumeric() || c == '_').unwrap_or(false);
+                !word(before) && !word(after)
+            })
+        }).take(101).collect()
+    }
+
+    fn draw_extensions_sidebar(&mut self, ui: &mut Ui, rect: Rect) {
+        let p = ui.painter().clone();
+        p.text(Pos2::new(rect.left() + 16.0, rect.top() + 18.0), Align2::LEFT_CENTER, "Extensions", bold(12.5), FG);
+        let input = Rect::from_min_size(Pos2::new(rect.left() + 16.0, rect.top() + 38.0), Vec2::new(rect.width() - 32.0, 25.0));
+        p.rect_filled(input, CornerRadius::same(3), PANEL_ALT);
+        ui.scope_builder(UiBuilder::new().max_rect(input.shrink2(Vec2::new(8.0, 3.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
+            ui.add(egui::TextEdit::singleline(&mut self.extensions_query).frame(Frame::NONE).margin(Margin::ZERO).font(font(11.5)).text_color(FG).hint_text("Search Extensions in Marketplace").desired_width(input.width()));
+        });
+        p.rect_stroke(input, CornerRadius::same(3), Stroke::new(1.0, INPUT_BORDER), StrokeKind::Inside);
+        let items = [
+            ("Rust Analyzer", "rust-lang.rust-analyzer", "Rust language support", true),
+            ("Python", "ms-python.python", "Python language support", false),
+            ("C/C++", "ms-vscode.cpptools", "C/C++ language support", false),
+            ("GitHub Copilot", "github.copilot", "AI pair programmer", false),
+            ("Prettier", "esbenp.prettier-vscode", "Code formatter", false),
+        ];
+        let query = self.extensions_query.to_lowercase();
+        let mut y = rect.top() + 78.0;
+        for (name, id, description, installed) in items {
+            if !query.is_empty() && !name.to_lowercase().contains(&query) && !id.to_lowercase().contains(&query) { continue; }
+            let row = Rect::from_min_size(Pos2::new(rect.left() + 7.0, y), Vec2::new(rect.width() - 14.0, 58.0));
+            let response = Self::hover_response(ui, row, &format!("extension-{id}"));
+            Self::paint_hover(ui, &response, row, 4, 0x12);
+            p.rect_filled(Rect::from_min_size(row.left_top() + Vec2::new(10.0, 9.0), Vec2::splat(32.0)), CornerRadius::same(5), Color32::from_rgb(0x2f, 0x79, 0xa5));
+            p.text(row.left_top() + Vec2::new(26.0, 25.0), Align2::CENTER_CENTER, icons::EXTENSIONS.to_string(), font(18.0), Color32::WHITE);
+            p.text(row.left_top() + Vec2::new(53.0, 13.0), Align2::LEFT_CENTER, name, font(11.5), FG);
+            p.text(row.left_top() + Vec2::new(53.0, 31.0), Align2::LEFT_CENTER, description, font(10.0), FG_DIM);
+            let action = if installed { "Disable" } else { "Install" };
+            let action_rect = Rect::from_min_size(Pos2::new(row.right() - 66.0, row.top() + 16.0), Vec2::new(55.0, 20.0));
+            Self::text_button(ui, action_rect, action, &format!("extension-action-{id}"), !installed);
+            y += 62.0;
+        }
+    }
+
+    fn draw_simple_sidebar(&mut self, ui: &mut Ui, rect: Rect, title: &str, body: &str) {
+        let p = ui.painter().clone();
+        p.text(Pos2::new(rect.left() + 16.0, rect.top() + 18.0), Align2::LEFT_CENTER, title, bold(12.5), FG);
+        p.text(Pos2::new(rect.left() + 16.0, rect.top() + 56.0), Align2::LEFT_CENTER, body, font(11.5), FG_DIM);
+    }
+
+    fn draw_editor_group(&mut self, ui: &mut Ui, rect: Rect) {
+        let p = ui.painter().clone();
+        p.rect_filled(rect, CornerRadius::ZERO, EDITOR_BG);
+        p.rect_filled(Rect::from_min_max(rect.min, Pos2::new(rect.left() + 4.0, rect.bottom())), CornerRadius::ZERO, Color32::from_rgb(0x19, 0x1a, 0x1b));
+        hline(&p, rect, rect.top(), BORDER);
+        let tabs_rect = Rect::from_min_size(rect.min + Vec2::new(4.0, 1.0), Vec2::new(rect.width() - 4.0, TAB_H - 1.0));
+        p.rect_filled(tabs_rect, CornerRadius::ZERO, PANEL_ALT);
+        hline(&p, rect, tabs_rect.bottom() + 0.5, BORDER);
+        vline(&p, rect, rect.left() + 4.5, BORDER);
+
+        let mut x = rect.left() + 4.0;
+        let mut close_clicked = None;
+        let mut activate = None;
+        let mut reorder = None;
+        for index in 0..self.tabs.len() {
+            let width = (self.tabs[index].title.len() as f32 * 7.5 + 72.0).clamp(118.0, 196.0);
+            let tr = Rect::from_min_size(Pos2::new(x, rect.top() + 1.0), Vec2::new(width, TAB_H - 1.0));
+            let active = index == self.active_tab;
+            if active {
+                let radius = CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 };
+                let active_rect = Rect::from_min_max(Pos2::new(tr.left(), tr.top()), Pos2::new(tr.right(), tr.bottom() - 1.0));
+                p.rect_filled(active_rect, radius, EDITOR_BG);
+                p.rect_stroke(active_rect, radius, Stroke::new(1.0, BORDER), StrokeKind::Inside);
+                // Active editor tabs merge into the editor: no bottom border across the interior.
+                p.rect_filled(Rect::from_min_max(Pos2::new(active_rect.left() + 2.0, active_rect.bottom() - 2.0), Pos2::new(active_rect.right() - 2.0, active_rect.bottom())), CornerRadius::ZERO, EDITOR_BG);
+            }
+            let response = ui.interact(tr, ui.id().with(format!("tab-{index}")), Sense::click_and_drag());
+            if !active {
+                Self::paint_hover(ui, &response, tr, 0, 0x10);
+            }
+            let (icon, icon_color, icon_font) = if self.tabs[index].welcome { (icons::VSCODE, FG_DIM, font(14.0)) } else { let (i, c) = file_icon(&self.tabs[index].title); (i, c, seti_font(18.0)) };
+            p.text(Pos2::new(tr.left() + 16.0, tr.center().y), Align2::CENTER_CENTER, icon.to_string(), icon_font, icon_color);
+            p.text(Pos2::new(tr.left() + 30.0, tr.center().y - 0.5), Align2::LEFT_CENTER, self.tabs[index].title.clone(), if self.tabs[index].welcome { font(11.5) } else { italic(13.5) }, if active { FG } else { FG_DIM });
+            if self.tabs[index].dirty() {
+                p.circle_filled(Pos2::new(tr.right() - 17.0, tr.center().y), 4.0, FG_DIM);
+            } else {
+                let xr = Rect::from_center_size(Pos2::new(tr.right() - 17.0, tr.center().y), Vec2::splat(20.0));
+                let close_response = Self::hover_response(ui, xr, &format!("close-tab-{index}"));
+                Self::paint_hover(ui, &close_response, xr, 3, 0x18);
+                p.text(xr.center(), Align2::CENTER_CENTER, icons::CLOSE.to_string(), font(12.0), FG_DIM);
+                if close_response.clicked() { close_clicked = Some(index); }
+            }
+            if response.clicked() { activate = Some(index); }
+            if response.middle_clicked() { close_clicked = Some(index); }
+            if response.drag_stopped() {
+                let steps = (response.drag_delta().x / width).round() as isize;
+                let target = (index as isize + steps).clamp(0, self.tabs.len() as isize - 1) as usize;
+                reorder = Some((index, target));
+            }
+            x += width;
+        }
+        if let Some(index) = activate { self.active_tab = index; }
+        if let Some((from, to)) = reorder { self.move_tab(from, to); }
+        if let Some(index) = close_clicked { self.close_tab(index); }
+
+        // Markdown editor title actions: preview-to-side, preview, split editor, overflow.
+        for (i, center_x) in [-104.0, -78.0, -52.0, -26.0].iter().enumerate() {
+            let r = Rect::from_center_size(Pos2::new(rect.right() + center_x, rect.top() + 16.0), Vec2::new(24.0, 24.0));
+            let response = Self::hover_response(ui, r, &format!("editor-tool-{i}"));
+            Self::paint_hover(ui, &response, r, 4, 0x18);
+            if response.clicked() {
+                if i <= 1 { self.preview_visible = !self.preview_visible; }
+                if i == 2 { self.editor_split = !self.editor_split; }
+            }
+            match i {
+                0 => { p.text(r.center() + Vec2::new(0.0, 1.0), Align2::CENTER_CENTER, icons::OPEN_PREVIEW.to_string(), font(14.5), FG); }
+                1 => {
+                    let c = r.center();
+                    let outer = Rect::from_center_size(c, Vec2::new(14.0, 14.0));
+                    let outer = outer.translate(Vec2::new(0.0, 0.5));
+                    p.rect_stroke(outer, CornerRadius::same(2), Stroke::new(1.0, FG), StrokeKind::Inside);
+                    let top = Rect::from_min_size(outer.left_top() + Vec2::new(3.5, 3.5), Vec2::new(8.0, 3.5));
+                    p.rect_stroke(top, CornerRadius::ZERO, Stroke::new(1.0, FG), StrokeKind::Inside);
+                    let small = Rect::from_min_size(outer.left_top() + Vec2::new(8.0, 8.0), Vec2::new(3.5, 3.5));
+                    p.rect_stroke(small, CornerRadius::ZERO, Stroke::new(1.0, FG_DIM), StrokeKind::Inside);
+                    p.line_segment([outer.left_top() + Vec2::new(3.5, 9.0), outer.left_top() + Vec2::new(7.2, 9.0)], Stroke::new(1.0, FG));
+                    p.line_segment([outer.left_top() + Vec2::new(3.5, 11.0), outer.left_top() + Vec2::new(7.2, 11.0)], Stroke::new(1.0, FG_DIM));
+                }
+                2 => { p.text(r.center() + Vec2::new(0.0, 1.0), Align2::CENTER_CENTER, icons::SPLIT_HORIZONTAL.to_string(), font(14.5), FG); }
+                _ => { p.text(r.center() + Vec2::new(0.0, 2.0), Align2::CENTER_CENTER, icons::ELLIPSIS.to_string(), font(15.0), FG); }
+            }
+        }
+
+        let crumb_rect = Rect::from_min_size(Pos2::new(rect.left() + 1.0, rect.top() + TAB_H + 1.0), Vec2::new(rect.width() - 1.0, CRUMB_H - 1.0));
+        p.rect_filled(crumb_rect, CornerRadius::ZERO, EDITOR_BG);
+        let settings_tab = self.tabs.get(self.active_tab).map(|t| t.settings_ui).unwrap_or(false);
+        if let Some(tab) = self.tabs.get(self.active_tab) {
+            if !tab.welcome && !tab.settings_ui {
+                let (icon, icon_color) = file_icon(&tab.title);
+                p.text(crumb_rect.left_center() + Vec2::new(28.0, 0.0), Align2::CENTER_CENTER, icon.to_string(), seti_font(16.0), icon_color);
+                let title_x = 44.0;
+                p.text(crumb_rect.left_center() + Vec2::new(title_x, 0.0), Align2::LEFT_CENTER, tab.title.clone(), font(12.5), FG_DIM);
+                let title_w = ui.fonts_mut(|f| f.layout_no_wrap(tab.title.clone(), font(12.5), FG_DIM).size().x);
+                let chev_x = title_x + title_w + 9.0;
+                p.text(crumb_rect.left_center() + Vec2::new(chev_x, 0.0), Align2::CENTER_CENTER, icons::CHEVRON_RIGHT.to_string(), font(10.0), FG_DIM);
+                p.text(crumb_rect.left_center() + Vec2::new(chev_x + 14.0, 0.0), Align2::LEFT_CENTER, "abc", bold(8.0), FG_DIM);
+                p.text(crumb_rect.left_center() + Vec2::new(chev_x + 39.0, 0.0), Align2::LEFT_CENTER, format!("# {}", first_heading(&tab.content)), font(13.0), FG_DIM);
+                p.text(crumb_rect.right_center() + Vec2::new(-32.0, -1.0), Align2::RIGHT_CENTER, "Text Editor", font(11.0), FG_DIM);
+                p.text(crumb_rect.right_center() + Vec2::new(-22.0, 0.0), Align2::CENTER_CENTER, icons::CHEVRON_DOWN.to_string(), font(11.0), FG_DIM);
+            }
+        }
+
+        let body_top = if settings_tab { crumb_rect.top() } else { crumb_rect.bottom() };
+        let editor_body = Rect::from_min_max(Pos2::new(rect.left() + 1.0, body_top), Pos2::new(rect.right(), rect.bottom()));
+        if self.tabs.get(self.active_tab).map(|t| t.welcome).unwrap_or(true) {
+            self.draw_welcome(ui, editor_body);
+        } else if settings_tab {
+            self.draw_settings_editor(ui, editor_body);
+        } else {
+            if self.preview_visible {
+                let half = editor_body.width() * 0.5;
+                let left = Rect::from_min_max(editor_body.min, Pos2::new(editor_body.left() + half, editor_body.bottom()));
+                let right = Rect::from_min_max(Pos2::new(editor_body.left() + half, editor_body.top()), editor_body.max);
+                self.draw_code_editor(ui, left);
+                vline(&p, editor_body, right.left(), BORDER);
+                self.draw_markdown_preview(ui, right);
+            } else {
+                self.draw_code_editor(ui, editor_body);
+            }
+        }
+        // Minimap, its viewport edge, the narrow scrollbar, and the outer workbench lane.
+        let minimap_left = rect.right() - 107.0;
+        let scrollbar_left = rect.right() - 25.0;
+        let lane_left = rect.right() - 11.0;
+        let minimap = Rect::from_min_max(Pos2::new(minimap_left, crumb_rect.bottom()), Pos2::new(scrollbar_left, rect.bottom()));
+        let show_editor_chrome = self.tabs.get(self.active_tab).map(|t| !t.welcome && !t.settings_ui && self.minimap_enabled).unwrap_or(false);
+        if show_editor_chrome {
+            p.rect_filled(minimap, CornerRadius::ZERO, EDITOR_BG);
+        }
+        if show_editor_chrome {
+            if let Some(tab) = self.tabs.get(self.active_tab).filter(|t| !t.welcome) {
+            let mini_x = minimap.left() + 8.0;
+            for (line_index, line) in tab.content.lines().take((minimap.height() / 2.0) as usize).enumerate() {
+                let y = crumb_rect.bottom() + line_index as f32 * 2.0;
+                for (column, ch) in line.chars().take(80).enumerate() {
+                    if !ch.is_whitespace() {
+                        let color = if line.trim_start().starts_with('#') { Color32::from_rgb(0x48, 0x70, 0x92) } else { Color32::from_rgb(0x58, 0x5a, 0x5c) };
+                        p.rect_filled(Rect::from_min_size(Pos2::new(mini_x + column as f32, y), Vec2::new(1.0, 2.0)), CornerRadius::ZERO, color);
+                    }
+                }
+            }
+            }
+        }
+        if show_editor_chrome {
+            let scroll_rect = Rect::from_min_max(Pos2::new(scrollbar_left, crumb_rect.bottom()), Pos2::new(lane_left, rect.bottom()));
+            p.rect_filled(scroll_rect, CornerRadius::ZERO, Color32::from_rgb(0x1e, 0x1e, 0x20));
+            let line_count = self.tabs.get(self.active_tab).map(|t| t.content.lines().count().max(1)).unwrap_or(1);
+            let content_h = line_count as f32 * LINE_H;
+            let visible_h = rect.height().max(1.0);
+            let thumb_h = (scroll_rect.height() * visible_h / content_h.max(visible_h)).max(18.0).min(scroll_rect.height());
+            let max_scroll = (content_h - visible_h).max(0.0);
+            let thumb_y = scroll_rect.top() + if max_scroll > 0.0 { (scroll_rect.height() - thumb_h) * (self.editor_scroll / max_scroll).clamp(0.0, 1.0) } else { 0.0 };
+            if max_scroll > 0.0 {
+                p.rect_filled(Rect::from_min_size(Pos2::new(scroll_rect.left() + 1.0, thumb_y), Vec2::new(scroll_rect.width() - 2.0, thumb_h)), CornerRadius::same(2), Color32::from_rgb(0x58, 0x5a, 0x5c));
+            } else {
+                p.line_segment([Pos2::new(scroll_rect.left() + 1.0, scroll_rect.top() + 1.0), Pos2::new(scroll_rect.right() - 1.0, scroll_rect.top() + 1.0)], Stroke::new(1.0, Color32::from_rgb(0x88, 0x8a, 0x8c)));
+            }
+            let response = Self::hover_response(ui, minimap, "minimap-scroll");
+            if (response.clicked() || response.dragged()) && max_scroll > 0.0 {
+                if let Some(pos) = response.interact_pointer_pos() {
+                    self.editor_scroll_target = Some(((pos.y - minimap.top()) / minimap.height() * max_scroll).clamp(0.0, max_scroll));
+                }
+            }
+        }
+        let lane = Rect::from_min_max(Pos2::new(lane_left, rect.top()), Pos2::new(rect.right(), rect.bottom()));
+        p.rect_filled(lane, CornerRadius::ZERO, BG);
+        vline(&p, rect, lane.left(), BORDER);
+        if self.find_visible {
+            self.draw_find_widget(ui, crumb_rect, rect);
+        }
+    }
+
+
+    fn draw_settings_editor(&mut self, ui: &mut Ui, rect: Rect) {
+        let p = ui.painter().clone();
+        p.rect_filled(rect, CornerRadius::ZERO, EDITOR_BG);
+        let x = rect.left() + 32.0;
+        p.text(Pos2::new(x, rect.top() + 28.0), Align2::LEFT_CENTER, "Settings", bold(19.0), FG);
+        let search = Rect::from_min_size(Pos2::new(x, rect.top() + 51.0), Vec2::new(430.0, 28.0));
+        p.rect_filled(search, CornerRadius::same(2), BG);
+        p.rect_stroke(search, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER), StrokeKind::Inside);
+        ui.scope_builder(UiBuilder::new().max_rect(search.shrink2(Vec2::new(9.0, 4.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
+            ui.add(egui::TextEdit::singleline(&mut self.settings_query).frame(Frame::NONE).margin(Margin::ZERO).font(font(12.0)).text_color(FG).hint_text("Search settings").desired_width(search.width()));
+        });
+        let content_x = rect.left() + 230.0;
+        let mut y = rect.top() + 103.0;
+        p.text(Pos2::new(x, y), Align2::LEFT_CENTER, "Commonly Used", bold(12.5), FG);
+        p.text(Pos2::new(x, y + 29.0), Align2::LEFT_CENTER, "Editor", bold(11.5), FG_DIM);
+        p.text(Pos2::new(x, y + 57.0), Align2::LEFT_CENTER, "Files", bold(11.5), FG_DIM);
+        p.text(Pos2::new(x, y + 85.0), Align2::LEFT_CENTER, "Workbench", bold(11.5), FG_DIM);
+        let query = self.settings_query.to_lowercase();
+        let rows: [(&str, &str, &str); 4] = [
+            ("editor.minimap.enabled", "Editor: Minimap Enabled", "Controls whether the minimap is shown."),
+            ("editor.lineNumbers", "Editor: Line Numbers", "Controls the display of line numbers."),
+            ("files.autoSave", "Files: Auto Save", "Save dirty editors automatically."),
+            ("workbench.colorTheme", "Workbench: Color Theme", "Specifies the color theme used in the workbench."),
+        ];
+        for (id, label, description) in rows {
+            if !query.is_empty() && !label.to_lowercase().contains(&query) && !id.contains(&query) { continue; }
+            let row = Rect::from_min_size(Pos2::new(content_x, y), Vec2::new(rect.right() - content_x - 48.0, 55.0));
+            let response = Self::hover_response(ui, row, &format!("setting-{id}"));
+            Self::paint_hover(ui, &response, row, 3, 0x10);
+            p.text(row.left_top() + Vec2::new(0.0, 14.0), Align2::LEFT_CENTER, label, bold(12.0), FG);
+            p.text(row.left_top() + Vec2::new(0.0, 34.0), Align2::LEFT_CENTER, description, font(11.0), FG_DIM);
+            if id == "workbench.colorTheme" {
+                let theme_rect = Rect::from_min_size(Pos2::new(row.right() - 160.0, row.top() + 16.0), Vec2::new(145.0, 23.0));
+                p.rect_filled(theme_rect, CornerRadius::same(2), BG);
+                p.rect_stroke(theme_rect, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER), StrokeKind::Inside);
+                p.text(theme_rect.left_center() + Vec2::new(9.0, 0.0), Align2::LEFT_CENTER, "2026 Dark", font(11.0), FG);
+                p.text(theme_rect.right_center() + Vec2::new(-13.0, 0.0), Align2::CENTER_CENTER, icons::CHEVRON_DOWN.to_string(), font(10.0), FG_DIM);
+            } else {
+                let checked = match id {
+                    "editor.minimap.enabled" => self.minimap_enabled,
+                    "editor.lineNumbers" => self.line_numbers_enabled,
+                    _ => self.auto_save,
+                };
+                let check_rect = Rect::from_center_size(Pos2::new(row.right() - 24.0, row.top() + 27.0), Vec2::new(17.0, 17.0));
+                p.rect_filled(check_rect, CornerRadius::same(3), if checked { ACCENT } else { BG });
+                p.rect_stroke(check_rect, CornerRadius::same(3), Stroke::new(1.0, if checked { ACCENT } else { INPUT_BORDER }), StrokeKind::Inside);
+                if checked { p.text(check_rect.center(), Align2::CENTER_CENTER, icons::CHECK.to_string(), font(10.0), Color32::WHITE); }
+                if response.clicked() {
+                    match id {
+                        "editor.minimap.enabled" => self.minimap_enabled = !self.minimap_enabled,
+                        "editor.lineNumbers" => self.line_numbers_enabled = !self.line_numbers_enabled,
+                        _ => self.auto_save = !self.auto_save,
+                    }
+                }
+            }
+            y += 59.0;
+        }
+    }
+
+    fn draw_welcome(&mut self, ui: &mut Ui, rect: Rect) {
+        let p = ui.painter().clone();
+        p.rect_filled(rect, CornerRadius::ZERO, EDITOR_BG);
+        let cx = rect.left() + 78.0;
+        let top = rect.top() + 100.0;
+        p.text(Pos2::new(cx, top), Align2::LEFT_TOP, "Visual Studio Code", bold(24.0), FG);
+        p.text(Pos2::new(cx + 1.0, top + 31.0), Align2::LEFT_TOP, "Editing evolved", font(14.0), FG_DIM);
+        let mut y = top + 88.0;
+        p.text(Pos2::new(cx, y), Align2::LEFT_CENTER, "Start", bold(12.5), FG);
+        y += 26.0;
+        for (icon, label) in [
+            (icons::NEW_FILE, "New File..."),
+            (icons::FILE, "Open File..."),
+            (icons::FOLDER_OPENED, "Open Folder..."),
+            (icons::PLUG, "Connect to..."),
+        ] {
+            p.text(Pos2::new(cx, y), Align2::CENTER_CENTER, icon.to_string(), font(14.0), Color32::from_rgb(0x51,0x9a,0xba));
+            p.text(Pos2::new(cx + 22.0, y), Align2::LEFT_CENTER, label, font(11.5), LINK);
+            y += 33.0;
+        }
+        y += 10.0;
+        p.text(Pos2::new(cx, y), Align2::LEFT_CENTER, "Recent", bold(12.5), FG);
+        y += 27.0;
+        p.text(Pos2::new(cx, y), Align2::LEFT_CENTER, "You have no recent folders,", font(11.0), FG_DIM);
+        p.text(Pos2::new(cx + 164.0, y), Align2::LEFT_CENTER, "open a folder", font(11.0), LINK);
+        p.text(Pos2::new(cx + 244.0, y), Align2::LEFT_CENTER, "to", font(11.0), FG_DIM);
+        p.text(Pos2::new(cx, y + 25.0), Align2::LEFT_CENTER, "start.", font(11.0), FG_DIM);
+
+        let wx = cx + 345.0;
+        let mut wy = top + 88.0;
+        p.text(Pos2::new(wx, wy), Align2::LEFT_CENTER, "Walkthroughs", bold(12.5), FG);
+        wy += 20.0;
+        for (title, sub, h) in [
+            ("Get started with VS Code", "Customize your editor, learn the\nbasics, and start coding", 69.0),
+            ("Learn the Fundamentals", "", 31.0),
+        ] {
+            let card = Rect::from_min_size(Pos2::new(wx, wy), Vec2::new(279.0, h));
+            p.rect_filled(card, CornerRadius::same(3), WELCOME_CARD);
+            p.rect_stroke(card, CornerRadius::same(3), Stroke::new(1.0, BORDER), StrokeKind::Inside);
+            p.text(card.left_center() + Vec2::new(13.0, if h > 40.0 { -12.0 } else { 0.0 }), Align2::CENTER_CENTER, icons::SPARKLE.to_string(), font(12.0), ACCENT);
+            p.text(card.left_center() + Vec2::new(29.0, if h > 40.0 { -12.0 } else { 0.0 }), Align2::LEFT_CENTER, title, bold(11.0), FG);
+            if !sub.is_empty() {
+                p.text(card.left_top() + Vec2::new(29.0, 29.0), Align2::LEFT_TOP, sub, font(10.5), FG_DIM);
+            }
+            wy += h + 17.0;
+        }
+
+        let banner = Rect::from_min_size(Pos2::new(cx, rect.bottom() - 252.0), Vec2::new(640.0, 198.0));
+        p.rect_filled(banner, CornerRadius::same(5), WELCOME_CARD);
+        p.text(banner.left_top() + Vec2::new(18.0, 25.0), Align2::CENTER_CENTER, icons::COPILOT.to_string(), font(15.0), FG_DIM);
+        p.text(banner.left_top() + Vec2::new(52.0, 24.0), Align2::LEFT_CENTER, "Build software with GitHub Copilot\nagents", bold(15.0), FG);
+        let lines = [
+            "Try the free GitHub Copilot features",
+            "Hand off tasks to powerful agents that plan, code\nand test",
+            "Run several agents at once in the new Agents\nwindow",
+        ];
+        for (i, line) in lines.iter().enumerate() {
+            p.text(banner.left_top() + Vec2::new(52.0, 57.0 + i as f32 * 22.0), Align2::LEFT_CENTER, *line, font(11.0), FG_DIM);
+        }
+        let sign = Rect::from_min_size(Pos2::new(banner.right() - 178.0, banner.bottom() - 48.0), Vec2::new(158.0, 31.0));
+        Self::text_button(ui, sign, "Sign in to GitHub", "welcome-sign", true);
+
+        let check = Rect::from_center_size(Pos2::new(cx + 203.0, rect.bottom() - 25.0), Vec2::new(18.0, 18.0));
+        p.rect_stroke(check, CornerRadius::same(2), Stroke::new(1.0, FG_DIM), StrokeKind::Inside);
+        p.line_segment([check.left_center() + Vec2::new(3.0, 0.0), check.center() + Vec2::new(-1.0, 4.0)], Stroke::new(1.5, FG_DIM));
+        p.line_segment([check.center() + Vec2::new(-1.0, 4.0), check.right_center() + Vec2::new(-2.0, -4.0)], Stroke::new(1.5, FG_DIM));
+        p.text(Pos2::new(check.right() + 17.0, check.center().y), Align2::LEFT_CENTER, "Show welcome page on startup", font(11.5), FG_DIM);
+    }
+
+    fn draw_markdown_preview(&mut self, ui: &mut Ui, rect: Rect) {
+        let p = ui.painter().clone();
+        p.rect_filled(rect, CornerRadius::ZERO, EDITOR_BG);
+        let Some(tab) = self.tabs.get(self.active_tab) else { return; };
+        let mut y = rect.top() + 22.0;
+        let x = rect.left() + 34.0;
+        let mut in_code = false;
+        let mut paragraph = String::new();
+        let mut flush_paragraph = |p: &egui::Painter, paragraph: &mut String, y: &mut f32| {
+            if paragraph.trim().is_empty() { return; }
+            let text = markdown_plain(paragraph.trim());
+            let max_chars = ((rect.width() - 74.0) / 6.4).max(20.0) as usize;
+            for part in wrap_text(&text, max_chars) {
+                if *y > rect.bottom() - 20.0 { break; }
+                p.text(Pos2::new(x, *y), Align2::LEFT_CENTER, part, font(12.0), EDITOR_FG);
+                *y += 18.0;
+            }
+            paragraph.clear();
+            *y += 3.0;
+        };
+        for line in tab.content.lines() {
+            if y > rect.bottom() - 20.0 { break; }
+            let trimmed = line.trim_start();
+            if trimmed.starts_with("```") {
+                flush_paragraph(&p, &mut paragraph, &mut y);
+                in_code = !in_code;
+                y += 4.0;
+                continue;
+            }
+            if in_code {
+                let code_rect = Rect::from_min_size(Pos2::new(x - 7.0, y - 9.0), Vec2::new(rect.width() - 68.0, 20.0));
+                p.rect_filled(code_rect, CornerRadius::same(3), Color32::from_rgb(0x1b,0x1c,0x1d));
+                p.text(Pos2::new(x, y), Align2::LEFT_CENTER, line, mono(11.0), Color32::from_rgb(0xa5,0xd6,0xff));
+                y += 20.0;
+                continue;
+            }
+            if trimmed.is_empty() {
+                flush_paragraph(&p, &mut paragraph, &mut y);
+                y += 8.0;
+            } else if let Some(text) = trimmed.strip_prefix("# ") {
+                flush_paragraph(&p, &mut paragraph, &mut y);
+                p.text(Pos2::new(x, y + 3.0), Align2::LEFT_CENTER, markdown_plain(text), bold(19.0), EDITOR_FG);
+                y += 32.0;
+                p.line_segment([Pos2::new(x, y - 6.0), Pos2::new(rect.right() - 35.0, y - 6.0)], Stroke::new(1.0, BORDER));
+                y += 4.0;
+            } else if let Some(text) = trimmed.strip_prefix("## ") {
+                flush_paragraph(&p, &mut paragraph, &mut y);
+                p.text(Pos2::new(x, y + 2.0), Align2::LEFT_CENTER, markdown_plain(text), bold(15.5), EDITOR_FG);
+                y += 27.0;
+            } else if let Some(text) = trimmed.strip_prefix("### ") {
+                flush_paragraph(&p, &mut paragraph, &mut y);
+                p.text(Pos2::new(x, y + 1.0), Align2::LEFT_CENTER, markdown_plain(text), bold(13.5), EDITOR_FG);
+                y += 24.0;
+            } else if trimmed.starts_with('>') {
+                flush_paragraph(&p, &mut paragraph, &mut y);
+                p.line_segment([Pos2::new(x - 10.0, y - 9.0), Pos2::new(x - 10.0, y + 9.0)], Stroke::new(2.0, ACCENT));
+                p.text(Pos2::new(x, y), Align2::LEFT_CENTER, markdown_plain(trimmed.trim_start_matches('>').trim()), italic(12.0), FG_DIM);
+                y += 22.0;
+            } else if trimmed.starts_with("- ") || trimmed.starts_with("* ") {
+                flush_paragraph(&p, &mut paragraph, &mut y);
+                p.circle_filled(Pos2::new(x + 4.0, y), 2.0, FG_DIM);
+                p.text(Pos2::new(x + 14.0, y), Align2::LEFT_CENTER, markdown_plain(&trimmed[2..]), font(12.0), EDITOR_FG);
+                y += 20.0;
+            } else if trimmed.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false) && trimmed.contains(". ") {
+                flush_paragraph(&p, &mut paragraph, &mut y);
+                let split = trimmed.find(". ").unwrap();
+                p.text(Pos2::new(x, y), Align2::LEFT_CENTER, &trimmed[..split + 1], font(12.0), FG_DIM);
+                p.text(Pos2::new(x + 24.0, y), Align2::LEFT_CENTER, markdown_plain(&trimmed[split + 2..]), font(12.0), EDITOR_FG);
+                y += 20.0;
+            } else if trimmed.starts_with("---") {
+                flush_paragraph(&p, &mut paragraph, &mut y);
+                p.line_segment([Pos2::new(x, y), Pos2::new(rect.right() - 35.0, y)], Stroke::new(1.0, BORDER));
+                y += 18.0;
+            } else {
+                if !paragraph.is_empty() { paragraph.push(' '); }
+                paragraph.push_str(trimmed);
+            }
+        }
+        flush_paragraph(&p, &mut paragraph, &mut y);
+    }
+
+    fn draw_code_editor(&mut self, ui: &mut Ui, rect: Rect) {
+        let p = ui.painter().clone();
+        p.rect_filled(rect, CornerRadius::ZERO, EDITOR_BG);
+        let gutter_w = 75.0;
+        let text_rect = Rect::from_min_max(Pos2::new(rect.left() + gutter_w, rect.top()), rect.max);
+        let line_count = self.tabs.get(self.active_tab).map(|t| t.content.lines().count().max(1)).unwrap_or(1);
+        let cursor_line = self.tabs.get(self.active_tab).map(|t| t.cursor_line).unwrap_or(0);
+        if cursor_line < line_count {
+            let y = rect.top() + cursor_line as f32 * LINE_H - self.editor_scroll;
+            p.rect_filled(Rect::from_min_size(Pos2::new(rect.left(), y), Vec2::new(rect.width(), LINE_H)), CornerRadius::ZERO, LINE_HIGHLIGHT);
+        }
+        let first_line = (self.editor_scroll / LINE_H).floor().max(0.0) as usize;
+        let line_scroll_remainder = self.editor_scroll - first_line as f32 * LINE_H;
+        for visual_line in 0..((rect.height() / LINE_H) as usize + 2) {
+            let line = first_line + visual_line;
+            if line >= line_count { break; }
+            let y = rect.top() + visual_line as f32 * LINE_H - line_scroll_remainder + LINE_H * 0.5;
+            let active = line == cursor_line;
+            if self.line_numbers_enabled {
+                p.text(Pos2::new(rect.left() + 46.0, y + 1.0), Align2::RIGHT_CENTER, (line + 1).to_string(), mono(12.0), if active { EDITOR_FG } else { Color32::from_rgb(0x85, 0x88, 0x89) });
+            }
+        }
+
+        let space_w = ui.fonts_mut(|f| f.glyph_width(&mono(14.0), ' '));
+        for visual_line in 0..((rect.height() / LINE_H) as usize + 2) {
+            let line_index = first_line + visual_line;
+            if line_index >= line_count { break; }
+            if let Some(tab) = self.tabs.get(self.active_tab) {
+                if let Some(line) = tab.content.lines().nth(line_index) {
+                    let spaces = line.chars().take_while(|c| *c == ' ').count();
+                    let center_y = rect.top() + visual_line as f32 * LINE_H - line_scroll_remainder + LINE_H * 0.5;
+                    for level in 1..=(spaces / 4) {
+                        let x = rect.left() + gutter_w + level as f32 * 4.0 * space_w - 0.5;
+                        p.line_segment([Pos2::new(x, center_y - LINE_H * 0.5), Pos2::new(x, center_y + LINE_H * 0.5)], Stroke::new(1.0, Color32::from_rgb(0x27, 0x28, 0x29)));
+                    }
+                }
+            }
+        }
+
+        if self.find_visible && !self.find_query.is_empty() {
+            let needle = self.find_query.to_lowercase();
+            let char_w = ui.fonts_mut(|f| f.glyph_width(&mono(14.0), 'm'));
+            if let Some(tab) = self.tabs.get(self.active_tab) {
+                for (line_index, line) in tab.content.lines().enumerate() {
+                    let lower = line.to_lowercase();
+                    let mut start = 0;
+                    while let Some(offset) = lower[start..].find(&needle) {
+                        let byte_index = start + offset;
+                        let column = line[..byte_index].chars().count();
+                        let len = self.find_query.chars().count().max(1);
+                        let x = rect.left() + gutter_w + column as f32 * char_w;
+                        let y = rect.top() + line_index as f32 * LINE_H - self.editor_scroll + 2.0;
+                        p.rect_filled(Rect::from_min_size(Pos2::new(x, y), Vec2::new(char_w * len as f32, LINE_H - 4.0)), CornerRadius::same(2), Color32::from_rgba_unmultiplied(0xb5, 0x63, 0x18, 105));
+                        start = byte_index + needle.len().max(1);
+                    }
+                }
+            }
+        }
+
+        let scroll_target = self.editor_scroll_target.take();
+        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            let extension = tab.path.as_ref().and_then(|p| p.extension().map(|e| e.to_string_lossy().to_string())).unwrap_or_default();
+            let mut layouter = move |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap_width: f32| {
+                let mut job = highlight_job(buf.as_str(), &extension);
+                job.wrap.max_width = wrap_width;
+                ui.fonts_mut(|f| f.layout_job(job))
+            };
+            ui.scope_builder(UiBuilder::new().max_rect(text_rect).layout(Layout::top_down(Align::Min)), |ui| {
+                ui.spacing_mut().item_spacing = Vec2::ZERO;
+                let mut scroll_area = egui::ScrollArea::vertical()
+                    .id_salt("editor-text-scroll")
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                    .auto_shrink([false, false]);
+                if let Some(offset) = scroll_target { scroll_area = scroll_area.vertical_scroll_offset(offset); }
+                let scroll_output = scroll_area.show(ui, |ui| {
+                        egui::TextEdit::multiline(&mut tab.content)
+                            .frame(Frame::NONE)
+                            .margin(Margin::ZERO)
+                            .font(mono(14.0))
+                            .text_color(EDITOR_FG)
+                            .desired_width(text_rect.width())
+                            .desired_rows(line_count + 2)
+                            .layouter(&mut layouter)
+                            .show(ui)
+                    });
+                self.editor_scroll = scroll_output.state.clamped_offset().y;
+                let output = scroll_output.inner;
+                if let Some(cursor) = output.cursor_range {
+                    let ccursor = cursor.primary;
+                    let before = tab.content.chars().take(ccursor.index.0).collect::<String>();
+                    tab.cursor_line = before.matches('\n').count();
+                    tab.cursor_col = before.rsplit('\n').next().map(|s| s.chars().count()).unwrap_or(0);
+                }
+            });
+        }
+    }
+
+    fn replace_find_match(&mut self, all: bool) {
+        if self.find_query.is_empty() { return; }
+        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            if all {
+                let needle = self.find_query.to_lowercase();
+                let mut out = String::new();
+                let mut rest = tab.content.as_str();
+                while let Some(pos) = rest.to_lowercase().find(&needle) {
+                    out.push_str(&rest[..pos]);
+                    out.push_str(&self.replace_query);
+                    rest = &rest[pos + self.find_query.len()..];
+                }
+                out.push_str(rest);
+                tab.content = out;
+            } else if let Some(pos) = tab.content.to_lowercase().find(&self.find_query.to_lowercase()) {
+                tab.content.replace_range(pos..pos + self.find_query.len(), &self.replace_query);
+            }
+        }
+    }
+
+    fn find_matches(&self) -> Vec<(usize, usize)> {
+        let mut out = Vec::new();
+        if self.find_query.is_empty() { return out; }
+        let needle = self.find_query.to_lowercase();
+        if let Some(tab) = self.tabs.get(self.active_tab) {
+            for (line_index, line) in tab.content.lines().enumerate() {
+                let lower = line.to_lowercase();
+                let mut start = 0;
+                while let Some(offset) = lower[start..].find(&needle) {
+                    let byte_index = start + offset;
+                    out.push((line_index, line[..byte_index].chars().count()));
+                    start = byte_index + needle.len().max(1);
+                }
+            }
+        }
+        out
+    }
+
+    fn jump_to_find_match(&mut self, direction: isize) {
+        let matches = self.find_matches();
+        if matches.is_empty() { return; }
+        let len = matches.len() as isize;
+        let current = self.find_match_index as isize;
+        self.find_match_index = (current + direction).rem_euclid(len) as usize;
+        let (line, col) = matches[self.find_match_index];
+        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            tab.cursor_line = line;
+            tab.cursor_col = col;
+        }
+        self.editor_scroll_target = Some((line as f32 * LINE_H - 95.0).max(0.0));
+    }
+
+    fn draw_find_widget(&mut self, ui: &mut Ui, crumb_rect: Rect, editor_rect: Rect) {
+        let p = ui.painter().clone();
+        let width = 355.0;
+        let widget = Rect::from_min_size(
+            Pos2::new(editor_rect.right() - width - 22.0, crumb_rect.bottom() + 5.0),
+            Vec2::new(width, if self.find_replace_open { 59.0 } else { 32.0 }),
+        );
+        p.rect_filled(widget, CornerRadius::same(4), Color32::from_rgb(0x25, 0x26, 0x27));
+        p.rect_stroke(widget, CornerRadius::same(4), Stroke::new(1.0, BORDER), StrokeKind::Inside);
+        let input = Rect::from_min_size(widget.min + Vec2::new(7.0, 5.0), Vec2::new(205.0, 22.0));
+        p.rect_filled(input, CornerRadius::same(2), BG);
+        p.rect_stroke(input, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER), StrokeKind::Inside);
+        let focus_find = self.find_needs_focus;
+        ui.scope_builder(UiBuilder::new().max_rect(input.shrink2(Vec2::new(6.0, 1.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
+            let response = ui.add(egui::TextEdit::singleline(&mut self.find_query).frame(Frame::NONE).margin(Margin::ZERO).font(font(11.5)).text_color(FG).hint_text("Find"));
+            if focus_find { response.request_focus(); }
+        });
+        self.find_needs_focus = false;
+        if self.find_replace_open {
+            let replace_input = Rect::from_min_size(widget.min + Vec2::new(7.0, 32.0), Vec2::new(205.0, 22.0));
+            p.rect_filled(replace_input, CornerRadius::same(2), BG);
+            p.rect_stroke(replace_input, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER), StrokeKind::Inside);
+            ui.scope_builder(UiBuilder::new().max_rect(replace_input.shrink2(Vec2::new(6.0, 1.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
+                ui.add(egui::TextEdit::singleline(&mut self.replace_query).frame(Frame::NONE).margin(Margin::ZERO).font(font(11.5)).text_color(FG).hint_text("Replace"));
+            });
+            let replace_rect = Rect::from_min_size(Pos2::new(replace_input.right() + 7.0, replace_input.top()), Vec2::new(49.0, 22.0));
+            if Self::text_button(ui, replace_rect, "Replace", "replace-next", false) { self.replace_find_match(false); }
+            let all_rect = Rect::from_min_size(Pos2::new(replace_rect.right() + 5.0, replace_input.top()), Vec2::new(69.0, 22.0));
+            if Self::text_button(ui, all_rect, "Replace All", "replace-all-editor", false) { self.replace_find_match(true); }
+        }
+        let matches = self.find_matches().len();
+        if self.find_match_index >= matches { self.find_match_index = 0; }
+        let label = if self.find_query.is_empty() { "No results".into() } else { format!("{} of {}", if matches > 0 { self.find_match_index + 1 } else { 0 }, matches) };
+        p.text(Pos2::new(input.right() + 8.0, widget.center().y), Align2::LEFT_CENTER, label, font(10.5), FG_DIM);
+        for (i, icon) in [icons::CHEVRON_UP, icons::CHEVRON_DOWN, icons::CLOSE].iter().enumerate() {
+            let center = Pos2::new(widget.right() - 20.0 - (2 - i) as f32 * 25.0, widget.center().y);
+            let r = Rect::from_center_size(center, Vec2::splat(22.0));
+            let response = Self::hover_response(ui, r, &format!("find-button-{i}"));
+            Self::paint_hover(ui, &response, r, 3, 0x18);
+            p.text(center, Align2::CENTER_CENTER, icon.to_string(), font(10.5), FG_DIM);
+            if response.clicked() {
+                if i == 0 { self.jump_to_find_match(-1); }
+                if i == 1 { self.jump_to_find_match(1); }
+                if i == 2 { self.find_visible = false; }
+            }
+        }
+    }
+
+    fn run_terminal_command(&mut self) {
+        let command = self.terminal_input.trim().to_string();
+        if command.is_empty() { return; }
+        self.terminal_output.push_str(&format!("$ {}\n", command));
+        self.terminal_input.clear();
+        if command == "clear" || command == "cls" {
+            self.terminal_output.clear();
+            return;
+        }
+        if command == "cd" || command.starts_with("cd ") {
+            let target = command.strip_prefix("cd").unwrap_or("").trim();
+            let base = if target.is_empty() { PathBuf::from("/home/ubuntu") } else if target.starts_with('/') { PathBuf::from(target) } else { self.terminal_cwd.join(target) };
+            if target.is_empty() || base.is_dir() { self.terminal_cwd = base; }
+            else { self.terminal_output.push_str("cd: no such file or directory
+"); }
+            return;
+        }
+        match std::process::Command::new("sh")
+            .arg("-c")
+            .arg(&command)
+            .current_dir(&self.terminal_cwd)
+            .output()
+        {
+            Ok(output) => {
+                self.terminal_output.push_str(&String::from_utf8_lossy(&output.stdout));
+                self.terminal_output.push_str(&String::from_utf8_lossy(&output.stderr));
+                if !self.terminal_output.ends_with('\n') { self.terminal_output.push('\n'); }
+            }
+            Err(error) => {
+                self.terminal_output.push_str(&format!("{}\n", error));
+            }
+        }
+    }
+
+    fn draw_bottom_panel(&mut self, ui: &mut Ui, rect: Rect) {
+        let p = ui.painter().clone();
+        p.rect_filled(rect, CornerRadius::ZERO, BG);
+        hline(&p, rect, rect.top(), BORDER);
+        let tabs = ["Problems", "Output", "Debug Console", "Terminal", "Ports"];
+        let mut x = rect.left() + 18.0;
+        let mut clicked_tab = None;
+        for (i, label) in tabs.iter().enumerate() {
+            let width = label.len() as f32 * 7.0 + 12.0;
+            let rr = Rect::from_min_size(Pos2::new(x - 7.0, rect.top() + 6.0), Vec2::new(width + 12.0, 29.0));
+            let response = Self::hover_response(ui, rr, &format!("bottom-tab-{label}"));
+            if response.clicked() { clicked_tab = Some(i); }
+            let active = i == self.bottom_tab;
+            p.text(Pos2::new(x, rect.top() + 19.0), Align2::LEFT_CENTER, *label, font(11.5), if active { FG } else { FG_DIM });
+            if active {
+                p.line_segment([Pos2::new(x - 2.0, rect.top() + 34.0), Pos2::new(x + width - 9.0, rect.top() + 34.0)], Stroke::new(1.0, ACCENT));
+            }
+            x += width + 12.0;
+        }
+        if let Some(tab) = clicked_tab { self.bottom_tab = tab; }
+        let chevron_rect = Rect::from_center_size(Pos2::new(rect.right() - 53.0, rect.top() + 19.0), Vec2::splat(24.0));
+        if Self::draw_icon_button(ui, chevron_rect, icons::CHEVRON_UP, "panel-maximize", false) {
+            self.panel_height = if self.panel_height > 240.0 { 170.0 } else { 320.0 };
+        }
+        let close_rect = Rect::from_center_size(Pos2::new(rect.right() - 23.0, rect.top() + 19.0), Vec2::splat(24.0));
+        if Self::draw_icon_button(ui, close_rect, icons::CLOSE, "panel-close", false) {
+            self.panel_visible = false;
+        }
+        let input_rect = Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - 28.0), rect.max);
+        let body = Rect::from_min_max(Pos2::new(rect.left(), rect.top() + 38.0), Pos2::new(rect.right(), input_rect.top()));
+        let body_text = match self.bottom_tab {
+            0 => "No problems have been detected in the workspace.".to_string(),
+            1 => "Log (Window): Ready
+Log (Extension Host): No extension host running".to_string(),
+            2 => "Debug console is ready. Start a debug session to evaluate expressions.".to_string(),
+            3 => {
+                let lines = self.terminal_output.lines().count().max(1);
+                let max_lines = ((body.height() - 10.0) / 16.0).max(1.0) as usize;
+                let start = lines.saturating_sub(max_lines);
+                self.terminal_output.lines().skip(start).collect::<Vec<_>>().join("\n")
+            }
+            _ => "No ports are currently forwarded.".to_string(),
+        };
+        p.text(body.left_top() + Vec2::new(18.0, 8.0), Align2::LEFT_TOP, body_text, mono(11.5), FG_DIM);
+        if self.bottom_tab == 3 {
+            hline(&p, rect, input_rect.top(), BORDER);
+            p.text(input_rect.left_center() + Vec2::new(18.0, 0.0), Align2::LEFT_CENTER, "$", mono(11.5), FG_DIM);
+            let edit_rect = Rect::from_min_max(Pos2::new(rect.left() + 34.0, input_rect.top() + 3.0), Pos2::new(rect.right() - 12.0, input_rect.bottom() - 3.0));
+            ui.scope_builder(UiBuilder::new().max_rect(edit_rect).layout(Layout::left_to_right(Align::Center)), |ui| {
+                let response = ui.add(egui::TextEdit::singleline(&mut self.terminal_input).frame(Frame::NONE).margin(Margin::ZERO).font(mono(11.5)).text_color(FG).desired_width(edit_rect.width()));
+                if response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                    self.run_terminal_command();
+                }
+            });
+        }
+    }
+
+    fn draw_chat(&mut self, ui: &mut Ui, rect: Rect) {
+        let p = ui.painter().clone();
+        p.rect_filled(rect, CornerRadius::ZERO, BG);
+        vline(&p, rect, rect.left() + 0.5, BORDER);
+        let header = Rect::from_min_size(rect.min, Vec2::new(rect.width(), TAB_H));
+        p.rect_filled(header, CornerRadius::ZERO, PANEL_ALT);
+        p.text(header.left_center() + Vec2::new(15.0, 0.0), Align2::LEFT_CENTER, "Chat", font(11.5), FG);
+        // Chat title actions: new chat/dropdown, open in editor, overflow, maximize, close.
+        for (i, (center_x, icon, size)) in [
+            (-147.0, icons::ADD, 15.0),
+            (-131.0, icons::CHEVRON_DOWN, 11.0),
+            (-108.0, icons::LAYOUT, 15.0),
+            (-82.0, icons::ELLIPSIS, 13.0),
+            (-46.0, icons::SCREEN_FULL, 14.0),
+            (-20.0, icons::CLOSE, 14.0),
+        ].iter().enumerate() {
+            let r = Rect::from_center_size(Pos2::new(rect.right() + center_x, rect.top() + 16.0), Vec2::new(22.0, 24.0));
+            let clicked = Self::draw_icon_button_sized(ui, r, *icon, &format!("chat-tool-{i}"), false, *size);
+            if clicked && i == 5 { self.chat_visible = false; }
+        }
+        p.line_segment(
+            [Pos2::new(rect.right() - 62.0, rect.top() + 7.0), Pos2::new(rect.right() - 62.0, rect.top() + 26.0)],
+            Stroke::new(1.0, BORDER),
+        );
+
+        let center = Pos2::new(rect.center().x - 6.0, rect.top() + 223.0);
+        if self.chat_messages.is_empty() {
+            p.text(center, Align2::CENTER_CENTER, icons::CHAT_SPARKLE.to_string(), font(39.0), FG_DIM);
+            p.text(center + Vec2::new(0.0, 55.0), Align2::CENTER_CENTER, "Build with Agent", bold(13.0), FG);
+            p.text(center + Vec2::new(0.0, 77.0), Align2::CENTER_CENTER, "AI responses may be inaccurate", font(12.0), FG_DIM);
+            let link_text = "Generate Agent Instructions";
+            let suffix_text = " to onboard";
+            let link_w = ui.fonts_mut(|f| f.layout_no_wrap(link_text.to_string(), font(12.0), LINK).size().x);
+            let suffix_w = ui.fonts_mut(|f| f.layout_no_wrap(suffix_text.to_string(), font(10.5), FG_DIM).size().x);
+            let combined_left = center.x - (link_w + suffix_w) * 0.5;
+            p.text(Pos2::new(combined_left, center.y + 96.0), Align2::LEFT_CENTER, link_text, font(12.0), LINK);
+            p.text(Pos2::new(combined_left + link_w, center.y + 96.0), Align2::LEFT_CENTER, suffix_text, font(12.0), FG_DIM);
+            p.text(center + Vec2::new(0.0, 113.0), Align2::CENTER_CENTER, "AI onto your codebase.", font(12.0), FG_DIM);
+        } else {
+            let mut message_y = rect.top() + 48.0;
+            for (role, text) in self.chat_messages.iter().rev().take(12).rev() {
+                let label_color = if role == "You" { ACCENT } else { FG_DIM };
+                p.text(Pos2::new(rect.left() + 16.0, message_y), Align2::LEFT_CENTER, role.clone(), bold(10.5), label_color);
+                p.text(Pos2::new(rect.left() + 16.0, message_y + 18.0), Align2::LEFT_CENTER, text.chars().take(54).collect::<String>(), font(10.5), FG);
+                message_y += 48.0;
+            }
+        }
+
+        // Copilot enrollment card and composer are contiguous in the reference UI.
+        let card = Rect::from_min_size(Pos2::new(rect.left() + 13.0, rect.bottom() - 284.0), Vec2::new(rect.width() - 26.0, 149.0));
+        let card_radius = CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 };
+        p.rect_filled(card, card_radius, Color32::from_rgb(0x20, 0x25, 0x28));
+        p.rect_stroke(card, card_radius, Stroke::new(1.0, Color32::from_rgb(0x33, 0x35, 0x36)), StrokeKind::Inside);
+        p.text(card.left_top() + Vec2::new(13.0, 17.0), Align2::CENTER_CENTER, icons::INFO.to_string(), font(13.0), FG_DIM);
+        p.text(card.left_top() + Vec2::new(29.0, 21.0), Align2::LEFT_CENTER, "Choose how you want to use", bold(12.0), FG);
+        p.text(card.left_top() + Vec2::new(29.0, 39.0), Align2::LEFT_CENTER, "Copilot.", bold(12.0), FG);
+        p.text(card.left_top() + Vec2::new(29.0, 61.0), Align2::LEFT_CENTER, "Sign in to use GitHub Copilot", font(12.0), FG);
+        p.text(card.left_top() + Vec2::new(29.0, 79.0), Align2::LEFT_CENTER, "models, or add a model with your", font(12.0), FG);
+        p.text(card.left_top() + Vec2::new(29.0, 97.0), Align2::LEFT_CENTER, "own API key.", font(12.0), FG);
+        p.text(Pos2::new(card.right() - 133.0, card.bottom() - 25.0), Align2::CENTER_CENTER, "Add Models", font(11.2), FG_DIM);
+        let sign = Rect::from_min_size(Pos2::new(card.right() - 82.0, card.bottom() - 36.0), Vec2::new(64.0, 24.0));
+        Self::text_button(ui, sign, "Sign In", "chat-card-sign", true);
+
+        let input = Rect::from_min_size(Pos2::new(rect.left() + 13.0, card.bottom()), Vec2::new(rect.width() - 26.0, 103.0));
+        let input_radius = CornerRadius { nw: 0, ne: 0, sw: 5, se: 5 };
+        p.rect_filled(input, input_radius, BG);
+        p.rect_stroke(input, input_radius, Stroke::new(1.0, INPUT_BORDER), StrokeKind::Inside);
+        hline(&p, input, input.top(), INPUT_BORDER);
+        if let Some(tab) = self.tabs.get(self.active_tab).filter(|t| !t.welcome) {
+            let chip = Rect::from_min_size(Pos2::new(input.left() + 6.0, input.top() + 9.0), Vec2::new(106.0, 24.0));
+            // Dashed attachment border.
+            for x in (chip.left() as i32..chip.right() as i32).step_by(5) {
+                let x = x as f32;
+                p.line_segment([Pos2::new(x, chip.top()), Pos2::new((x + 2.5).min(chip.right()), chip.top())], Stroke::new(1.0, FG_DISABLED));
+                p.line_segment([Pos2::new(x, chip.bottom()), Pos2::new((x + 2.5).min(chip.right()), chip.bottom())], Stroke::new(1.0, FG_DISABLED));
+            }
+            for y in (chip.top() as i32..chip.bottom() as i32).step_by(5) {
+                let y = y as f32;
+                p.line_segment([Pos2::new(chip.left(), y), Pos2::new(chip.left(), (y + 2.5).min(chip.bottom()))], Stroke::new(1.0, FG_DISABLED));
+                p.line_segment([Pos2::new(chip.right(), y), Pos2::new(chip.right(), (y + 2.5).min(chip.bottom()))], Stroke::new(1.0, FG_DISABLED));
+            }
+            p.text(chip.left_center() + Vec2::new(13.0, 0.0), Align2::CENTER_CENTER, icons::ADD.to_string(), font(13.0), FG_DIM);
+            p.text(chip.left_center() + Vec2::new(36.0, 0.0), Align2::CENTER_CENTER, icons::INFO.to_string(), font(13.0), Color32::from_rgb(0x51,0x9a,0xba));
+            p.text(chip.left_center() + Vec2::new(52.0, 0.0), Align2::LEFT_CENTER, tab.title.clone(), italic(11.0), FG);
+        }
+        let chat_edit = Rect::from_min_size(input.left_top() + Vec2::new(6.0, 33.0), Vec2::new(input.width() - 19.0, 33.0));
+        ui.scope_builder(UiBuilder::new().max_rect(chat_edit).layout(Layout::left_to_right(Align::Center)), |ui| {
+            let response = ui.add(egui::TextEdit::singleline(&mut self.chat_input).frame(Frame::NONE).margin(Margin::ZERO).font(font(11.0)).text_color(FG).hint_text("Chat with Copilot").desired_width(chat_edit.width()));
+            if response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !self.chat_input.trim().is_empty() {
+                let prompt = self.chat_input.trim().to_string();
+                self.chat_messages.push(("You".into(), prompt.clone()));
+                self.chat_messages.push(("Copilot".into(), "Sign in or add a model to use Copilot chat.".into()));
+                self.chat_input.clear();
+            }
+        });
+        p.text(input.left_bottom() + Vec2::new(13.0, -20.0), Align2::CENTER_CENTER, icons::ADD.to_string(), font(14.0), FG_DIM);
+        p.text(input.left_bottom() + Vec2::new(38.0, -20.0), Align2::LEFT_CENTER, "Models", font(10.5), FG_DIM);
+        p.text(input.right_bottom() + Vec2::new(-45.0, -20.0), Align2::CENTER_CENTER, icons::MIC.to_string(), font(14.0), FG_DIM);
+        p.text(input.right_bottom() + Vec2::new(-19.0, -20.0), Align2::CENTER_CENTER, icons::ARROW_UP.to_string(), font(14.0), FG_DIM);
+                p.text(Pos2::new(rect.left() + 17.0, rect.bottom() - 15.0), Align2::LEFT_CENTER, format!("{}  Copilot   {}", icons::COPILOT, icons::KEYBOARD), font(10.0), FG_DIM);
+    }
+
+    fn draw_statusbar(&mut self, ui: &mut Ui, rect: Rect) {
+        let p = ui.painter().clone();
+        p.rect_filled(rect, CornerRadius::ZERO, BG);
+        hline(&p, rect, rect.top(), BORDER);
+        p.text(rect.left_center() + Vec2::new(15.0, 0.0), Align2::CENTER_CENTER, icons::REMOTE.to_string(), font(12.0), FG);
+        let pill = Rect::from_min_size(Pos2::new(rect.left() + 36.0, rect.top() + 4.0), Vec2::new(128.0, 24.0));
+        p.rect_filled(pill, CornerRadius::same(3), ACCENT);
+        p.text(pill.left_center() + Vec2::new(17.0, 0.0), Align2::CENTER_CENTER, icons::SHIELD.to_string(), font(13.0), Color32::WHITE);
+        p.text(pill.left_center() + Vec2::new(31.0, 0.0), Align2::LEFT_CENTER, "Restricted Mode", font(11.0), Color32::WHITE);
+        p.text(rect.left_center() + Vec2::new(177.0, 0.0), Align2::LEFT_CENTER, format!("{} 0   {} 0", icons::ERROR, icons::WARNING), font(13.0), FG_DIM);
+
+        let (line, col, lang) = self.tabs.get(self.active_tab).map(|t| {
+            let lang = if t.welcome { "" } else if t.title.ends_with(".md") { "Markdown" } else if t.title.ends_with(".rs") { "Rust" } else { "Plain Text" };
+            (t.cursor_line + 1, t.cursor_col + 1, lang)
+        }).unwrap_or((1, 1, ""));
+        let bell = Rect::from_center_size(rect.right_center() + Vec2::new(-26.0, 0.0), Vec2::splat(26.0));
+        Self::draw_icon_button(ui, bell, icons::BELL, "status-bell", false);
+        p.text(rect.right_center() + Vec2::new(-57.0, 0.0), Align2::CENTER_CENTER, icons::COPILOT.to_string(), font(12.0), FG_DIM);
+        if !lang.is_empty() {
+            let base = rect.right();
+            p.text(Pos2::new(base - 398.0, rect.center().y - 1.5), Align2::LEFT_CENTER, format!("Ln {}, Col {}", line, col), font(12.0), FG_DIM);
+            p.text(Pos2::new(base - 318.0, rect.center().y - 1.5), Align2::LEFT_CENTER, "Spaces: 4", font(12.0), FG_DIM);
+            p.text(Pos2::new(base - 244.0, rect.center().y - 1.5), Align2::LEFT_CENTER, "UTF-8", font(12.0), FG_DIM);
+            p.text(Pos2::new(base - 193.0, rect.center().y - 1.5), Align2::LEFT_CENTER, "LF", font(12.0), FG_DIM);
+            p.text(Pos2::new(base - 162.0, rect.center().y - 1.5), Align2::LEFT_CENTER, "{}", font(12.0), FG_DIM);
+            p.text(Pos2::new(base - 141.0, rect.center().y - 1.5), Align2::LEFT_CENTER, lang, font(12.0), FG_DIM);
+        }
+    }
+
+    fn draw_menu_overlay(&mut self, ui: &mut Ui, root: Rect) {
+        let Some(menu) = self.open_menu else { return; };
+        let menus: &[(&str, &str)] = match menu {
+            "File" => &[("New Text File", "Ctrl+N"), ("New File...", ""), ("Open File...", "Ctrl+O"), ("Open Folder...", "Ctrl+K Ctrl+O"), ("Save", "Ctrl+S"), ("Save All", "Ctrl+K S"), ("Close Editor", "Ctrl+W")],
+            "Edit" => &[("Undo", "Ctrl+Z"), ("Redo", "Ctrl+Y"), ("Cut", "Ctrl+X"), ("Copy", "Ctrl+C"), ("Paste", "Ctrl+V"), ("Find", "Ctrl+F")],
+            "View" => &[("Command Palette...", "Ctrl+Shift+P"), ("Explorer", "Ctrl+Shift+E"), ("Search", "Ctrl+Shift+F"), ("Toggle Side Bar", "Ctrl+B"), ("Toggle Panel", "Ctrl+J")],
+            "gear" => &[("Settings", "Ctrl+,"), ("Extensions", "Ctrl+Shift+X"), ("Keyboard Shortcuts", "Ctrl+K Ctrl+S")],
+            _ => &[("Command Palette...", "Ctrl+Shift+P"), ("Settings", ""), ("About", "")],
+        };
+        let x = if menu == "gear" {
+            root.left() + 6.0
+        } else {
+            let center = match menu {
+                "File" => 54.0,
+                "Edit" => 94.0,
+                "Selection" => 152.0,
+                "View" => 213.0,
+                "Go" => 253.0,
+                "Run" => 291.0,
+                _ => 331.0,
+            };
+            root.left() + center - 20.0
+        };
+        let y = if menu == "gear" { root.bottom() - 172.0 } else { root.top() + TITLE_H };
+        let width = 250.0;
+        let height = menus.len() as f32 * 27.0 + 12.0;
+        let rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(width, height));
+        let p = ui.painter().clone();
+        p.rect_filled(rect, CornerRadius::same(4), PANEL_ALT);
+        p.rect_stroke(rect, CornerRadius::same(4), Stroke::new(1.0, BORDER), StrokeKind::Inside);
+        let mut clicked_action = None;
+        for (i, (label, keys)) in menus.iter().enumerate() {
+            let rr = Rect::from_min_size(Pos2::new(rect.left() + 5.0, rect.top() + 6.0 + i as f32 * 27.0), Vec2::new(width - 10.0, 25.0));
+            let response = Self::hover_response(ui, rr, &format!("menu-item-{label}"));
+            Self::paint_hover(ui, &response, rr, 3, 0x16);
+            p.text(rr.left_center() + Vec2::new(12.0, 0.0), Align2::LEFT_CENTER, *label, font(11.5), FG);
+            if !keys.is_empty() { p.text(rr.right_center() + Vec2::new(-12.0, 0.0), Align2::RIGHT_CENTER, *keys, font(10.5), FG_DIM); }
+            if response.clicked() { clicked_action = Some((*label).to_string()); }
+        }
+        if let Some(action) = clicked_action {
+            match action.as_str() {
+                "Save" | "Save All" => self.save_active(),
+                "Command Palette..." => self.command_palette = true,
+                "Toggle Side Bar" | "Explorer" => self.sidebar_visible = !self.sidebar_visible,
+                "Toggle Panel" => self.panel_visible = !self.panel_visible,
+                "Close Editor" => { let ix = self.active_tab; self.close_tab(ix); }
+                "Search" | "Find" => { self.activity = Activity::Search; self.sidebar_visible = true; }
+                "Extensions" => { self.activity = Activity::Extensions; self.sidebar_visible = true; }
+                "New Text File" => {
+                    self.untitled_count += 1;
+                    self.tabs.push(EditorTab::untitled(self.untitled_count));
+                    self.active_tab = self.tabs.len() - 1;
+                }
+                "Open File..." => { self.command_palette = true; self.command_query.clear(); self.command_selected = 0; }
+                "New File..." => { self.creating_file = true; self.creating_folder = false; self.new_file_name.clear(); self.sidebar_visible = true; self.activity = Activity::Explorer; }
+                "Settings" => self.open_settings(),
+                _ => {}
+            }
+            self.open_menu = None;
+        }
+        if ui.input(|i| i.pointer.any_click()) {
+            if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
+                if !rect.contains(pos) { self.open_menu = None; }
+            }
+        }
+    }
+
+    fn draw_rename_dialog(&mut self, ui: &mut Ui, root: Rect) {
+        let Some(path) = self.renaming_path.clone() else { return; };
+        let rect = Rect::from_center_size(root.center(), Vec2::new(360.0, 112.0));
+        let p = ui.painter().clone();
+        p.rect_filled(root, CornerRadius::ZERO, Color32::from_black_alpha(50));
+        p.rect_filled(rect, CornerRadius::same(5), PANEL_ALT);
+        p.rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, BORDER), StrokeKind::Inside);
+        p.text(rect.left_top() + Vec2::new(18.0, 24.0), Align2::LEFT_CENTER, "Rename", bold(12.5), FG);
+        let input = Rect::from_min_size(Pos2::new(rect.left() + 18.0, rect.top() + 42.0), Vec2::new(rect.width() - 36.0, 26.0));
+        p.rect_stroke(input, CornerRadius::same(2), Stroke::new(1.0, ACCENT), StrokeKind::Inside);
+        ui.scope_builder(UiBuilder::new().max_rect(input.shrink2(Vec2::new(7.0, 3.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
+            let out = ui.add(egui::TextEdit::singleline(&mut self.rename_name).frame(Frame::NONE).margin(Margin::ZERO).font(font(11.5)).text_color(FG).desired_width(input.width()));
+            out.request_focus();
+        });
+        let rename_rect = Rect::from_min_size(Pos2::new(rect.right() - 92.0, rect.bottom() - 38.0), Vec2::new(74.0, 26.0));
+        let confirmed = Self::text_button(ui, rename_rect, "Rename", "rename-confirm", true) || ui.input(|i| i.key_pressed(Key::Enter));
+        if confirmed && !self.rename_name.trim().is_empty() {
+            let target = path.parent().unwrap_or(&self.workspace).join(self.rename_name.trim());
+            if fs::rename(&path, &target).is_ok() {
+                for tab in &mut self.tabs {
+                    if tab.path.as_ref() == Some(&path) {
+                        tab.path = Some(target.clone());
+                        tab.title = target.file_name().unwrap_or_default().to_string_lossy().to_string();
+                    }
+                }
+                self.refresh_files();
+            }
+            self.renaming_path = None;
+        }
+        if ui.input(|i| i.key_pressed(Key::Escape)) { self.renaming_path = None; }
+    }
+
+    fn draw_confirm_close(&mut self, ui: &mut Ui, root: Rect) {
+        let Some(index) = self.confirm_close else { return; };
+        let Some(tab) = self.tabs.get(index) else { self.confirm_close = None; return; };
+        let title = tab.title.clone();
+        let rect = Rect::from_center_size(root.center(), Vec2::new(430.0, 145.0));
+        let p = ui.painter().clone();
+        p.rect_filled(root, CornerRadius::ZERO, Color32::from_black_alpha(60));
+        p.rect_filled(rect, CornerRadius::same(5), PANEL_ALT);
+        p.rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, BORDER), StrokeKind::Inside);
+        p.text(rect.left_top() + Vec2::new(20.0, 26.0), Align2::LEFT_CENTER, format!("Do you want to save the changes you made to {title}?"), bold(12.5), FG);
+        p.text(rect.left_top() + Vec2::new(20.0, 49.0), Align2::LEFT_CENTER, "Your changes will be lost if you don't save them.", font(11.5), FG_DIM);
+        let save_rect = Rect::from_min_size(Pos2::new(rect.right() - 96.0, rect.bottom() - 42.0), Vec2::new(80.0, 28.0));
+        let discard_rect = Rect::from_min_size(Pos2::new(rect.right() - 196.0, rect.bottom() - 42.0), Vec2::new(90.0, 28.0));
+        let cancel_rect = Rect::from_min_size(Pos2::new(rect.right() - 276.0, rect.bottom() - 42.0), Vec2::new(70.0, 28.0));
+        if Self::text_button(ui, save_rect, "Save", "confirm-save", true) {
+            self.active_tab = index;
+            self.save_active();
+            self.remove_tab(index);
+            self.confirm_close = None;
+        }
+        if Self::text_button(ui, discard_rect, "Don't Save", "confirm-discard", false) {
+            self.remove_tab(index);
+            self.confirm_close = None;
+        }
+        if Self::text_button(ui, cancel_rect, "Cancel", "confirm-cancel", false) || ui.input(|i| i.key_pressed(Key::Escape)) {
+            self.confirm_close = None;
+        }
+    }
+
+    fn workspace_files(&self) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        fn walk(path: &Path, out: &mut Vec<PathBuf>) {
+            if out.len() >= 200 { return; }
+            if let Ok(entries) = fs::read_dir(path) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    if name.starts_with('.') || name == "target" || name == "node_modules" { continue; }
+                    if path.is_dir() { walk(&path, out); } else { out.push(path); }
+                }
+            }
+        }
+        walk(&self.workspace, &mut out);
+        out.sort();
+        out
+    }
+
+    fn draw_command_palette(&mut self, ui: &mut Ui, root: Rect) {
+        if !self.command_palette { return; }
+        let width = 590.0_f32.min(root.width() - 120.0);
+        let x = root.center().x - width / 2.0;
+        let y = root.top() + 5.0;
+        let command_mode = self.command_query.starts_with('>');
+        let query = if command_mode { self.command_query.trim_start_matches('>').trim_start().to_string() } else { self.command_query.clone() };
+        let mut entries: Vec<(String, String)> = Vec::new();
+        if command_mode {
+            for (label, action) in [
+                ("Accounts: Manage Accounts", "noop"),
+                ("Accounts: Manage Extension Account Preferences...", "noop"),
+                ("Accounts: Manage Trusted Extensions For Account", "noop"),
+                ("Accounts: Manage Trusted MCP Servers For Account", "noop"),
+                ("Add Cursor Above", "noop"),
+                ("Add Cursor Below", "noop"),
+                ("Add Cursors to Bottom", "noop"),
+                ("Add Cursors to Line Ends", "noop"),
+                ("Add Cursors to Top", "noop"),
+                ("Add Data Breakpoint at Address", "noop"),
+                ("Add Function Breakpoint", "noop"),
+                ("Add Line Comment", "noop"),
+                ("Toggle Line Comment", "toggle-comment"),
+                ("Delete Line", "delete-line"),
+                ("Copy Line Down", "copy-line-down"),
+                ("Copy Line Up", "copy-line-up"),
+                ("Move Line Down", "move-line-down"),
+                ("Move Line Up", "move-line-up"),
+                ("File: Save", "save"),
+                ("File: Save All", "save-all"),
+                ("File: New File", "new"),
+                ("File: Close Editor", "close"),
+                ("File: Revert File", "revert"),
+                ("View: Toggle Primary Side Bar", "sidebar"),
+                ("View: Toggle Panel", "panel"),
+                ("View: Toggle Chat", "chat"),
+                ("View: Split Editor", "split-editor"),
+                ("View: Focus Explorer", "explorer"),
+                ("View: Focus Search", "search"),
+                ("View: Focus Source Control", "source-control"),
+                ("View: Focus Run and Debug", "run"),
+                ("View: Focus Extensions", "extensions"),
+                ("Preferences: Open Settings", "settings"),
+                ("Terminal: Create New Terminal", "terminal"),
+                ("Markdown: Open Preview", "markdown-preview"),
+                ("Find", "find"),
+                ("Go to File...", "quick-open"),
+                ("Help: Welcome", "welcome"),
+            ] {
+                if label.to_lowercase().contains(&query.to_lowercase()) {
+                    entries.push((label.to_string(), action.to_string()));
+                }
+            }
+        } else if !query.starts_with(':') {
+            for path in self.workspace_files() {
+                let relative = path.strip_prefix(&self.workspace).unwrap_or(&path).to_string_lossy().to_string();
+                if relative.to_lowercase().contains(&query.to_lowercase()) {
+                    entries.push((relative, format!("file:{}", path.display())));
+                }
+            }
+        }
+        let filtered: Vec<_> = entries.iter().collect();
+        if self.command_selected >= filtered.len() { self.command_selected = filtered.len().saturating_sub(1); }
+        let height = 34.0 + filtered.len().min(11) as f32 * 22.0 + 8.0;
+        let rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(width, height));
+        let p = ui.painter().clone();
+        p.rect_filled(rect, CornerRadius::same(5), PANEL_ALT);
+        p.rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, BORDER), StrokeKind::Inside);
+        let input_rect = Rect::from_min_size(Pos2::new(rect.left() + 2.0, rect.top() + 2.0), Vec2::new(rect.width() - 4.0, 29.0));
+        ui.scope_builder(UiBuilder::new().max_rect(input_rect.shrink2(Vec2::new(8.0, 3.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
+            let out = ui.add(egui::TextEdit::singleline(&mut self.command_query).frame(Frame::NONE).margin(Margin::ZERO).font(font(13.0)).text_color(FG).hint_text("Type a command or search"));
+            out.request_focus();
+        });
+        p.rect_stroke(input_rect, CornerRadius::same(2), Stroke::new(1.0, ACCENT), StrokeKind::Inside);
+        let mut run = None;
+        for (i, (label, action)) in filtered.iter().take(11).enumerate() {
+            let rr = Rect::from_min_size(Pos2::new(rect.left() + 2.0, rect.top() + 34.0 + i as f32 * 22.0), Vec2::new(rect.width() - 4.0, 22.0));
+            let selected = i == self.command_selected;
+            if selected { p.rect_filled(rr, CornerRadius::ZERO, BUTTON); }
+            let response = Self::hover_response(ui, rr, &format!("palette-{i}"));
+            if response.hovered() && !selected { Self::paint_hover(ui, &response, rr, 3, 0x10); }
+            p.text(rr.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, label.clone(), font(12.5), FG);
+            let keybinding = match label.as_str() {
+                "Add Cursor Above" => "Shift + Alt + UpArrow",
+                "Add Cursor Below" => "Shift + Alt + DownArrow",
+                "Add Cursors to Line Ends" => "Shift + Alt + I",
+                "Add Line Comment" => "Ctrl + K  Ctrl + C",
+                _ => "",
+            };
+            if !keybinding.is_empty() {
+                let key_font = font(9.5);
+                let key_w = ui.fonts_mut(|f| f.layout_no_wrap(keybinding.to_string(), key_font.clone(), FG_DIM).size().x) + 12.0;
+                let key_rect = Rect::from_center_size(rr.right_center() + Vec2::new(-8.0 - key_w / 2.0, 0.0), Vec2::new(key_w, 14.0));
+                p.rect_filled(key_rect, CornerRadius::same(3), Color32::from_rgb(0x30, 0x31, 0x32));
+                p.rect_stroke(key_rect, CornerRadius::same(3), Stroke::new(1.0, BORDER), StrokeKind::Inside);
+                p.text(key_rect.center(), Align2::CENTER_CENTER, keybinding, key_font, FG_DIM);
+            }
+            if response.clicked() { run = Some((*action).to_string()); }
+        }
+        if ui.input(|i| i.key_pressed(Key::ArrowDown)) { self.command_selected = (self.command_selected + 1).min(filtered.len().saturating_sub(1)); }
+        if ui.input(|i| i.key_pressed(Key::ArrowUp)) { self.command_selected = self.command_selected.saturating_sub(1); }
+        if ui.input(|i| i.key_pressed(Key::Enter)) {
+            if query.starts_with(':') {
+                if let Ok(line) = query.trim_start_matches(':').trim().parse::<usize>() {
+                    if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                        let max_line = tab.content.lines().count().saturating_sub(1);
+                        tab.cursor_line = line.saturating_sub(1).min(max_line);
+                        tab.cursor_col = 0;
+                        self.editor_scroll_target = Some((tab.cursor_line as f32 * LINE_H - 95.0).max(0.0));
+                    }
+                }
+                self.command_palette = false;
+                self.command_query.clear();
+                return;
+            }
+            if let Some((_, action)) = filtered.get(self.command_selected) { run = Some((*action).to_string()); }
+        }
+        if let Some(action) = run {
+            if let Some(path) = action.strip_prefix("file:") {
+                self.open_file(PathBuf::from(path));
+            } else {
+            match action.as_str() {
+                "save" => self.save_active(),
+                "save-all" => self.save_all(),
+                "toggle-comment" => self.toggle_active_line_comment(),
+                "delete-line" => self.delete_active_line(),
+                "copy-line-down" => self.copy_active_line(1),
+                "copy-line-up" => self.copy_active_line(-1),
+                "move-line-down" => self.move_active_line(1),
+                "move-line-up" => self.move_active_line(-1),
+                "split-editor" => self.editor_split = !self.editor_split,
+                "new" => { self.creating_file = true; self.sidebar_visible = true; self.activity = Activity::Explorer; }
+                "sidebar" => self.sidebar_visible = !self.sidebar_visible,
+                "panel" => self.panel_visible = !self.panel_visible,
+                "chat" => self.chat_visible = !self.chat_visible,
+                "close" => { let ix = self.active_tab; self.close_tab(ix); }
+                "terminal" => { self.panel_visible = true; self.bottom_tab = 3; }
+                "explorer" => { self.activity = Activity::Explorer; self.sidebar_visible = true; }
+                "search" => { self.activity = Activity::Search; self.sidebar_visible = true; }
+                "source-control" => { self.activity = Activity::SourceControl; self.sidebar_visible = true; }
+                "run" => { self.activity = Activity::Run; self.sidebar_visible = true; }
+                "extensions" => { self.activity = Activity::Extensions; self.sidebar_visible = true; }
+                "settings" => self.open_settings(),
+                "markdown-preview" => self.preview_visible = !self.preview_visible,
+                "find" => { self.find_visible = true; self.find_needs_focus = true; }
+                "welcome" => {
+                    if let Some(index) = self.tabs.iter().position(|tab| tab.welcome) {
+                        self.active_tab = index;
+                    } else {
+                        self.tabs.push(EditorTab::welcome());
+                        self.active_tab = self.tabs.len() - 1;
+                    }
+                }
+                "quick-open" => { self.command_palette = true; self.command_query.clear(); self.command_selected = 0; return; }
+                "revert" => {
+                    if let Some(tab) = self.tabs.get_mut(self.active_tab) { tab.content = tab.saved.clone(); }
+                }
+                _ => {}
+            }
+            }
+            self.command_palette = false;
+            self.command_query.clear();
+        }
+    }
+}
+
+fn markdown_plain(text: &str) -> String {
+    let mut out = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '[' => {
+                let mut label = String::new();
+                let mut closed = false;
+                for c in chars.by_ref() {
+                    if c == ']' { closed = true; break; }
+                    label.push(c);
+                }
+                if closed {
+                    if chars.peek() == Some(&'(') {
+                        let mut depth = 0;
+                        for c in chars.by_ref() {
+                            if c == '(' { depth += 1; }
+                            if c == ')' {
+                                depth -= 1;
+                                if depth == 0 { break; }
+                            }
+                        }
+                    }
+                    out.push_str(&label);
+                } else {
+                    out.push('[');
+                    out.push_str(&label);
+                }
+            }
+            '*' | '_' | '`' => {}
+            '\\' => { if let Some(c) = chars.next() { out.push(c); } }
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn wrap_text(text: &str, width: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut current = String::new();
+    for word in text.split_whitespace() {
+        if !current.is_empty() && current.len() + word.len() + 1 > width {
+            lines.push(std::mem::take(&mut current));
+        }
+        if !current.is_empty() { current.push(' '); }
+        current.push_str(word);
+    }
+    if !current.is_empty() { lines.push(current); }
+    if lines.is_empty() { lines.push(String::new()); }
+    lines
+}
+
+fn shlex_quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
+}
+
+fn first_heading(text: &str) -> String {
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('#') { return trimmed.trim_start_matches('#').trim().to_string(); }
+        if !trimmed.is_empty() { return trimmed.chars().take(40).collect(); }
+    }
+    "Untitled".into()
+}
+
+impl eframe::App for VSCodeClone {
+    fn ui(&mut self, root_ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = root_ui.ctx().clone();
+        let ctx = &ctx;
+        self.handle_keys(ctx);
+        self.status_save_flash = (self.status_save_flash - ctx.input(|i| i.stable_dt)).max(0.0);
+        egui::CentralPanel::default().frame(Frame::NONE).show(root_ui, |ui| {
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            let rect = ui.max_rect();
+            self.draw_root(ui, rect);
+        });
+        if self.auto_save {
+            for tab in &mut self.tabs {
+                if tab.dirty() {
+                    if let Some(path) = &tab.path {
+                        if fs::write(path, &tab.content).is_ok() { tab.saved = tab.content.clone(); }
+                    }
+                }
+            }
+        }
+        ctx.request_repaint_after(std::time::Duration::from_millis(120));
+    }
+}
+
+fn highlight_job(text: &str, extension: &str) -> egui::text::LayoutJob {
+    use egui::text::{ByteIndex, LayoutJob, LayoutSection, TextFormat, TextWrapping};
+    let mut job = LayoutJob {
+        text: text.to_string(),
+        sections: Vec::new(),
+        wrap: TextWrapping::default(),
+        first_row_min_height: LINE_H,
+        break_on_newline: true,
+        halign: Align::LEFT,
+        ..Default::default()
+    };
+    if text.is_empty() { return job; }
+    if extension == "md" {
+        let mut cursor = 0usize;
+        for line in text.split_inclusive('\n') {
+            let content_len = line.trim_end_matches('\n').len();
+            let content = &line[..content_len];
+            let trimmed = content.trim_start();
+            let base_color = if trimmed.starts_with('#') { SYN_MD_HEADING } else if trimmed.starts_with('>') { SYN_PROPERTY } else { EDITOR_FG };
+            let leading = content.len() - trimmed.len();
+            if content_len > 0 {
+                let mut code_spans = Vec::new();
+                let mut search = 0usize;
+                while let Some(open_rel) = content[search..].find('`') {
+                    let open = search + open_rel;
+                    if let Some(close_rel) = content[open + 1..].find('`') {
+                        let close = open + 1 + close_rel;
+                        code_spans.push((open, close + 1));
+                        search = close + 1;
+                    } else { break; }
+                }
+                let bullet = trimmed.starts_with(['-', '*']) && trimmed.chars().nth(1) == Some(' ');
+                let mut points = vec![0usize, content_len];
+                if bullet {
+                    points.push(leading);
+                    points.push((leading + 1).min(content_len));
+                }
+                for (a, b) in &code_spans {
+                    points.push(*a);
+                    points.push(*b);
+                }
+                points.sort_unstable();
+                points.dedup();
+                for pair in points.windows(2) {
+                    let (a, b) = (pair[0], pair[1]);
+                    if a >= b { continue; }
+                    let in_code = code_spans.iter().any(|(ca, cb)| a >= *ca && b <= *cb);
+                    let color = if in_code { SYN_MD_HEADING } else if bullet && a == leading { SYN_TYPE } else { base_color };
+                    push_section(&mut job, cursor + a, cursor + b, color);
+                }
+            }
+            if line.len() > content_len {
+                push_section(&mut job, cursor + content_len, cursor + line.len(), EDITOR_FG);
+            }
+            cursor += line.len();
+        }
+        if cursor < text.len() { push_section(&mut job, cursor, text.len(), EDITOR_FG); }
+        return job;
+    }
+    let keywords: &[&str] = match extension {
+        "rs" => &["fn", "let", "mut", "pub", "struct", "enum", "impl", "use", "mod", "match", "if", "else", "for", "while", "loop", "return", "const", "static", "trait", "where", "async", "await", "move", "self", "Self", "crate"],
+        "md" => &[],
+        "js" | "ts" | "tsx" | "jsx" => &["function", "const", "let", "var", "return", "if", "else", "for", "while", "import", "export", "from", "class", "new", "async", "await"],
+        "py" => &["def", "class", "return", "if", "else", "elif", "for", "while", "import", "from", "as", "with", "try", "except", "lambda", "None", "True", "False"],
+        _ => &[],
+    };
+    let mut sections: Vec<(usize, usize, Color32)> = Vec::new();
+    let mut start = 0usize;
+    let mut state = 0u8;
+    let bytes = text.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if state == 0 {
+            if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+                if start < i { sections.push((start, i, EDITOR_FG)); }
+                start = i;
+                while i < bytes.len() && bytes[i] != b'\n' { i += 1; }
+                sections.push((start, i, SYN_COMMENT));
+                start = i;
+                continue;
+            }
+            if b == b'"' || b == b'\'' {
+                if start < i { sections.push((start, i, EDITOR_FG)); }
+                start = i;
+                state = b;
+                i += 1;
+                continue;
+            }
+        } else if b as u8 == state && bytes.get(i.wrapping_sub(1)) != Some(&b'\\') {
+            let mut lookahead = i + 1;
+            while lookahead < bytes.len() && bytes[lookahead].is_ascii_whitespace() { lookahead += 1; }
+            let string_color = if extension == "json" && bytes.get(lookahead) == Some(&b':') { SYN_PROPERTY } else { SYN_STRING };
+            sections.push((start, i + 1, string_color));
+            i += 1;
+            start = i;
+            state = 0;
+            continue;
+        }
+        i += 1;
+    }
+    if start < bytes.len() { sections.push((start, bytes.len(), if state == 0 { EDITOR_FG } else { SYN_STRING })); }
+
+    let mut final_sections = Vec::new();
+    for (s, e, color) in sections {
+        if color != EDITOR_FG {
+            final_sections.push((s, e, color));
+            continue;
+        }
+        let segment = &text[s..e];
+        let mut pos = 0usize;
+        for word in segment.split_inclusive(|c: char| !(c == '_' || c == '$' || c.is_ascii_alphanumeric())) {
+            let word_start = pos;
+            let word_end = pos + word.len();
+            pos = word_end;
+            let trimmed = word.trim_end_matches(|c: char| !(c == '_' || c == '$' || c.is_ascii_alphanumeric()));
+            let punct_start = word_start + trimmed.len();
+            if keywords.contains(&trimmed) {
+                if word_start < punct_start { final_sections.push((s + word_start, s + punct_start, SYN_KEYWORD)); }
+                if punct_start < word_end { final_sections.push((s + punct_start, s + word_end, EDITOR_FG)); }
+            } else if trimmed.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false) {
+                if word_start < punct_start { final_sections.push((s + word_start, s + punct_start, SYN_NUMBER)); }
+                if punct_start < word_end { final_sections.push((s + punct_start, s + word_end, EDITOR_FG)); }
+            } else if !trimmed.is_empty() && word[trimmed.len()..].starts_with(['(', '!']) {
+                if word_start < punct_start { final_sections.push((s + word_start, s + punct_start, SYN_FUNCTION)); }
+                if punct_start < word_end { final_sections.push((s + punct_start, s + word_end, EDITOR_FG)); }
+            } else if !word.trim().is_empty() && word.trim().chars().all(|c| matches!(c, '{' | '}')) {
+                final_sections.push((s + word_start, s + word_end, SYN_BRACKET));
+            } else if extension == "md" && trimmed.starts_with('#') {
+                final_sections.push((s + word_start, s + word_end, SYN_KEYWORD));
+            } else {
+                final_sections.push((s + word_start, s + word_end, EDITOR_FG));
+            }
+        }
+    }
+    final_sections.sort_by_key(|(s, _, _)| *s);
+    final_sections.dedup_by(|a, b| {
+        if a.0 == b.0 && a.1 == b.1 { true } else { false }
+    });
+    let mut cursor = 0usize;
+    for (s, e, color) in final_sections {
+        if s > cursor {
+            push_section(&mut job, cursor, s, EDITOR_FG);
+        }
+        if e > s { push_section(&mut job, s, e, color); }
+        cursor = cursor.max(e);
+    }
+    if cursor < text.len() { push_section(&mut job, cursor, text.len(), EDITOR_FG); }
+    job
+}
+
+fn push_section(job: &mut egui::text::LayoutJob, start: usize, end: usize, color: Color32) {
+    use egui::text::{ByteIndex, LayoutSection, TextFormat};
+    job.sections.push(LayoutSection {
+        leading_space: 0.0,
+        wrap_indent: 0.0,
+        byte_range: ByteIndex(start)..ByteIndex(end),
+        format: TextFormat {
+            font_id: mono(14.0),
+            line_height: Some(LINE_H),
+            color,
+            ..Default::default()
+        },
+    });
+}

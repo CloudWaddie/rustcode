@@ -2103,15 +2103,19 @@ impl VSCodeClone {
                         if index == self.completion_selected { p.rect_filled(row, CornerRadius::ZERO, Color32::from_rgb(0x04, 0x3f, 0x5e)); }
                         let response = Self::hover_response(ui, row, &format!("completion-{index}"));
                         if response.hovered() && index != self.completion_selected { p.rect_filled(row, CornerRadius::ZERO, Color32::from_white_alpha(8)); }
-                        let (icon, color) = match *kind {
+                        let (_icon, color) = match *kind {
                             "keyword" => ("K", Color32::from_rgb(0xc5, 0x86, 0xc0)),
                             "macro" => ("M", Color32::from_rgb(0xdc, 0xdc, 0xaa)),
                             "value" => ("V", Color32::from_rgb(0x4e, 0x94, 0xce)),
                             _ => ("S", Color32::from_rgb(0x9c, 0xdc, 0xfe)),
                         };
-                        let badge = Rect::from_center_size(row.left_center() + Vec2::new(12.0, 0.0), Vec2::splat(15.0));
-                        p.rect_filled(badge, CornerRadius::same(3), color);
-                        p.text(badge.center(), Align2::CENTER_CENTER, icon, bold(9.0), Color32::from_rgb(0x18, 0x19, 0x1a));
+                        let glyph = match *kind {
+                            "keyword" => icons::SYMBOL_KEYWORD,
+                            "macro" => icons::SYMBOL_METHOD,
+                            "value" => icons::SYMBOL_VARIABLE,
+                            _ => icons::SYMBOL_SNIPPET,
+                        };
+                        p.text(row.left_center() + Vec2::new(12.0, 0.0), Align2::CENTER_CENTER, glyph.to_string(), font(13.0), color);
                         p.text(row.left_center() + Vec2::new(28.0, 0.0), Align2::LEFT_CENTER, item, mono(11.5), EDITOR_FG);
                         p.text(row.right_center() + Vec2::new(-9.0, 0.0), Align2::RIGHT_CENTER, *kind, font(9.5), FG_DIM);
                         if response.clicked() {

@@ -91,3 +91,7 @@ pub const GITHUB_INVERTED: char = '\u{eba1}';
 pub const COPILOT_COMPACT: char = '\u{ec8a}';
 pub const AGENT_COMPACT: char = '\u{ecc0}';
 pub const WINDOW_COMPACT: char = '\u{ec97}';
+pub const SYMBOL_VARIABLE: char = '\u{ea88}';
+pub const SYMBOL_METHOD: char = '\u{ea8c}';
+pub const SYMBOL_KEYWORD: char = '\u{eb62}';
+pub const SYMBOL_SNIPPET: char = '\u{eb66}';

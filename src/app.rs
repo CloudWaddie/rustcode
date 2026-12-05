@@ -445,6 +445,7 @@ pub struct VSCodeClone {
     explorer_clipboard: Option<(PathBuf, bool)>,
     renaming_path: Option<PathBuf>,
     rename_name: String,
+    outline_expanded: bool,
     sidebar_width: f32,
     chat_width: f32,
     panel_height: f32,
@@ -562,6 +563,7 @@ impl VSCodeClone {
             explorer_clipboard: None,
             renaming_path: None,
             rename_name: String::new(),
+            outline_expanded: true,
             sidebar_width: SIDEBAR_W,
             chat_width: CHAT_W,
             panel_height: 190.0,
@@ -1481,14 +1483,47 @@ impl VSCodeClone {
         }
 
         let section_h = 27.0;
-        let outline = Rect::from_min_size(Pos2::new(rect.left(), rect.bottom() - section_h * 2.0), Vec2::new(rect.width(), section_h));
+        let outline_h = if self.outline_expanded { 160.0 } else { section_h };
+        let outline = Rect::from_min_size(Pos2::new(rect.left(), rect.bottom() - section_h - outline_h), Vec2::new(rect.width(), outline_h));
         let timeline = Rect::from_min_size(Pos2::new(rect.left(), rect.bottom() - section_h), Vec2::new(rect.width(), section_h));
-        for (i, (r, label)) in [(outline, "Outline"), (timeline, "Timeline")].iter().enumerate() {
-            hline(&p, rect, r.top(), BORDER);
-            p.text(r.left_center() + Vec2::new(16.0, 0.0), Align2::CENTER_CENTER, icons::CHEVRON_RIGHT.to_string(), font(10.5), FG_DIM);
-            p.text(r.left_center() + Vec2::new(33.0, 0.0), Align2::LEFT_CENTER, *label, font(11.5), FG_DIM);
-            let _ = i;
+        hline(&p, rect, outline.top(), BORDER);
+        let header = Rect::from_min_size(outline.min, Vec2::new(rect.width(), section_h));
+        let response = Self::hover_response(ui, header, "outline-header");
+        Self::paint_hover(ui, &response, header, 0, 0x10);
+        if response.clicked() { self.outline_expanded = !self.outline_expanded; }
+        p.text(header.left_center() + Vec2::new(16.0, 0.0), Align2::CENTER_CENTER, if self.outline_expanded { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT }.to_string(), font(10.5), FG_DIM);
+        p.text(header.left_center() + Vec2::new(33.0, 0.0), Align2::LEFT_CENTER, "Outline", font(11.5), FG_DIM);
+        if self.outline_expanded {
+            let mut y = header.bottom() + 5.0;
+            if let Some(tab) = self.tabs.get(self.active_tab) {
+                let mut symbols = Vec::new();
+                for (line_index, line) in tab.content.lines().enumerate() {
+                    let trimmed = line.trim_start();
+                    let is_rs = tab.path.as_ref().and_then(|path| path.extension()).is_some_and(|extension| extension == "rs");
+                    let name = if is_rs && ["fn ", "struct ", "enum ", "trait ", "impl ", "const ", "static "].iter().any(|prefix| trimmed.starts_with(prefix) || trimmed.starts_with(&format!("pub {prefix}")) || trimmed.starts_with(&format!("pub(crate) {prefix}"))) {
+                        trimmed.trim_start_matches("pub(crate) ").trim_start_matches("pub ").split_whitespace().nth(1).map(|text| text.trim_end_matches(|ch: char| ch == '(' || ch == '<' || ch == ':' || ch == '{').to_string())
+                    } else if trimmed.starts_with('#') {
+                        Some(trimmed.trim_start_matches('#').trim().to_string())
+                    } else { None };
+                    if let Some(name) = name.filter(|name| !name.is_empty()) { symbols.push((line_index, name, trimmed.starts_with('#'))); }
+                }
+                for (line_index, name, heading) in symbols.into_iter().take(12) {
+                    if y + 18.0 > outline.bottom() { break; }
+                    let row = Rect::from_min_size(Pos2::new(rect.left() + 7.0, y), Vec2::new(rect.width() - 14.0, 19.0));
+                    let response = Self::hover_response(ui, row, &format!("outline-{line_index}"));
+                    Self::paint_hover(ui, &response, row, 3, 0x12);
+                    p.text(row.left_center() + Vec2::new(16.0, 0.0), Align2::LEFT_CENTER, if heading { format!("H  {name}") } else { format!("ƒ  {name}") }, font(11.0), if heading { FG } else { FG_DIM });
+                    if response.clicked() {
+                        if let Some(tab) = self.tabs.get_mut(self.active_tab) { tab.cursor_line = line_index; tab.cursor_col = 0; }
+                        self.editor_scroll_target = Some((line_index as f32 * LINE_H - 95.0).max(0.0));
+                    }
+                    y += 19.0;
+                }
+            }
         }
+        hline(&p, rect, timeline.top(), BORDER);
+        p.text(timeline.left_center() + Vec2::new(16.0, 0.0), Align2::CENTER_CENTER, icons::CHEVRON_RIGHT.to_string(), font(10.5), FG_DIM);
+        p.text(timeline.left_center() + Vec2::new(33.0, 0.0), Align2::LEFT_CENTER, "Timeline", font(11.5), FG_DIM);
     }
 
 

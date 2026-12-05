@@ -82,7 +82,7 @@ Development executables under Cargo's `target/` directory are not overwritten. S
 - Markdown preview with headings, wrapping, bullets, numbered lists, blockquotes, code blocks, horizontal rules, links, and inline formatting cleanup.
 - Interactive Settings editor with working minimap, line-number, and auto-save toggles.
 - Source-control sidebar with repository status and commit action.
-- Bottom panel tabs and a PTY-backed terminal with ANSI/true-color rendering, shell interaction, control keys, cursor display, working-directory continuity, and resizable terminal geometry.
+- Bottom panel tabs and a PTY-backed terminal with ANSI/true-color rendering, shell interaction, control keys, cursor display, working-directory continuity, mouse-wheel scrollback, and resizable terminal geometry.
 - Run/debug facade, extensions browser facade, chat composer, Copilot enrollment card, independent split editor groups, and Markdown preview side-by-side layout.
 
 ## Running
@@ -109,6 +109,6 @@ The script prints per-region MAE and exact/near-exact pixel percentages and writ
 
 ## Remaining parity gaps
 
-rust-code is not yet a complete VS Code implementation. Major gaps include a real extension host, language servers, complete terminal scrollback/selection/mouse protocol behavior, full language-server semantic IntelliSense/type analysis, debugging, native dialogs, full keybinding coverage, remote development, accounts/Copilot integration, and complete TextMate grammar fidelity.
+rust-code is not yet a complete VS Code implementation. Major gaps include a real extension host, language servers, complete terminal selection/mouse protocol behavior, full language-server semantic IntelliSense/type analysis, debugging, native dialogs, full keybinding coverage, remote development, accounts/Copilot integration, and complete TextMate grammar fidelity.
 
 This project is an independent interface clone for engineering experimentation and is not affiliated with or endorsed by Microsoft.

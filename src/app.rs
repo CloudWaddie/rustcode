@@ -379,6 +379,7 @@ pub struct VSCodeClone {
     terminal_parser: std::sync::Arc<std::sync::Mutex<vt100::Parser>>,
     terminal_focused: bool,
     terminal_size: (u16, u16),
+    terminal_scrollback: usize,
     status_save_flash: f32,
     new_file_name: String,
     creating_file: bool,
@@ -465,6 +466,7 @@ impl VSCodeClone {
             terminal_parser: std::sync::Arc::new(std::sync::Mutex::new(vt100::Parser::new(24, 100, 1000))),
             terminal_focused: false,
             terminal_size: (24, 100),
+            terminal_scrollback: 0,
             status_save_flash: 0.0,
             new_file_name: String::new(),
             creating_file: false,
@@ -2439,7 +2441,11 @@ impl VSCodeClone {
             let mut output = Vec::new();
             while let Ok(chunk) = rx.try_recv() { output.extend_from_slice(&chunk); }
             if !output.is_empty() {
-                if let Ok(mut parser) = self.terminal_parser.lock() { parser.process(&output); }
+                if let Ok(mut parser) = self.terminal_parser.lock() {
+                    parser.process(&output);
+                    self.terminal_scrollback = 0;
+                    parser.set_scrollback(0);
+                }
             }
         }
     }
@@ -2476,6 +2482,18 @@ impl VSCodeClone {
     fn handle_terminal_input(&mut self, ui: &mut Ui, body: Rect) {
         let response = ui.interact(body, ui.id().with("terminal-input-area"), Sense::click());
         if response.clicked() { self.terminal_focused = true; }
+        if response.hovered() {
+            let delta = ui.input(|i| i.smooth_scroll_delta.y);
+            if delta != 0.0 {
+                if let Ok(mut parser) = self.terminal_parser.lock() {
+                    let max = parser.screen().scrollback();
+                    let amount = (delta.abs() / 16.0).ceil().max(1.0) as usize;
+                    if delta > 0.0 { self.terminal_scrollback = (self.terminal_scrollback + amount).min(max); }
+                    else { self.terminal_scrollback = self.terminal_scrollback.saturating_sub(amount); }
+                    parser.set_scrollback(self.terminal_scrollback);
+                }
+            }
+        }
         if ui.input(|i| i.pointer.any_click()) {
             if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
                 if !body.contains(pos) { self.terminal_focused = false; }

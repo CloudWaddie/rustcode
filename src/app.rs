@@ -2125,6 +2125,27 @@ impl VSCodeClone {
                     tab.cursor_col = before.rsplit('\n').next().map(|s| s.chars().count()).unwrap_or(0);
                 }
                 if completion_popup.is_none() {
+                    if let Some(line_text) = tab.content.lines().nth(tab.cursor_line) {
+                        let before_cursor: String = line_text.chars().take(tab.cursor_col).collect();
+                        if let Some(open_paren) = before_cursor.rfind('(') {
+                            let callee: String = before_cursor[..open_paren].chars().rev().take_while(|ch| ch.is_alphanumeric() || *ch == '_' || *ch == '!').collect::<String>().chars().rev().collect();
+                            if let Some((signature, documentation)) = completion_documentation(&callee) {
+                                let active_arg = before_cursor[open_paren + 1..].matches(',').count() + 1;
+                                let width = 350.0;
+                                let height = 70.0;
+                                let char_w = ui.fonts_mut(|f| f.glyph_width(&mono(14.0), 'm'));
+                                let x = (rect.left() + gutter_w + tab.cursor_col as f32 * char_w - 24.0).clamp(rect.left() + 8.0, rect.right() - width - 8.0);
+                                let y = (rect.top() + tab.cursor_line as f32 * LINE_H - self.editor_scroll - height - 4.0).max(rect.top() + 4.0);
+                                let tip = Rect::from_min_size(Pos2::new(x, y), Vec2::new(width, height));
+                                p.rect_filled(tip, CornerRadius::same(4), Color32::from_rgb(0x25, 0x26, 0x27));
+                                p.rect_stroke(tip, CornerRadius::same(4), Stroke::new(1.0, BORDER), StrokeKind::Inside);
+                                p.text(tip.left_top() + Vec2::new(11.0, 17.0), Align2::LEFT_CENTER, signature, mono(11.5), EDITOR_FG);
+                                p.text(tip.left_top() + Vec2::new(11.0, 39.0), Align2::LEFT_CENTER, format!("argument {active_arg} — {documentation}"), font(10.5), FG_DIM);
+                            }
+                        }
+                    }
+                }
+                if completion_popup.is_none() {
                     if let Some(hover_pos) = output.response.hover_pos() {
                         let char_w = ui.fonts_mut(|f| f.glyph_width(&mono(14.0), 'm'));
                         let hover_line = ((hover_pos.y - rect.top() + self.editor_scroll) / LINE_H).floor().max(0.0) as usize;

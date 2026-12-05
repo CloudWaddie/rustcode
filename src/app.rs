@@ -3312,7 +3312,8 @@ Log (Extension Host): No extension host running".to_string(),
         p.text(pill.left_center() + Vec2::new(17.0, 0.0), Align2::CENTER_CENTER, icons::SHIELD.to_string(), font(13.0), Color32::WHITE);
         p.text(pill.left_center() + Vec2::new(31.0, 0.0), Align2::LEFT_CENTER, "Restricted Mode", font(11.0), Color32::WHITE);
         let problem_count = self.active_diagnostics().iter().filter(|diagnostic| diagnostic.5 == 1).count();
-        let branch = if self.git_status_dirty { String::new() } else { self.git_branch_cache.clone() };
+        let _ = self.git_status();
+        let branch = self.git_branch_cache.clone();
         let mut status_x = 177.0;
         if !branch.is_empty() {
             p.text(rect.left_center() + Vec2::new(status_x, 0.0), Align2::LEFT_CENTER, format!("{} {}", icons::SOURCE_CONTROL, branch), font(11.5), FG_DIM);

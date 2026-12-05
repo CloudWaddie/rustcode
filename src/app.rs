@@ -288,6 +288,31 @@ fn completion_documentation(word: &str) -> Option<(&'static str, &'static str)> 
     }
 }
 
+
+fn simple_diagnostics(text: &str) -> Vec<(usize, usize, String)> {
+    let mut stack: Vec<(char, usize, usize)> = Vec::new();
+    let mut out = Vec::new();
+    let mut line = 0;
+    let mut col = 0;
+    let mut in_string = false;
+    let mut escaped = false;
+    for ch in text.chars() {
+        if ch == '\n' { line += 1; col = 0; escaped = false; continue; }
+        if in_string {
+            if escaped { escaped = false; } else if ch == '\\' { escaped = true; } else if ch == '"' { in_string = false; }
+        } else if ch == '"' { in_string = true; }
+        else if matches!(ch, '(' | '[' | '{') { stack.push((ch, line, col)); }
+        else if matches!(ch, ')' | ']' | '}') {
+            let expected = match ch { ')' => '(', ']' => '[', _ => '{' };
+            if stack.last().is_some_and(|(open, _, _)| *open == expected) { stack.pop(); }
+            else { out.push((line, col, format!("unmatched closing delimiter `{ch}`"))); }
+        }
+        col += 1;
+    }
+    for (open, line, col) in stack { out.push((line, col, format!("unclosed delimiter `{open}`"))); }
+    out
+}
+
 struct Row {
     path: PathBuf,
     name: String,
@@ -2045,6 +2070,20 @@ impl VSCodeClone {
             }
         }
 
+        if let Some(tab) = self.tabs.get(self.active_tab) {
+            let char_w = ui.fonts_mut(|f| f.glyph_width(&mono(14.0), 'm'));
+            for (line, col, _) in simple_diagnostics(&tab.content) {
+                let x = rect.left() + gutter_w + col as f32 * char_w;
+                let y = rect.top() + (line + 1) as f32 * LINE_H - self.editor_scroll - 4.0;
+                if y > rect.top() && y < rect.bottom() {
+                    for segment in 0..3 {
+                        let sx = x + segment as f32 * 4.0;
+                        p.line_segment([Pos2::new(sx, y), Pos2::new(sx + 2.0, y + 2.0)], Stroke::new(1.2, Color32::from_rgb(0xf4, 0x87, 0x71)));
+                        p.line_segment([Pos2::new(sx + 2.0, y + 2.0), Pos2::new(sx + 4.0, y)], Stroke::new(1.2, Color32::from_rgb(0xf4, 0x87, 0x71)));
+                    }
+                }
+            }
+        }
         let scroll_target = self.editor_scroll_target.take();
         let completion_context = self.tabs.get(self.active_tab).and_then(|tab| {
             if tab.welcome || tab.settings_ui { return None; }
@@ -2555,7 +2594,12 @@ impl VSCodeClone {
             let input_rect = Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - 28.0), rect.max);
             let body = Rect::from_min_max(Pos2::new(rect.left(), rect.top() + 38.0), Pos2::new(rect.right(), input_rect.top()));
             let body_text = match self.bottom_tab {
-                0 => "No problems have been detected in the workspace.".to_string(),
+                0 => {
+                    let diagnostics = self.tabs.get(self.active_tab).map(|tab| simple_diagnostics(&tab.content)).unwrap_or_default();
+                    if diagnostics.is_empty() { "No problems have been detected in the workspace.".to_string() } else {
+                        diagnostics.iter().take(12).map(|(line, col, message)| format!("{} [Ln {}, Col {}]", message, line + 1, col + 1)).collect::<Vec<_>>().join("\n")
+                    }
+                }
                 1 => "Log (Window): Ready
 Log (Extension Host): No extension host running".to_string(),
                 2 => "Debug console is ready. Start a debug session to evaluate expressions.".to_string(),
@@ -2676,7 +2720,8 @@ Log (Extension Host): No extension host running".to_string(),
         p.rect_filled(pill, CornerRadius::same(3), ACCENT);
         p.text(pill.left_center() + Vec2::new(17.0, 0.0), Align2::CENTER_CENTER, icons::SHIELD.to_string(), font(13.0), Color32::WHITE);
         p.text(pill.left_center() + Vec2::new(31.0, 0.0), Align2::LEFT_CENTER, "Restricted Mode", font(11.0), Color32::WHITE);
-        p.text(rect.left_center() + Vec2::new(177.0, 0.0), Align2::LEFT_CENTER, format!("{} 0   {} 0", icons::ERROR, icons::WARNING), font(13.0), FG_DIM);
+        let problem_count = self.tabs.get(self.active_tab).map(|tab| simple_diagnostics(&tab.content).len()).unwrap_or(0);
+        p.text(rect.left_center() + Vec2::new(177.0, 0.0), Align2::LEFT_CENTER, format!("{} {}   {} 0", icons::ERROR, problem_count, icons::WARNING), font(13.0), FG_DIM);
         if let Ok(update) = self.update_state.lock() {
             if update.update_ready {
                 p.text(rect.left_center() + Vec2::new(256.0, 0.0), Align2::LEFT_CENTER, update.detail.clone(), font(11.0), ACCENT);

@@ -155,6 +155,14 @@ impl LspClient {
         })).ok()
     }
 
+    pub fn code_action(&mut self, path: &Path, line: usize, character: usize, diagnostics: Vec<Value>) -> Option<u64> {
+        self.request("textDocument/codeAction", json!({
+            "textDocument": {"uri": file_uri(path)},
+            "range": {"start": {"line": line, "character": character}, "end": {"line": line, "character": character}},
+            "context": {"diagnostics": diagnostics}
+        })).ok()
+    }
+
     pub fn rename(&mut self, path: &Path, line: usize, character: usize, new_name: &str) -> Option<u64> {
         self.request("textDocument/rename", json!({
             "textDocument": {"uri": file_uri(path)},

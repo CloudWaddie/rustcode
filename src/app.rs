@@ -483,6 +483,9 @@ pub struct VSCodeClone {
     rename_symbol_name: String,
     rename_symbol_origin: Option<(PathBuf, usize, usize)>,
     lsp_rename_request: Option<u64>,
+    lsp_code_action_request: Option<u64>,
+    lsp_code_actions: Vec<(String, serde_json::Value)>,
+    code_action_open: bool,
     pending_lsp_signature: Option<(PathBuf, usize, usize)>,
     pending_go_definition: bool,
     completion_open: bool,
@@ -597,6 +600,9 @@ impl VSCodeClone {
             rename_symbol_name: String::new(),
             rename_symbol_origin: None,
             lsp_rename_request: None,
+            lsp_code_action_request: None,
+            lsp_code_actions: Vec::new(),
+            code_action_open: false,
             pending_lsp_signature: None,
             pending_go_definition: false,
             completion_open: false,
@@ -858,6 +864,7 @@ impl VSCodeClone {
         let mut format_document = false;
         let mut find_references = false;
         let mut rename_symbol = false;
+        let mut code_action = false;
         ctx.input(|input| {
             for event in &input.events {
                 if let egui::Event::Key { key, pressed: true, modifiers, .. } = event {
@@ -903,6 +910,7 @@ impl VSCodeClone {
                     if modifiers.shift && *key == Key::F12 { find_references = true; }
                     else if *key == Key::F12 { go_definition = true; }
                     if *key == Key::F2 { rename_symbol = true; }
+                    if modifiers.ctrl && *key == Key::Period { code_action = true; }
                     if modifiers.alt && modifiers.shift && *key == Key::F { format_document = true; }
                     if *key == Key::Escape && self.find_visible { self.find_visible = false; }
                     else if *key == Key::Escape && self.command_palette { self.command_palette = false; }
@@ -914,6 +922,7 @@ impl VSCodeClone {
         if format_document { self.format_active_document(); }
         if find_references { self.find_references(); }
         if rename_symbol { self.open_symbol_rename(); }
+        if code_action { self.request_code_actions(); }
         if palette {
             self.command_palette = !self.command_palette;
             self.command_selected = 0;
@@ -1008,6 +1017,7 @@ impl VSCodeClone {
         self.draw_confirm_close(ui, rect);
         self.draw_rename_dialog(ui, rect);
         self.draw_symbol_rename(ui, rect);
+        self.draw_code_actions(ui, rect);
     }
 
     fn draw_titlebar(&mut self, ui: &mut Ui, rect: Rect) {
@@ -2718,6 +2728,18 @@ impl VSCodeClone {
                     self.lsp_signature_request = None;
                 }
             }
+            if self.lsp_code_action_request == id {
+                let mut actions = Vec::new();
+                for action in message.get("result").and_then(serde_json::Value::as_array).into_iter().flatten() {
+                    let Some(title) = action.get("title").and_then(serde_json::Value::as_str) else { continue; };
+                    if let Some(edit) = action.get("edit") {
+                        actions.push((title.to_string(), edit.clone()));
+                    }
+                    if actions.len() >= 8 { break; }
+                }
+                self.lsp_code_actions = actions;
+                self.lsp_code_action_request = None;
+            }
             if self.lsp_rename_request == id {
                 if message.get("error").is_none() {
                     let result = message.get("result").cloned().unwrap_or(serde_json::Value::Null);
@@ -3241,6 +3263,54 @@ Log (Extension Host): No extension host running".to_string(),
             if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
                 if !rect.contains(pos) { self.open_menu = None; }
             }
+        }
+    }
+
+    fn request_code_actions(&mut self) {
+        let Some(tab) = self.tabs.get(self.active_tab) else { return; };
+        if !tab.path.as_ref().and_then(|path| path.extension()).is_some_and(|extension| extension == "rs") { return; }
+        let Some(path) = tab.path.clone() else { return; };
+        let line = tab.cursor_line;
+        let col = tab.cursor_col;
+        let diagnostics = self.active_diagnostics().into_iter().filter(|diagnostic| diagnostic.0 == line).map(|(start_line, start_col, end_line, end_col, message, severity)| {
+            serde_json::json!({"range": {"start": {"line": start_line, "character": start_col}, "end": {"line": end_line, "character": end_col}}, "message": message, "severity": severity})
+        }).collect();
+        if let Some(lsp) = &mut self.lsp {
+            if let Some(id) = lsp.code_action(&path, line, col, diagnostics) {
+                self.lsp_code_action_request = Some(id);
+                self.lsp_code_actions.clear();
+                self.code_action_open = true;
+            }
+        }
+    }
+
+    fn draw_code_actions(&mut self, ui: &mut Ui, rect: Rect) {
+        if !self.code_action_open { return; }
+        if ui.input(|i| i.key_pressed(Key::Escape)) { self.code_action_open = false; return; }
+        let width = 390.0;
+        let height = (self.lsp_code_actions.len().max(1) as f32 * 24.0 + 12.0).min(220.0);
+        let popup = Rect::from_min_size(Pos2::new(rect.center().x - width / 2.0, rect.top() + 150.0), Vec2::new(width, height));
+        let p = ui.painter().clone();
+        p.rect_filled(popup, CornerRadius::same(4), Color32::from_rgb(0x25, 0x26, 0x27));
+        p.rect_stroke(popup, CornerRadius::same(4), Stroke::new(1.0, BORDER), StrokeKind::Inside);
+        if self.lsp_code_actions.is_empty() {
+            p.text(popup.left_center() + Vec2::new(14.0, 0.0), Align2::LEFT_CENTER, "Loading code actions...", font(11.5), FG_DIM);
+            return;
+        }
+        let mut apply_index = None;
+        for (index, (title, _)) in self.lsp_code_actions.iter().enumerate().take(8) {
+            let row = Rect::from_min_size(Pos2::new(popup.left() + 3.0, popup.top() + 5.0 + index as f32 * 24.0), Vec2::new(width - 6.0, 24.0));
+            let response = Self::hover_response(ui, row, &format!("code-action-{index}"));
+            Self::paint_hover(ui, &response, row, 3, 0x14);
+            p.text(row.left_center() + Vec2::new(13.0, 0.0), Align2::CENTER_CENTER, icons::LIGHTBULB.to_string(), font(12.0), Color32::from_rgb(0xe5, 0xba, 0x7d));
+            p.text(row.left_center() + Vec2::new(30.0, 0.0), Align2::LEFT_CENTER, title.chars().take(55).collect::<String>(), font(11.5), FG);
+            if response.clicked() || (index == 0 && ui.input(|i| i.key_pressed(Key::Enter))) { apply_index = Some(index); }
+        }
+        if let Some(index) = apply_index {
+            if let Some((_, edit)) = self.lsp_code_actions.get(index).cloned() {
+                self.apply_rename_workspace_edit(&edit);
+            }
+            self.code_action_open = false;
         }
     }
 

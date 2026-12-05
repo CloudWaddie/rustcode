@@ -2504,11 +2504,15 @@ impl VSCodeClone {
         let mut bytes = Vec::new();
         for event in events {
             match event {
-                egui::Event::Text(text) => bytes.extend_from_slice(text.as_bytes()),
+                egui::Event::Text(text) | egui::Event::Paste(text) => bytes.extend_from_slice(text.as_bytes()),
                 egui::Event::Key { key, pressed: true, modifiers, .. } => {
                     if modifiers.ctrl {
                         match key {
-                            Key::C => bytes.push(3),
+                            Key::C => {
+                                if modifiers.shift {
+                                    if let Ok(parser) = self.terminal_parser.lock() { ui.ctx().copy_text(parser.screen().contents()); }
+                                } else { bytes.push(3); }
+                            }
                             Key::D => bytes.push(4),
                             Key::L => bytes.extend_from_slice(b"\x0c"),
                             Key::V => {},

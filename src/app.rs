@@ -110,6 +110,7 @@ impl FileNode {
     }
 }
 
+#[derive(Clone)]
 struct EditorTab {
     title: String,
     path: Option<PathBuf>,
@@ -255,6 +256,11 @@ pub struct VSCodeClone {
     panel_height: f32,
     preview_visible: bool,
     editor_split: bool,
+    focused_editor_group: usize,
+    right_tabs: Vec<EditorTab>,
+    right_active_tab: usize,
+    right_editor_scroll: f32,
+    right_editor_scroll_target: Option<f32>,
     logo_texture: Option<egui::TextureHandle>,
     settings_query: String,
     minimap_enabled: bool,
@@ -328,12 +334,60 @@ impl VSCodeClone {
             panel_height: 190.0,
             preview_visible: false,
             editor_split: false,
+            focused_editor_group: 0,
+            right_tabs: Vec::new(),
+            right_active_tab: 0,
+            right_editor_scroll: 0.0,
+            right_editor_scroll_target: None,
             logo_texture: None,
             settings_query: String::new(),
             minimap_enabled: true,
             line_numbers_enabled: true,
             auto_save: false,
             update_state: updater::spawn(),
+        }
+    }
+
+
+
+    fn sync_split_editor_documents(&mut self) {
+        if !self.editor_split { return; }
+        for left_index in 0..self.tabs.len() {
+            for right_index in 0..self.right_tabs.len() {
+                let same_document = self.tabs[left_index].path.is_some()
+                    && self.tabs[left_index].path == self.right_tabs[right_index].path;
+                if !same_document { continue; }
+                let (content, saved) = if self.focused_editor_group == 1 {
+                    (self.right_tabs[right_index].content.clone(), self.right_tabs[right_index].saved.clone())
+                } else {
+                    (self.tabs[left_index].content.clone(), self.tabs[left_index].saved.clone())
+                };
+                self.tabs[left_index].content = content.clone();
+                self.tabs[left_index].saved = saved.clone();
+                self.right_tabs[right_index].content = content;
+                self.right_tabs[right_index].saved = saved;
+            }
+        }
+    }
+
+    fn swap_editor_groups(&mut self) {
+        std::mem::swap(&mut self.tabs, &mut self.right_tabs);
+        std::mem::swap(&mut self.active_tab, &mut self.right_active_tab);
+        std::mem::swap(&mut self.editor_scroll, &mut self.right_editor_scroll);
+        std::mem::swap(&mut self.editor_scroll_target, &mut self.right_editor_scroll_target);
+    }
+
+    fn toggle_editor_split(&mut self) {
+        self.editor_split = !self.editor_split;
+        if self.editor_split {
+            if self.right_tabs.is_empty() {
+                self.right_tabs = self.tabs.clone();
+                self.right_active_tab = self.active_tab;
+                self.right_editor_scroll = self.editor_scroll;
+                self.right_editor_scroll_target = self.editor_scroll_target;
+            }
+        } else {
+            self.focused_editor_group = 0;
         }
     }
 
@@ -900,11 +954,24 @@ impl VSCodeClone {
         if self.editor_split {
             let left = Rect::from_min_max(editor_rect.min, Pos2::new(editor_rect.left() + editor_rect.width() * 0.5, editor_rect.bottom()));
             let right = Rect::from_min_max(Pos2::new(left.right(), editor_rect.top()), editor_rect.max);
-            ui.push_id("editor-left", |ui| self.draw_editor_group(ui, left));
+            let focus_right = self.focused_editor_group == 1;
+            if focus_right {
+                self.swap_editor_groups();
+                ui.push_id("editor-left", |ui| self.draw_editor_group(ui, left, 0));
+                self.swap_editor_groups();
+            } else {
+                ui.push_id("editor-left", |ui| self.draw_editor_group(ui, left, 0));
+            }
             ui.painter().line_segment([left.right_top(), left.right_bottom()], Stroke::new(1.0, BORDER));
-            ui.push_id("editor-right", |ui| self.draw_editor_group(ui, right));
+            if focus_right {
+                ui.push_id("editor-right", |ui| self.draw_editor_group(ui, right, 1));
+            } else {
+                self.swap_editor_groups();
+                ui.push_id("editor-right", |ui| self.draw_editor_group(ui, right, 1));
+                self.swap_editor_groups();
+            }
         } else {
-            self.draw_editor_group(ui, editor_rect);
+            self.draw_editor_group(ui, editor_rect, self.focused_editor_group);
         }
         if bottom_panel_h > 0.5 {
             let panel_rect = Rect::from_min_max(Pos2::new(x, editor_rect.bottom()), Pos2::new(editor_right, rect.bottom()));
@@ -1398,7 +1465,12 @@ impl VSCodeClone {
         p.text(Pos2::new(rect.left() + 16.0, rect.top() + 56.0), Align2::LEFT_CENTER, body, font(11.5), FG_DIM);
     }
 
-    fn draw_editor_group(&mut self, ui: &mut Ui, rect: Rect) {
+    fn draw_editor_group(&mut self, ui: &mut Ui, rect: Rect, group: usize) {
+        if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
+            if ui.input(|i| i.pointer.any_click()) && rect.contains(pos) {
+                self.focused_editor_group = group;
+            }
+        }
         let p = ui.painter().clone();
         p.rect_filled(rect, CornerRadius::ZERO, EDITOR_BG);
         p.rect_filled(Rect::from_min_max(rect.min, Pos2::new(rect.left() + 4.0, rect.bottom())), CornerRadius::ZERO, Color32::from_rgb(0x19, 0x1a, 0x1b));
@@ -1460,7 +1532,7 @@ impl VSCodeClone {
             Self::paint_hover(ui, &response, r, 4, 0x18);
             if response.clicked() {
                 if i <= 1 { self.preview_visible = !self.preview_visible; }
-                if i == 2 { self.editor_split = !self.editor_split; }
+                if i == 2 { self.toggle_editor_split(); }
             }
             match i {
                 0 => { p.text(r.center() + Vec2::new(0.0, 1.0), Align2::CENTER_CENTER, icons::OPEN_PREVIEW.to_string(), font(14.5), FG); }
@@ -2480,7 +2552,7 @@ Log (Extension Host): No extension host running".to_string(),
                 "copy-line-up" => self.copy_active_line(-1),
                 "move-line-down" => self.move_active_line(1),
                 "move-line-up" => self.move_active_line(-1),
-                "split-editor" => self.editor_split = !self.editor_split,
+                "split-editor" => self.toggle_editor_split(),
                 "new" => { self.creating_file = true; self.sidebar_visible = true; self.activity = Activity::Explorer; }
                 "sidebar" => self.sidebar_visible = !self.sidebar_visible,
                 "panel" => self.panel_visible = !self.panel_visible,
@@ -2585,6 +2657,8 @@ impl eframe::App for VSCodeClone {
     fn ui(&mut self, root_ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = root_ui.ctx().clone();
         let ctx = &ctx;
+        let focus_right = self.editor_split && self.focused_editor_group == 1;
+        if focus_right { self.swap_editor_groups(); }
         self.handle_keys(ctx);
         self.status_save_flash = (self.status_save_flash - ctx.input(|i| i.stable_dt)).max(0.0);
         egui::CentralPanel::default().frame(Frame::NONE).show(root_ui, |ui| {
@@ -2601,6 +2675,8 @@ impl eframe::App for VSCodeClone {
                 }
             }
         }
+        if focus_right { self.swap_editor_groups(); }
+        self.sync_split_editor_documents();
         ctx.request_repaint_after(std::time::Duration::from_millis(120));
     }
 }

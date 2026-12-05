@@ -750,6 +750,7 @@ impl VSCodeClone {
         let mut previous_tab = false;
         let mut go_definition = false;
         let mut format_document = false;
+        let mut find_references = false;
         ctx.input(|input| {
             for event in &input.events {
                 if let egui::Event::Key { key, pressed: true, modifiers, .. } = event {
@@ -792,7 +793,8 @@ impl VSCodeClone {
                     }
                     if modifiers.ctrl && !modifiers.shift && *key == Key::F { self.find_visible = true; self.find_needs_focus = true; }
                     if modifiers.ctrl && *key == Key::H { self.find_visible = true; self.find_replace_open = true; self.find_needs_focus = true; }
-                    if *key == Key::F12 { go_definition = true; }
+                    if modifiers.shift && *key == Key::F12 { find_references = true; }
+                    else if *key == Key::F12 { go_definition = true; }
                     if modifiers.alt && modifiers.shift && *key == Key::F { format_document = true; }
                     if *key == Key::Escape && self.find_visible { self.find_visible = false; }
                     else if *key == Key::Escape && self.command_palette { self.command_palette = false; }
@@ -802,6 +804,16 @@ impl VSCodeClone {
         if save { self.save_active(); }
         if go_definition { self.go_to_definition(); }
         if format_document { self.format_active_document(); }
+        if find_references {
+            if let Some(tab) = self.tabs.get(self.active_tab) {
+                let word = word_at(&tab.content, tab.cursor_line, tab.cursor_col);
+                if !word.is_empty() {
+                    self.search_query = word;
+                    self.activity = Activity::Search;
+                    self.sidebar_visible = true;
+                }
+            }
+        }
         if palette {
             self.command_palette = !self.command_palette;
             self.command_selected = 0;

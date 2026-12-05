@@ -489,6 +489,9 @@ pub struct VSCodeClone {
     lsp_inlay_request: Option<u64>,
     lsp_inlay_last: Option<(PathBuf, usize)>,
     lsp_inlay_hints: HashMap<PathBuf, Vec<(usize, usize, String)>>,
+    lsp_semantic_request: Option<(u64, PathBuf, u64)>,
+    lsp_semantic_requested: HashMap<PathBuf, u64>,
+    lsp_semantic_tokens: HashMap<PathBuf, Vec<(usize, usize, usize, String)>>,
     code_action_open: bool,
     pending_lsp_signature: Option<(PathBuf, usize, usize)>,
     pending_go_definition: bool,
@@ -610,6 +613,9 @@ impl VSCodeClone {
             lsp_inlay_request: None,
             lsp_inlay_last: None,
             lsp_inlay_hints: HashMap::new(),
+            lsp_semantic_request: None,
+            lsp_semantic_requested: HashMap::new(),
+            lsp_semantic_tokens: HashMap::new(),
             code_action_open: false,
             pending_lsp_signature: None,
             pending_go_definition: false,
@@ -2211,6 +2217,16 @@ impl VSCodeClone {
             }
         }
         let visible_inlay_hints = inlay_path.as_ref().and_then(|path| self.lsp_inlay_hints.get(path)).cloned().unwrap_or_default();
+        if let Some(path) = inlay_path.clone() {
+            let hash = self.lsp_versions.get(&path).map(|(_, hash)| *hash).unwrap_or(0);
+            if hash != 0 && self.lsp_semantic_request.is_none() && self.lsp_semantic_requested.get(&path) != Some(&hash) {
+                if let Some(lsp) = &mut self.lsp {
+                    if let Some(id) = lsp.semantic_tokens(&path) {
+                        self.lsp_semantic_request = Some((id, path.clone(), hash));
+                    }
+                }
+            }
+        }
         let line_scroll_remainder = self.editor_scroll - first_line as f32 * LINE_H;
         for visual_line in 0..((rect.height() / LINE_H) as usize + 2) {
             let line = first_line + visual_line;
@@ -2352,8 +2368,16 @@ impl VSCodeClone {
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
             let extension = tab.path.as_ref().and_then(|p| p.extension().map(|e| e.to_string_lossy().to_string())).unwrap_or_default();
             let is_rust_file = extension == "rs";
+            let semantic_ranges: Vec<(usize, usize, Color32)> = tab.path.as_ref()
+                .and_then(|path| self.lsp_semantic_tokens.get(path))
+                .map(|tokens| tokens.iter().map(|(line, col, length, kind)| {
+                    let start = byte_index_at(&tab.content, *line, *col);
+                    let end = byte_index_at(&tab.content, *line, col + length);
+                    (start, end, semantic_token_color(kind))
+                }).collect())
+                .unwrap_or_default();
             let mut layouter = move |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap_width: f32| {
-                let mut job = highlight_job(buf.as_str(), &extension);
+                let mut job = highlight_job_with_tokens(buf.as_str(), &extension, &semantic_ranges);
                 job.wrap.max_width = wrap_width;
                 ui.fonts_mut(|f| f.layout_job(job))
             };
@@ -2700,6 +2724,7 @@ impl VSCodeClone {
             self.lsp_definition_request = None;
             self.fallback_go_to_definition();
         }
+        let token_types = self.lsp.as_ref().map(|lsp| lsp.token_types.clone()).unwrap_or_default();
         let messages = self.lsp.as_mut().map(|lsp| lsp.poll()).unwrap_or_default();
         for message in messages {
             if std::env::var_os("RUST_CODE_LSP_LOG").is_some() {
@@ -2789,6 +2814,27 @@ impl VSCodeClone {
                         } else { self.lsp_signature_text = None; }
                     }
                     self.lsp_signature_request = None;
+                }
+            }
+            if let Some((request_id, path, hash)) = self.lsp_semantic_request.clone() {
+                if id == Some(request_id) {
+                    let mut tokens = Vec::new();
+                    let data = message.get("result").and_then(|result| result.get("data")).and_then(serde_json::Value::as_array).cloned().unwrap_or_default();
+                    let mut line = 0usize;
+                    let mut col = 0usize;
+                    for chunk in data.chunks_exact(5) {
+                        let delta_line = chunk[0].as_u64().unwrap_or(0) as usize;
+                        let delta_start = chunk[1].as_u64().unwrap_or(0) as usize;
+                        let length = chunk[2].as_u64().unwrap_or(0) as usize;
+                        let type_index = chunk[3].as_u64().unwrap_or(0) as usize;
+                        line += delta_line;
+                        col = if delta_line == 0 { col + delta_start } else { delta_start };
+                        let kind = token_types.get(type_index).cloned().unwrap_or_default();
+                        tokens.push((line, col, length, kind));
+                    }
+                    self.lsp_semantic_tokens.insert(path.clone(), tokens);
+                    self.lsp_semantic_requested.insert(path, hash);
+                    self.lsp_semantic_request = None;
                 }
             }
             if self.lsp_inlay_request.is_some() && self.lsp_inlay_request == id {
@@ -3917,6 +3963,52 @@ impl eframe::App for VSCodeClone {
         self.sync_split_editor_documents();
         ctx.request_repaint_after(std::time::Duration::from_millis(120));
     }
+}
+
+fn semantic_token_color(kind: &str) -> Color32 {
+    match kind {
+        "keyword" | "controlFlow" => SYN_KEYWORD,
+        "string" | "charLiteral" => SYN_STRING,
+        "comment" => SYN_COMMENT,
+        "struct" | "enum" | "type" | "typeAlias" | "builtinType" | "selfType" => SYN_TYPE,
+        "function" | "method" | "macro" | "attribute" => SYN_FUNCTION,
+        "number" => SYN_NUMBER,
+        "property" | "enumMember" => SYN_PROPERTY,
+        "variable" | "parameter" | "selfKeyword" => SYN_VARIABLE,
+        _ => EDITOR_FG,
+    }
+}
+
+fn highlight_job_with_tokens(text: &str, extension: &str, tokens: &[(usize, usize, Color32)]) -> egui::text::LayoutJob {
+    if tokens.is_empty() { return highlight_job(text, extension); }
+    use egui::text::{LayoutJob, TextWrapping};
+    let mut job = LayoutJob {
+        text: text.to_string(),
+        sections: Vec::new(),
+        wrap: TextWrapping::default(),
+        first_row_min_height: LINE_H,
+        break_on_newline: true,
+        halign: Align::LEFT,
+        ..Default::default()
+    };
+    let mut points = vec![0, text.len()];
+    for (start, end, _) in tokens {
+        points.push((*start).min(text.len()));
+        points.push((*end).min(text.len()));
+    }
+    points.sort_unstable();
+    points.dedup();
+    for pair in points.windows(2) {
+        let (start, end) = (pair[0], pair[1]);
+        if start >= end { continue; }
+        let token_index = tokens.partition_point(|(_, token_end, _)| *token_end <= start);
+        let color = tokens.get(token_index)
+            .filter(|(token_start, token_end, _)| start >= *token_start && end <= *token_end)
+            .map(|(_, _, color)| *color)
+            .unwrap_or(EDITOR_FG);
+        push_section(&mut job, start, end, color);
+    }
+    job
 }
 
 fn highlight_job(text: &str, extension: &str) -> egui::text::LayoutJob {

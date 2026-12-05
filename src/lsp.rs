@@ -10,6 +10,7 @@ pub struct LspClient {
     stdin: ChildStdin,
     rx: Receiver<Value>,
     next_id: u64,
+    pub token_types: Vec<String>,
 }
 
 fn file_uri(path: &Path) -> String {
@@ -69,7 +70,7 @@ impl LspClient {
                 }
             }
         });
-        let mut client = Self { child, stdin, rx, next_id: 1 };
+        let mut client = Self { child, stdin, rx, next_id: 1, token_types: Vec::new() };
         let root_uri = file_uri(workspace);
         let initialize_id = client.request("initialize", json!({
             "processId": std::process::id(),
@@ -80,7 +81,8 @@ impl LspClient {
                     "completion": {"completionItem": {"snippetSupport": false, "documentationFormat": ["plaintext", "markdown"]}},
                     "hover": {"contentFormat": ["plaintext", "markdown"]},
                     "inlayHint": {},
-                    "publishDiagnostics": {}
+                    "publishDiagnostics": {},
+                    "semanticTokens": {"tokenTypes": [], "tokenModifiers": [], "formats": ["relative"], "requests": {"full": true}, "overlappingTokenSupport": false, "multilineTokenSupport": false}
                 },
                 "workspace": {"workspaceFolders": true}
             },
@@ -90,6 +92,14 @@ impl LspClient {
         while std::time::Instant::now() < deadline {
             match client.rx.recv_timeout(Duration::from_millis(100)) {
                 Ok(message) if message.get("id").and_then(Value::as_u64) == Some(initialize_id) => {
+                    client.token_types = message.get("result")
+                        .and_then(|result| result.get("capabilities"))
+                        .and_then(|capabilities| capabilities.get("semanticTokensProvider"))
+                        .and_then(|provider| provider.get("legend"))
+                        .and_then(|legend| legend.get("tokenTypes"))
+                        .and_then(Value::as_array)
+                        .map(|types| types.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                        .unwrap_or_default();
                     client.notify("initialized", json!({}))?;
                     return Ok(client);
                 }
@@ -154,6 +164,10 @@ impl LspClient {
             "position": {"line": line, "character": character},
             "context": {"triggerKind": 1, "isRetrigger": false}
         })).ok()
+    }
+
+    pub fn semantic_tokens(&mut self, path: &Path) -> Option<u64> {
+        self.request("textDocument/semanticTokens/full", json!({"textDocument": {"uri": file_uri(path)}})).ok()
     }
 
     pub fn inlay_hints(&mut self, path: &Path, start_line: usize, end_line: usize) -> Option<u64> {

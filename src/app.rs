@@ -2057,7 +2057,12 @@ impl VSCodeClone {
         let mut completion_apply: Option<(usize, usize, String)> = None;
         if let Some((extension, content, cursor_byte, prefix_start, prefix, cursor_line, cursor_col)) = completion_context {
             let typed_identifier = ui.input(|i| i.events.iter().any(|event| matches!(event, egui::Event::Text(text) if text.chars().last().is_some_and(|ch| ch.is_alphanumeric() || ch == '_'))));
-            if typed_identifier && !prefix.is_empty() {
+            let typed_member_access = ui.input(|i| i.events.iter().any(|event| matches!(event, egui::Event::Text(text) if text.ends_with('.'))));
+            if typed_member_access {
+                self.completion_open = true;
+                self.completion_explicit = true;
+                self.completion_selected = 0;
+            } else if typed_identifier && !prefix.is_empty() {
                 self.completion_open = true;
                 self.completion_explicit = false;
             }

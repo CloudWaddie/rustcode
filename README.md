@@ -35,10 +35,10 @@ Measured on the reference Welcome screenshot at 1440×900 after refining the Wel
 | Activity bar | 3.39 | 89.7% | 89.8% | 92.4% |
 | Explorer sidebar | 2.66 | 92.1% | 92.1% | 92.2% |
 | Editor chrome | 6.12 | 82.0% | 82.2% | 82.6% |
-| Editor body | 5.37 | 91.6% | 91.7% | 92.4% |
+| Editor body | 5.29 | 91.7% | 91.8% | 92.6% |
 | Chat panel | 3.69 | 91.4% | 91.6% | 92.7% |
 | Statusbar | 3.39 | 92.4% | 92.5% | 92.7% |
-| **Whole workbench** | **4.35** | **91.1%** | **91.2%** | **91.9%** |
+| **Whole workbench** | **4.31** | **91.1%** | **91.3%** | **92.0%** |
 
 ## Performance comparison
 

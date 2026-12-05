@@ -1720,9 +1720,9 @@ impl VSCodeClone {
         y += 26.0;
         for (icon, label) in [
             (icons::NEW_FILE, "New File..."),
-            (icons::FILE, "Open File..."),
+            (icons::GO_TO_FILE, "Open File..."),
             (icons::FOLDER_OPENED, "Open Folder..."),
-            (icons::PLUG, "Connect to..."),
+            (icons::REMOTE, "Connect to..."),
         ] {
             p.text(Pos2::new(cx, y), Align2::CENTER_CENTER, icon.to_string(), font(14.0), Color32::from_rgb(0x51,0x9a,0xba));
             p.text(Pos2::new(cx + 22.0, y), Align2::LEFT_CENTER, label, font(12.5), LINK);
@@ -1747,8 +1747,14 @@ impl VSCodeClone {
             let card = Rect::from_min_size(Pos2::new(wx, wy), Vec2::new(279.0, h));
             p.rect_filled(card, CornerRadius::same(3), WELCOME_CARD);
             p.rect_stroke(card, CornerRadius::same(3), Stroke::new(1.0, BORDER), StrokeKind::Inside);
-            p.text(card.left_center() + Vec2::new(13.0, if h > 40.0 { -12.0 } else { 0.0 }), Align2::CENTER_CENTER, icons::SPARKLE.to_string(), font(12.0), ACCENT);
-            p.text(card.left_center() + Vec2::new(29.0, if h > 40.0 { -12.0 } else { 0.0 }), Align2::LEFT_CENTER, title, bold(12.0), FG);
+            if h > 40.0 {
+                let badge = Rect::from_min_size(card.left_top(), Vec2::new(20.0, 20.0));
+                p.rect_filled(badge, CornerRadius::same(3), Color32::from_rgb(48, 126, 159));
+                p.text(badge.center(), Align2::CENTER_CENTER, icons::ZAP.to_string(), font(14.0), Color32::WHITE);
+            } else {
+                p.text(card.left_center() + Vec2::new(10.0, 0.0), Align2::CENTER_CENTER, icons::LIGHTBULB.to_string(), font(16.0), Color32::from_rgb(72, 160, 199));
+            }
+            p.text(card.left_center() + Vec2::new(34.0, if h > 40.0 { -12.0 } else { 0.0 }), Align2::LEFT_CENTER, title, bold(12.0), FG);
             if !sub.is_empty() {
                 p.text(card.left_top() + Vec2::new(29.0, 29.0), Align2::LEFT_TOP, sub, font(11.0), FG_DIM);
             }
@@ -1757,18 +1763,20 @@ impl VSCodeClone {
 
         let banner = Rect::from_min_size(Pos2::new(cx, rect.bottom() - 252.0), Vec2::new(640.0, 198.0));
         p.rect_filled(banner, CornerRadius::same(5), WELCOME_CARD);
-        p.text(banner.left_top() + Vec2::new(18.0, 31.0), Align2::CENTER_CENTER, icons::COPILOT.to_string(), font(15.0), FG_DIM);
+        let mark_center = banner.left_top() + Vec2::new(31.0, 31.0);
+        p.circle_filled(mark_center, 14.0, Color32::from_rgb(51, 51, 51));
+        p.text(mark_center, Align2::CENTER_CENTER, icons::GITHUB_INVERTED.to_string(), font(16.0), FG);
         p.text(banner.left_top() + Vec2::new(66.0, 30.0), Align2::LEFT_CENTER, "Build software with GitHub Copilot", bold(17.0), FG);
         p.text(banner.left_top() + Vec2::new(66.0, 54.0), Align2::LEFT_CENTER, "agents", bold(17.0), FG);
         let lines: [(char, &[&str], f32); 3] = [
-            (icons::SPARKLE, &["Try the free GitHub Copilot features"], 83.0),
-            (icons::COPILOT, &["Hand off tasks to powerful agents that plan, code", "and test"], 107.0),
-            (icons::WINDOW, &["Run several agents at once in the new Agents", "window"], 151.0),
+            (icons::COPILOT_COMPACT, &["Try the free GitHub Copilot features"], 83.0),
+            (icons::AGENT_COMPACT, &["Hand off tasks to powerful agents that plan, code", "and test"], 107.0),
+            (icons::WINDOW_COMPACT, &["Run several agents at once in the new Agents", "window"], 151.0),
         ];
         for (icon, item_lines, yoff) in lines {
-            p.text(banner.left_top() + Vec2::new(43.0, yoff), Align2::CENTER_CENTER, icon.to_string(), font(10.5), FG_DIM);
+            p.text(banner.left_top() + Vec2::new(72.0, yoff), Align2::CENTER_CENTER, icon.to_string(), font(10.5), FG_DIM);
             for (line_index, line) in item_lines.iter().enumerate() {
-                p.text(banner.left_top() + Vec2::new(66.0, yoff + line_index as f32 * 19.0), Align2::LEFT_CENTER, *line, font(11.5), FG_DIM);
+                p.text(banner.left_top() + Vec2::new(94.0, yoff + line_index as f32 * 19.0), Align2::LEFT_CENTER, *line, font(11.5), FG_DIM);
             }
         }
         let sign = Rect::from_min_size(Pos2::new(banner.right() - 178.0, banner.bottom() - 48.0), Vec2::new(158.0, 31.0));

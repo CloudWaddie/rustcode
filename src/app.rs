@@ -210,6 +210,52 @@ impl EditorTab {
     }
 }
 
+
+fn byte_index_at(text: &str, line: usize, col: usize) -> usize {
+    let mut byte = 0;
+    for (index, part) in text.split('\n').enumerate() {
+        if index == line {
+            let mut cols = 0;
+            for (offset, ch) in part.char_indices() {
+                if cols >= col { return byte + offset; }
+                cols += 1;
+            }
+            return byte + part.len();
+        }
+        byte += part.len() + 1;
+    }
+    text.len()
+}
+
+fn completion_prefix(text: &str, byte_index: usize) -> (usize, String) {
+    let before = &text[..byte_index.min(text.len())];
+    let mut start = before.len();
+    for (index, ch) in before.char_indices().rev() {
+        if ch.is_alphanumeric() || ch == '_' { start = index; } else { break; }
+    }
+    (start, before[start..].to_string())
+}
+
+fn completion_items(content: &str, prefix: &str, extension: &str) -> Vec<(String, &'static str)> {
+    let lower = prefix.to_lowercase();
+    let mut out: Vec<(String, &'static str)> = Vec::new();
+    fn push(out: &mut Vec<(String, &'static str)>, name: &str, kind: &'static str, lower: &str) {
+        if name.to_lowercase().starts_with(lower) && !out.iter().any(|(existing, _)| existing == name) {
+            out.push((name.to_string(), kind));
+        }
+    }
+    if extension == "rs" {
+        for keyword in ["fn", "let", "mut", "impl", "struct", "enum", "match", "if", "else", "for", "while", "loop", "return", "pub", "use", "mod", "crate", "self", "Self", "super", "where", "trait", "const", "static", "async", "await", "move", "ref", "in"] { push(&mut out, keyword, "keyword", &lower); }
+        for item in ["println!", "format!", "vec!", "String::new", "Some", "None", "Ok", "Err", "Result", "Option", "Vec", "HashMap"] { push(&mut out, item, if item.contains('!') { "macro" } else { "value" }, &lower); }
+    }
+    for token in content.split(|ch: char| !(ch.is_alphanumeric() || ch == '_')) {
+        if token.len() >= 2 { push(&mut out, token, "symbol", &lower); }
+        if out.len() >= 32 { break; }
+    }
+    out.truncate(9);
+    out
+}
+
 struct Row {
     path: PathBuf,
     name: String,
@@ -300,6 +346,9 @@ pub struct VSCodeClone {
     line_numbers_enabled: bool,
     auto_save: bool,
     update_state: std::sync::Arc<std::sync::Mutex<updater::UpdateState>>,
+    completion_open: bool,
+    completion_selected: usize,
+    completion_explicit: bool,
 }
 
 impl VSCodeClone {
@@ -383,6 +432,9 @@ impl VSCodeClone {
             line_numbers_enabled: true,
             auto_save: false,
             update_state: updater::spawn(),
+            completion_open: false,
+            completion_selected: 0,
+            completion_explicit: false,
         }
     }
 
@@ -1962,6 +2014,51 @@ impl VSCodeClone {
         }
 
         let scroll_target = self.editor_scroll_target.take();
+        let completion_context = self.tabs.get(self.active_tab).and_then(|tab| {
+            if tab.welcome || tab.settings_ui { return None; }
+            let extension = tab.path.as_ref().and_then(|p| p.extension().map(|e| e.to_string_lossy().to_string())).unwrap_or_default();
+            let cursor_byte = byte_index_at(&tab.content, tab.cursor_line, tab.cursor_col);
+            let (prefix_start, prefix) = completion_prefix(&tab.content, cursor_byte);
+            Some((extension, tab.content.clone(), cursor_byte, prefix_start, prefix, tab.cursor_line, tab.cursor_col))
+        });
+        let mut completion_popup: Option<(Vec<(String, &'static str)>, Pos2, usize, usize)> = None;
+        let mut completion_apply: Option<(usize, usize, String)> = None;
+        if let Some((extension, content, cursor_byte, prefix_start, prefix, cursor_line, cursor_col)) = completion_context {
+            let typed_identifier = ui.input(|i| i.events.iter().any(|event| matches!(event, egui::Event::Text(text) if text.chars().last().is_some_and(|ch| ch.is_alphanumeric() || ch == '_'))));
+            if typed_identifier && !prefix.is_empty() {
+                self.completion_open = true;
+                self.completion_explicit = false;
+            }
+            if ui.input(|i| i.key_pressed(Key::Space) && i.modifiers.ctrl) {
+                self.completion_open = true;
+                self.completion_explicit = true;
+                self.completion_selected = 0;
+            }
+            let items = completion_items(&content, &prefix, &extension);
+            if self.completion_open && !self.completion_explicit && (prefix.is_empty() || items.is_empty()) { self.completion_open = false; }
+            if self.completion_open && !items.is_empty() {
+                if self.completion_selected >= items.len() { self.completion_selected = 0; }
+                if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+                    self.completion_open = false;
+                    self.completion_explicit = false;
+                } else {
+                    if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::ArrowDown)) {
+                        self.completion_selected = (self.completion_selected + 1) % items.len();
+                    }
+                    if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::ArrowUp)) {
+                        self.completion_selected = (self.completion_selected + items.len() - 1) % items.len();
+                    }
+                    if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter)) || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Tab)) {
+                        completion_apply = Some((prefix_start, cursor_byte, items[self.completion_selected].0.clone()));
+                    }
+                    let char_w = ui.fonts_mut(|f| f.glyph_width(&mono(14.0), 'm'));
+                    let x = (rect.left() + gutter_w + cursor_col as f32 * char_w).min(rect.right() - 285.0).max(rect.left() + 8.0);
+                    let y = rect.top() + (cursor_line + 1) as f32 * LINE_H - self.editor_scroll + 3.0;
+                    let max_y = rect.bottom() - (items.len() as f32 * 22.0 + 10.0);
+                    completion_popup = Some((items, Pos2::new(x, y.min(max_y)), prefix_start, cursor_byte));
+                }
+            }
+        }
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
             let extension = tab.path.as_ref().and_then(|p| p.extension().map(|e| e.to_string_lossy().to_string())).unwrap_or_default();
             let mut layouter = move |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap_width: f32| {
@@ -1988,12 +2085,52 @@ impl VSCodeClone {
                             .show(ui)
                     });
                 self.editor_scroll = scroll_output.state.clamped_offset().y;
-                let output = scroll_output.inner;
+                let mut output = scroll_output.inner;
                 if let Some(cursor) = output.cursor_range {
                     let ccursor = cursor.primary;
                     let before = tab.content.chars().take(ccursor.index.0).collect::<String>();
                     tab.cursor_line = before.matches('\n').count();
                     tab.cursor_col = before.rsplit('\n').next().map(|s| s.chars().count()).unwrap_or(0);
+                }
+                if let Some((items, pos, popup_prefix_start, popup_cursor_byte)) = &completion_popup {
+                    let width = 278.0;
+                    let height = items.len() as f32 * 22.0 + 6.0;
+                    let popup = Rect::from_min_size(*pos, Vec2::new(width, height));
+                    p.rect_filled(popup, CornerRadius::same(4), Color32::from_rgb(0x25, 0x26, 0x27));
+                    p.rect_stroke(popup, CornerRadius::same(4), Stroke::new(1.0, BORDER), StrokeKind::Inside);
+                    for (index, (item, kind)) in items.iter().enumerate() {
+                        let row = Rect::from_min_size(Pos2::new(popup.left() + 2.0, popup.top() + 3.0 + index as f32 * 22.0), Vec2::new(width - 4.0, 22.0));
+                        if index == self.completion_selected { p.rect_filled(row, CornerRadius::ZERO, Color32::from_rgb(0x04, 0x3f, 0x5e)); }
+                        let response = Self::hover_response(ui, row, &format!("completion-{index}"));
+                        if response.hovered() && index != self.completion_selected { p.rect_filled(row, CornerRadius::ZERO, Color32::from_white_alpha(8)); }
+                        let (icon, color) = match *kind {
+                            "keyword" => ("K", Color32::from_rgb(0xc5, 0x86, 0xc0)),
+                            "macro" => ("M", Color32::from_rgb(0xdc, 0xdc, 0xaa)),
+                            "value" => ("V", Color32::from_rgb(0x4e, 0x94, 0xce)),
+                            _ => ("S", Color32::from_rgb(0x9c, 0xdc, 0xfe)),
+                        };
+                        let badge = Rect::from_center_size(row.left_center() + Vec2::new(12.0, 0.0), Vec2::splat(15.0));
+                        p.rect_filled(badge, CornerRadius::same(3), color);
+                        p.text(badge.center(), Align2::CENTER_CENTER, icon, bold(9.0), Color32::from_rgb(0x18, 0x19, 0x1a));
+                        p.text(row.left_center() + Vec2::new(28.0, 0.0), Align2::LEFT_CENTER, item, mono(11.5), EDITOR_FG);
+                        p.text(row.right_center() + Vec2::new(-9.0, 0.0), Align2::RIGHT_CENTER, *kind, font(9.5), FG_DIM);
+                        if response.clicked() {
+                            completion_apply = Some((*popup_prefix_start, *popup_cursor_byte, item.clone()));
+                        }
+                    }
+                }
+                if let Some((start, end, item)) = completion_apply {
+                    if start <= end && end <= tab.content.len() {
+                        tab.content.replace_range(start..end, &item);
+                        let new_byte = start + item.len();
+                        let new_char = tab.content[..new_byte].chars().count();
+                        let before = &tab.content[..new_byte];
+                        tab.cursor_line = before.matches('\n').count();
+                        tab.cursor_col = before.rsplit('\n').next().map(|s| s.chars().count()).unwrap_or(0);
+                        let cursor = egui::text::CCursor::new(new_char);
+                        output.state.cursor.set_char_range(Some(egui::text::CCursorRange::one(cursor)));
+                        output.state.store(ui.ctx(), output.response.id);
+                    }
                 }
             });
         }

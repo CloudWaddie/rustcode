@@ -74,7 +74,7 @@ Development executables under Cargo's `target/` directory are not overwritten. S
 - Animated sidebar, chat, panel, activity-state, and hover transitions.
 - Explorer tree with expansion, file-type icons, selection, new file/folder creation, rename, delete, cut/copy/paste, context menu, drag-and-drop file opening, refresh, and collapse-all.
 - Multi-tab editor with tab close/reorder, numbered tab shortcuts, dirty-state confirmation, save/save-all, untitled-file save behavior, cursor-line highlight, line numbers, indentation guides, minimap, viewport scrollbar, and editor scrolling.
-- Text editing with syntax highlighting for Markdown, Rust, JSON/TOML, Python, JavaScript, and TypeScript.
+- Text editing with syntax highlighting for Markdown, Rust, JSON/TOML, Python, JavaScript, and TypeScript, plus an IntelliSense-style completion popup with Rust keywords/macros, workspace symbols, keyboard acceptance, and mouse selection.
 - Editor line operations: toggle comment, delete line, copy line up/down, and move line up/down.
 - Find and replace inside the active editor, including match highlighting, navigation, and scrolling.
 - Workspace search with case-sensitive, whole-word, and regular-expression modes plus mode-aware replace-all.
@@ -109,6 +109,6 @@ The script prints per-region MAE and exact/near-exact pixel percentages and writ
 
 ## Remaining parity gaps
 
-rust-code is not yet a complete VS Code implementation. Major gaps include a real extension host, language servers, complete terminal scrollback/selection/mouse protocol behavior, language-server IntelliSense, debugging, native dialogs, full keybinding coverage, remote development, accounts/Copilot integration, and complete TextMate grammar fidelity.
+rust-code is not yet a complete VS Code implementation. Major gaps include a real extension host, language servers, complete terminal scrollback/selection/mouse protocol behavior, full language-server semantic IntelliSense/hover/signature help, debugging, native dialogs, full keybinding coverage, remote development, accounts/Copilot integration, and complete TextMate grammar fidelity.
 
 This project is an independent interface clone for engineering experimentation and is not affiliated with or endorsed by Microsoft.

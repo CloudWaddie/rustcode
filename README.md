@@ -22,6 +22,24 @@ Measured on the reference editor screenshot at 1440×900. `MAE` is mean absolute
 
 Exact equality is limited by font rasterization: VS Code/Electron uses colored subpixel antialiasing, while the current `egui` renderer uses a different grayscale rasterization path. Layout, colors, spacing, and widget geometry are therefore compared in addition to exact pixels.
 
+## Welcome-page comparison
+
+Measured on the reference Welcome screenshot at 1440×900 after refining the Welcome typography and Copilot card layout.
+
+![Welcome comparison](docs/comparisons/welcome-side-by-side.png)
+
+| Region | MAE ↓ | Exact pixels | Within ±2 | Within ±8 |
+|---|---:|---:|---:|---:|
+| Titlebar | 3.89 | 89.3% | 90.3% | 91.0% |
+| Restricted-mode infobar | 3.45 | 87.9% | 87.9% | 88.5% |
+| Activity bar | 3.39 | 89.7% | 89.8% | 92.4% |
+| Explorer sidebar | 2.66 | 92.1% | 92.1% | 92.2% |
+| Editor chrome | 6.12 | 82.0% | 82.2% | 82.6% |
+| Editor body | 5.37 | 91.6% | 91.7% | 92.4% |
+| Chat panel | 3.69 | 91.4% | 91.6% | 92.7% |
+| Statusbar | 3.39 | 92.4% | 92.5% | 92.7% |
+| **Whole workbench** | **4.35** | **91.1%** | **91.2%** | **91.9%** |
+
 ## Performance comparison
 
 Measurements from this development machine (Ubuntu Linux, no GPU attached) with the same sample workspace. VS Code memory is the sum of its resident Electron helper processes; rust-code is a single process. These are engineering measurements, not formal benchmarks.
@@ -64,8 +82,8 @@ Development executables under Cargo's `target/` directory are not overwritten. S
 - Markdown preview with headings, wrapping, bullets, numbered lists, blockquotes, code blocks, horizontal rules, links, and inline formatting cleanup.
 - Interactive Settings editor with working minimap, line-number, and auto-save toggles.
 - Source-control sidebar with repository status and commit action.
-- Bottom panel tabs and a command-running terminal surface with persistent working-directory behavior.
-- Run/debug facade, extensions browser facade, chat composer, Copilot enrollment card, split-editor presentation, and Markdown preview side-by-side layout.
+- Bottom panel tabs and a persistent shell terminal surface with working-directory continuity.
+- Run/debug facade, extensions browser facade, chat composer, Copilot enrollment card, independent split editor groups, and Markdown preview side-by-side layout.
 
 ## Running
 
@@ -86,10 +104,11 @@ The script prints per-region MAE and exact/near-exact pixel percentages and writ
 - `vscode-reference.png` — real VS Code reference capture
 - `rust-code.png` — rust-code capture in the same state
 - `pixel-diff.png` — amplified pixel difference
-- `side-by-side.png` — documentation composite
+- `side-by-side.png` — editor documentation composite
+- `welcome-reference.png`, `welcome-rust-code.png`, `welcome-pixel-diff.png`, and `welcome-side-by-side.png` — Welcome-page comparison assets
 
 ## Remaining parity gaps
 
-rust-code is not yet a complete VS Code implementation. Major gaps include a real extension host, language servers, true terminal emulation, debugging, native dialogs, independent split editor groups, full keybinding coverage, remote development, accounts/Copilot integration, and complete TextMate grammar fidelity.
+rust-code is not yet a complete VS Code implementation. Major gaps include a real extension host, language servers, true terminal emulation/PTY behavior, debugging, native dialogs, full keybinding coverage, remote development, accounts/Copilot integration, and complete TextMate grammar fidelity.
 
 This project is an independent interface clone for engineering experimentation and is not affiliated with or endorsed by Microsoft.

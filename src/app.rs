@@ -1716,7 +1716,7 @@ impl VSCodeClone {
         p.text(Pos2::new(cx, top), Align2::LEFT_TOP, "Visual Studio Code", bold(24.0), FG);
         p.text(Pos2::new(cx + 1.0, top + 31.0), Align2::LEFT_TOP, "Editing evolved", font(14.0), FG_DIM);
         let mut y = top + 88.0;
-        p.text(Pos2::new(cx, y), Align2::LEFT_CENTER, "Start", bold(12.5), FG);
+        p.text(Pos2::new(cx, y), Align2::LEFT_CENTER, "Start", bold(14.0), FG);
         y += 26.0;
         for (icon, label) in [
             (icons::NEW_FILE, "New File..."),
@@ -1725,11 +1725,11 @@ impl VSCodeClone {
             (icons::PLUG, "Connect to..."),
         ] {
             p.text(Pos2::new(cx, y), Align2::CENTER_CENTER, icon.to_string(), font(14.0), Color32::from_rgb(0x51,0x9a,0xba));
-            p.text(Pos2::new(cx + 22.0, y), Align2::LEFT_CENTER, label, font(11.5), LINK);
+            p.text(Pos2::new(cx + 22.0, y), Align2::LEFT_CENTER, label, font(12.5), LINK);
             y += 33.0;
         }
         y += 10.0;
-        p.text(Pos2::new(cx, y), Align2::LEFT_CENTER, "Recent", bold(12.5), FG);
+        p.text(Pos2::new(cx, y), Align2::LEFT_CENTER, "Recent", bold(14.0), FG);
         y += 27.0;
         p.text(Pos2::new(cx, y), Align2::LEFT_CENTER, "You have no recent folders,", font(11.0), FG_DIM);
         p.text(Pos2::new(cx + 164.0, y), Align2::LEFT_CENTER, "open a folder", font(11.0), LINK);
@@ -1738,7 +1738,7 @@ impl VSCodeClone {
 
         let wx = cx + 345.0;
         let mut wy = top + 88.0;
-        p.text(Pos2::new(wx, wy), Align2::LEFT_CENTER, "Walkthroughs", bold(12.5), FG);
+        p.text(Pos2::new(wx, wy), Align2::LEFT_CENTER, "Walkthroughs", bold(14.0), FG);
         wy += 20.0;
         for (title, sub, h) in [
             ("Get started with VS Code", "Customize your editor, learn the\nbasics, and start coding", 69.0),
@@ -1748,24 +1748,28 @@ impl VSCodeClone {
             p.rect_filled(card, CornerRadius::same(3), WELCOME_CARD);
             p.rect_stroke(card, CornerRadius::same(3), Stroke::new(1.0, BORDER), StrokeKind::Inside);
             p.text(card.left_center() + Vec2::new(13.0, if h > 40.0 { -12.0 } else { 0.0 }), Align2::CENTER_CENTER, icons::SPARKLE.to_string(), font(12.0), ACCENT);
-            p.text(card.left_center() + Vec2::new(29.0, if h > 40.0 { -12.0 } else { 0.0 }), Align2::LEFT_CENTER, title, bold(11.0), FG);
+            p.text(card.left_center() + Vec2::new(29.0, if h > 40.0 { -12.0 } else { 0.0 }), Align2::LEFT_CENTER, title, bold(12.0), FG);
             if !sub.is_empty() {
-                p.text(card.left_top() + Vec2::new(29.0, 29.0), Align2::LEFT_TOP, sub, font(10.5), FG_DIM);
+                p.text(card.left_top() + Vec2::new(29.0, 29.0), Align2::LEFT_TOP, sub, font(11.0), FG_DIM);
             }
             wy += h + 17.0;
         }
 
         let banner = Rect::from_min_size(Pos2::new(cx, rect.bottom() - 252.0), Vec2::new(640.0, 198.0));
         p.rect_filled(banner, CornerRadius::same(5), WELCOME_CARD);
-        p.text(banner.left_top() + Vec2::new(18.0, 25.0), Align2::CENTER_CENTER, icons::COPILOT.to_string(), font(15.0), FG_DIM);
-        p.text(banner.left_top() + Vec2::new(52.0, 24.0), Align2::LEFT_CENTER, "Build software with GitHub Copilot\nagents", bold(15.0), FG);
-        let lines = [
-            "Try the free GitHub Copilot features",
-            "Hand off tasks to powerful agents that plan, code\nand test",
-            "Run several agents at once in the new Agents\nwindow",
+        p.text(banner.left_top() + Vec2::new(18.0, 31.0), Align2::CENTER_CENTER, icons::COPILOT.to_string(), font(15.0), FG_DIM);
+        p.text(banner.left_top() + Vec2::new(66.0, 30.0), Align2::LEFT_CENTER, "Build software with GitHub Copilot", bold(17.0), FG);
+        p.text(banner.left_top() + Vec2::new(66.0, 54.0), Align2::LEFT_CENTER, "agents", bold(17.0), FG);
+        let lines: [(char, &[&str], f32); 3] = [
+            (icons::SPARKLE, &["Try the free GitHub Copilot features"], 83.0),
+            (icons::COPILOT, &["Hand off tasks to powerful agents that plan, code", "and test"], 107.0),
+            (icons::WINDOW, &["Run several agents at once in the new Agents", "window"], 151.0),
         ];
-        for (i, line) in lines.iter().enumerate() {
-            p.text(banner.left_top() + Vec2::new(52.0, 57.0 + i as f32 * 22.0), Align2::LEFT_CENTER, *line, font(11.0), FG_DIM);
+        for (icon, item_lines, yoff) in lines {
+            p.text(banner.left_top() + Vec2::new(43.0, yoff), Align2::CENTER_CENTER, icon.to_string(), font(10.5), FG_DIM);
+            for (line_index, line) in item_lines.iter().enumerate() {
+                p.text(banner.left_top() + Vec2::new(66.0, yoff + line_index as f32 * 19.0), Align2::LEFT_CENTER, *line, font(11.5), FG_DIM);
+            }
         }
         let sign = Rect::from_min_size(Pos2::new(banner.right() - 178.0, banner.bottom() - 48.0), Vec2::new(158.0, 31.0));
         Self::text_button(ui, sign, "Sign in to GitHub", "welcome-sign", true);

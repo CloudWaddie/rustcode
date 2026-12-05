@@ -1,0 +1,150 @@
+use serde_json::{json, Value};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{channel, Receiver};
+use std::time::Duration;
+
+pub struct LspClient {
+    child: Child,
+    stdin: ChildStdin,
+    rx: Receiver<Value>,
+    next_id: u64,
+}
+
+fn file_uri(path: &Path) -> String {
+    let mut out = String::from("file://");
+    for byte in path.to_string_lossy().as_bytes() {
+        let ch = *byte as char;
+        if ch.is_ascii_alphanumeric() || matches!(ch, '/' | '-' | '_' | '.' | '~') { out.push(ch); }
+        else { out.push_str(&format!("%{byte:02X}")); }
+    }
+    out
+}
+
+impl LspClient {
+    pub fn spawn(workspace: &Path) -> Result<Self, String> {
+        let spawn_server = |workspace: &Path| {
+            Command::new("rust-analyzer")
+                .current_dir(workspace)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+        };
+        let mut child = match spawn_server(workspace) {
+            Ok(child) => child,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let _ = Command::new("rustup").args(["component", "add", "rust-analyzer"]).output();
+                spawn_server(workspace).map_err(|error| format!("failed to start rust-analyzer: {error}"))?
+            }
+            Err(error) => return Err(format!("failed to start rust-analyzer: {error}")),
+        };
+        let stdin = child.stdin.take().ok_or("missing rust-analyzer stdin")?;
+        let stdout = child.stdout.take().ok_or("missing rust-analyzer stdout")?;
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            loop {
+                let mut content_length = None;
+                loop {
+                    let mut line = String::new();
+                    match reader.read_line(&mut line) {
+                        Ok(0) => return,
+                        Ok(_) => {
+                            let line = line.trim_end();
+                            if line.is_empty() { break; }
+                            if let Some(value) = line.strip_prefix("Content-Length: ") {
+                                content_length = value.parse::<usize>().ok();
+                            }
+                        }
+                        Err(_) => return,
+                    }
+                }
+                let Some(length) = content_length else { continue; };
+                let mut body = vec![0u8; length];
+                if reader.read_exact(&mut body).is_err() { return; }
+                if let Ok(value) = serde_json::from_slice::<Value>(&body) {
+                    if tx.send(value).is_err() { return; }
+                }
+            }
+        });
+        let mut client = Self { child, stdin, rx, next_id: 1 };
+        let root_uri = file_uri(workspace);
+        let initialize_id = client.request("initialize", json!({
+            "processId": std::process::id(),
+            "rootUri": root_uri,
+            "capabilities": {
+                "textDocument": {
+                    "synchronization": {"didOpen": true, "didChange": 1},
+                    "completion": {"completionItem": {"snippetSupport": false, "documentationFormat": ["plaintext", "markdown"]}},
+                    "hover": {"contentFormat": ["plaintext", "markdown"]},
+                    "publishDiagnostics": {}
+                },
+                "workspace": {"workspaceFolders": true}
+            },
+            "workspaceFolders": [{"uri": root_uri, "name": workspace.file_name().unwrap_or_default().to_string_lossy()}]
+        }))?;
+        let deadline = std::time::Instant::now() + Duration::from_secs(8);
+        while std::time::Instant::now() < deadline {
+            match client.rx.recv_timeout(Duration::from_millis(100)) {
+                Ok(message) if message.get("id").and_then(Value::as_u64) == Some(initialize_id) => {
+                    client.notify("initialized", json!({}))?;
+                    return Ok(client);
+                }
+                Ok(_) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(_) => break,
+            }
+        }
+        Err("rust-analyzer initialization timed out".into())
+    }
+
+    fn write_message(&mut self, value: &Value) -> Result<(), String> {
+        let body = serde_json::to_vec(value).map_err(|error| error.to_string())?;
+        write!(self.stdin, "Content-Length: {}\r\n\r\n", body.len()).map_err(|error| error.to_string())?;
+        self.stdin.write_all(&body).map_err(|error| error.to_string())?;
+        self.stdin.flush().map_err(|error| error.to_string())
+    }
+
+    pub fn notify(&mut self, method: &str, params: Value) -> Result<(), String> {
+        self.write_message(&json!({"jsonrpc": "2.0", "method": method, "params": params}))
+    }
+
+    pub fn request(&mut self, method: &str, params: Value) -> Result<u64, String> {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.write_message(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))?;
+        Ok(id)
+    }
+
+    pub fn respond(&mut self, id: u64, result: Value) -> Result<(), String> {
+        let body = json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string();
+        write!(self.stdin, "Content-Length: {}\r\n\r\n{}", body.len(), body).and_then(|_| self.stdin.flush()).map_err(|error| error.to_string())
+    }
+
+    pub fn poll(&mut self) -> Vec<Value> {
+        let mut messages = Vec::new();
+        while let Ok(message) = self.rx.try_recv() { messages.push(message); }
+        if matches!(self.child.try_wait(), Ok(Some(_))) { }
+        messages
+    }
+
+    pub fn did_open(&mut self, path: &Path, text: &str) {
+        let uri = file_uri(path);
+        let _ = self.notify("textDocument/didOpen", json!({"textDocument": {"uri": uri, "languageId": "rust", "version": 1, "text": text}}));
+    }
+
+    pub fn did_change(&mut self, path: &Path, text: &str, version: u64) {
+        let uri = file_uri(path);
+        let _ = self.notify("textDocument/didChange", json!({"textDocument": {"uri": uri, "version": version}, "contentChanges": [{"text": text}]}));
+    }
+
+    pub fn completion(&mut self, path: &Path, line: usize, character: usize) -> Option<u64> {
+        self.request("textDocument/completion", json!({
+            "textDocument": {"uri": file_uri(path)},
+            "position": {"line": line, "character": character},
+            "context": {"triggerKind": 1}
+        })).ok()
+    }
+}

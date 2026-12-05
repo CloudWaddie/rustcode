@@ -2,6 +2,7 @@
 
 mod app;
 mod icons;
+mod lsp;
 mod theme;
 mod updater;
 

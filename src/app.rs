@@ -1,4 +1,5 @@
 use crate::icons;
+use crate::lsp::LspClient;
 use crate::theme::*;
 use crate::updater;
 use eframe::egui;
@@ -6,7 +7,7 @@ use egui::{
     Align, Align2, Color32, CornerRadius, FontFamily, FontId, Frame, Key, Layout, Margin, Pos2,
     Rect, Response, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, ViewportCommand,
 };
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use regex::RegexBuilder;
@@ -313,6 +314,26 @@ fn simple_diagnostics(text: &str) -> Vec<(usize, usize, String)> {
     out
 }
 
+
+fn path_from_file_uri(uri: &str) -> Option<PathBuf> {
+    let encoded = uri.strip_prefix("file://")?;
+    let bytes = encoded.as_bytes();
+    let mut out = Vec::new();
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            if let Ok(value) = u8::from_str_radix(&encoded[index + 1..index + 3], 16) {
+                out.push(value);
+                index += 3;
+                continue;
+            }
+        }
+        out.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8(out).ok().map(PathBuf::from)
+}
+
 struct Row {
     path: PathBuf,
     name: String,
@@ -404,6 +425,13 @@ pub struct VSCodeClone {
     line_numbers_enabled: bool,
     auto_save: bool,
     update_state: std::sync::Arc<std::sync::Mutex<updater::UpdateState>>,
+    lsp: Option<LspClient>,
+    lsp_startup: Option<std::sync::mpsc::Receiver<Result<LspClient, String>>>,
+    lsp_versions: HashMap<PathBuf, (u64, u64)>,
+    lsp_completion_request: Option<(u64, PathBuf, usize, usize)>,
+    lsp_last_completion: Option<(PathBuf, usize, usize)>,
+    lsp_completions: Vec<(String, &'static str)>,
+    lsp_diagnostics: HashMap<PathBuf, Vec<(usize, usize, usize, usize, String, u64)>>,
     pending_go_definition: bool,
     completion_open: bool,
     completion_selected: usize,
@@ -422,6 +450,9 @@ impl VSCodeClone {
         let terminal_cwd = workspace.clone();
         let mut expanded = HashSet::new();
         expanded.insert(workspace.clone());
+        let (lsp_tx, lsp_rx) = std::sync::mpsc::channel();
+        let lsp_workspace = workspace.clone();
+        std::thread::spawn(move || { let _ = lsp_tx.send(LspClient::spawn(&lsp_workspace)); });
         Self {
             workspace,
             workspace_name,
@@ -492,6 +523,13 @@ impl VSCodeClone {
             line_numbers_enabled: true,
             auto_save: false,
             update_state: updater::spawn(),
+            lsp: None,
+            lsp_startup: Some(lsp_rx),
+            lsp_versions: HashMap::new(),
+            lsp_completion_request: None,
+            lsp_last_completion: None,
+            lsp_completions: Vec::new(),
+            lsp_diagnostics: HashMap::new(),
             pending_go_definition: false,
             completion_open: false,
             completion_selected: 0,
@@ -2092,16 +2130,21 @@ impl VSCodeClone {
             }
         }
 
-        if let Some(tab) = self.tabs.get(self.active_tab) {
+        {
             let char_w = ui.fonts_mut(|f| f.glyph_width(&mono(14.0), 'm'));
-            for (line, col, _) in simple_diagnostics(&tab.content) {
+            for (line, col, end_line, end_col, _, severity) in self.active_diagnostics() {
+                if end_line != line { continue; }
+                let width = ((end_col.saturating_sub(col)).max(1) as f32 * char_w).max(12.0);
                 let x = rect.left() + gutter_w + col as f32 * char_w;
                 let y = rect.top() + (line + 1) as f32 * LINE_H - self.editor_scroll - 4.0;
+                let color = if severity == 1 { Color32::from_rgb(0xf4, 0x87, 0x71) } else { Color32::from_rgb(0xe5, 0xba, 0x7d) };
                 if y > rect.top() && y < rect.bottom() {
-                    for segment in 0..3 {
+                    let segments = (width / 4.0).ceil() as usize;
+                    for segment in 0..segments {
                         let sx = x + segment as f32 * 4.0;
-                        p.line_segment([Pos2::new(sx, y), Pos2::new(sx + 2.0, y + 2.0)], Stroke::new(1.2, Color32::from_rgb(0xf4, 0x87, 0x71)));
-                        p.line_segment([Pos2::new(sx + 2.0, y + 2.0), Pos2::new(sx + 4.0, y)], Stroke::new(1.2, Color32::from_rgb(0xf4, 0x87, 0x71)));
+                        if sx + 4.0 > x + width { break; }
+                        p.line_segment([Pos2::new(sx, y), Pos2::new(sx + 2.0, y + 2.0)], Stroke::new(1.2, color));
+                        p.line_segment([Pos2::new(sx + 2.0, y + 2.0), Pos2::new(sx + 4.0, y)], Stroke::new(1.2, color));
                     }
                 }
             }
@@ -2132,7 +2175,28 @@ impl VSCodeClone {
                 self.completion_explicit = true;
                 self.completion_selected = 0;
             }
-            let items = completion_items(&content, &prefix, &extension);
+            let mut items = completion_items(&content, &prefix, &extension);
+            for (label, kind) in self.lsp_completions.iter().rev() {
+                if label.to_lowercase().starts_with(&prefix.to_lowercase()) && !items.iter().any(|(existing, _)| existing == label) {
+                    items.insert(0, (label.clone(), kind));
+                }
+            }
+            items.truncate(9);
+            if self.completion_open {
+                if let Some(path) = self.tabs.get(self.active_tab).and_then(|tab| tab.path.clone()).filter(|path| path.extension().is_some_and(|extension| extension == "rs")) {
+                    let position = (path.clone(), cursor_line, cursor_col);
+                    let already_requested = self.lsp_last_completion.as_ref().is_some_and(|(p, l, c)| (p.clone(), *l, *c) == position);
+                    if !already_requested {
+                        if let Some(lsp) = &mut self.lsp {
+                            if let Some(id) = lsp.completion(&path, cursor_line, cursor_col) {
+                                if std::env::var_os("RUST_CODE_LSP_LOG").is_some() { eprintln!("lsp completion request {id} at {cursor_line}:{cursor_col}"); }
+                                self.lsp_completion_request = Some((id, path.clone(), cursor_line, cursor_col));
+                                self.lsp_last_completion = Some((path, cursor_line, cursor_col));
+                            }
+                        }
+                    }
+                }
+            }
             if self.completion_open && !self.completion_explicit && (prefix.is_empty() || items.is_empty()) { self.completion_open = false; }
             if self.completion_open && !items.is_empty() {
                 if self.completion_selected >= items.len() { self.completion_selected = 0; }
@@ -2383,6 +2447,111 @@ impl VSCodeClone {
         }
     }
 
+
+    fn active_diagnostics(&self) -> Vec<(usize, usize, usize, usize, String, u64)> {
+        let Some(tab) = self.tabs.get(self.active_tab) else { return Vec::new(); };
+        let mut diagnostics: Vec<_> = simple_diagnostics(&tab.content).into_iter()
+            .map(|(line, col, message)| (line, col, line, col + 1, message, 1))
+            .collect();
+        if let Some(path) = &tab.path {
+            if let Some(lsp_diagnostics) = self.lsp_diagnostics.get(path) {
+                for diagnostic in lsp_diagnostics {
+                    if !diagnostics.iter().any(|existing| existing.0 == diagnostic.0 && existing.1 == diagnostic.1 && existing.4 == diagnostic.4) {
+                        diagnostics.push(diagnostic.clone());
+                    }
+                }
+            }
+        }
+        diagnostics
+    }
+
+    fn poll_lsp(&mut self) {
+        if let Some(rx) = &self.lsp_startup {
+            if let Ok(result) = rx.try_recv() {
+                if std::env::var_os("RUST_CODE_LSP_LOG").is_some() {
+                    eprintln!("lsp startup: {}", result.as_ref().map(|_| "ok").unwrap_or_else(|error| error.as_str()));
+                }
+                self.lsp = result.ok();
+                self.lsp_startup = None;
+                self.lsp_versions.clear();
+            }
+        }
+        if self.lsp.is_none() { return; }
+        let documents: Vec<(PathBuf, String)> = self.tabs.iter()
+            .filter(|tab| tab.path.as_ref().and_then(|path| path.extension()).is_some_and(|extension| extension == "rs"))
+            .filter_map(|tab| tab.path.clone().map(|path| (path, tab.content.clone())))
+            .collect();
+        use std::hash::{Hash, Hasher};
+        for (path, text) in documents {
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            text.hash(&mut hasher);
+            let hash = hasher.finish();
+            let entry = self.lsp_versions.entry(path.clone()).or_insert((0, 0));
+            if let Some(lsp) = &mut self.lsp {
+                if entry.0 == 0 {
+                    entry.0 = 1;
+                    entry.1 = hash;
+                    lsp.did_open(&path, &text);
+                } else if entry.1 != hash {
+                    entry.0 += 1;
+                    entry.1 = hash;
+                    lsp.did_change(&path, &text, entry.0);
+                }
+            }
+        }
+        let messages = self.lsp.as_mut().map(|lsp| lsp.poll()).unwrap_or_default();
+        for message in messages {
+            if std::env::var_os("RUST_CODE_LSP_LOG").is_some() {
+                eprintln!("lsp message: {}", serde_json::to_string(&message).unwrap_or_default().chars().take(500).collect::<String>());
+            }
+            if message.get("method").and_then(serde_json::Value::as_str) == Some("textDocument/publishDiagnostics") {
+                if let Some(params) = message.get("params") {
+                    if let Some(path) = params.get("uri").and_then(serde_json::Value::as_str).and_then(path_from_file_uri) {
+                        let mut diagnostics = Vec::new();
+                        for diagnostic in params.get("diagnostics").and_then(serde_json::Value::as_array).into_iter().flatten() {
+                            let Some(range) = diagnostic.get("range") else { continue; };
+                            let start = range.get("start").cloned().unwrap_or_default();
+                            let end = range.get("end").cloned().unwrap_or_default();
+                            let line = start.get("line").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
+                            let col = start.get("character").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
+                            let end_line = end.get("line").and_then(serde_json::Value::as_u64).unwrap_or(line as u64) as usize;
+                            let end_col = end.get("character").and_then(serde_json::Value::as_u64).unwrap_or((col + 1) as u64) as usize;
+                            let message = diagnostic.get("message").and_then(serde_json::Value::as_str).unwrap_or("diagnostic").to_string();
+                            let severity = diagnostic.get("severity").and_then(serde_json::Value::as_u64).unwrap_or(2);
+                            diagnostics.push((line, col, end_line, end_col, message, severity));
+                        }
+                        self.lsp_diagnostics.insert(path, diagnostics);
+                    }
+                }
+            }
+            let id = message.get("id").and_then(serde_json::Value::as_u64);
+            if message.get("method").is_some() {
+                if let Some(id) = id {
+                    if let Some(lsp) = &mut self.lsp { let _ = lsp.respond(id, serde_json::Value::Null); }
+                }
+            }
+            if let Some((request_id, _, _, _)) = self.lsp_completion_request {
+                if id == Some(request_id) {
+                    let mut items = Vec::new();
+                    let result = message.get("result").cloned().unwrap_or(serde_json::Value::Null);
+                    let list = if result.is_array() { result.as_array().cloned().unwrap_or_default() } else { result.get("items").and_then(serde_json::Value::as_array).cloned().unwrap_or_default() };
+                    for item in list {
+                        let Some(label) = item.get("label").and_then(serde_json::Value::as_str) else { continue; };
+                        let kind = match item.get("kind").and_then(serde_json::Value::as_u64).unwrap_or(6) {
+                            2 | 3 => "value",
+                            14 => "keyword",
+                            15 => "macro",
+                            _ => "symbol",
+                        };
+                        items.push((label.to_string(), kind));
+                        if items.len() >= 30 { break; }
+                    }
+                    self.lsp_completions = items;
+                    self.lsp_completion_request = None;
+                }
+            }
+        }
+    }
 
     fn ensure_terminal(&mut self) {
         if let Some(child) = &mut self.terminal_child {
@@ -2642,9 +2811,9 @@ impl VSCodeClone {
             let body = Rect::from_min_max(Pos2::new(rect.left(), rect.top() + 38.0), Pos2::new(rect.right(), input_rect.top()));
             let body_text = match self.bottom_tab {
                 0 => {
-                    let diagnostics = self.tabs.get(self.active_tab).map(|tab| simple_diagnostics(&tab.content)).unwrap_or_default();
+                    let diagnostics = self.active_diagnostics();
                     if diagnostics.is_empty() { "No problems have been detected in the workspace.".to_string() } else {
-                        diagnostics.iter().take(12).map(|(line, col, message)| format!("{} [Ln {}, Col {}]", message, line + 1, col + 1)).collect::<Vec<_>>().join("\n")
+                        diagnostics.iter().take(12).map(|(line, col, _, _, message, _)| format!("{} [Ln {}, Col {}]", message, line + 1, col + 1)).collect::<Vec<_>>().join("\n")
                     }
                 }
                 1 => "Log (Window): Ready
@@ -2767,7 +2936,7 @@ Log (Extension Host): No extension host running".to_string(),
         p.rect_filled(pill, CornerRadius::same(3), ACCENT);
         p.text(pill.left_center() + Vec2::new(17.0, 0.0), Align2::CENTER_CENTER, icons::SHIELD.to_string(), font(13.0), Color32::WHITE);
         p.text(pill.left_center() + Vec2::new(31.0, 0.0), Align2::LEFT_CENTER, "Restricted Mode", font(11.0), Color32::WHITE);
-        let problem_count = self.tabs.get(self.active_tab).map(|tab| simple_diagnostics(&tab.content).len()).unwrap_or(0);
+        let problem_count = self.active_diagnostics().iter().filter(|diagnostic| diagnostic.5 == 1).count();
         p.text(rect.left_center() + Vec2::new(177.0, 0.0), Align2::LEFT_CENTER, format!("{} {}   {} 0", icons::ERROR, problem_count, icons::WARNING), font(13.0), FG_DIM);
         if let Ok(update) = self.update_state.lock() {
             if update.update_ready {
@@ -3229,6 +3398,7 @@ impl eframe::App for VSCodeClone {
         if focus_right { self.swap_editor_groups(); }
         self.handle_keys(ctx);
         self.poll_terminal();
+        self.poll_lsp();
         self.status_save_flash = (self.status_save_flash - ctx.input(|i| i.stable_dt)).max(0.0);
         egui::CentralPanel::default().frame(Frame::NONE).show(root_ui, |ui| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;

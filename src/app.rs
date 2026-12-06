@@ -5567,8 +5567,10 @@ Log (Extension Host): No extension host running".to_string(),
                     if entries.is_empty() {
                         for (line, text) in tab.content.lines().enumerate() {
                             let trimmed = text.trim_start();
+                            let symbol_name = |prefixes: &[&str]| prefixes.iter().find_map(|prefix| trimmed.strip_prefix(prefix)).map(|name| name.chars().take_while(|ch| ch.is_alphanumeric() || *ch == '_').collect::<String>());
                             let name = if trimmed.starts_with('#') { Some(trimmed.trim_start_matches('#').trim().to_string()) }
-                                else if trimmed.starts_with("fn ") || trimmed.starts_with("pub fn ") { trimmed.trim_start_matches("pub ").strip_prefix("fn ").map(|name| name.chars().take_while(|ch| ch.is_alphanumeric() || *ch == '_').collect()) }
+                                else if let Some(name) = symbol_name(&["fn ", "pub fn ", "def ", "class ", "function ", "export function ", "struct ", "pub struct ", "enum ", "pub enum ", "trait ", "pub trait ", "impl "]) { Some(name) }
+                                else if trimmed.starts_with("const ") || trimmed.starts_with("let ") { trimmed.split_whitespace().nth(1).map(|name| name.chars().take_while(|ch| ch.is_alphanumeric() || *ch == '_').collect()) }
                                 else { None };
                             if let Some(name) = name.filter(|name| !name.is_empty() && (symbol_filter.is_empty() || name.to_lowercase().contains(&symbol_filter))) {
                                 entries.push((name, format!("symbol:{line}:0:{}", path.display())));

@@ -5364,6 +5364,12 @@ impl VSCodeClone {
         let mut diagnostics: Vec<_> = simple_diagnostics(&tab.content).into_iter()
             .map(|(line, col, message)| (line, col, line, col + 1, message, 1))
             .collect();
+        if matches!(Self::syntax_extension_for(tab).as_str(), "json" | "jsonc") {
+            let cleaned = strip_jsonc(&tab.content);
+            if let Err(error) = serde_json::from_str::<serde_json::Value>(&cleaned) {
+                diagnostics.push((error.line().saturating_sub(1), error.column().saturating_sub(1), error.line().saturating_sub(1), error.column(), format!("JSON: {error}"), 1));
+            }
+        }
         if let Some(path) = &tab.path {
             if let Some(lsp_diagnostics) = self.lsp_diagnostics.get(path) {
                 for diagnostic in lsp_diagnostics {

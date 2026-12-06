@@ -13494,11 +13494,18 @@ impl VSCodeClone {
                             }
                         }
                         if let Some(symbols) = self.lsp_symbols.get(&path) {
-                            for (line, name, kind, depth) in symbols {
+                            let mut stack: Vec<(usize, String)> = Vec::new();
+                            for (line, name, _kind, depth) in symbols {
+                                while stack.last().is_some_and(|(d, _)| *d >= *depth) { stack.pop(); }
+                                let parent = stack.last().map(|(_, parent_name)| parent_name.clone());
                                 if symbol_filter.is_empty() || fuzzy_score(&symbol_filter, name).is_some() {
-                                    let kind_label = match kind { 5 | 23 => "Struct", 6 | 12 => "Function", 10 | 22 => "Enum", 11 => "Interface", 14 => "Constant", _ => "Symbol" };
-                                    entries.push((format!("{}{name}  —  {kind_label}", "  ".repeat(*depth)), format!("symbol:{line}:0:{}", path.display())));
+                                    let label = match parent {
+                                        Some(parent_name) => format!("{name}  {parent_name}"),
+                                        None => name.clone(),
+                                    };
+                                    entries.push((label, format!("symbol:{line}:0:{}", path.display())));
                                 }
+                                stack.push((*depth, name.clone()));
                             }
                         }
                     }

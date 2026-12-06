@@ -1358,6 +1358,7 @@ impl VSCodeClone {
         let mut delete_line = false;
         let mut indent_line = false;
         let mut outdent_line = false;
+        let mut toggle_word_wrap = false;
         let mut copy_line: Option<i32> = None;
         let mut move_line: Option<i32> = None;
         let mut next_tab = false;

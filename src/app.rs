@@ -1491,6 +1491,7 @@ pub struct VSCodeClone {
     lsp_completion_resolved: HashSet<String>,
     lsp_completion_docs: HashMap<String, String>,
     lsp_diagnostics: HashMap<PathBuf, Vec<(usize, usize, usize, usize, String, u64)>>,
+    task_diagnostics: HashMap<PathBuf, Vec<(usize, usize, usize, usize, String, u64)>>,
     lsp_hover_request: Option<(u64, PathBuf, usize, usize)>,
     lsp_hover_last: Option<(PathBuf, usize, usize)>,
     lsp_hover_text: Option<(PathBuf, usize, usize, String)>,
@@ -1849,6 +1850,7 @@ impl VSCodeClone {
             lsp_completion_resolved: HashSet::new(),
             lsp_completion_docs: HashMap::new(),
             lsp_diagnostics: HashMap::new(),
+            task_diagnostics: HashMap::new(),
             lsp_hover_request: None,
             lsp_hover_last: None,
             lsp_hover_text: None,
@@ -4238,6 +4240,7 @@ impl VSCodeClone {
             self.notify("Trust this workspace to run tasks");
             return;
         }
+        self.task_diagnostics.clear();
         self.panel_visible = true;
         self.bottom_tab = 3;
         self.terminal_write_line(&command);
@@ -7793,10 +7796,12 @@ impl VSCodeClone {
             }
         }
         if let Some(path) = &tab.path {
-            if let Some(lsp_diagnostics) = self.lsp_diagnostics.get(path) {
-                for diagnostic in lsp_diagnostics {
-                    if !diagnostics.iter().any(|existing| existing.0 == diagnostic.0 && existing.1 == diagnostic.1 && existing.4 == diagnostic.4) {
-                        diagnostics.push(diagnostic.clone());
+            for source in [&self.lsp_diagnostics, &self.task_diagnostics] {
+                if let Some(found) = source.get(path) {
+                    for diagnostic in found {
+                        if !diagnostics.iter().any(|existing| existing.0 == diagnostic.0 && existing.1 == diagnostic.1 && existing.4 == diagnostic.4) {
+                            diagnostics.push(diagnostic.clone());
+                        }
                     }
                 }
             }
@@ -8540,6 +8545,44 @@ impl VSCodeClone {
         self.terminal_rx = Some(rx);
     }
 
+    fn scan_terminal_task_problems(&mut self) {
+        let (rows, cols) = self.terminal_size;
+        let Ok(parser) = self.terminal_parser.lock() else { return; };
+        let screen = parser.screen();
+        let lines: Vec<String> = (0..rows).map(|row| terminal_line_text(screen, row, cols).trim_end().to_string()).collect();
+        drop(parser);
+        for (row, line) in lines.iter().enumerate() {
+            let trimmed = line.trim_start();
+            let Some(location) = trimmed.strip_prefix("--> ") else { continue; };
+            let mut parts = location.rsplitn(3, ':');
+            let (Some(column), Some(line_number), Some(file)) = (parts.next(), parts.next(), parts.next()) else { continue; };
+            let (Ok(line_number), Ok(column)) = (line_number.trim().parse::<usize>(), column.trim().parse::<usize>()) else { continue; };
+            let mut message = None;
+            let mut severity = 1;
+            for previous in lines.iter().take(row).rev().take(3) {
+                let previous = previous.trim_start();
+                if previous.starts_with("error") {
+                    severity = 1;
+                    message = Some(previous.to_string());
+                    break;
+                }
+                if previous.starts_with("warning") {
+                    severity = 2;
+                    message = Some(previous.to_string());
+                    break;
+                }
+            }
+            let Some(message) = message else { continue; };
+            let file_path = PathBuf::from(file.trim());
+            let path = if file_path.is_absolute() { file_path } else { self.workspace.join(file_path) };
+            let line_index = line_number.saturating_sub(1);
+            let col_index = column.saturating_sub(1);
+            let diagnostic = (line_index, col_index, line_index, col_index + 1, format!("task: {message}"), severity);
+            let entries = self.task_diagnostics.entry(path).or_default();
+            if !entries.contains(&diagnostic) { entries.push(diagnostic); }
+        }
+    }
+
     fn poll_terminal(&mut self) {
         if self.bottom_tab == 3 && self.panel_visible { self.ensure_terminal(); }
         for stored in self.terminal_sessions.iter_mut().flatten() {
@@ -8572,6 +8615,7 @@ impl VSCodeClone {
                     self.terminal_scrollback = 0;
                     parser.set_scrollback(0);
                 }
+                self.scan_terminal_task_problems();
             }
         }
     }

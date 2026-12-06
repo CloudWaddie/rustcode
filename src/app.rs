@@ -8100,6 +8100,35 @@ impl VSCodeClone {
             if active && self.custom_setting("editor.renderLineHighlight", true) {
                 p.rect_filled(Rect::from_min_size(Pos2::new(rect.left() + 52.0, y - editor_line_height() * 0.5), Vec2::new(rect.width() - 52.0, editor_line_height())), CornerRadius::ZERO, Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 5));
             }
+            if self.custom_setting("editor.guides.indentation", true) {
+                let indent_cols = |index: usize| -> Option<usize> {
+                    let text = editor_lines.get(index)?;
+                    if text.trim().is_empty() { return None; }
+                    let mut cols = 0usize;
+                    for ch in text.chars() {
+                        if ch == ' ' { cols += 1; } else if ch == '\t' { cols += self.tab_size; } else { break; }
+                    }
+                    Some(cols)
+                };
+                let mut effective = indent_cols(line);
+                if effective.is_none() {
+                    let before = (0..line).rev().find_map(|index| indent_cols(index));
+                    let after = (line + 1..editor_lines.len().min(line + 30)).find_map(|index| indent_cols(index));
+                    effective = match (before, after) { (Some(a), Some(b)) => Some(a.min(b)), (Some(a), None) => Some(a), (None, Some(b)) => Some(b), _ => None };
+                }
+                if let Some(cols) = effective {
+                    if cols >= self.tab_size {
+                        let guide_char_w = ui.fonts_mut(|f| f.glyph_width(&editor_mono(), 'm'));
+                        let tab_w = guide_char_w * self.tab_size as f32;
+                        let levels = cols / self.tab_size;
+                        for level in 0..levels {
+                            let x = (text_left + level as f32 * tab_w + 1.0).min(rect.right() - 1.0);
+                            let shade = if level + 1 == levels { 16 } else { 10 };
+                            p.line_segment([Pos2::new(x, y - editor_line_height() * 0.5), Pos2::new(x, y + editor_line_height() * 0.5)], Stroke::new(1.0, Color32::from_white_alpha(shade)));
+                        }
+                    }
+                }
+            }
             if self.line_numbers_enabled {
                 p.text(Pos2::new(rect.left() + 44.0, y + 1.0), Align2::RIGHT_CENTER, (line + 1).to_string(), mono(12.0), if active { EDITOR_FG } else { Color32::from_rgb(0x85, 0x88, 0x89) });
             }

@@ -4498,6 +4498,7 @@ impl VSCodeClone {
                 if close_response.clicked() { close_clicked = Some(index); }
             }
             if response.clicked() { activate = Some(index); }
+            if response.middle_clicked() { close_clicked = Some(index); }
             if response.secondary_clicked() {
                 if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) { tab_menu_clicked = Some((index, pos)); }
             }

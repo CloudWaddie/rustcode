@@ -542,6 +542,8 @@ pub struct VSCodeClone {
     editor_scroll: f32,
     editor_scroll_target: Option<f32>,
     editor_selection_len: usize,
+    editor_selection_start: usize,
+    editor_selection_end: usize,
     navigation_history: Vec<(PathBuf, usize, usize)>,
     recent_files: Vec<PathBuf>,
     navigation_index: isize,
@@ -763,6 +765,8 @@ impl VSCodeClone {
             editor_scroll: 0.0,
             editor_scroll_target: None,
             editor_selection_len: 0,
+            editor_selection_start: 0,
+            editor_selection_end: 0,
             navigation_history: Vec::new(),
             recent_files: Vec::new(),
             navigation_index: -1,
@@ -1307,6 +1311,30 @@ impl VSCodeClone {
         }
     }
 
+    fn toggle_block_comment(&mut self) {
+        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            let total = tab.content.chars().count();
+            let mut start = self.editor_selection_start.min(total);
+            let mut end = self.editor_selection_end.min(total);
+            if start == end {
+                let line_start: usize = tab.content.lines().take(tab.cursor_line).map(|line| line.chars().count() + 1).sum();
+                start = line_start;
+                end = line_start + tab.content.lines().nth(tab.cursor_line).map(|line| line.chars().count()).unwrap_or(0);
+            }
+            let byte = |text: &str, chars: usize| text.char_indices().nth(chars).map(|(index, _)| index).unwrap_or(text.len());
+            let (a, b) = (byte(&tab.content, start), byte(&tab.content, end));
+            if a >= b || b > tab.content.len() { return; }
+            let selected = tab.content[a..b].to_string();
+            let trimmed = selected.trim();
+            if trimmed.starts_with("/*") && trimmed.ends_with("*/") {
+                let inner = trimmed.strip_prefix("/*").and_then(|text| text.strip_suffix("*/")).unwrap_or(trimmed).trim().to_string();
+                tab.content.replace_range(a..b, &inner);
+            } else {
+                tab.content.replace_range(a..b, &format!("/* {selected} */"));
+            }
+        }
+    }
+
     fn toggle_active_line_comment(&mut self) {
         let Some(tab) = self.tabs.get(self.active_tab) else { return; };
         let extension = Self::syntax_extension_for(tab);
@@ -1526,6 +1554,7 @@ impl VSCodeClone {
         let mut workspace_symbols = false;
         let mut select_word = false;
         let mut select_line = false;
+        let mut block_comment = false;
         let mut markdown_preview = false;
         let mut document_symbols = false;
         ctx.input(|input| {
@@ -1583,6 +1612,7 @@ impl VSCodeClone {
                     if modifiers.ctrl && !modifiers.shift && *key == Key::OpenBracket { outdent_line = true; }
                     if modifiers.alt && modifiers.shift && *key == Key::ArrowDown { copy_line = Some(1); }
                     if modifiers.alt && modifiers.shift && *key == Key::ArrowUp { copy_line = Some(-1); }
+                    if modifiers.alt && modifiers.shift && *key == Key::A { block_comment = true; }
                     if modifiers.alt && !modifiers.shift && *key == Key::Z { toggle_word_wrap = true; }
                     if modifiers.alt && !modifiers.shift && *key == Key::ArrowLeft { navigate_history = -1; }
                     if modifiers.alt && !modifiers.shift && *key == Key::ArrowRight { navigate_history = 1; }
@@ -1685,6 +1715,7 @@ impl VSCodeClone {
         if let Some(tab) = bottom_panel_tab { self.panel_visible = true; self.bottom_tab = tab; }
         if next_tab && !self.tabs.is_empty() { self.active_tab = (self.active_tab + 1) % self.tabs.len(); }
         if previous_tab && !self.tabs.is_empty() { self.active_tab = (self.active_tab + self.tabs.len() - 1) % self.tabs.len(); }
+        if block_comment { self.toggle_block_comment(); }
         if toggle_comment { self.toggle_active_line_comment(); }
         if delete_line { self.delete_active_line(); }
         if indent_line { self.indent_active_line(true); }
@@ -3750,6 +3781,8 @@ impl VSCodeClone {
                 if let Some(cursor) = output.cursor_range {
                     let [selection_start, selection_end] = cursor.sorted_cursors();
                     self.editor_selection_len = selection_end.index.0.saturating_sub(selection_start.index.0);
+                    self.editor_selection_start = selection_start.index.0;
+                    self.editor_selection_end = selection_end.index.0;
                     let ccursor = cursor.primary;
                     let before = tab.content.chars().take(ccursor.index.0).collect::<String>();
                     tab.cursor_line = before.matches('\n').count();

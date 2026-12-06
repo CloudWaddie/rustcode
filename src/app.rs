@@ -13969,6 +13969,16 @@ fn first_heading(text: &str) -> String {
 
 impl eframe::App for VSCodeClone {
     fn ui(&mut self, root_ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        {
+            let workspace_name = self.workspace.file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default();
+            let (tab_name, dirty) = self.tabs.get(self.active_tab).map(|tab| (tab.title.clone(), tab.content != tab.saved)).unwrap_or_default();
+            let title = if tab_name.is_empty() {
+                format!("{workspace_name} - Visual Studio Code")
+            } else {
+                format!("{}{} - {} - Visual Studio Code", if dirty { "\u{25cf} " } else { "" }, tab_name, workspace_name)
+            };
+            root_ui.ctx().send_viewport_cmd(ViewportCommand::Title(title));
+        }
         let dropped_paths: Vec<PathBuf> = root_ui.ctx().input(|input| input.raw.dropped_files.iter().map(|file| file.path().to_path_buf()).collect());
         for path in dropped_paths {
             if path.is_file() { self.open_file(path); }

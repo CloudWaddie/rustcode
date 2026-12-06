@@ -11055,6 +11055,35 @@ fn hex_color_spans(line: &str) -> Vec<(usize, usize, Color32)> {
         };
         out.push((index, length + 1, Color32::from_rgba_unmultiplied(r, g, b, a)));
     }
+    let lower = line.to_lowercase();
+    for function in ["rgba(", "rgb("] {
+        let mut search = 0usize;
+        while let Some(relative) = lower.get(search..).and_then(|rest| rest.find(function)) {
+            let byte_start = search + relative;
+            let start = line[..byte_start].chars().count();
+            let content_start = byte_start + function.len();
+            let Some(relative_end) = lower.get(content_start..).and_then(|rest| rest.find(')')) else { break; };
+            let byte_end = content_start + relative_end;
+            let inner = &line[content_start..byte_end];
+            let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
+            if parts.len() >= 3 {
+                let component = |part: &str| -> Option<u8> {
+                    if let Some(percent) = part.strip_suffix('%') {
+                        percent.parse::<f32>().ok().map(|value| (value.clamp(0.0, 100.0) * 2.55).round() as u8)
+                    } else {
+                        part.parse::<f32>().ok().map(|value| value.clamp(0.0, 255.0).round() as u8)
+                    }
+                };
+                if let (Some(r), Some(g), Some(b)) = (component(parts[0]), component(parts[1]), component(parts[2])) {
+                    let a = parts.get(3).and_then(|part| part.parse::<f32>().ok()).map(|value| (value.clamp(0.0, 1.0) * 255.0).round() as u8).unwrap_or(255);
+                    let length = line[byte_start..=byte_end].chars().count();
+                    out.push((start, length, Color32::from_rgba_unmultiplied(r, g, b, a)));
+                }
+            }
+            search = byte_end + 1;
+        }
+    }
+    out.sort_by_key(|(start, _, _)| *start);
     out
 }
 

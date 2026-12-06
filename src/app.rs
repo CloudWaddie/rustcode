@@ -2421,7 +2421,7 @@ impl VSCodeClone {
                             let mut chars = text.chars();
                             if let Some(ch) = chars.next() {
                                 if chars.next().is_none() && replacement_text.is_none() {
-                                    let mut close = match ch { '(' => ')', '[' => ']', '{' => '}', '"' => '"', _ => '\0' };
+                                    let mut close = match ch { '(' => ')', '[' => ']', '{' => '}', '"' => '"', '\'' if matches!(Self::syntax_extension_for(tab).as_str(), "py" | "js" | "ts" | "css") => '\'', _ => '\0' };
                                     let mut insertion = close;
                                     if ch == '*' && matches!(Self::syntax_extension_for(tab).as_str(), "rs" | "js" | "ts" | "json" | "toml" | "css" | "c" | "cpp" | "h") {
                                         let cursor = byte_index_at(&tab.content, tab.cursor_line, tab.cursor_col);

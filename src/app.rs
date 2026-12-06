@@ -735,6 +735,8 @@ pub struct VSCodeClone {
     select_all_pending: bool,
     select_word_pending: bool,
     select_next_occurrence_pending: bool,
+    smart_home_pending: bool,
+    smart_home_target: usize,
     select_line_pending: bool,
 }
 
@@ -974,6 +976,8 @@ impl VSCodeClone {
             select_all_pending: false,
             select_word_pending: false,
             select_next_occurrence_pending: false,
+            smart_home_pending: false,
+            smart_home_target: 0,
             select_line_pending: false,
         };
         app.load_user_settings();
@@ -1726,6 +1730,28 @@ impl VSCodeClone {
                             if input.events.get(event_index).is_some() { input.events[event_index] = egui::Event::Text(String::new()); }
                         });
                         break;
+                    }
+                }
+            }
+        }
+        if self.editor_focused && !self.command_palette {
+            let events = ctx.input(|i| i.events.clone());
+            for (event_index, event) in events.iter().enumerate() {
+                if let egui::Event::Key { key: Key::Home, pressed: true, repeat: false, modifiers, .. } = event {
+                    if modifiers.is_none() {
+                        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                            if !tab.read_only && !tab.welcome && !tab.settings_ui && !tab.keybindings_ui {
+                                let line = tab.content.lines().nth(tab.cursor_line).unwrap_or("");
+                                let first = line.chars().take_while(|ch| ch.is_whitespace() && *ch != '\n').count();
+                                self.smart_home_target = if tab.cursor_col == first { 0 } else { first };
+                                tab.cursor_col = self.smart_home_target;
+                                self.smart_home_pending = true;
+                                ctx.input_mut(|input| {
+                                    if input.events.get(event_index).is_some() { input.events[event_index] = egui::Event::Text(String::new()); }
+                                });
+                                break;
+                            }
+                        }
                     }
                 }
             }
@@ -4565,6 +4591,14 @@ impl VSCodeClone {
                     }
                     self.auto_close_backtrack = 0;
                     self.overtype_forward = 0;
+                }
+                if self.smart_home_pending {
+                    let line_start: usize = tab.content.lines().take(tab.cursor_line).map(|line| line.chars().count() + 1).sum();
+                    let mut state = output.state.clone();
+                    state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(line_start + self.smart_home_target))));
+                    state.store(ui.ctx(), output.response.id);
+                    tab.cursor_col = self.smart_home_target;
+                    self.smart_home_pending = false;
                 }
                 if self.select_next_occurrence_pending {
                     if self.editor_selection_len > 0 {

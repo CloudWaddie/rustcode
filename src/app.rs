@@ -1255,6 +1255,14 @@ impl VSCodeClone {
         self.open_file(file);
     }
 
+    fn open_user_keybindings_json(&mut self) {
+        let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) else { return; };
+        let file = PathBuf::from(home).join(".config/rust-code/keybindings.json");
+        if let Some(parent) = file.parent() { let _ = fs::create_dir_all(parent); }
+        if !file.exists() { let _ = fs::write(&file, "[]\n"); }
+        self.open_file(file);
+    }
+
     fn state_file(&self) -> Option<PathBuf> {
         use std::hash::{Hash, Hasher};
         let state_home = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from)
@@ -8023,6 +8031,7 @@ impl VSCodeClone {
                 ("Preferences: Open Settings", "settings"),
                 ("Preferences: Open User Settings (JSON)", "settings-json"),
                 ("Preferences: Open Keyboard Shortcuts", "keybindings"),
+                ("Preferences: Open Keyboard Shortcuts (JSON)", "keybindings-json"),
                 ("Change Language Mode", "language-mode"),
                 ("Terminal: Create New Terminal", "terminal"),
                 ("Terminal: Focus Next Terminal", "terminal-next"),
@@ -8230,6 +8239,7 @@ impl VSCodeClone {
                 "settings" => self.open_settings(),
                 "settings-json" => self.open_user_settings_json(),
                 "keybindings" => self.open_keybindings(),
+                "keybindings-json" => self.open_user_keybindings_json(),
                 "language-mode" => self.language_menu_open = true,
                 "format-document" => self.format_active_document(),
                 "trim-whitespace" => self.trim_trailing_whitespace(),

@@ -159,7 +159,12 @@ const vscode = {
     },
     registerTreeDataProvider() { return makeDisposable(() => {}); },
     createStatusBarItem() { return new ExtensionStatusBarItem(); },
-    withProgress(_options, task) { return Promise.resolve(task({ report() {} })); }
+    withProgress(options, task) {
+      const id = nextUiRequestId++;
+      const progress = { report(value) { send({ type: 'progressReport', id, message: value && value.message, increment: value && value.increment }); } };
+      send({ type: 'progressStart', id, title: options && options.title || '', location: options && options.location || 15, cancellable: !!(options && options.cancellable) });
+      return Promise.resolve(task(progress, new CancellationTokenSource().token)).finally(() => send({ type: 'progressEnd', id }));
+    }
   },
   workspace: {
     workspaceFolders: [{ uri: Uri.file(workspaceRoot), name: path.basename(workspaceRoot), index: 0 }],

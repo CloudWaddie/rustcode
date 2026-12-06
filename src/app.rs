@@ -1635,6 +1635,7 @@ pub struct VSCodeClone {
     confirm_git_sync: bool,
     notifications: Vec<(String, std::time::Instant)>,
     extension_notifications: Vec<(String, u64, String, Vec<String>, std::time::Instant)>,
+    extension_progress: HashMap<u64, (String, String, String)>,
     notification_history: Vec<String>,
     output_log: Vec<String>,
     notification_center_open: bool,
@@ -2059,6 +2060,7 @@ impl VSCodeClone {
             confirm_git_sync: false,
             notifications: Vec::new(),
             extension_notifications: Vec::new(),
+            extension_progress: HashMap::new(),
             notification_history: Vec::new(),
             output_log: vec!["rust-code workbench started".into()],
             notification_center_open: false,
@@ -11597,6 +11599,20 @@ impl VSCodeClone {
             }
             self.extension_notifications.remove(index);
         }
+        if !self.extension_progress.is_empty() {
+            let width = 300.0;
+            let height = 48.0;
+            let top = root.bottom() - 42.0 - (self.notifications.len() + self.extension_notifications.len()) as f32 * 82.0 - 60.0;
+            let rect = Rect::from_min_size(Pos2::new(root.right() - width - 18.0, top), Vec2::new(width, height));
+            p.rect_filled(rect, CornerRadius::same(5), PANEL_ALT);
+            p.rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, BORDER), StrokeKind::Inside);
+            let mut y = rect.top() + 17.0;
+            for (_, title, message) in self.extension_progress.values().take(2) {
+                let label = if message.is_empty() { title.clone() } else { format!("{title}: {message}") };
+                p.text(rect.left_center() + Vec2::new(14.0, y - rect.center().y), Align2::LEFT_CENTER, format!("{} {}", icons::SYNC, label.chars().take(48).collect::<String>()), font(10.5), FG);
+                y += 17.0;
+            }
+        }
     }
 
     fn draw_about_dialog(&mut self, ui: &mut Ui, root: Rect) {
@@ -12784,6 +12800,24 @@ impl eframe::App for VSCodeClone {
                         self.extension_notifications.push((event.extension.clone(), id, message, items, std::time::Instant::now()));
                     } else {
                         self.notify(message);
+                    }
+                }
+                "progressStart" => {
+                    if let Some(id) = event.value.get("id").and_then(serde_json::Value::as_u64) {
+                        let title = event.value.get("title").and_then(serde_json::Value::as_str).unwrap_or("Extension progress").to_string();
+                        self.extension_progress.insert(id, (event.extension.clone(), title, String::new()));
+                    }
+                }
+                "progressReport" => {
+                    if let Some(id) = event.value.get("id").and_then(serde_json::Value::as_u64) {
+                        if let Some((_, _, message)) = self.extension_progress.get_mut(&id) {
+                            *message = event.value.get("message").and_then(serde_json::Value::as_str).unwrap_or_default().to_string();
+                        }
+                    }
+                }
+                "progressEnd" => {
+                    if let Some(id) = event.value.get("id").and_then(serde_json::Value::as_u64) {
+                        self.extension_progress.remove(&id);
                     }
                 }
                 "output" => {

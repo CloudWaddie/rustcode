@@ -1770,6 +1770,14 @@ impl VSCodeClone {
             }
             Self::paint_hover(ui, &response, r.shrink(2.0), 7, 0x10);
             p.text(r.center() + Vec2::new(2.0, 1.5), Align2::CENTER_CENTER, icon.to_string(), font(24.0), if active { FG_BRIGHT } else { FG_DIM });
+            if *activity == Activity::SourceControl {
+                let change_count = self.git_status().lines().count();
+                if change_count > 0 {
+                    let badge = Rect::from_center_size(Pos2::new(r.right() - 7.0, r.bottom() - 7.0), Vec2::new(16.0, 14.0));
+                    p.rect_filled(badge, CornerRadius::same(7), ACCENT);
+                    p.text(badge.center() + Vec2::new(0.0, -0.5), Align2::CENTER_CENTER, change_count.min(99).to_string(), font(8.5), Color32::WHITE);
+                }
+            }
             if response.clicked() {
                 if self.activity == *activity {
                     self.sidebar_visible = !self.sidebar_visible;

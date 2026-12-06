@@ -1501,6 +1501,44 @@ impl VSCodeClone {
         }
     }
 
+    fn indent_selection_lines(&mut self, indent: bool) {
+        let Some(tab) = self.tabs.get_mut(self.active_tab) else { return; };
+        if tab.welcome || tab.settings_ui || tab.keybindings_ui || tab.read_only { return; }
+        let line_of_char = |target: usize| {
+            let mut line = 0usize;
+            for (index, ch) in tab.content.chars().enumerate() {
+                if index >= target { break; }
+                if ch == '\n' { line += 1; }
+            }
+            line
+        };
+        let start_line = if self.editor_selection_len > 0 { line_of_char(self.editor_selection_start) } else { tab.cursor_line };
+        let mut end_line = if self.editor_selection_len > 0 { line_of_char(self.editor_selection_end) } else { tab.cursor_line };
+        if end_line > start_line {
+            let end_col = tab.content.lines().nth(end_line).map(|_| {
+                let line_start_chars: usize = tab.content.lines().take(end_line).map(|line| line.chars().count() + 1).sum();
+                self.editor_selection_end.saturating_sub(line_start_chars)
+            }).unwrap_or(0);
+            if end_col == 0 { end_line -= 1; }
+        }
+        for line_index in (start_line..=end_line).rev() {
+            let Some((start, _, line)) = Self::active_line_range(&tab.content, line_index) else { continue; };
+            if indent {
+                tab.content.insert_str(start, &" ".repeat(self.tab_size));
+                if line_index == tab.cursor_line { tab.cursor_col += self.tab_size; }
+            } else {
+                let removable = line.chars().take(self.tab_size).take_while(|ch| *ch == ' ').count();
+                if removable > 0 {
+                    tab.content.replace_range(start..start + removable, "");
+                    if line_index == tab.cursor_line { tab.cursor_col = tab.cursor_col.saturating_sub(removable); }
+                } else if line.starts_with('\t') {
+                    tab.content.replace_range(start..start + 1, "");
+                    if line_index == tab.cursor_line { tab.cursor_col = tab.cursor_col.saturating_sub(1); }
+                }
+            }
+        }
+    }
+
     fn delete_active_line(&mut self) {
         let Some(tab) = self.tabs.get_mut(self.active_tab) else { return; };
         if tab.welcome { return; }
@@ -1645,6 +1683,21 @@ impl VSCodeClone {
                         if input.events.get(event_index).is_some() { input.events[event_index] = egui::Event::Text(String::new()); }
                     });
                     break;
+                }
+            }
+        }
+        if self.editor_focused && self.snippet_tabstops.is_empty() {
+            let events = ctx.input(|i| i.events.clone());
+            for (event_index, event) in events.iter().enumerate() {
+                if let egui::Event::Key { key: Key::Tab, pressed: true, repeat: false, modifiers, .. } = event {
+                    if modifiers.ctrl || modifiers.alt || modifiers.command { continue; }
+                    if modifiers.shift || self.editor_selection_len > 0 {
+                        self.indent_selection_lines(!modifiers.shift);
+                        ctx.input_mut(|input| {
+                            if input.events.get(event_index).is_some() { input.events[event_index] = egui::Event::Text(String::new()); }
+                        });
+                        break;
+                    }
                 }
             }
         }

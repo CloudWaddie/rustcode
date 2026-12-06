@@ -602,6 +602,7 @@ pub struct VSCodeClone {
     lsp_completions: Vec<(String, &'static str)>,
     lsp_completion_edits: HashMap<String, String>,
     lsp_completion_additional_edits: HashMap<String, Vec<(usize, usize, usize, usize, String)>>,
+    lsp_completion_ranges: HashMap<String, (usize, usize, usize, usize)>,
     lsp_completion_docs: HashMap<String, String>,
     lsp_diagnostics: HashMap<PathBuf, Vec<(usize, usize, usize, usize, String, u64)>>,
     lsp_hover_request: Option<(u64, PathBuf, usize, usize)>,
@@ -809,6 +810,7 @@ impl VSCodeClone {
             lsp_completions: Vec::new(),
             lsp_completion_edits: HashMap::new(),
             lsp_completion_additional_edits: HashMap::new(),
+            lsp_completion_ranges: HashMap::new(),
             lsp_completion_docs: HashMap::new(),
             lsp_diagnostics: HashMap::new(),
             lsp_hover_request: None,
@@ -3758,8 +3760,10 @@ impl VSCodeClone {
                 }
                 if let Some((start, end, item)) = completion_apply {
                     let additional_edits = self.lsp_completion_additional_edits.get(&item).cloned().unwrap_or_default();
+                    let lsp_range = self.lsp_completion_ranges.get(&item).copied();
                     let raw_item = self.lsp_completion_edits.get(&item).cloned().unwrap_or(item);
                     let (item, snippet_cursor) = expand_lsp_snippet(&raw_item);
+                    let (start, end) = lsp_range.map(|(sl, sc, el, ec)| (byte_index_at(&tab.content, sl, sc), byte_index_at(&tab.content, el, ec))).unwrap_or((start, end));
                     if start <= end && end <= tab.content.len() {
                         tab.content.replace_range(start..end, &item);
                         let mut positioned_edits = additional_edits.into_iter().map(|(sl, sc, el, ec, text)| {
@@ -4012,6 +4016,7 @@ impl VSCodeClone {
                     let mut items = Vec::new();
                     let mut edits = HashMap::new();
                     let mut additional_edits = HashMap::new();
+                    let mut completion_ranges = HashMap::new();
                     let mut docs = HashMap::new();
                     let result = message.get("result").cloned().unwrap_or(serde_json::Value::Null);
                     let list = if result.is_array() { result.as_array().cloned().unwrap_or_default() } else { result.get("items").and_then(serde_json::Value::as_array).cloned().unwrap_or_default() };
@@ -4027,6 +4032,19 @@ impl VSCodeClone {
                             .or_else(|| item.get("insertText").and_then(serde_json::Value::as_str))
                             .unwrap_or(label);
                         edits.insert(label.to_string(), insert_text.to_string());
+                        if let Some(edit) = item.get("textEdit") {
+                            let range_value = edit.get("range").or_else(|| edit.get("insert"));
+                            if let Some(range) = range_value {
+                                let start = range.get("start").cloned().unwrap_or_default();
+                                let end = range.get("end").cloned().unwrap_or_default();
+                                completion_ranges.insert(label.to_string(), (
+                                    start.get("line").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize,
+                                    start.get("character").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize,
+                                    end.get("line").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize,
+                                    end.get("character").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize,
+                                ));
+                            }
+                        }
                         let mut item_additional_edits = Vec::new();
                         for edit in item.get("additionalTextEdits").and_then(serde_json::Value::as_array).into_iter().flatten() {
                             let Some(range) = edit.get("range") else { continue; };
@@ -4059,6 +4077,7 @@ impl VSCodeClone {
                     self.lsp_completions = items;
                     self.lsp_completion_edits = edits;
                     self.lsp_completion_additional_edits = additional_edits;
+                    self.lsp_completion_ranges = completion_ranges;
                     self.lsp_completion_docs = docs;
                     self.lsp_completion_request = None;
                 }

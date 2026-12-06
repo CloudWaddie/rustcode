@@ -1844,6 +1844,13 @@ pub struct VSCodeClone {
     terminal_focused: bool,
     debug_active: bool,
     debug_client: Option<GdbMiClient>,
+    dap_client: Option<crate::dap::DapClient>,
+    dap_launch_arguments: Option<serde_json::Value>,
+    dap_launch_is_attach: bool,
+    dap_thread_id: Option<u64>,
+    dap_frame_id: Option<u64>,
+    dap_breakpoint_requests: HashSet<u64>,
+    dap_configuration_done: bool,
     debug_start_rx: Option<std::sync::mpsc::Receiver<(Result<GdbMiClient, String>, Vec<String>)>>,
     debug_stopped: bool,
     debug_location: Option<(PathBuf, usize)>,
@@ -2288,6 +2295,13 @@ impl VSCodeClone {
             terminal_focused: false,
             debug_active: false,
             debug_client: None,
+            dap_client: None,
+            dap_launch_arguments: None,
+            dap_launch_is_attach: false,
+            dap_thread_id: None,
+            dap_frame_id: None,
+            dap_breakpoint_requests: HashSet::new(),
+            dap_configuration_done: false,
             debug_start_rx: None,
             debug_stopped: false,
             debug_location: None,
@@ -5363,6 +5377,42 @@ impl VSCodeClone {
         self.terminal_write_line(&command);
     }
 
+    fn start_dap_debugging(&mut self, launch: Option<LaunchConfiguration>, program_path: PathBuf, args: Vec<String>, cwd: PathBuf) {
+        #[cfg(windows)]
+        let python = "python";
+        #[cfg(not(windows))]
+        let python = "python3";
+        let adapter_args = vec!["-m".to_string(), "debugpy.adapter".to_string()];
+        let mut client = match crate::dap::DapClient::spawn(python, &adapter_args, &cwd) {
+            Ok(client) => client,
+            Err(error) => {
+                self.notify(format!("Python debugger could not start: {error}"));
+                self.output_log.push("Install debugpy with: python3 -m pip install debugpy".into());
+                return;
+            }
+        };
+        let mut launch_arguments = launch.as_ref().and_then(|configuration| configuration.raw.as_object().cloned()).map(serde_json::Value::Object).unwrap_or_else(|| serde_json::json!({}));
+        if let Some(object) = launch_arguments.as_object_mut() {
+            object.insert("program".into(), serde_json::Value::String(program_path.to_string_lossy().to_string()));
+            object.insert("args".into(), serde_json::json!(args));
+            object.insert("cwd".into(), serde_json::Value::String(cwd.to_string_lossy().to_string()));
+            object.entry("console".to_string()).or_insert_with(|| serde_json::Value::String("internalConsole".into()));
+            object.entry("justMyCode".to_string()).or_insert_with(|| serde_json::Value::Bool(true));
+        }
+        self.dap_launch_is_attach = launch.as_ref().is_some_and(|configuration| configuration.request == "attach");
+        self.dap_launch_arguments = Some(launch_arguments);
+        client.initialize();
+        self.dap_client = Some(client);
+        self.dap_configuration_done = false;
+        self.dap_thread_id = None;
+        self.dap_frame_id = None;
+        self.debug_active = true;
+        self.debug_stopped = false;
+        self.panel_visible = true;
+        self.bottom_tab = 2;
+        self.output_log.push("Starting Python debugger...".into());
+    }
+
     fn start_debugging(&mut self) {
         if !self.workspace_trusted {
             self.notify("Trust this workspace to start debugging");
@@ -5385,6 +5435,12 @@ impl VSCodeClone {
             let path = PathBuf::from(program_text);
             if path.is_absolute() { path } else { cwd.join(path) }
         };
+        let use_dap = launch.as_ref().is_some_and(|configuration| matches!(configuration.kind.as_str(), "python" | "debugpy"))
+            || program_path.extension().is_some_and(|extension| extension == "py");
+        if use_dap {
+            self.start_dap_debugging(launch.clone(), program_path, args, cwd);
+            return;
+        }
         let disabled_breakpoints = &self.disabled_breakpoints;
         let breakpoint_conditions = &self.breakpoint_conditions;
         let breakpoints = self.breakpoints.iter()
@@ -5442,7 +5498,14 @@ impl VSCodeClone {
 
     fn stop_debugging(&mut self) {
         if let Some(client) = &mut self.debug_client { client.exit(); }
+        if let Some(client) = &mut self.dap_client { client.disconnect(); client.kill(); }
         self.debug_client = None;
+        self.dap_client = None;
+        self.dap_launch_arguments = None;
+        self.dap_thread_id = None;
+        self.dap_frame_id = None;
+        self.dap_breakpoint_requests.clear();
+        self.dap_configuration_done = false;
         self.debug_active = false;
         self.debug_stopped = false;
         self.debug_location = None;
@@ -5474,22 +5537,27 @@ impl VSCodeClone {
         match action {
             "continue" => {
                 if let Some(client) = &mut self.debug_client { client.continue_execution(); }
+                if let (Some(client), Some(thread_id)) = (&mut self.dap_client, self.dap_thread_id) { client.continue_execution(thread_id); }
                 self.debug_stopped = false;
             }
             "next" => {
                 if let Some(client) = &mut self.debug_client { client.next(); }
+                if let (Some(client), Some(thread_id)) = (&mut self.dap_client, self.dap_thread_id) { client.next(thread_id); }
                 self.debug_stopped = false;
             }
             "step" => {
                 if let Some(client) = &mut self.debug_client { client.step(); }
+                if let (Some(client), Some(thread_id)) = (&mut self.dap_client, self.dap_thread_id) { client.step_in(thread_id); }
                 self.debug_stopped = false;
             }
             "finish" => {
                 if let Some(client) = &mut self.debug_client { client.finish(); }
+                if let (Some(client), Some(thread_id)) = (&mut self.dap_client, self.dap_thread_id) { client.step_out(thread_id); }
                 self.debug_stopped = false;
             }
             "pause" => {
                 if let Some(client) = &mut self.debug_client { client.interrupt(); }
+                if let (Some(client), Some(thread_id)) = (&mut self.dap_client, self.dap_thread_id) { client.pause(thread_id); }
             }
             "restart" => {
                 self.stop_debugging();
@@ -5514,6 +5582,131 @@ impl VSCodeClone {
                 tab.cursor_col = 0;
             }
             self.editor_scroll_target = Some((line.saturating_sub(1) as f32 * editor_line_height() - 95.0).max(0.0));
+        }
+    }
+
+    fn poll_dap(&mut self) {
+        let Some(client) = &mut self.dap_client else { return; };
+        let messages = client.poll();
+        let mut open_location = None;
+        let mut terminate = false;
+        for message in messages {
+            match message.get("type").and_then(serde_json::Value::as_str) {
+                Some("response") => {
+                    let command = message.get("command").and_then(serde_json::Value::as_str).unwrap_or_default();
+                    let request_seq = message.get("request_seq").and_then(serde_json::Value::as_u64).unwrap_or(0);
+                    if message.get("success").and_then(serde_json::Value::as_bool) == Some(false) {
+                        let error = message.get("message").and_then(serde_json::Value::as_str).unwrap_or("debug adapter request failed");
+                        self.output_log.push(error.to_string());
+                    }
+                    match command {
+                        "initialize" => {
+                            if let Some(arguments) = self.dap_launch_arguments.clone() {
+                                if let Some(client) = &mut self.dap_client {
+                                    if self.dap_launch_is_attach { client.attach(arguments); } else { client.launch(arguments); }
+                                }
+                            }
+                        }
+                        "setBreakpoints" => {
+                            self.dap_breakpoint_requests.remove(&request_seq);
+                            if self.dap_breakpoint_requests.is_empty() && !self.dap_configuration_done {
+                                if let Some(client) = &mut self.dap_client { client.configuration_done(); }
+                                self.dap_configuration_done = true;
+                            }
+                        }
+                        "threads" => {
+                            if let Some(thread) = message.get("body").and_then(|body| body.get("threads")).and_then(serde_json::Value::as_array).and_then(|threads| threads.first()) {
+                                self.dap_thread_id = thread.get("id").and_then(serde_json::Value::as_u64);
+                            }
+                        }
+                        "stackTrace" => {
+                            let mut frames = Vec::new();
+                            let mut first_frame = None;
+                            if let Some(values) = message.get("body").and_then(|body| body.get("stackFrames")).and_then(serde_json::Value::as_array) {
+                                for frame in values.iter().take(30) {
+                                    let id = frame.get("id").and_then(serde_json::Value::as_u64).unwrap_or(0);
+                                    let name = frame.get("name").and_then(serde_json::Value::as_str).unwrap_or("<frame>").to_string();
+                                    let line = frame.get("line").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
+                                    let path = frame.get("source").and_then(|source| source.get("path")).and_then(serde_json::Value::as_str).map(PathBuf::from);
+                                    if first_frame.is_none() { first_frame = Some((id, path.clone(), line, name.clone())); }
+                                    frames.push((id as usize, name, path, line));
+                                }
+                            }
+                            self.debug_frames = frames;
+                            if let Some((frame_id, path, line, function)) = first_frame {
+                                self.dap_frame_id = Some(frame_id);
+                                self.debug_function = function;
+                                if let Some(path) = path {
+                                    self.debug_location = Some((path.clone(), line));
+                                    open_location = Some((path, line));
+                                }
+                                if let Some(client) = &mut self.dap_client { client.scopes(frame_id); }
+                            }
+                        }
+                        "scopes" => {
+                            if let Some(reference) = message.get("body").and_then(|body| body.get("scopes")).and_then(serde_json::Value::as_array).and_then(|scopes| scopes.first()).and_then(|scope| scope.get("variablesReference")).and_then(serde_json::Value::as_u64) {
+                                if let Some(client) = &mut self.dap_client { client.variables(reference); }
+                            }
+                        }
+                        "variables" => {
+                            let mut variables = Vec::new();
+                            for variable in message.get("body").and_then(|body| body.get("variables")).and_then(serde_json::Value::as_array).into_iter().flatten().take(100) {
+                                let name = variable.get("name").and_then(serde_json::Value::as_str).unwrap_or_default().to_string();
+                                let value = variable.get("value").and_then(serde_json::Value::as_str).unwrap_or_default().to_string();
+                                variables.push((name, value));
+                            }
+                            self.debug_variables = variables;
+                        }
+                        "evaluate" => {
+                            if let Some(result) = message.get("body").and_then(|body| body.get("result")).and_then(serde_json::Value::as_str) {
+                                self.output_log.push(result.to_string());
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                Some("event") => {
+                    match message.get("event").and_then(serde_json::Value::as_str) {
+                        Some("initialized") => {
+                            let mut grouped: HashMap<PathBuf, Vec<usize>> = HashMap::new();
+                            for (path, lines) in &self.breakpoints {
+                                let enabled: Vec<usize> = lines.iter().copied().filter(|line| !self.disabled_breakpoints.get(path).is_some_and(|disabled| disabled.contains(line))).collect();
+                                if !enabled.is_empty() { grouped.insert(path.clone(), enabled); }
+                            }
+                            if let Some(client) = &mut self.dap_client {
+                                if grouped.is_empty() {
+                                    client.configuration_done();
+                                    self.dap_configuration_done = true;
+                                } else {
+                                    for (path, lines) in grouped {
+                                        let request = client.set_breakpoints(&path, &lines);
+                                        self.dap_breakpoint_requests.insert(request);
+                                    }
+                                }
+                            }
+                        }
+                        Some("stopped") => {
+                            self.debug_stopped = true;
+                            self.dap_thread_id = message.get("body").and_then(|body| body.get("threadId")).and_then(serde_json::Value::as_u64).or(self.dap_thread_id);
+                            if let (Some(client), Some(thread_id)) = (&mut self.dap_client, self.dap_thread_id) { client.stack_trace(thread_id); }
+                        }
+                        Some("continued") => self.debug_stopped = false,
+                        Some("output") => {
+                            if let Some(output) = message.get("body").and_then(|body| body.get("output")).and_then(serde_json::Value::as_str) {
+                                for line in output.lines().take(10) { self.output_log.push(line.to_string()); }
+                            }
+                        }
+                        Some("terminated") | Some("exited") => terminate = true,
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some((path, line)) = open_location { self.open_debug_location(path, line); }
+        if terminate {
+            self.output_log.push("Debuggee exited.".into());
+            self.stop_debugging();
         }
     }
 
@@ -13229,6 +13422,7 @@ impl eframe::App for VSCodeClone {
         self.poll_terminal();
         self.poll_lsp();
         self.poll_debug();
+        self.poll_dap();
         for event in self.extension_host.poll() {
             let kind = event.value.get("type").and_then(serde_json::Value::as_str).unwrap_or("");
             match kind {

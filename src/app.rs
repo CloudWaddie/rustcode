@@ -3426,7 +3426,20 @@ impl VSCodeClone {
         let changed = status.lines().count();
         p.text(Pos2::new(rect.left() + 16.0, input.bottom() + 47.0), Align2::LEFT_CENTER, format!("Changes  {changed}"), bold(11.0), FG_DIM);
         let mut y = input.bottom() + 67.0;
-        for line in status.lines().take(24) {
+        let mut entries: Vec<(bool, &str)> = Vec::new();
+        for line in status.lines() {
+            let x_status = line.chars().next().unwrap_or(' ');
+            let y_status = line.chars().nth(1).unwrap_or(' ');
+            if x_status != ' ' && x_status != '?' { entries.push((true, line)); }
+            if y_status != ' ' || x_status == '?' { entries.push((false, line)); }
+        }
+        let mut current_section = None;
+        for (staged_section, line) in entries.iter().take(24) {
+            if current_section != Some(*staged_section) {
+                current_section = Some(*staged_section);
+                p.text(Pos2::new(rect.left() + 14.0, y), Align2::LEFT_CENTER, if *staged_section { "Staged Changes" } else { "Changes" }, font(10.5), FG_DIM);
+                y += 19.0;
+            }
             let path_text = line.get(3..).unwrap_or(line).trim();
             if path_text.is_empty() { continue; }
             let row = Rect::from_min_size(Pos2::new(rect.left() + 8.0, y), Vec2::new(rect.width() - 16.0, 21.0));
@@ -3451,7 +3464,7 @@ impl VSCodeClone {
             Self::paint_hover(ui, &stage_response, stage_rect, 3, 0x18);
             p.text(stage_rect.center(), Align2::CENTER_CENTER, if unstaged { "+" } else { "-" }, font(12.0), FG_DIM);
             if stage_response.clicked() {
-                let operation = if unstaged && !staged || (unstaged && x_status == '?') { "add" } else if staged { "reset" } else { "add" };
+                let operation = if *staged_section { "reset" } else { "add" };
                 let _ = crate::quiet_command("git").arg(operation).arg("--").arg(path_text).current_dir(&self.workspace).output();
                 self.git_status_dirty = true;
             } else if response.clicked() {

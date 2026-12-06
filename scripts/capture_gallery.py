@@ -82,6 +82,10 @@ def perform(wid, actions):
             rx, ry = value
             subprocess.run(["xdotool", "mousemove", str(x0 + rx), str(y0 + ry), "click", "1"], env={**os.environ, "DISPLAY": DISPLAY}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             time.sleep(0.18)
+        elif kind == "mousemove":
+            rx, ry = value
+            subprocess.run(["xdotool", "mousemove", str(x0 + rx), str(y0 + ry)], env={**os.environ, "DISPLAY": DISPLAY}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            time.sleep(0.18)
         elif kind == "rightclick":
             rx, ry = value
             subprocess.run(["xdotool", "mousemove", str(x0 + rx), str(y0 + ry), "click", "3"], env={**os.environ, "DISPLAY": DISPLAY}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -140,7 +144,7 @@ SCENARIOS = [
     ("search-sidebar", "Search sidebar", [("key", "ctrl+shift+f"), ("sleep", 0.5)]),
     ("source-control-sidebar", "Source Control sidebar", [("key", "ctrl+shift+g"), ("sleep", 0.5)]),
     ("extensions-sidebar", "Extensions sidebar", [("key", "ctrl+shift+x"), ("sleep", 0.5)]),
-    ("terminal-panel", "Integrated terminal", [("key", "ctrl+grave"), ("sleep", 0.9)]),
+    ("terminal-panel", "Integrated terminal", [("key", "ctrl+shift+grave"), ("sleep", 0.9)]),
     ("problems-panel", "Problems panel", [("key", "ctrl+shift+m"), ("sleep", 0.6)]),
     ("output-panel", "Output panel", [("key", "ctrl+shift+u"), ("sleep", 0.6)]),
     ("debug-console", "Debug Console panel", [("key", "ctrl+shift+y"), ("sleep", 0.6)]),
@@ -150,6 +154,27 @@ SCENARIOS = [
     ("file-menu", "File menu dropdown", [("click", (54, 18)), ("sleep", 0.4)]),
     ("editor-context-menu", "Editor context menu", open_file("sample.rs") + [("rightclick", (610, 210)), ("sleep", 0.45)]),
     ("language-menu", "Language mode selector", [("click", (1320, 888)), ("sleep", 0.45)]),
+    ("editor-selection", "Editor selection and line highlight", open_file("sample.rs") + [("click", (620, 210)), ("keys", ("shift+Down", "shift+Down")), ("sleep", 0.4)]),
+    ("multi-cursor", "Multiple cursors and occurrence selection", open_file("sample.rs") + [("click", (620, 210)), ("keys", ("ctrl+d", "ctrl+d")), ("sleep", 0.4)]),
+    ("hover-info", "Editor hover information", open_file("sample.rs") + [("mousemove", (470, 150)), ("sleep", 1.2)]),
+    ("signature-help", "Signature help popup", open_file("sample.rs") + [("click", (620, 210)), ("key", "ctrl+shift+space"), ("sleep", 0.9)]),
+    ("document-symbols", "Document symbol picker", open_file("sample.rs") + [("key", "ctrl+shift+o"), ("sleep", 0.55)]),
+    ("workspace-symbols", "Workspace symbol picker", open_file("sample.rs") + [("key", "ctrl+t"), ("sleep", 0.55)]),
+    ("rename-symbol", "Rename symbol input", open_file("sample.rs") + [("click", (620, 210)), ("key", "F2"), ("sleep", 0.55)]),
+    ("references-peek", "References peek view", open_file("sample.rs") + [("click", (620, 210)), ("key", "shift+F12"), ("sleep", 1.0)]),
+    ("definition-peek", "Definition peek view", open_file("sample.rs") + [("click", (620, 210)), ("key", "alt+F12"), ("sleep", 1.0)]),
+    ("code-action", "Code action quick fix menu", open_file("sample.rs") + [("click", (620, 210)), ("key", "ctrl+period"), ("sleep", 0.75)]),
+    ("tab-context-menu", "Editor tab context menu", open_file("sample.rs") + [("rightclick", (500, 52)), ("sleep", 0.45)]),
+    ("explorer-context-menu", "Explorer file context menu", [("key", "ctrl+shift+e"), ("rightclick", (120, 216)), ("sleep", 0.45)]),
+    ("command-center", "Command center open", [("click", (720, 18)), ("sleep", 0.5)]),
+    ("notification-center", "Notification center", [("click", (1414, 885)), ("sleep", 0.5)]),
+    ("indentation-menu", "Indentation status menu", open_file("sample.rs") + [("click", (1215, 885)), ("sleep", 0.45)]),
+    ("encoding-menu", "Encoding status menu", open_file("sample.rs") + [("click", (1255, 885)), ("sleep", 0.45)]),
+    ("eol-menu", "Line ending status menu", open_file("sample.rs") + [("click", (1290, 885)), ("sleep", 0.45)]),
+    ("terminal-output", "Terminal command output", [("key", "ctrl+shift+grave"), ("click", (650, 820)), ("type", "printf 'hello terminal\\n'"), ("key", "Return"), ("sleep", 0.8)]),
+    ("settings-control", "Settings control states", [("key", "ctrl+comma"), ("sleep", 0.7), ("click", (690, 160)), ("sleep", 0.45)]),
+    ("color-theme-picker", "Color theme picker", [("key", "ctrl+shift+p"), ("type", "color theme"), ("key", "Return"), ("sleep", 0.8)]),
+    ("zen-mode", "Zen mode layout", open_file("sample.rs") + [("keys", ("ctrl+k", "ctrl+z")), ("sleep", 0.8)]),
     ("debug-python", "Python debug stopped state", open_file("test.py") + [("key", "F5"), ("sleep", 4.0)]),
 ]
 
@@ -184,6 +209,9 @@ def main():
         if slug == "keyboard-shortcuts":
             for wid in (ref, clone):
                 perform(wid, [("key", "ctrl+w")])
+        if slug == "zen-mode":
+            for wid in (ref, clone):
+                perform(wid, [("keys", ("ctrl+k", "ctrl+z"))])
         if ref_png.exists() and clone_png.exists():
             compose(ref_png, clone_png, output, caption)
             manifest_by_slug[slug] = (slug, caption, output.relative_to(ROOT).as_posix())

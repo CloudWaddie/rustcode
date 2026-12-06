@@ -309,7 +309,7 @@ const vscode = {
   debug: { registerDebugConfigurationProvider() { return makeDisposable(() => {}); }, registerDebugAdapterDescriptorFactory() { return makeDisposable(() => {}); } },
   tasks: { registerTaskProvider() { return makeDisposable(() => {}); } },
   extensions: { all: [], getExtension() { return undefined; } },
-  env: { machineId: 'rust-code', sessionId: String(process.pid), language: 'en', appName: 'rust-code', clipboard: { writeText(text) { send({ type: 'clipboardWrite', text: String(text) }); return Promise.resolve(); }, readText() { const id = nextClipboardId++; send({ type: 'clipboardRead', id }); return new Promise((resolve) => pendingClipboardReads.set(id, resolve)); } } },
+  env: { machineId: 'rust-code', sessionId: String(process.pid), language: 'en', appName: 'rust-code', openExternal(uri) { send({ type: 'openExternal', uri: uri && uri.toString ? uri.toString() : String(uri || '') }); return Promise.resolve(true); }, clipboard: { writeText(text) { send({ type: 'clipboardWrite', text: String(text) }); return Promise.resolve(); }, readText() { const id = nextClipboardId++; send({ type: 'clipboardRead', id }); return new Promise((resolve) => pendingClipboardReads.set(id, resolve)); } } },
   Disposable: class Disposable { constructor(dispose) { this.dispose = dispose || (() => {}); } static from(...items) { return new vscode.Disposable(() => items.forEach((item) => item && item.dispose && item.dispose())); } },
   CancellationTokenSource: class CancellationTokenSource {
     constructor() { const emitter = new EventEmitter(); this.token = { isCancellationRequested: false, onCancellationRequested: emitter.event }; this._emitter = emitter; }

@@ -13060,6 +13060,20 @@ impl eframe::App for VSCodeClone {
                 "editActive" => self.apply_extension_edit(&event.extension, &event.value),
                 "workspaceEdit" => self.apply_extension_workspace_edit(&event.value),
                 "saveActive" => self.save_active(),
+                "openExternal" => {
+                    let uri = event.value.get("uri").and_then(serde_json::Value::as_str).unwrap_or_default();
+                    if !uri.is_empty() {
+                        #[cfg(target_os = "windows")]
+                        let mut command = crate::quiet_command("cmd");
+                        #[cfg(target_os = "windows")]
+                        command.args(["/c", "start", "", uri]);
+                        #[cfg(not(target_os = "windows"))]
+                        let mut command = crate::quiet_command("xdg-open");
+                        #[cfg(not(target_os = "windows"))]
+                        command.arg(uri);
+                        let _ = command.spawn();
+                    }
+                }
                 "openFile" => {
                     let file = event.value.get("file").and_then(serde_json::Value::as_str).unwrap_or_default();
                     if !file.is_empty() {

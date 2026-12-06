@@ -78,7 +78,7 @@ Development executables under Cargo's `target/` directory are not overwritten. S
 - Editor context menu and line operations: go-to-definition, references, rename, code actions, formatting, toggle comment, delete line, copy line up/down, and move line up/down.
 - Find and replace inside the active editor, including match highlighting, navigation, and scrolling.
 - Workspace search with case-sensitive, whole-word, and regular-expression modes plus mode-aware replace-all.
-- Command palette with quick file open, go-to-line, workbench layout commands, editor commands, settings, terminal, Markdown preview, and Welcome commands.
+- Command palette with recent-file-prioritized quick file open, go-to-line, workbench layout commands, editor commands, settings, terminal, Markdown preview, and Welcome commands.
 - Markdown preview with headings, wrapping, bullets, numbered lists, blockquotes, code blocks, horizontal rules, links, and inline formatting cleanup.
 - Persistent workbench zoom controls plus a searchable Keyboard Shortcuts editor and interactive Settings editor with persistent minimap, inlay-hint, line-number, auto-save, and format-on-save settings, plus an editable user `settings.json`.
 - Source-control sidebar with repository status, current-branch display, commit action, and editor gutter indicators for added/modified/deleted lines.

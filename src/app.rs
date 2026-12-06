@@ -542,6 +542,7 @@ pub struct VSCodeClone {
     editor_scroll: f32,
     editor_scroll_target: Option<f32>,
     navigation_history: Vec<(PathBuf, usize, usize)>,
+    recent_files: Vec<PathBuf>,
     navigation_index: isize,
     navigating_history: bool,
     find_match_index: usize,
@@ -759,6 +760,7 @@ impl VSCodeClone {
             editor_scroll: 0.0,
             editor_scroll_target: None,
             navigation_history: Vec::new(),
+            recent_files: Vec::new(),
             navigation_index: -1,
             navigating_history: false,
             find_match_index: 0,
@@ -979,6 +981,9 @@ impl VSCodeClone {
             "extensions" => Activity::Extensions,
             _ => Activity::Explorer,
         };
+        if let Some(recent) = value.get("recentFiles").and_then(serde_json::Value::as_array) {
+            self.recent_files = recent.iter().filter_map(serde_json::Value::as_str).map(PathBuf::from).filter(|path| path.is_file()).take(20).collect();
+        }
         if let Some(files) = value.get("files").and_then(serde_json::Value::as_array) {
             let mut opened = false;
             for file in files {
@@ -1049,6 +1054,7 @@ impl VSCodeClone {
             "panelHeight": self.panel_height,
             "activity": activity,
             "files": files,
+            "recentFiles": self.recent_files.iter().map(|path| path.to_string_lossy()).collect::<Vec<_>>(),
             "activeFile": active_file,
             "welcomeVisible": self.tabs.iter().any(|tab| tab.welcome),
             "workspaceTrusted": self.workspace_trusted,
@@ -1153,6 +1159,9 @@ impl VSCodeClone {
 
     fn open_file(&mut self, path: PathBuf) {
         self.record_navigation();
+        self.recent_files.retain(|recent| *recent != path);
+        self.recent_files.insert(0, path.clone());
+        self.recent_files.truncate(20);
         if let Some(index) = self.tabs.iter().position(|t| t.path.as_ref() == Some(&path)) {
             self.active_tab = index;
             return;
@@ -5869,7 +5878,16 @@ impl VSCodeClone {
                 entries.push((format!("{name}  —  {kind_label}  {relative}:{}", line + 1), format!("symbol:{line}:{col}:{}", path.display())));
             }
         } else if !query.starts_with(':') {
+            let mut paths = Vec::new();
+            if query.is_empty() {
+                for path in &self.recent_files {
+                    if path.starts_with(&self.workspace) && path.is_file() && !paths.contains(path) { paths.push(path.clone()); }
+                }
+            }
             for path in self.workspace_files() {
+                if !paths.contains(&path) { paths.push(path); }
+            }
+            for path in paths {
                 let relative = path.strip_prefix(&self.workspace).unwrap_or(&path).to_string_lossy().to_string();
                 if relative.to_lowercase().contains(&query.to_lowercase()) {
                     entries.push((relative, format!("file:{}", path.display())));

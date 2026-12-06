@@ -1643,7 +1643,8 @@ impl VSCodeClone {
                     if modifiers.alt && !modifiers.shift && *key == Key::ArrowRight { navigate_history = 1; }
                     if modifiers.alt && !modifiers.shift && *key == Key::ArrowDown { move_line = Some(1); }
                     if modifiers.alt && !modifiers.shift && *key == Key::ArrowUp { move_line = Some(-1); }
-                    if modifiers.ctrl && *key == Key::Backtick { terminal_toggle = true; }
+                    if modifiers.ctrl && modifiers.shift && *key == Key::Backtick { self.restart_terminal(); self.panel_visible = true; self.bottom_tab = 3; }
+                    else if modifiers.ctrl && *key == Key::Backtick { terminal_toggle = true; }
                     if modifiers.ctrl && modifiers.shift && (*key == Key::Tab || *key == Key::PageUp) { previous_tab = true; }
                     if modifiers.ctrl && !modifiers.shift && (*key == Key::Tab || *key == Key::PageDown) { next_tab = true; }
                     if modifiers.ctrl && *key == Key::Comma { settings = true; }

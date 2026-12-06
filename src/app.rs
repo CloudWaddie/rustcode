@@ -730,6 +730,7 @@ pub struct VSCodeClone {
     settings_query: String,
     settings_scroll: f32,
     keybinding_query: String,
+    keybinding_scroll: f32,
     minimap_enabled: bool,
     inlay_hints_enabled: bool,
     line_numbers_enabled: bool,
@@ -986,6 +987,7 @@ impl VSCodeClone {
             logo_texture: None,
             settings_query: String::new(),
             settings_scroll: 0.0,
+            keybinding_scroll: 0.0,
             keybinding_query: String::new(),
             minimap_enabled: true,
             inlay_hints_enabled: true,
@@ -3989,7 +3991,7 @@ impl VSCodeClone {
         ui.scope_builder(UiBuilder::new().max_rect(search.shrink2(Vec2::new(9.0, 4.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
             ui.add(egui::TextEdit::singleline(&mut self.keybinding_query).frame(Frame::NONE).margin(Margin::ZERO).font(font(11.5)).text_color(FG).hint_text("Type to search in keybindings").desired_width(search.width()));
         });
-        let rows: [(&str, &str, &str); 24] = [
+        let rows: &[(&str, &str, &str)] = &[
             ("workbench.action.showCommands", "Show All Commands", "Ctrl+Shift+P"),
             ("workbench.action.quickOpen", "Go to File...", "Ctrl+P"),
             ("workbench.action.openGlobalKeybindings", "Open Keyboard Shortcuts", "Ctrl+K Ctrl+S"),
@@ -4013,10 +4015,23 @@ impl VSCodeClone {
             ("editor.action.copyLinesUpAction", "Copy Line Up", "Shift+Alt+Up"),
             ("editor.action.moveLinesDownAction", "Move Line Down", "Alt+Down"),
             ("editor.action.moveLinesUpAction", "Move Line Up", "Alt+Up"),
+            ("workbench.action.quickOpen", "Go to File...", "Ctrl+P"),
+            ("workbench.action.showCommands", "Show All Commands", "Ctrl+Shift+P"),
+            ("editor.action.startFindAction", "Find", "Ctrl+F"),
+            ("editor.action.startFindReplaceAction", "Replace", "Ctrl+H"),
+            ("editor.action.goToImplementation", "Go to Implementation", "Ctrl+F12"),
+            ("editor.action.peekDefinition", "Peek Definition", "Alt+F12"),
+            ("editor.action.smartSelect.expand", "Expand Selection", "Shift+Alt+Right"),
+            ("editor.action.smartSelect.shrink", "Shrink Selection", "Shift+Alt+Left"),
+            ("workbench.action.toggleZenMode", "Toggle Zen Mode", "Ctrl+K Z"),
+            ("workbench.action.tasks.build", "Run Build Task", "Ctrl+Shift+B"),
             ("workbench.action.debug.start", "Start Debugging", "F5"),
         ];
+        if ui.input(|i| i.pointer.hover_pos().is_some_and(|pos| rect.contains(pos))) {
+            self.keybinding_scroll = (self.keybinding_scroll - ui.input(|i| i.smooth_scroll_delta.y)).max(0.0);
+        }
         let query = self.keybinding_query.to_lowercase();
-        let mut y = rect.top() + 88.0;
+        let mut y = rect.top() + 88.0 - self.keybinding_scroll;
         let content_x = x + 12.0;
         p.text(Pos2::new(content_x, y), Align2::LEFT_CENTER, "Keybinding", bold(10.5), FG_DIM);
         p.text(Pos2::new(content_x + 145.0, y), Align2::LEFT_CENTER, "Command", bold(10.5), FG_DIM);

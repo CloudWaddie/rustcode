@@ -6835,7 +6835,7 @@ impl VSCodeClone {
         let save_rect = Rect::from_min_size(Pos2::new(rect.right() - 96.0, rect.bottom() - 42.0), Vec2::new(80.0, 28.0));
         let discard_rect = Rect::from_min_size(Pos2::new(rect.right() - 196.0, rect.bottom() - 42.0), Vec2::new(90.0, 28.0));
         let cancel_rect = Rect::from_min_size(Pos2::new(rect.right() - 276.0, rect.bottom() - 42.0), Vec2::new(70.0, 28.0));
-        if Self::text_button(ui, save_rect, "Save", "confirm-save", true) {
+        if Self::text_button(ui, save_rect, "Save", "confirm-save", true) || ui.input(|i| i.key_pressed(Key::Enter)) {
             self.active_tab = index;
             self.save_active();
             self.remove_tab(index);

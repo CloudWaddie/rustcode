@@ -2292,6 +2292,8 @@ impl VSCodeClone {
                     let content = raw_content.replace("\r\n", "\n");
                     tab.content = content.clone();
                     tab.saved = content;
+                    tab.extra_cursors.clear();
+                    tab.extra_selections.clear();
                 }
             }
             tab.modified_time = Some(modified);

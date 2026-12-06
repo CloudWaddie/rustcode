@@ -6908,6 +6908,7 @@ impl VSCodeClone {
                 let hash = self.lsp_versions.get(&path).map(|(_, hash)| *hash).unwrap_or(0);
                 let key = (path.clone(), cursor_line, cursor_col, hash);
                 let has_diagnostic = self.active_diagnostics().into_iter().any(|(start_line, _, end_line, _, _, _)| cursor_line >= start_line && cursor_line <= end_line);
+                if !has_diagnostic && !self.lsp_code_actions.is_empty() { self.lsp_code_actions.clear(); }
                 if has_diagnostic && self.lsp_code_action_request.is_none() && self.lsp_code_action_last.as_ref() != Some(&key) {
                     let diagnostics = self.active_diagnostics().into_iter().filter(|diagnostic| diagnostic.0 == cursor_line).map(|(start_line, start_col, end_line, end_col, message, severity)| {
                         serde_json::json!({"range": {"start": {"line": start_line, "character": start_col}, "end": {"line": end_line, "character": end_col}}, "message": message, "severity": severity})

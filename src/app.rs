@@ -570,6 +570,8 @@ pub struct VSCodeClone {
     line_numbers_enabled: bool,
     auto_save: bool,
     format_on_save: bool,
+    tab_size: usize,
+    insert_spaces: bool,
     zoom_level: i32,
     update_state: std::sync::Arc<std::sync::Mutex<updater::UpdateState>>,
     lsp: Option<LspClient>,
@@ -765,6 +767,8 @@ impl VSCodeClone {
             line_numbers_enabled: true,
             auto_save: false,
             format_on_save: false,
+            tab_size: 4,
+            insert_spaces: true,
             zoom_level: 0,
             update_state: updater::spawn(),
             lsp: None,
@@ -843,6 +847,8 @@ impl VSCodeClone {
         self.line_numbers_enabled = value.get("editor.lineNumbers").and_then(serde_json::Value::as_str).map(|value| value != "off").unwrap_or(self.line_numbers_enabled);
         self.auto_save = value.get("files.autoSave").and_then(serde_json::Value::as_str).map(|value| value != "off").unwrap_or(self.auto_save);
         self.format_on_save = value.get("editor.formatOnSave").and_then(serde_json::Value::as_bool).unwrap_or(self.format_on_save);
+        self.tab_size = value.get("editor.tabSize").and_then(serde_json::Value::as_u64).unwrap_or(self.tab_size as u64).clamp(1, 16) as usize;
+        self.insert_spaces = value.get("editor.insertSpaces").and_then(serde_json::Value::as_bool).unwrap_or(self.insert_spaces);
         self.zoom_level = value.get("window.zoomLevel").and_then(serde_json::Value::as_i64).unwrap_or(self.zoom_level as i64) as i32;
         if let Some(recent) = value.get("workbench.recentWorkspaces").and_then(serde_json::Value::as_array) {
             self.recent_workspaces = recent.iter().filter_map(serde_json::Value::as_str).map(PathBuf::from).collect();
@@ -863,6 +869,8 @@ impl VSCodeClone {
         root.insert("editor.lineNumbers".into(), serde_json::json!(if self.line_numbers_enabled { "on" } else { "off" }));
         root.insert("files.autoSave".into(), serde_json::json!(if self.auto_save { "afterDelay" } else { "off" }));
         root.insert("editor.formatOnSave".into(), serde_json::json!(self.format_on_save));
+        root.insert("editor.tabSize".into(), serde_json::json!(self.tab_size));
+        root.insert("editor.insertSpaces".into(), serde_json::json!(self.insert_spaces));
         root.insert("workbench.colorTheme".into(), serde_json::json!("2026 Dark"));
         root.insert("window.zoomLevel".into(), serde_json::json!(self.zoom_level));
         root.insert("extensions.installed".into(), serde_json::json!(self.extension_installed));
@@ -1232,6 +1240,15 @@ impl VSCodeClone {
 
     fn save_active(&mut self) {
         if self.format_on_save { self.format_active_document(); }
+        if self.insert_spaces {
+            let spaces = " ".repeat(self.tab_size);
+            if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                if tab.content.contains('\t') {
+                    tab.content = tab.content.replace('\t', &spaces);
+                    tab.saved = tab.saved.replace('\t', &spaces);
+                }
+            }
+        }
         self.git_status_dirty = true;
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
             if tab.path.is_none() && !tab.welcome {
@@ -3174,7 +3191,7 @@ impl VSCodeClone {
             }
             if let Some(text) = editor_lines.get(line) {
                 let spaces = text.chars().take_while(|ch| *ch == ' ').count();
-                for indent in (4..=spaces).step_by(4) {
+                for indent in (self.tab_size..=spaces).step_by(self.tab_size.max(1)) {
                     let x = rect.left() + gutter_w + indent as f32 * indent_char_w;
                     p.line_segment([Pos2::new(x, y - LINE_H * 0.5 + 2.0), Pos2::new(x, y + LINE_H * 0.5 - 2.0)], Stroke::new(1.0, Color32::from_rgb(0x2a, 0x2b, 0x2c)));
                 }
@@ -4438,7 +4455,14 @@ Log (Extension Host): No extension host running".to_string(),
             Self::paint_hover(ui, &position_response, position_rect, 3, 0x14);
             if position_response.clicked() { self.command_palette = true; self.command_query = ":".into(); self.command_selected = 0; }
             p.text(Pos2::new(base - 398.0, rect.center().y - 1.5), Align2::LEFT_CENTER, format!("Ln {}, Col {}", line, col), font(12.0), FG_DIM);
-            p.text(Pos2::new(base - 318.0, rect.center().y - 1.5), Align2::LEFT_CENTER, "Spaces: 4", font(12.0), FG_DIM);
+            let indent_rect = Rect::from_min_size(Pos2::new(base - 322.0, rect.top() + 3.0), Vec2::new(72.0, rect.height() - 6.0));
+            let indent_response = Self::hover_response(ui, indent_rect, "status-indentation");
+            Self::paint_hover(ui, &indent_response, indent_rect, 3, 0x14);
+            if indent_response.clicked() {
+                self.tab_size = match self.tab_size { 2 => 4, 4 => 8, _ => 2 };
+                self.save_user_settings();
+            }
+            p.text(Pos2::new(base - 318.0, rect.center().y - 1.5), Align2::LEFT_CENTER, format!("Spaces: {}", self.tab_size), font(12.0), FG_DIM);
             p.text(Pos2::new(base - 244.0, rect.center().y - 1.5), Align2::LEFT_CENTER, "UTF-8", font(12.0), FG_DIM);
             p.text(Pos2::new(base - 193.0, rect.center().y - 1.5), Align2::LEFT_CENTER, "LF", font(12.0), FG_DIM);
             p.text(Pos2::new(base - 162.0, rect.center().y - 1.5), Align2::LEFT_CENTER, "{}", font(12.0), FG_DIM);

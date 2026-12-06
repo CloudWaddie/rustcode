@@ -4057,8 +4057,18 @@ impl VSCodeClone {
         if show_editor_chrome {
             if let Some(tab) = self.tabs.get(self.active_tab).filter(|t| !t.welcome) {
             let mini_x = minimap.left() + 8.0;
-            for (line_index, line) in tab.content.lines().take((minimap.height() / 2.0) as usize).enumerate() {
-                let y = crumb_rect.bottom() + line_index as f32 * 2.0;
+            let line_count = editor_line_count(&tab.content);
+            let total_mini_h = line_count as f32 * 2.0;
+            let viewport_mini_y = (self.editor_scroll / LINE_H) * 2.0;
+            let viewport_h = (rect.height() / LINE_H) * 2.0;
+            let mini_offset = if total_mini_h <= minimap.height() { 0.0 } else {
+                (viewport_mini_y + viewport_h * 0.5 - minimap.height() * 0.5).clamp(0.0, total_mini_h - minimap.height())
+            };
+            let first_mini_line = (mini_offset / 2.0).floor().max(0.0) as usize;
+            let visible_mini_lines = (minimap.height() / 2.0).ceil() as usize + 2;
+            for (offset, line) in tab.content.lines().skip(first_mini_line).take(visible_mini_lines).enumerate() {
+                let line_index = first_mini_line + offset;
+                let y = minimap.top() + line_index as f32 * 2.0 - mini_offset;
                 for (column, ch) in line.chars().take(80).enumerate() {
                     if !ch.is_whitespace() {
                         let color = if line.trim_start().starts_with('#') { Color32::from_rgb(0x48, 0x70, 0x92) } else { Color32::from_rgb(0x58, 0x5a, 0x5c) };
@@ -4066,8 +4076,7 @@ impl VSCodeClone {
                     }
                 }
             }
-            let viewport_y = minimap.top() + (self.editor_scroll / LINE_H) * 2.0;
-            let viewport_h = (rect.height() / LINE_H) * 2.0;
+            let viewport_y = minimap.top() + viewport_mini_y - mini_offset;
             let viewport_rect = Rect::from_min_size(Pos2::new(minimap.left(), viewport_y), Vec2::new(minimap.width(), viewport_h));
             if ui.interact(minimap, ui.id().with("minimap-hover"), Sense::hover()).hovered() {
                 p.rect_filled(viewport_rect, CornerRadius::ZERO, Color32::from_white_alpha(5));
@@ -4076,7 +4085,7 @@ impl VSCodeClone {
             if let Some(path) = tab.path.as_ref() {
                 if let Some(diagnostics) = self.lsp_diagnostics.get(path) {
                     for (line, _, _, _, _, severity) in diagnostics {
-                        let y = minimap.top() + *line as f32 * 2.0;
+                        let y = minimap.top() + *line as f32 * 2.0 - mini_offset;
                         if y > minimap.top() && y < minimap.bottom() {
                             let color = if *severity == 1 { Color32::from_rgb(0xe5, 0x14, 0x28) } else { Color32::from_rgb(0xe5, 0xba, 0x7d) };
                             p.rect_filled(Rect::from_min_size(Pos2::new(minimap.right() - 5.0, y), Vec2::new(4.0, 2.0)), CornerRadius::ZERO, color);

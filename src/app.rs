@@ -5644,7 +5644,13 @@ impl VSCodeClone {
                                     self.debug_location = Some((path.clone(), line));
                                     open_location = Some((path, line));
                                 }
-                                if let Some(client) = &mut self.dap_client { client.scopes(frame_id); }
+                                if let Some(client) = &mut self.dap_client {
+                                    client.scopes(frame_id);
+                                    for expression in self.watch_expressions.clone() {
+                                        let token = client.evaluate(&expression, Some(frame_id));
+                                        self.debug_watch_requests.insert(token, expression);
+                                    }
+                                }
                             }
                         }
                         "scopes" => {
@@ -5663,7 +5669,11 @@ impl VSCodeClone {
                         }
                         "evaluate" => {
                             if let Some(result) = message.get("body").and_then(|body| body.get("result")).and_then(serde_json::Value::as_str) {
-                                self.output_log.push(result.to_string());
+                                if let Some(expression) = self.debug_watch_requests.remove(&request_seq) {
+                                    self.watch_values.insert(expression, result.to_string());
+                                } else {
+                                    self.output_log.push(result.to_string());
+                                }
                             }
                         }
                         _ => {}
@@ -5902,6 +5912,9 @@ impl VSCodeClone {
                                 if !self.watch_expressions.contains(&expression) {
                                     if let Some(client) = &mut self.debug_client {
                                         let token = client.evaluate(&expression);
+                                        self.debug_watch_requests.insert(token, expression.clone());
+                                    } else if let Some(client) = &mut self.dap_client {
+                                        let token = client.evaluate(&expression, self.dap_frame_id);
                                         self.debug_watch_requests.insert(token, expression.clone());
                                     }
                                     self.watch_expressions.push(expression);

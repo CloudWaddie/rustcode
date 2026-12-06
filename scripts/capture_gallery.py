@@ -262,6 +262,8 @@ SCENARIOS = [
     ("zen-mode", "Zen mode layout", open_file("sample.rs") + [("keys", ("ctrl+k", "ctrl+z")), ("sleep", 0.8)]),
     ("debug-python", "Python debug stopped state", open_file("test.py") + [("click", (450, 200)), ("key", "F9"), ("sleep", 0.3), ("key", "F5"), ("sleep", 4.0)]),
     ("debug-stepped", "Python debug stepped into frame", open_file("test.py") + [("click", (450, 200)), ("key", "F9"), ("sleep", 0.3), ("key", "F5"), ("sleep", 3.0), ("key", "F10"), ("sleep", 1.2)]),
+    ("debug-variables", "Debug variables and watch", open_file("test.py") + [("click", (450, 200)), ("key", "F9"), ("sleep", 0.3), ("key", "ctrl+shift+d"), ("key", "F5"), ("sleep", 3.5)]),
+    ("debug-call-stack", "Debug call stack and toolbar", open_file("test.py") + [("click", (450, 200)), ("key", "F9"), ("sleep", 0.3), ("key", "ctrl+shift+d"), ("key", "F5"), ("sleep", 3.5), ("key", "F11"), ("sleep", 1.0)]),
 ]
 
 

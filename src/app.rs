@@ -1703,6 +1703,7 @@ pub struct VSCodeClone {
     tabs: Vec<EditorTab>,
     active_tab: usize,
     open_menu: Option<&'static str>,
+    popup_open_frame: u64,
     command_palette: bool,
     confirm_close: Option<usize>,
     confirm_replace_all: bool,
@@ -2117,6 +2118,14 @@ fn expand_find_replacement(caps: &regex::Captures, template: &str, preserve_case
 }
 
 impl VSCodeClone {
+    fn mark_popup_open(&mut self, ctx: &egui::Context) {
+        self.popup_open_frame = ctx.cumulative_frame_nr();
+    }
+
+    fn popup_opening_this_frame(&self, ctx: &egui::Context) -> bool {
+        self.popup_open_frame == ctx.cumulative_frame_nr()
+    }
+
     pub fn new(workspace: PathBuf) -> Self {
         let original_workspace = workspace.clone();
         let workspace = workspace.canonicalize().unwrap_or(original_workspace);
@@ -2154,6 +2163,7 @@ impl VSCodeClone {
             tabs: vec![EditorTab::welcome()],
             active_tab: 0,
             open_menu: None,
+            popup_open_frame: 0,
             command_palette: false,
             confirm_close: None,
             confirm_replace_all: false,
@@ -4500,7 +4510,7 @@ impl VSCodeClone {
             self.command_selected = 0;
             self.command_query = if palette_command_mode { ">".into() } else { String::new() };
         }
-        if let Some(menu) = menu_mnemonic { self.open_menu = Some(menu); }
+        if let Some(menu) = menu_mnemonic { self.open_menu = Some(menu); self.mark_popup_open(ctx); }
         if chord_k { self.ctrl_k_at = Some(std::time::Instant::now()); }
         if keybindings { self.open_keybindings(); self.ctrl_k_at = None; }
         if save_all { self.save_all(); self.ctrl_k_at = None; }
@@ -4809,6 +4819,7 @@ impl VSCodeClone {
             p.text(Pos2::new(item.center().x, item.center().y - 1.5), Align2::CENTER_CENTER, name, font(11.5), if open { FG } else { FG_DIM });
             if response.clicked() {
                 self.open_menu = if open { None } else { Some(name) };
+                if self.open_menu.is_some() { self.mark_popup_open(ui.ctx()); }
             }
         }
 
@@ -5082,7 +5093,7 @@ impl VSCodeClone {
             let top = rect.bottom() - 84.0 + i as f32 * 44.0;
             let r = Rect::from_min_size(Pos2::new(rect.left() + 6.0, top), Vec2::splat(36.0));
             if Self::draw_icon_button_sized(ui, r, *icon, &format!("activity-bottom-{i}"), false, 24.0) {
-                if i == 1 { self.open_menu = Some("gear"); }
+                if i == 1 { self.open_menu = Some("gear"); self.mark_popup_open(ui.ctx()); }
             }
         }
     }
@@ -7568,7 +7579,7 @@ impl VSCodeClone {
                 Self::paint_hover(ui, &mode_response, mode_rect, 2, 0x10);
                 p.text(mode_rect.left_center() + Vec2::new(9.0, 0.0), Align2::LEFT_CENTER, self.auto_save_mode.clone(), font(11.0), FG);
                 p.text(mode_rect.right_center() + Vec2::new(-13.0, 0.0), Align2::CENTER_CENTER, icons::CHEVRON_DOWN.to_string(), font(10.0), FG_DIM);
-                if mode_response.clicked() { self.settings_auto_save_menu_open = !self.settings_auto_save_menu_open; }
+                if mode_response.clicked() { self.settings_auto_save_menu_open = !self.settings_auto_save_menu_open; if self.settings_auto_save_menu_open { self.mark_popup_open(ui.ctx()); } }
                 if self.settings_auto_save_menu_open {
                     let modes = ["off", "afterDelay", "onFocusChange", "onWindowChange"];
                     let menu = Rect::from_min_size(mode_rect.left_bottom() + Vec2::new(0.0, 3.0), Vec2::new(mode_rect.width(), modes.len() as f32 * 23.0 + 6.0));
@@ -11102,7 +11113,7 @@ impl VSCodeClone {
             let indent_rect = Rect::from_min_size(Pos2::new(base - 322.0, rect.top() + 3.0), Vec2::new(72.0, rect.height() - 6.0));
             let indent_response = Self::hover_response(ui, indent_rect, "status-indentation");
             Self::paint_hover(ui, &indent_response, indent_rect, 3, 0x14);
-            if indent_response.clicked() { self.indentation_menu_open = true; }
+            if indent_response.clicked() { self.indentation_menu_open = true; self.mark_popup_open(ui.ctx()); }
             p.text(Pos2::new(base - 318.0, rect.center().y - 1.5), Align2::LEFT_CENTER, if self.insert_spaces { format!("Spaces: {}", self.tab_size) } else { format!("Tab Size: {}", self.tab_size) }, font(12.0), FG_DIM);
             let encoding = self.tabs.get(self.active_tab).map(|tab| match tab.encoding {
                 FileEncoding::Utf8 => "UTF-8",
@@ -11113,19 +11124,19 @@ impl VSCodeClone {
             let encoding_rect = Rect::from_min_size(Pos2::new(base - 247.0, rect.top() + 3.0), Vec2::new(58.0, rect.height() - 6.0));
             let encoding_response = Self::hover_response(ui, encoding_rect, "status-encoding");
             Self::paint_hover(ui, &encoding_response, encoding_rect, 3, 0x14);
-            if encoding_response.clicked() { self.encoding_menu_open = true; }
+            if encoding_response.clicked() { self.encoding_menu_open = true; self.mark_popup_open(ui.ctx()); }
             p.text(Pos2::new(base - 244.0, rect.center().y - 1.5), Align2::LEFT_CENTER, encoding, font(12.0), FG_DIM);
             let line_ending_rect = Rect::from_min_size(Pos2::new(base - 196.0, rect.top() + 3.0), Vec2::new(42.0, rect.height() - 6.0));
             let line_ending_response = Self::hover_response(ui, line_ending_rect, "status-line-ending");
             Self::paint_hover(ui, &line_ending_response, line_ending_rect, 3, 0x14);
             let crlf = self.tabs.get(self.active_tab).is_some_and(|tab| tab.crlf);
-            if line_ending_response.clicked() { self.eol_menu_open = true; }
+            if line_ending_response.clicked() { self.eol_menu_open = true; self.mark_popup_open(ui.ctx()); }
             p.text(Pos2::new(base - 193.0, rect.center().y - 1.5), Align2::LEFT_CENTER, if crlf { "CRLF" } else { "LF" }, font(12.0), FG_DIM);
             p.text(Pos2::new(base - 162.0, rect.center().y - 1.5), Align2::LEFT_CENTER, "{}", font(12.0), FG_DIM);
             let lang_rect = Rect::from_min_size(Pos2::new(base - 145.0, rect.top() + 3.0), Vec2::new(78.0, rect.height() - 6.0));
             let lang_response = Self::hover_response(ui, lang_rect, "status-language");
             Self::paint_hover(ui, &lang_response, lang_rect, 3, 0x14);
-            if lang_response.clicked() { self.language_menu_open = true; }
+            if lang_response.clicked() { self.language_menu_open = true; self.mark_popup_open(ui.ctx()); }
             p.text(Pos2::new(base - 141.0, rect.center().y - 1.5), Align2::LEFT_CENTER, lang, font(12.0), FG_DIM);
         }
     }
@@ -11267,7 +11278,7 @@ impl VSCodeClone {
         }
         if ui.input(|i| i.pointer.any_click()) {
             if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
-                if !rect.contains(pos) { self.open_menu = None; }
+                if !rect.contains(pos) && !self.popup_opening_this_frame(ui.ctx()) { self.open_menu = None; }
             }
         }
     }
@@ -11954,7 +11965,7 @@ impl VSCodeClone {
         if ui.input(|i| i.key_pressed(Key::Escape)) { self.eol_menu_open = false; }
         if ui.input(|i| i.pointer.any_click()) {
             if let Some(pointer) = ui.input(|i| i.pointer.interact_pos()) {
-                if !rect.contains(pointer) { self.eol_menu_open = false; }
+                if !rect.contains(pointer) && !self.popup_opening_this_frame(ui.ctx()) { self.eol_menu_open = false; }
             }
         }
     }
@@ -12010,7 +12021,7 @@ impl VSCodeClone {
         if ui.input(|i| i.key_pressed(Key::Escape)) { self.encoding_menu_open = false; }
         if ui.input(|i| i.pointer.any_click()) {
             if let Some(pointer) = ui.input(|i| i.pointer.interact_pos()) {
-                if !rect.contains(pointer) { self.encoding_menu_open = false; }
+                if !rect.contains(pointer) && !self.popup_opening_this_frame(ui.ctx()) { self.encoding_menu_open = false; }
             }
         }
     }

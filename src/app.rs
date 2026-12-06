@@ -6246,12 +6246,21 @@ fn highlight_job(text: &str, extension: &str) -> egui::text::LayoutJob {
     while i < bytes.len() {
         let b = bytes[i];
         if state == 0 {
-            if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            let line_comment = (b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/')
+                || (b == b'#' && matches!(extension, "py" | "sh" | "toml" | "yaml" | "yml"));
+            if line_comment {
                 if start < i { sections.push((start, i, EDITOR_FG)); }
                 start = i;
                 while i < bytes.len() && bytes[i] != b'\n' { i += 1; }
                 sections.push((start, i, SYN_COMMENT));
                 start = i;
+                continue;
+            }
+            if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+                if start < i { sections.push((start, i, EDITOR_FG)); }
+                start = i;
+                state = 1;
+                i += 2;
                 continue;
             }
             if b == b'"' || b == b'\'' {
@@ -6261,7 +6270,13 @@ fn highlight_job(text: &str, extension: &str) -> egui::text::LayoutJob {
                 i += 1;
                 continue;
             }
-        } else if b as u8 == state && bytes.get(i.wrapping_sub(1)) != Some(&b'\\') {
+        } else if state == 1 && b == b'*' && bytes.get(i + 1) == Some(&b'/') {
+            sections.push((start, i + 2, SYN_COMMENT));
+            i += 2;
+            start = i;
+            state = 0;
+            continue;
+        } else if state != 1 && b as u8 == state && bytes.get(i.wrapping_sub(1)) != Some(&b'\\') {
             let mut lookahead = i + 1;
             while lookahead < bytes.len() && bytes[lookahead].is_ascii_whitespace() { lookahead += 1; }
             let string_color = if extension == "json" && bytes.get(lookahead) == Some(&b':') { SYN_PROPERTY } else { SYN_STRING };
@@ -6273,7 +6288,7 @@ fn highlight_job(text: &str, extension: &str) -> egui::text::LayoutJob {
         }
         i += 1;
     }
-    if start < bytes.len() { sections.push((start, bytes.len(), if state == 0 { EDITOR_FG } else { SYN_STRING })); }
+    if start < bytes.len() { sections.push((start, bytes.len(), if state == 0 { EDITOR_FG } else if state == 1 { SYN_COMMENT } else { SYN_STRING })); }
 
     let mut final_sections = Vec::new();
     for (s, e, color) in sections {

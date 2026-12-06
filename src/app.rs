@@ -148,6 +148,7 @@ struct EditorTab {
     welcome: bool,
     settings_ui: bool,
     keybindings_ui: bool,
+    read_only: bool,
     language_override: Option<String>,
     crlf: bool,
     modified_time: Option<std::time::SystemTime>,
@@ -165,6 +166,7 @@ impl EditorTab {
             welcome: true,
             settings_ui: false,
             keybindings_ui: false,
+            read_only: false,
             language_override: None,
             crlf: false,
             modified_time: None,
@@ -186,6 +188,7 @@ impl EditorTab {
             welcome: false,
             settings_ui: false,
             keybindings_ui: false,
+            read_only: false,
             language_override: None,
             crlf,
             modified_time: fs::metadata(&path).and_then(|metadata| metadata.modified()).ok(),
@@ -203,6 +206,7 @@ impl EditorTab {
             welcome: false,
             settings_ui: false,
             keybindings_ui: false,
+            read_only: false,
             language_override: None,
             crlf: false,
             modified_time: None,
@@ -220,6 +224,7 @@ impl EditorTab {
             welcome: false,
             settings_ui: true,
             keybindings_ui: false,
+            read_only: false,
             language_override: None,
             crlf: false,
             modified_time: None,
@@ -237,6 +242,7 @@ impl EditorTab {
             welcome: false,
             settings_ui: false,
             keybindings_ui: true,
+            read_only: false,
             language_override: None,
             crlf: false,
             modified_time: None,
@@ -1153,6 +1159,7 @@ impl VSCodeClone {
         tab.content = diff.clone();
         tab.saved = diff;
         tab.language_override = Some("Diff".into());
+        tab.read_only = true;
         self.tabs.push(tab);
         self.active_tab = self.tabs.len() - 1;
     }
@@ -3625,6 +3632,7 @@ impl VSCodeClone {
                 if let Some(offset) = scroll_target { scroll_area = scroll_area.vertical_scroll_offset(offset); }
                 let scroll_output = scroll_area.show(ui, |ui| {
                         egui::TextEdit::multiline(&mut tab.content)
+                            .interactive(!tab.read_only)
                             .frame(Frame::NONE)
                             .margin(Margin::ZERO)
                             .font(mono(14.0))

@@ -1874,6 +1874,8 @@ pub struct VSCodeClone {
     git_status_cache: String,
     git_branch_cache: String,
     git_ahead: usize,
+    git_incoming_commits: Vec<(String, String)>,
+    git_outgoing_commits: Vec<(String, String)>,
     git_has_upstream: bool,
     git_behind: usize,
     last_git_fetch: Option<std::time::Instant>,
@@ -2339,6 +2341,8 @@ impl VSCodeClone {
             git_status_cache: String::new(),
             git_branch_cache: String::new(),
             git_ahead: 0,
+            git_incoming_commits: Vec::new(),
+            git_outgoing_commits: Vec::new(),
             git_has_upstream: false,
             git_behind: 0,
             last_git_fetch: None,
@@ -6589,6 +6593,18 @@ impl VSCodeClone {
             let mut parts = counts.split_whitespace();
             self.git_behind = parts.next().and_then(|value| value.parse().ok()).unwrap_or(0);
             self.git_ahead = parts.next().and_then(|value| value.parse().ok()).unwrap_or(0);
+            let log_commits = |range: &str| -> Vec<(String, String)> {
+                crate::quiet_command("git")
+                    .arg("-C").arg(&self.workspace)
+                    .args(["log", "--format=%h%x00%s", "-n", "8", range])
+                    .output()
+                    .ok()
+                    .filter(|output| output.status.success())
+                    .map(|output| String::from_utf8_lossy(&output.stdout).lines().filter_map(|line| line.split_once('\0').map(|(hash, subject)| (hash.to_string(), subject.to_string()))).collect())
+                    .unwrap_or_default()
+            };
+            self.git_outgoing_commits = if self.git_has_upstream && self.git_ahead > 0 { log_commits("@{upstream}..HEAD") } else { Vec::new() };
+            self.git_incoming_commits = if self.git_has_upstream && self.git_behind > 0 { log_commits("HEAD..@{upstream}") } else { Vec::new() };
             self.git_diff_cache.clear();
             if let Ok(diff_output) = crate::quiet_command("git")
                 .arg("-C").arg(&self.workspace)
@@ -6763,6 +6779,20 @@ impl VSCodeClone {
                 if path.is_file() { self.open_working_tree_diff(path); }
             }
             y += 21.0;
+        }
+        for (heading, commits) in [("Outgoing Changes", self.git_outgoing_commits.clone()), ("Incoming Changes", self.git_incoming_commits.clone())] {
+            if commits.is_empty() { continue; }
+            y += 10.0;
+            p.text(Pos2::new(rect.left() + 14.0, y), Align2::LEFT_CENTER, heading, font(10.5), FG_DIM);
+            y += 19.0;
+            for (hash, subject) in commits.iter().take(8) {
+                let row = Rect::from_min_size(Pos2::new(rect.left() + 8.0, y), Vec2::new(rect.width() - 16.0, 21.0));
+                let response = Self::hover_response(ui, row, &format!("git-commit-{heading}-{hash}"));
+                Self::paint_hover(ui, &response, row, 3, 0x12);
+                p.text(row.left_center() + Vec2::new(12.0, 0.0), Align2::LEFT_CENTER, subject, font(11.0), FG);
+                p.text(row.right_center() + Vec2::new(-10.0, 0.0), Align2::RIGHT_CENTER, hash, font(10.0), FG_DIM);
+                y += 21.0;
+            }
         }
     }
 

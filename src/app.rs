@@ -5454,6 +5454,7 @@ impl VSCodeClone {
             ("editor.quickSuggestions", "Editor: Quick Suggestions", "Show suggestions automatically while typing."),
             ("editor.hover.enabled", "Editor: Hover Enabled", "Show documentation and type information on hover."),
             ("editor.parameterHints.enabled", "Editor: Parameter Hints Enabled", "Show signature help while typing function arguments."),
+            ("editor.renderLineHighlight", "Editor: Render Line Highlight", "Highlight the current editor line."),
             ("editor.folding", "Editor: Folding", "Controls whether code folding is enabled."),
             ("editor.occurrencesHighlight", "Editor: Occurrences Highlight", "Highlight occurrences of the selected symbol."),
             ("editor.detectIndentation", "Editor: Detect Indentation", "Detect indentation style when opening files."),
@@ -5905,7 +5906,7 @@ impl VSCodeClone {
                 };
                 p.rect_filled(Rect::from_min_size(Pos2::new(rect.left() + 2.0, y - LINE_H * 0.5), Vec2::new(2.0, LINE_H)), CornerRadius::ZERO, color);
             }
-            if active {
+            if active && self.custom_setting("editor.renderLineHighlight", true) {
                 p.rect_filled(Rect::from_min_size(Pos2::new(rect.left() + 52.0, y - LINE_H * 0.5), Vec2::new(rect.width() - 52.0, LINE_H)), CornerRadius::ZERO, Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 5));
             }
             if self.line_numbers_enabled {

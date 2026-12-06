@@ -100,6 +100,59 @@ def capture(wid, path):
     subprocess.run(["timeout", "6s", "import", "-display", DISPLAY, "-window", wid, str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+SAMPLE_REPO = Path(os.environ.get("GALLERY_SAMPLE_REPO", "/home/ubuntu/repos/vscode-clone-sample"))
+
+
+def git(*args):
+    return subprocess.run(["git", *args], cwd=SAMPLE_REPO, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+
+
+def prepare_capture_state(slug):
+    if not slug.startswith("git-"):
+        return
+    subprocess.run(["git", "checkout", "master"], cwd=SAMPLE_REPO, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    subprocess.run(["git", "reset", "--hard", "origin/master"], cwd=SAMPLE_REPO, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    target = SAMPLE_REPO / "sample.rs"
+    original = subprocess.check_output(["git", "show", "HEAD:sample.rs"], cwd=SAMPLE_REPO, text=True)
+    if slug in {"git-dirty", "git-staged", "git-ahead", "git-pull-available", "git-merge-conflict"}:
+        target.write_text(original + "\n// gallery change\n")
+    if slug in {"git-staged", "git-ahead"}:
+        git("add", "sample.rs")
+    if slug == "git-ahead":
+        env = {**os.environ, "GIT_AUTHOR_NAME": "Gallery", "GIT_AUTHOR_EMAIL": "gallery@example.com", "GIT_COMMITTER_NAME": "Gallery", "GIT_COMMITTER_EMAIL": "gallery@example.com"}
+        subprocess.run(["git", "commit", "-m", "gallery ahead commit"], cwd=SAMPLE_REPO, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if slug in {"git-pull-available", "git-merge-conflict"}:
+        remote_tmp = Path("/tmp/gallery-remote-work")
+        subprocess.run(["rm", "-rf", str(remote_tmp)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(["git", "clone", "/tmp/sample-remote.git", str(remote_tmp)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if (remote_tmp / "sample.rs").exists():
+            with (remote_tmp / "sample.rs").open("a") as handle:
+                handle.write("\n// remote gallery change\n")
+            env = {**os.environ, "GIT_AUTHOR_NAME": "Gallery", "GIT_AUTHOR_EMAIL": "gallery@example.com", "GIT_COMMITTER_NAME": "Gallery", "GIT_COMMITTER_EMAIL": "gallery@example.com"}
+            subprocess.run(["git", "commit", "-am", "remote gallery change"], cwd=remote_tmp, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.run(["git", "push"], cwd=remote_tmp, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        git("fetch", "origin")
+    if slug == "git-merge-conflict":
+        env = {**os.environ, "GIT_AUTHOR_NAME": "Gallery", "GIT_AUTHOR_EMAIL": "gallery@example.com", "GIT_COMMITTER_NAME": "Gallery", "GIT_COMMITTER_EMAIL": "gallery@example.com"}
+        subprocess.run(["git", "commit", "-am", "local conflicting change"], cwd=SAMPLE_REPO, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(["git", "merge", "origin/master"], cwd=SAMPLE_REPO, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    time.sleep(0.8)
+
+
+def cleanup_capture_state(slug):
+    if not slug.startswith("git-"):
+        return
+    subprocess.run(["git", "merge", "--abort"], cwd=SAMPLE_REPO, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    subprocess.run(["git", "reset", "--hard", "origin/master"], cwd=SAMPLE_REPO, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    # Keep the remote one commit ahead only while capturing pull/merge states.
+    if slug in {"git-pull-available", "git-merge-conflict"}:
+        remote_tmp = Path("/tmp/gallery-remote-work")
+        subprocess.run(["git", "reset", "--hard", "HEAD~1"], cwd=remote_tmp, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(["git", "push", "--force"], cwd=remote_tmp, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        git("fetch", "origin")
+    time.sleep(0.5)
+
+
 def font(size, bold=False):
     return ImageFont.truetype(FONT_BOLD if bold else FONT, size)
 
@@ -143,6 +196,12 @@ SCENARIOS = [
     ("explorer-sidebar", "Explorer sidebar", [("key", "ctrl+shift+e"), ("sleep", 0.5)]),
     ("search-sidebar", "Search sidebar", [("key", "ctrl+shift+f"), ("sleep", 0.5)]),
     ("source-control-sidebar", "Source Control sidebar", [("key", "ctrl+shift+g"), ("sleep", 0.5)]),
+    ("git-clean", "Git clean source control state", [("key", "ctrl+shift+g"), ("sleep", 0.8)]),
+    ("git-dirty", "Git dirty file state", [("key", "ctrl+shift+g"), ("sleep", 0.8)]),
+    ("git-staged", "Git staged change state", [("key", "ctrl+shift+g"), ("sleep", 0.8)]),
+    ("git-ahead", "Git ahead outgoing commit state", [("key", "ctrl+shift+g"), ("sleep", 0.8)]),
+    ("git-pull-available", "Git pull available state", [("key", "ctrl+shift+g"), ("sleep", 0.8)]),
+    ("git-merge-conflict", "Git merge conflict state", [("key", "ctrl+shift+g"), ("sleep", 0.8)]),
     ("extensions-sidebar", "Extensions sidebar", [("key", "ctrl+shift+x"), ("sleep", 0.5)]),
     ("terminal-panel", "Integrated terminal", [("key", "ctrl+shift+grave"), ("sleep", 0.9)]),
     ("problems-panel", "Problems panel", [("key", "ctrl+shift+m"), ("sleep", 0.6)]),
@@ -202,10 +261,12 @@ def main():
         ref_png = RAW / f"{slug}-reference.png"
         clone_png = RAW / f"{slug}-rust-code.png"
         output = OUT / f"{slug}.png"
+        prepare_capture_state(slug)
         perform(ref, actions)
         capture(ref, ref_png)
         perform(clone, actions)
         capture(clone, clone_png)
+        cleanup_capture_state(slug)
         if slug == "keyboard-shortcuts":
             for wid in (ref, clone):
                 perform(wid, [("key", "ctrl+w")])

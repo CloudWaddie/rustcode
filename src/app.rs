@@ -14299,11 +14299,6 @@ impl VSCodeClone {
                     entries.push((relative, format!("file:{}", path.display())));
                 }
             }
-            if query.is_empty() {
-                for path in self.recent_workspaces.iter().filter(|path| path.is_dir() && **path != self.workspace).take(5) {
-                    entries.push((format!("{}  —  recent folder", path.file_name().unwrap_or_default().to_string_lossy()), format!("workspace:{}", path.display())));
-                }
-            }
         }
         let lowered_query = query.to_lowercase();
         let mut filtered: Vec<_> = entries.iter().filter(|(label, _)| !command_mode || fuzzy_score(&lowered_query, label).is_some()).collect();

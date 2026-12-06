@@ -1293,7 +1293,7 @@ pub struct VSCodeClone {
     rename_name: String,
     outline_expanded: bool,
     timeline_expanded: bool,
-    timeline_cache: Vec<String>,
+    timeline_cache: Vec<(String, String)>,
     sidebar_width: f32,
     chat_width: f32,
     panel_height: f32,
@@ -4239,8 +4239,20 @@ impl VSCodeClone {
         if response.clicked() {
             self.timeline_expanded = !self.timeline_expanded;
             if self.timeline_expanded && self.timeline_cache.is_empty() {
-                self.timeline_cache = crate::quiet_command("git").args(["log", "-5", "--pretty=format:%h %s"]).current_dir(&self.workspace).output().ok()
-                    .map(|output| String::from_utf8_lossy(&output.stdout).lines().map(str::to_string).collect()).unwrap_or_default();
+                let mut command = crate::quiet_command("git");
+                command.args(["log", "-8", "--pretty=format:%h%x00%s"]).current_dir(&self.workspace);
+                if let Some(path) = self.tabs.get(self.active_tab).and_then(|tab| tab.path.as_ref()) {
+                    if let Ok(relative) = path.strip_prefix(&self.workspace) {
+                        command.arg("--").arg(relative);
+                    }
+                }
+                self.timeline_cache = command.output().ok()
+                    .filter(|output| output.status.success())
+                    .map(|output| String::from_utf8_lossy(&output.stdout).lines().filter_map(|line| {
+                        let (hash, subject) = line.split_once('\0')?;
+                        Some((hash.to_string(), subject.to_string()))
+                    }).collect())
+                    .unwrap_or_default();
             }
         }
         p.text(timeline_header.left_center() + Vec2::new(16.0, 0.0), Align2::CENTER_CENTER, if self.timeline_expanded { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT }.to_string(), font(10.5), FG_DIM);
@@ -4249,15 +4261,40 @@ impl VSCodeClone {
             if self.timeline_cache.is_empty() {
                 p.text(Pos2::new(rect.left() + 27.0, timeline_header.bottom() + 18.0), Align2::LEFT_CENTER, "No timeline entries", font(10.5), FG_DIM);
             } else {
-                for (index, commit) in self.timeline_cache.clone().iter().take(4).enumerate() {
+                let mut open_revision = None;
+                for (index, (hash, subject)) in self.timeline_cache.clone().iter().take(5).enumerate() {
                     let y = timeline_header.bottom() + 15.0 + index as f32 * 19.0;
+                    let row = Rect::from_min_size(Pos2::new(rect.left() + 12.0, y - 9.0), Vec2::new(rect.width() - 24.0, 18.0));
+                    let response = Self::hover_response(ui, row, &format!("timeline-{hash}"));
+                    Self::paint_hover(ui, &response, row, 3, 0x10);
+                    if response.clicked() { open_revision = Some(hash.clone()); }
                     p.text(Pos2::new(rect.left() + 25.0, y), Align2::CENTER_CENTER, icons::HISTORY.to_string(), font(10.5), FG_DIM);
-                    p.text(Pos2::new(rect.left() + 43.0, y), Align2::LEFT_CENTER, commit.chars().take(38).collect::<String>(), font(10.5), FG);
+                    p.text(Pos2::new(rect.left() + 43.0, y), Align2::LEFT_CENTER, format!("{} {}", subject.chars().take(29).collect::<String>(), hash), font(10.5), FG);
                 }
+                if let Some(hash) = open_revision { self.open_timeline_diff(&hash); }
             }
         }
     }
 
+
+    fn open_timeline_diff(&mut self, hash: &str) {
+        let mut command = crate::quiet_command("git");
+        command.args(["diff", hash]).current_dir(&self.workspace);
+        if let Some(path) = self.tabs.get(self.active_tab).and_then(|tab| tab.path.as_ref()) {
+            if let Ok(relative) = path.strip_prefix(&self.workspace) { command.arg("--").arg(relative); }
+        }
+        let mut diff = command.output().ok().and_then(|output| String::from_utf8(output.stdout).ok()).unwrap_or_default();
+        if diff.trim().is_empty() { diff = "No diff available.".into(); }
+        self.untitled_count += 1;
+        let mut tab = EditorTab::untitled(self.untitled_count);
+        tab.title = format!("{} ↔ Working Tree", hash);
+        tab.content = diff.clone();
+        tab.saved = diff;
+        tab.language_override = Some("Diff".into());
+        tab.read_only = true;
+        self.tabs.push(tab);
+        self.active_tab = self.tabs.len() - 1;
+    }
 
     fn paste_explorer_clipboard(&mut self, target: PathBuf) {
         let Some((source, cut)) = self.explorer_clipboard.clone() else { return; };

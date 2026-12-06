@@ -1877,6 +1877,7 @@ impl VSCodeClone {
         let mut trim_whitespace = false;
         let mut markdown_preview = false;
         let mut split_editor = false;
+        let mut fullscreen = false;
         let mut document_symbols = false;
         ctx.input(|input| {
             for event in &input.events {
@@ -1990,6 +1991,12 @@ impl VSCodeClone {
                     if modifiers.shift && *key == Key::F12 { find_references = true; }
                     else if *key == Key::F12 { go_definition = true; }
                     if *key == Key::F2 { rename_symbol = true; }
+                    if *key == Key::F10 && self.debug_active { debug_action = 1; }
+                    if *key == Key::F11 && !modifiers.shift && self.debug_active { debug_action = 2; }
+                    else if *key == Key::F11 && !modifiers.shift { fullscreen = true; }
+                    if modifiers.shift && *key == Key::F11 && self.debug_active { debug_action = 3; }
+                    if modifiers.shift && *key == Key::F5 && self.debug_active { debug_action = 5; }
+                    if modifiers.ctrl && modifiers.shift && *key == Key::F5 && self.debug_active { debug_action = 4; }
                     if modifiers.ctrl && *key == Key::Period { code_action = true; }
                     if *key == Key::F9 { breakpoint_toggle = true; }
                     if *key == Key::F5 {
@@ -2087,6 +2094,10 @@ impl VSCodeClone {
         if navigate_history != 0 { self.navigate_history(navigate_history); }
         if toggle_word_wrap { self.word_wrap = !self.word_wrap; self.save_user_settings(); }
         if split_editor { self.toggle_editor_split(); }
+        if fullscreen {
+            let enabled = !ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+            ctx.send_viewport_cmd(ViewportCommand::Fullscreen(enabled));
+        }
         if let Some(direction) = move_line { self.move_active_line(direction); }
         if settings { self.open_settings(); }
         if go_line { self.command_palette = true; self.command_query = ":".into(); self.command_selected = 0; }

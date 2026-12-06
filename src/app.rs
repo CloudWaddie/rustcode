@@ -9459,13 +9459,60 @@ impl VSCodeClone {
                 }
             }
         }
+        let mut file_operations = Vec::new();
         for change in edit.get("documentChanges").and_then(serde_json::Value::as_array).into_iter().flatten() {
-            let Some(uri) = change.get("textDocument").and_then(|document| document.get("uri")).and_then(serde_json::Value::as_str) else { continue; };
-            if let Some(path) = path_from_file_uri(uri) {
-                grouped.entry(path).or_default().extend(change.get("edits").and_then(serde_json::Value::as_array).cloned().unwrap_or_default());
+            if let Some(uri) = change.get("textDocument").and_then(|document| document.get("uri")).and_then(serde_json::Value::as_str) {
+                if let Some(path) = path_from_file_uri(uri) {
+                    grouped.entry(path).or_default().extend(change.get("edits").and_then(serde_json::Value::as_array).cloned().unwrap_or_default());
+                }
+                continue;
+            }
+            let kind = change.get("kind").and_then(serde_json::Value::as_str).unwrap_or("");
+            match kind {
+                "create" => {
+                    if let Some(path) = change.get("uri").and_then(serde_json::Value::as_str).and_then(path_from_file_uri) {
+                        file_operations.push(("create", path.clone(), path));
+                    }
+                }
+                "rename" => {
+                    if let (Some(old_uri), Some(new_uri)) = (change.get("oldUri").and_then(serde_json::Value::as_str), change.get("newUri").and_then(serde_json::Value::as_str)) {
+                        if let (Some(old_path), Some(new_path)) = (path_from_file_uri(old_uri), path_from_file_uri(new_uri)) {
+                            file_operations.push(("rename", old_path, new_path));
+                        }
+                    }
+                }
+                "delete" => {
+                    if let Some(path) = change.get("uri").and_then(serde_json::Value::as_str).and_then(path_from_file_uri) {
+                        file_operations.push(("delete", path.clone(), path));
+                    }
+                }
+                _ => {}
             }
         }
-        if grouped.is_empty() { return false; }
+        if grouped.is_empty() && file_operations.is_empty() { return false; }
+        for (operation, source, target) in file_operations {
+            match operation {
+                "create" => {
+                    if let Some(parent) = target.parent() { let _ = fs::create_dir_all(parent); }
+                    if !target.exists() && fs::write(&target, "").is_err() { return false; }
+                }
+                "rename" => {
+                    if let Some(parent) = target.parent() { let _ = fs::create_dir_all(parent); }
+                    if fs::rename(&source, &target).is_err() { return false; }
+                    for tab in &mut self.tabs {
+                        if tab.path.as_ref() == Some(&source) {
+                            tab.path = Some(target.clone());
+                            tab.title = target.file_name().unwrap_or_default().to_string_lossy().to_string();
+                        }
+                    }
+                }
+                "delete" => {
+                    if source.is_file() && fs::remove_file(&source).is_err() { return false; }
+                    if let Some(index) = self.tabs.iter().position(|tab| tab.path.as_ref() == Some(&source)) { self.close_tab(index); }
+                }
+                _ => {}
+            }
+        }
         for (path, mut edits) in grouped {
             let mut content = self.tabs.iter().find(|tab| tab.path.as_ref() == Some(&path)).map(|tab| tab.content.clone())
                 .or_else(|| fs::read_to_string(&path).ok()).unwrap_or_default();

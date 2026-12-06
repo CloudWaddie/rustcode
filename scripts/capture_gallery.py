@@ -259,7 +259,7 @@ SCENARIOS = [
     ("references-peek", "References peek view", open_file("sample.rs") + [("click", (620, 210)), ("key", "shift+F12"), ("sleep", 1.0)]),
     ("definition-peek", "Definition peek view", open_file("sample.rs") + [("click", (620, 210)), ("key", "alt+F12"), ("sleep", 1.0)]),
     ("code-action", "Code action quick fix menu", open_file("sample.rs") + [("click", (620, 210)), ("key", "ctrl+period"), ("sleep", 0.75)]),
-    ("tab-context-menu", "Editor tab context menu", open_file("sample.rs") + [("rightclick", (500, 52)), ("sleep", 0.45)]),
+    ("tab-context-menu", "Editor tab context menu", open_file("sample.rs") + [("rightclick", (330, 52)), ("sleep", 0.45)]),
     ("explorer-context-menu", "Explorer file context menu", [("key", "ctrl+shift+e"), ("rightclick", (120, 216)), ("sleep", 0.45)]),
     ("command-center", "Command center open", [("click", (720, 18)), ("sleep", 0.5)]),
     ("notification-center", "Notification center", [("click", (1414, 885)), ("sleep", 0.5)]),

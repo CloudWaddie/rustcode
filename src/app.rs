@@ -4746,7 +4746,10 @@ impl VSCodeClone {
                 Some(text)
             }).next_back()
         });
-        if let Some(captured) = captured { self.keybinding_capture = captured; }
+        if let Some(captured) = captured {
+            if self.keybinding_capture == "ctrl+k" && captured != "ctrl+k" { self.keybinding_capture = format!("ctrl+k {captured}"); }
+            else { self.keybinding_capture = captured; }
+        }
         let input = Rect::from_min_size(rect.left_top() + Vec2::new(20.0, 68.0), Vec2::new(390.0, 30.0));
         p.rect_filled(input, CornerRadius::same(2), BG);
         p.rect_stroke(input, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER), StrokeKind::Inside);

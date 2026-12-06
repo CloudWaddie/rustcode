@@ -360,6 +360,7 @@ struct StoredTerminal {
     size: (u16, u16),
     scrollback: usize,
     shell: String,
+    commands: Vec<(u16, i32)>,
 }
 
 fn seti_theme() -> &'static serde_json::Value {
@@ -907,7 +908,7 @@ fn terminal_find_count(screen: &vt100::Screen, rows: u16, cols: u16, query: &str
     (0..rows).map(|row| terminal_line_text(screen, row, cols).to_lowercase().match_indices(&needle).count()).sum()
 }
 
-fn paint_terminal_surface(p: &egui::Painter, parser: &std::sync::Arc<std::sync::Mutex<vt100::Parser>>, rect: Rect, focused: bool, blinking: bool, selection: Option<((usize, usize), (usize, usize))>, find: Option<(&str, usize)>) {
+fn paint_terminal_surface(p: &egui::Painter, parser: &std::sync::Arc<std::sync::Mutex<vt100::Parser>>, rect: Rect, focused: bool, blinking: bool, selection: Option<((usize, usize), (usize, usize))>, find: Option<(&str, usize)>, commands: &[(u16, i32)]) {
     let char_w = 7.0;
     let row_h = 16.0;
     let rows = ((rect.height() - 9.0) / row_h).floor().max(1.0) as u16;
@@ -972,6 +973,14 @@ fn paint_terminal_surface(p: &egui::Painter, parser: &std::sync::Arc<std::sync::
                 let x = origin.x + start as f32 * char_w;
                 let y = origin.y + row as f32 * row_h + row_h - 3.0;
                 p.line_segment([Pos2::new(x, y), Pos2::new(x + (end - start) as f32 * char_w, y)], Stroke::new(1.0, LINK()));
+            }
+        }
+        for (command_row, code) in commands {
+            if *command_row < rows {
+                let center = Pos2::new(rect.left() + 5.5, origin.y + *command_row as f32 * row_h + row_h / 2.0);
+                let color = if *code == i32::MIN { Color32::from_rgb(0x39, 0x94, 0xbc) } else if *code == 0 { FG_DIM() } else { Color32::from_rgb(0xe5, 0x14, 0x28) };
+                p.circle_stroke(center, 2.6, Stroke::new(1.2, color));
+                if *code != i32::MIN && *code != 0 { p.circle_filled(center, 1.6, color); }
             }
         }
         if !screen.hide_cursor() {
@@ -2021,6 +2030,8 @@ pub struct VSCodeClone {
     chat_input: String,
     chat_messages: Vec<(String, String)>,
     terminal_cwd: PathBuf,
+    terminal_commands: Vec<(u16, i32)>,
+    terminal_prompt_row: u16,
     terminal_child: Option<Box<dyn portable_pty::Child + Send + Sync>>,
     terminal_master: Option<Box<dyn portable_pty::MasterPty + Send>>,
     terminal_stdin: Option<Box<dyn std::io::Write + Send>>,
@@ -2502,6 +2513,8 @@ impl VSCodeClone {
             chat_input: String::new(),
             chat_messages: Vec::new(),
             terminal_cwd,
+            terminal_commands: Vec::new(),
+            terminal_prompt_row: 0,
             terminal_child: None,
             terminal_master: None,
             terminal_stdin: None,
@@ -10995,6 +11008,7 @@ impl VSCodeClone {
             cwd: self.terminal_cwd.clone(),
             size: self.terminal_size,
             scrollback: self.terminal_scrollback,
+            commands: std::mem::take(&mut self.terminal_commands),
             shell: self.terminal_shell.clone(),
         }
     }
@@ -11022,7 +11036,8 @@ impl VSCodeClone {
         }
     }
 
-    fn restore_terminal(&mut self, stored: StoredTerminal) {
+    fn restore_terminal(&mut self, mut stored: StoredTerminal) {
+        self.terminal_commands = std::mem::take(&mut stored.commands);
         self.terminal_child = stored.child;
         self.terminal_master = stored.master;
         self.terminal_stdin = stored.stdin;
@@ -11117,7 +11132,17 @@ impl VSCodeClone {
             }
         };
         let shell = self.terminal_shell.clone();
-        let mut command = portable_pty::CommandBuilder::new(shell);
+        let shell_name = shell.rsplit('/').next().unwrap_or("").to_string();
+        let mut command = portable_pty::CommandBuilder::new(&shell);
+        #[cfg(not(windows))]
+        if shell_name == "bash" {
+            let dir = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/state")).join("rust-code");
+            let _ = std::fs::create_dir_all(&dir);
+            let script = dir.join("shell-integration.sh");
+            let _ = std::fs::write(&script, "# rust-code shell integration (VS Code-style OSC 633)\n[ -f /etc/bash.bashrc ] && . /etc/bash.bashrc\n[ -f \"$HOME/.bashrc\" ] && . \"$HOME/.bashrc\"\n__rcc_si_prompt() {\n    local status=$?\n    printf '\\033]633;D;%s\\007' \"$status\"\n    printf '\\033]633;P;Cwd=%s\\007' \"$PWD\"\n    printf '\\033]633;A\\007'\n}\nPROMPT_COMMAND=__rcc_si_prompt\nPS0='\\033]633;C\\007'\nPS1=\"${PS1}\\[\\033]633;B\\007\\]\"\n");
+            command.arg("--init-file");
+            command.arg(&script);
+        }
         command.cwd(&self.terminal_cwd);
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
@@ -11251,11 +11276,58 @@ impl VSCodeClone {
                     }
                     scan = end.saturating_add(1).min(output.len());
                 }
+                let marker633 = b"\x1b]633;";
+                let mut segment: Vec<u8> = Vec::with_capacity(output.len());
+                let mut scan_cursor = 0usize;
+                let mut cwd_update: Option<PathBuf> = None;
                 if let Ok(mut parser) = self.terminal_parser.lock() {
-                    parser.process(&output);
+                    while scan_cursor < output.len() {
+                        if output[scan_cursor..].starts_with(marker633) {
+                            let seq_start = scan_cursor + marker633.len();
+                            if let Some(end) = output[seq_start..].iter().position(|byte| *byte == 7).map(|position| seq_start + position) {
+                                if !segment.is_empty() {
+                                    parser.process(&segment);
+                                    segment.clear();
+                                }
+                                let payload = &output[seq_start..end];
+                                let kind = payload.first().copied().unwrap_or(0);
+                                let (row, _) = parser.screen().cursor_position();
+                                match kind {
+                                    b'A' => {
+                                        self.terminal_prompt_row = row;
+                                        self.terminal_commands.retain(|(r, _)| *r <= row + 1);
+                                    }
+                                    b'C' => {
+                                        let anchor = if self.terminal_prompt_row <= row { self.terminal_prompt_row } else { row };
+                                        self.terminal_commands.push((anchor, i32::MIN));
+                                        if self.terminal_commands.len() > 200 { self.terminal_commands.remove(0); }
+                                    }
+                                    b'D' => {
+                                        let code = if payload.len() > 2 {
+                                            std::str::from_utf8(&payload[2..]).ok().and_then(|text| text.trim().parse::<i32>().ok()).unwrap_or(0)
+                                        } else { 0 };
+                                        if let Some(last) = self.terminal_commands.last_mut() { last.1 = code; }
+                                    }
+                                    b'P' => {
+                                        if let Some(path) = std::str::from_utf8(payload).ok().and_then(|text| text.strip_prefix("P;Cwd=")) {
+                                            let path = PathBuf::from(path);
+                                            if path.is_dir() { cwd_update = Some(path); }
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                                scan_cursor = end + 1;
+                                continue;
+                            }
+                        }
+                        segment.push(output[scan_cursor]);
+                        scan_cursor += 1;
+                    }
+                    if !segment.is_empty() { parser.process(&segment); }
                     self.terminal_scrollback = 0;
                     parser.set_scrollback(0);
                 }
+                if let Some(path) = cwd_update { self.terminal_cwd = path; }
                 self.scan_terminal_task_problems();
             }
         }
@@ -11787,7 +11859,7 @@ impl VSCodeClone {
                 }
             }
             let cursor_blinking = self.custom_setting("terminal.integrated.cursorBlinking", true);
-            paint_terminal_surface(&p, &self.terminal_parser, active_terminal_body, self.terminal_focused, cursor_blinking, self.terminal_selection, self.terminal_find_visible.then_some((self.terminal_find_query.as_str(), self.terminal_find_match)));
+            paint_terminal_surface(&p, &self.terminal_parser, active_terminal_body, self.terminal_focused, cursor_blinking, self.terminal_selection, self.terminal_find_visible.then_some((self.terminal_find_query.as_str(), self.terminal_find_match)), &self.terminal_commands);
             if self.terminal_find_visible {
                 let find_rect = Rect::from_min_size(Pos2::new(active_terminal_body.right() - 310.0, active_terminal_body.top() + 4.0), Vec2::new(300.0, 29.0));
                 p.rect_filled(find_rect, CornerRadius::same(4), PANEL_ALT());
@@ -11841,7 +11913,7 @@ impl VSCodeClone {
                             let _ = master.resize(portable_pty::PtySize { rows, cols, pixel_width: 0, pixel_height: 0 });
                         }
                     }
-                    paint_terminal_surface(&p, &stored.parser, other_rect, false, cursor_blinking, None, None);
+                    paint_terminal_surface(&p, &stored.parser, other_rect, false, cursor_blinking, None, None, &stored.commands);
                 }
             }
             let list = Rect::from_min_max(Pos2::new(body.right() - terminal_list_width, body.top()), body.max);

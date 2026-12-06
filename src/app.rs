@@ -2061,6 +2061,7 @@ impl VSCodeClone {
         let mut next_tab = false;
         let mut previous_tab = false;
         let mut go_definition = false;
+        let mut go_implementation = false;
         let mut format_document = false;
         let mut find_references = false;
         let mut rename_symbol = false;
@@ -2214,6 +2215,7 @@ impl VSCodeClone {
                     if modifiers.ctrl && !modifiers.shift && *key == Key::H { self.find_visible = true; self.find_replace_open = true; self.find_needs_focus = true; }
                     if *key == Key::F3 { find_direction = if modifiers.shift { -1 } else { 1 }; }
                     if modifiers.shift && *key == Key::F12 { find_references = true; }
+                    else if modifiers.ctrl && *key == Key::F12 { go_implementation = true; }
                     else if *key == Key::F12 { go_definition = true; }
                     if *key == Key::F2 { rename_symbol = true; }
                     if *key == Key::F10 && self.debug_active { debug_action = 1; }
@@ -2240,6 +2242,7 @@ impl VSCodeClone {
         });
         if save { self.save_active(); }
         if go_definition { self.go_to_definition(); }
+        if go_implementation { self.go_to_implementation(); }
         if format_document { self.format_active_document(); }
         if find_references { self.find_references(); }
         if rename_symbol { self.open_symbol_rename(); }
@@ -6930,6 +6933,38 @@ impl VSCodeClone {
         self.fallback_go_to_definition();
     }
 
+    fn go_to_implementation(&mut self) {
+        let position = self.tabs.get(self.active_tab).and_then(|tab| {
+            if tab.path.as_ref().and_then(|path| path.extension()).is_some_and(|extension| extension == "rs") {
+                tab.path.clone().map(|path| (path, tab.cursor_line, tab.cursor_col))
+            } else { None }
+        });
+        if let Some((path, line, col)) = position {
+            if let Some(lsp) = &mut self.lsp {
+                if let Some(id) = lsp.implementation(&path, line, col) {
+                    self.lsp_definition_request = Some((id, std::time::Instant::now()));
+                    return;
+                }
+            }
+        }
+    }
+
+    fn go_to_type_definition(&mut self) {
+        let position = self.tabs.get(self.active_tab).and_then(|tab| {
+            if tab.path.as_ref().and_then(|path| path.extension()).is_some_and(|extension| extension == "rs") {
+                tab.path.clone().map(|path| (path, tab.cursor_line, tab.cursor_col))
+            } else { None }
+        });
+        if let Some((path, line, col)) = position {
+            if let Some(lsp) = &mut self.lsp {
+                if let Some(id) = lsp.type_definition(&path, line, col) {
+                    self.lsp_definition_request = Some((id, std::time::Instant::now()));
+                    return;
+                }
+            }
+        }
+    }
+
     fn find_references(&mut self) {
         let Some(tab) = self.tabs.get(self.active_tab) else { return; };
         let word = word_at(&tab.content, tab.cursor_line, tab.cursor_col);
@@ -7056,6 +7091,8 @@ impl VSCodeClone {
                 ("View: Toggle Minimap", "minimap"),
                 ("Selection: Select Line", "select-line"),
                 ("Go to Definition", "go-definition"),
+                ("Go to Implementation", "go-implementation"),
+                ("Go to Type Definition", "go-type-definition"),
                 ("References: Find All References", "find-references"),
                 ("Rename Symbol", "rename-symbol"),
                 ("Preferences: Open Settings", "settings"),
@@ -7278,6 +7315,8 @@ impl VSCodeClone {
                 "minimap" => { self.minimap_enabled = !self.minimap_enabled; self.save_user_settings(); }
                 "select-line" => self.select_line_pending = true,
                 "go-definition" => self.go_to_definition(),
+                "go-implementation" => self.go_to_implementation(),
+                "go-type-definition" => self.go_to_type_definition(),
                 "find-references" => self.find_references(),
                 "rename-symbol" => self.open_symbol_rename(),
                 "git-open-changes" => {

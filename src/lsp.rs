@@ -217,6 +217,20 @@ impl LspClient {
         })).ok()
     }
 
+    pub fn implementation(&mut self, path: &Path, line: usize, character: usize) -> Option<u64> {
+        self.request("textDocument/implementation", json!({
+            "textDocument": {"uri": file_uri(path)},
+            "position": {"line": line, "character": character}
+        })).ok()
+    }
+
+    pub fn type_definition(&mut self, path: &Path, line: usize, character: usize) -> Option<u64> {
+        self.request("textDocument/typeDefinition", json!({
+            "textDocument": {"uri": file_uri(path)},
+            "position": {"line": line, "character": character}
+        })).ok()
+    }
+
     pub fn completion_item_resolve(&mut self, item: Value) -> Option<u64> {
         self.request("completionItem/resolve", item).ok()
     }

@@ -100,6 +100,21 @@ def capture(wid, path):
     subprocess.run(["timeout", "6s", "import", "-display", DISPLAY, "-window", wid, str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+def panel_open(wid):
+    probe = Path("/tmp/gallery-panel-probe.png")
+    capture(wid, probe)
+    if not probe.exists():
+        return False
+    im = Image.open(probe).convert("RGB")
+    w, h = im.size
+    samples = []
+    for fx in (0.45, 0.55, 0.65):
+        x, y = int(w * fx), int(h * 0.945)
+        r, g, b = im.getpixel((x, y))
+        samples.append((r + g + b) / 3)
+    return sorted(samples)[1] > 21.5
+
+
 SAMPLE_REPO = Path(os.environ.get("GALLERY_SAMPLE_REPO", "/home/ubuntu/repos/vscode-clone-sample"))
 
 
@@ -258,6 +273,8 @@ def main():
         # Close transient overlays before constructing the next state.
         for wid in (ref, clone):
             perform(wid, [("key", "Escape"), ("key", "Escape"), ("key", "shift+F5"), ("keys", ("ctrl+k", "ctrl+w")), ("key", "ctrl+shift+e"), ("click", (96, 300))])
+            if panel_open(wid):
+                perform(wid, [("key", "ctrl+j")])
         ref_png = RAW / f"{slug}-reference.png"
         clone_png = RAW / f"{slug}-rust-code.png"
         output = OUT / f"{slug}.png"

@@ -15747,7 +15747,42 @@ fn markdown_inline_spans(content: &str) -> Vec<(usize, usize, bool, bool, bool)>
 
 #[cfg(test)]
 mod markdown_style_tests {
-    use super::{conflict_blocks, markdown_inline_spans, resolve_conflict};
+    use super::{conflict_blocks, diff_rows, markdown_inline_spans, resolve_conflict};
+
+    #[test]
+    fn diff_rows_aligns_identical_and_changed_lines() {
+        let rows = diff_rows("a
+b
+c
+", "a
+x
+c
+");
+        assert_eq!(rows[0], (Some(0), Some(0)));
+        assert!(rows.contains(&(Some(1), None)));
+        assert!(rows.contains(&(None, Some(1))));
+        assert_eq!(rows.last().copied(), Some((Some(2), Some(2))));
+    }
+
+    #[test]
+    fn diff_rows_pure_insertion() {
+        let rows = diff_rows("a
+", "a
+b
+");
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1], (None, Some(1)));
+    }
+
+    #[test]
+    fn diff_rows_pure_deletion() {
+        let rows = diff_rows("a
+b
+", "a
+");
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1], (Some(1), None));
+    }
 
     #[test]
     fn parses_inline_markdown_styles() {

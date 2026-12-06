@@ -664,6 +664,7 @@ pub struct VSCodeClone {
     completion_selected: usize,
     completion_explicit: bool,
     select_all_pending: bool,
+    select_word_pending: bool,
 }
 
 fn strip_jsonc(text: &str) -> String {
@@ -883,6 +884,7 @@ impl VSCodeClone {
             completion_selected: 0,
             completion_explicit: false,
             select_all_pending: false,
+            select_word_pending: false,
         };
         app.load_user_settings();
         if app.extension_installed.get("rust-lang.rust-analyzer") == Some(&false) {
@@ -1520,6 +1522,7 @@ impl VSCodeClone {
         let mut run_without_debug = false;
         let mut build_task = false;
         let mut workspace_symbols = false;
+        let mut select_word = false;
         let mut markdown_preview = false;
         let mut document_symbols = false;
         ctx.input(|input| {
@@ -1565,6 +1568,7 @@ impl VSCodeClone {
                     if modifiers.ctrl && modifiers.shift && *key == Key::X { extensions = true; }
                     if modifiers.ctrl && modifiers.shift && *key == Key::G { source_control = true; }
                     if modifiers.ctrl && modifiers.shift && *key == Key::D { run_view = true; }
+                    if modifiers.ctrl && !modifiers.shift && *key == Key::D { select_word = true; }
                     if modifiers.ctrl && modifiers.shift && *key == Key::M { bottom_panel_tab = Some(0); }
                     if modifiers.ctrl && modifiers.shift && *key == Key::U { bottom_panel_tab = Some(1); }
                     if modifiers.ctrl && modifiers.shift && *key == Key::Y { bottom_panel_tab = Some(2); }
@@ -3926,6 +3930,16 @@ impl VSCodeClone {
                     state.cursor.set_char_range(Some(range));
                     state.store(ui.ctx(), output.response.id);
                     self.select_all_pending = false;
+                }
+                if self.select_word_pending {
+                    if let Some((start_col, end_col, _)) = word_span_at(&tab.content, tab.cursor_line, tab.cursor_col) {
+                        let line_start: usize = tab.content.lines().take(tab.cursor_line).map(|line| line.chars().count() + 1).sum();
+                        let range = egui::text::CCursorRange::two(egui::text::CCursor::new(line_start + start_col), egui::text::CCursor::new(line_start + end_col));
+                        let mut state = output.state.clone();
+                        state.cursor.set_char_range(Some(range));
+                        state.store(ui.ctx(), output.response.id);
+                    }
+                    self.select_word_pending = false;
                 }
                 if let Some((start, end, item)) = completion_apply {
                     let additional_edits = self.lsp_completion_additional_edits.get(&item).cloned().unwrap_or_default();

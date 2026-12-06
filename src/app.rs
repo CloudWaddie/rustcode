@@ -2701,8 +2701,8 @@ impl VSCodeClone {
                     if modifiers.alt && !modifiers.shift && *key == Key::ArrowRight { navigate_history = 1; }
                     if modifiers.alt && modifiers.shift && *key == Key::ArrowRight { expand_selection = true; }
                     if modifiers.alt && modifiers.shift && *key == Key::ArrowLeft { shrink_selection = true; }
-                    if modifiers.alt && !modifiers.shift && *key == Key::ArrowDown { move_line = Some(1); }
-                    if modifiers.alt && !modifiers.shift && *key == Key::ArrowUp { move_line = Some(-1); }
+                    if modifiers.alt && !modifiers.ctrl && !modifiers.shift && *key == Key::ArrowDown { move_line = Some(1); }
+                    if modifiers.alt && !modifiers.ctrl && !modifiers.shift && *key == Key::ArrowUp { move_line = Some(-1); }
                     if modifiers.ctrl && modifiers.shift && *key == Key::Backtick { self.create_terminal(); self.panel_visible = true; self.bottom_tab = 3; }
                     else if modifiers.ctrl && *key == Key::Backtick { terminal_toggle = true; }
                     if modifiers.ctrl && modifiers.shift && (*key == Key::Tab || *key == Key::PageUp) && !self.terminal_focused { previous_tab = true; }

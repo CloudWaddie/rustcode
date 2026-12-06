@@ -6622,6 +6622,8 @@ impl VSCodeClone {
         let rows: &[(&str, &str, &str)] = &[
             ("editor.tabSize", "Editor: Tab Size", "The number of spaces a tab is equal to."),
             ("editor.fontSize", "Editor: Font Size", "Controls the font size in pixels."),
+            ("editor.fontFamily", "Editor: Font Family", "Controls the font family."),
+            ("editor.fontWeight", "Editor: Font Weight", "Controls the font weight. Accepts normal, bold, or numeric weights."),
             ("editor.lineHeight", "Editor: Line Height", "Controls the line height in pixels. Use 0 for the computed default."),
             ("editor.insertSpaces", "Editor: Insert Spaces", "Insert spaces when pressing Tab."),
             ("editor.minimap.enabled", "Editor: Minimap Enabled", "Controls whether the minimap is shown."),
@@ -6664,7 +6666,26 @@ impl VSCodeClone {
             Self::paint_hover(ui, &response, row, 3, 0x10);
             p.text(row.left_top() + Vec2::new(0.0, 14.0), Align2::LEFT_CENTER, label, bold(12.0), FG);
             p.text(row.left_top() + Vec2::new(0.0, 34.0), Align2::LEFT_CENTER, description, font(11.0), FG_DIM);
-            if matches!(id, "editor.tabSize" | "files.autoSaveDelay" | "editor.fontSize" | "editor.lineHeight") {
+            if matches!(id, "editor.fontFamily" | "editor.fontWeight") {
+                let input_rect = Rect::from_min_size(Pos2::new(row.right() - 175.0, row.top() + 16.0), Vec2::new(158.0, 23.0));
+                p.rect_filled(input_rect, CornerRadius::same(2), BG);
+                p.rect_stroke(input_rect, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER), StrokeKind::Inside);
+                let mut value = if id == "editor.fontFamily" { self.editor_font_family.clone() } else { self.editor_font_weight.clone() };
+                let response = ui.scope_builder(UiBuilder::new().max_rect(input_rect.shrink2(Vec2::new(6.0, 2.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
+                    ui.add(egui::TextEdit::singleline(&mut value).frame(Frame::NONE).margin(Margin::ZERO).font(font(11.0)).text_color(FG).desired_width(144.0))
+                }).inner;
+                if response.changed() {
+                    if id == "editor.fontFamily" {
+                        self.editor_font_family = value;
+                        set_editor_font_family(select_editor_font_family(&self.editor_font_family));
+                        self.editor_fonts_installed_for = None;
+                    } else {
+                        self.editor_font_weight = value;
+                        set_editor_font_weight(parse_editor_font_weight(&self.editor_font_weight));
+                    }
+                    self.save_user_settings();
+                }
+            } else if matches!(id, "editor.tabSize" | "files.autoSaveDelay" | "editor.fontSize" | "editor.lineHeight") {
                 let input_rect = Rect::from_min_size(Pos2::new(row.right() - 90.0, row.top() + 16.0), Vec2::new(72.0, 23.0));
                 p.rect_filled(input_rect, CornerRadius::same(2), BG);
                 p.rect_stroke(input_rect, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER), StrokeKind::Inside);

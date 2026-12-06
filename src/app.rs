@@ -6650,7 +6650,21 @@ impl VSCodeClone {
                 p.text(Pos2::new(row_rect.left() + indent - 3.0, row_rect.center().y), Align2::CENTER_CENTER, icon.to_string(), seti_font(18.0), icon_color);
                 let relative = row.path.strip_prefix(&self.workspace).unwrap_or(&row.path).to_string_lossy().replace('\\', "/");
                 let git_badge = git_badges.get(&relative).copied();
-                let text_color = if selected { FG_BRIGHT() } else { git_badge.map(|(_, color)| color).unwrap_or(FG()) };
+                let problem_color = {
+                    let mut worst: u64 = 0;
+                    let mut result = None;
+                    for source in [&self.lsp_diagnostics, &self.extension_diagnostics] {
+                        if let Some(diagnostics) = source.get(&row.path) {
+                            for (_, _, _, _, _, severity) in diagnostics {
+                                if *severity == 1 { result = Some(Color32::from_rgb(0xf4, 0x87, 0x71)); worst = 1; break; }
+                                if *severity == 2 && worst == 0 { worst = 2; result = Some(Color32::from_rgb(0xe5, 0xba, 0x7d)); }
+                            }
+                        }
+                        if worst == 1 { break; }
+                    }
+                    result
+                };
+                let text_color = if selected { FG_BRIGHT() } else { problem_color.or(git_badge.map(|(_, color)| color)).unwrap_or(FG()) };
                 p.text(Pos2::new(row_rect.left() + indent + 11.0, row_rect.center().y), Align2::LEFT_CENTER, row.name.clone(), font(13.0), text_color);
                 if let Some((badge, color)) = git_badge {
                     p.text(row_rect.right_center() + Vec2::new(-9.0, 0.0), Align2::RIGHT_CENTER, badge.to_string(), bold(9.5), color);

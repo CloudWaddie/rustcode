@@ -699,6 +699,7 @@ pub struct VSCodeClone {
     creating_folder: bool,
     explorer_menu: Option<(PathBuf, Pos2)>,
     editor_menu: Option<Pos2>,
+    peek_definition: Option<(PathBuf, usize, Vec<String>)>,
     tab_menu: Option<(usize, Pos2)>,
     language_menu_open: bool,
     explorer_clipboard: Option<(PathBuf, bool)>,
@@ -951,6 +952,7 @@ impl VSCodeClone {
             creating_folder: false,
             explorer_menu: None,
             editor_menu: None,
+            peek_definition: None,
             tab_menu: None,
             language_menu_open: false,
             explorer_clipboard: None,
@@ -2070,6 +2072,7 @@ impl VSCodeClone {
         let mut previous_tab = false;
         let mut go_definition = false;
         let mut go_implementation = false;
+        let mut peek_definition = false;
         let mut format_document = false;
         let mut find_references = false;
         let mut rename_symbol = false;
@@ -2255,6 +2258,7 @@ impl VSCodeClone {
         if save { self.save_active(); }
         if go_definition { self.go_to_definition(); }
         if go_implementation { self.go_to_implementation(); }
+        if peek_definition { self.peek_definition_at_cursor(); }
         if format_document { self.format_active_document(); }
         if find_references { self.find_references(); }
         if rename_symbol { self.open_symbol_rename(); }
@@ -2442,6 +2446,7 @@ impl VSCodeClone {
         self.draw_symbol_rename(ui, rect);
         self.draw_code_actions(ui, rect);
         self.draw_editor_menu(ui, rect);
+        self.draw_peek_definition(ui, rect);
         self.draw_tab_menu(ui, rect);
         self.draw_folder_dialog(ui, rect);
         self.draw_trust_dialog(ui, rect);
@@ -7180,6 +7185,69 @@ impl VSCodeClone {
         }
     }
 
+    fn peek_definition_at_cursor(&mut self) {
+        let Some((word, current_path)) = self.tabs.get(self.active_tab).and_then(|tab| {
+            let word = word_at(&tab.content, tab.cursor_line, tab.cursor_col);
+            if word.is_empty() { None } else { Some((word, tab.path.clone())) }
+        }) else { return; };
+        let mut candidates = Vec::new();
+        if let Some(path) = current_path { candidates.push(path); }
+        for path in self.workspace_files() {
+            if !candidates.contains(&path) { candidates.push(path); }
+        }
+        let patterns = [format!("fn {word}"), format!("struct {word}"), format!("enum {word}"), format!("trait {word}"), format!("const {word}"), format!("static {word}"), format!("let {word}")];
+        for path in candidates {
+            let Ok(content) = fs::read_to_string(&path) else { continue; };
+            for (line_index, line) in content.lines().enumerate() {
+                if patterns.iter().any(|pattern| line.contains(pattern)) {
+                    let start = line_index.saturating_sub(4);
+                    let preview = content.lines().skip(start).take(11).map(str::to_string).collect();
+                    self.peek_definition = Some((path, line_index, preview));
+                    return;
+                }
+            }
+        }
+    }
+
+    fn draw_peek_definition(&mut self, ui: &mut Ui, root: Rect) {
+        let Some((path, target_line, preview)) = self.peek_definition.clone() else { return; };
+        let width = 650.0_f32.min(root.width() - 180.0);
+        let height = 265.0;
+        let rect = Rect::from_min_size(Pos2::new(root.center().x - width * 0.5, root.top() + 105.0), Vec2::new(width, height));
+        let p = ui.painter().clone();
+        p.rect_filled(rect, CornerRadius::same(5), Color32::from_rgb(0x1e, 0x1f, 0x20));
+        p.rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, ACCENT), StrokeKind::Inside);
+        let relative = path.strip_prefix(&self.workspace).unwrap_or(&path).to_string_lossy().to_string();
+        let header = Rect::from_min_size(rect.min, Vec2::new(rect.width(), 29.0));
+        let header_response = Self::hover_response(ui, header, "peek-header");
+        p.text(header.left_center() + Vec2::new(14.0, 0.0), Align2::LEFT_CENTER, format!("{}:{}", relative, target_line + 1), font(11.5), LINK);
+        let close = Rect::from_center_size(header.right_center() + Vec2::new(-17.0, 0.0), Vec2::splat(20.0));
+        if Self::draw_icon_button_sized(ui, close, icons::CLOSE, "peek-close", false, 11.0) || ui.input(|i| i.key_pressed(Key::Escape)) {
+            self.peek_definition = None;
+            return;
+        }
+        if header_response.clicked() {
+            self.open_file(path.clone());
+            if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                tab.cursor_line = target_line;
+                tab.cursor_col = 0;
+            }
+            self.editor_scroll_target = Some((target_line as f32 * LINE_H - 95.0).max(0.0));
+            self.peek_definition = None;
+            return;
+        }
+        let first_line = target_line.saturating_sub(4);
+        for (index, line) in preview.iter().enumerate() {
+            let source_line = first_line + index;
+            let y = rect.top() + 44.0 + index as f32 * 19.0;
+            if source_line == target_line {
+                p.rect_filled(Rect::from_min_size(Pos2::new(rect.left() + 4.0, y - 9.0), Vec2::new(rect.width() - 8.0, 19.0)), CornerRadius::ZERO, Color32::from_rgba_unmultiplied(0x39, 0x94, 0xbc, 25));
+            }
+            p.text(Pos2::new(rect.left() + 43.0, y), Align2::RIGHT_CENTER, (source_line + 1).to_string(), mono(10.5), FG_DIM);
+            p.text(Pos2::new(rect.left() + 58.0, y), Align2::LEFT_CENTER, line.chars().take(92).collect::<String>(), mono(11.5), EDITOR_FG);
+        }
+    }
+
     fn fallback_go_to_definition(&mut self) {
         let Some((word, current_path)) = self.tabs.get(self.active_tab).and_then(|tab| {
             let word = word_at(&tab.content, tab.cursor_line, tab.cursor_col);
@@ -7291,6 +7359,7 @@ impl VSCodeClone {
                 ("Go to Definition", "go-definition"),
                 ("Go to Implementation", "go-implementation"),
                 ("Go to Type Definition", "go-type-definition"),
+                ("Peek Definition", "peek-definition"),
                 ("References: Find All References", "find-references"),
                 ("Rename Symbol", "rename-symbol"),
                 ("Preferences: Open Settings", "settings"),
@@ -7515,6 +7584,7 @@ impl VSCodeClone {
                 "go-definition" => self.go_to_definition(),
                 "go-implementation" => self.go_to_implementation(),
                 "go-type-definition" => self.go_to_type_definition(),
+                "peek-definition" => self.peek_definition_at_cursor(),
                 "find-references" => self.find_references(),
                 "rename-symbol" => self.open_symbol_rename(),
                 "git-open-changes" => {

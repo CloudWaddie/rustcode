@@ -1220,6 +1220,7 @@ impl VSCodeClone {
         for file in dropped {
             let path = file.path().to_path_buf();
             if path.is_file() { self.open_file(path); }
+            else if path.is_dir() { self.pending_workspace = Some(path); }
         }
         let mut save = false;
         let mut save_all = false;

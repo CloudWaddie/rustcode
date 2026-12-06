@@ -6176,6 +6176,12 @@ impl VSCodeClone {
         self.terminal_write_bytes(&bytes);
     }
 
+    fn terminal_select_all(&mut self) {
+        let rows = self.terminal_size.0 as usize;
+        let cols = self.terminal_size.1 as usize;
+        if rows > 0 && cols > 0 { self.terminal_selection = Some(((0, 0), (rows - 1, cols - 1))); }
+    }
+
     fn terminal_selected_text(&self) -> Option<String> {
         let ((start_row, start_col), (end_row, end_col)) = self.terminal_selection?;
         let parser = self.terminal_parser.lock().ok()?;
@@ -6351,6 +6357,7 @@ impl VSCodeClone {
                             continue;
                         }
                         match key {
+                            Key::A if modifiers.shift => self.terminal_select_all(),
                             Key::C => {
                                 if modifiers.shift {
                                     let copied = self.terminal_selected_text().filter(|text| !text.is_empty()).or_else(|| {
@@ -6420,7 +6427,7 @@ impl VSCodeClone {
 
     fn draw_terminal_menu(&mut self, ui: &mut Ui, body: Rect) {
         let Some(pos) = self.terminal_menu else { return; };
-        let entries = [("Copy", "copy"), ("Paste", "paste"), ("Clear", "clear"), ("Restart Terminal", "restart"), ("Split Terminal", "split"), ("Kill Terminal", "kill")];
+        let entries = [("Copy", "copy"), ("Select All", "select-all"), ("Paste", "paste"), ("Clear", "clear"), ("Restart Terminal", "restart"), ("Split Terminal", "split"), ("Kill Terminal", "kill")];
         let width = 170.0;
         let height = entries.len() as f32 * 24.0 + 9.0;
         let menu = Rect::from_min_size(Pos2::new(pos.x.min(body.right() - width - 4.0), pos.y.min(body.bottom() - height - 4.0)), Vec2::new(width, height));
@@ -6440,6 +6447,7 @@ impl VSCodeClone {
                 "copy" => {
                     if let Some(text) = self.terminal_selected_text().filter(|text| !text.is_empty()) { ui.ctx().copy_text(text); }
                 }
+                "select-all" => self.terminal_select_all(),
                 "paste" => {
                     if let Ok(mut clipboard) = arboard::Clipboard::new() {
                         if let Ok(text) = clipboard.get_text() { self.terminal_write_bytes(text.as_bytes()); }

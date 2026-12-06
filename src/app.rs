@@ -1876,6 +1876,7 @@ impl VSCodeClone {
         let mut reopen_closed = false;
         let mut trim_whitespace = false;
         let mut markdown_preview = false;
+        let mut split_editor = false;
         let mut document_symbols = false;
         ctx.input(|input| {
             for event in &input.events {
@@ -1932,6 +1933,7 @@ impl VSCodeClone {
                     if modifiers.ctrl && modifiers.alt && *key == Key::I { self.chat_visible = !self.chat_visible; }
                     if modifiers.ctrl && *key == Key::B { sidebar = true; }
                     if modifiers.ctrl && *key == Key::J { panel = true; }
+                    if modifiers.ctrl && !modifiers.shift && *key == Key::Backslash { split_editor = true; }
                     if modifiers.ctrl && *key == Key::W { close = true; }
                     if modifiers.ctrl && modifiers.shift && *key == Key::F { find = true; self.search_focus = true; }
                     if modifiers.ctrl && modifiers.shift && *key == Key::H { find = true; self.search_replace_focus = true; }
@@ -2084,6 +2086,7 @@ impl VSCodeClone {
         if find_direction != 0 && self.find_visible { self.jump_to_find_match(find_direction); }
         if navigate_history != 0 { self.navigate_history(navigate_history); }
         if toggle_word_wrap { self.word_wrap = !self.word_wrap; self.save_user_settings(); }
+        if split_editor { self.toggle_editor_split(); }
         if let Some(direction) = move_line { self.move_active_line(direction); }
         if settings { self.open_settings(); }
         if go_line { self.command_palette = true; self.command_query = ":".into(); self.command_selected = 0; }

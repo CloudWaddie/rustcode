@@ -268,6 +268,45 @@ fn completion_prefix(text: &str, byte_index: usize) -> (usize, String) {
     (start, before[start..].to_string())
 }
 
+fn expand_lsp_snippet(text: &str) -> (String, Option<usize>) {
+    let mut out = String::new();
+    let mut cursor = None;
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch != '$' { out.push(ch); continue; }
+        if chars.peek() == Some(&'{') {
+            chars.next();
+            let mut digits = String::new();
+            while let Some(next) = chars.peek().copied() {
+                if next.is_ascii_digit() { digits.push(next); chars.next(); } else { break; }
+            }
+            if chars.peek() == Some(&':') && !digits.is_empty() {
+                chars.next();
+                let mut depth = 1;
+                let mut default = String::new();
+                for next in chars.by_ref() {
+                    if next == '{' { depth += 1; }
+                    if next == '}' {
+                        depth -= 1;
+                        if depth == 0 { break; }
+                    }
+                    default.push(next);
+                }
+                if cursor.is_none() { cursor = Some(out.len()); }
+                out.push_str(&default);
+            } else {
+                if cursor.is_none() { cursor = Some(out.len()); }
+            }
+        } else if chars.peek().is_some_and(|next| next.is_ascii_digit()) {
+            while chars.peek().is_some_and(|next| next.is_ascii_digit()) { chars.next(); }
+            if cursor.is_none() { cursor = Some(out.len()); }
+        } else {
+            out.push(ch);
+        }
+    }
+    (out, cursor)
+}
+
 fn completion_items(content: &str, prefix: &str, extension: &str) -> Vec<(String, &'static str)> {
     let lower = prefix.to_lowercase();
     let mut out: Vec<(String, &'static str)> = Vec::new();
@@ -3455,10 +3494,11 @@ impl VSCodeClone {
                     }
                 }
                 if let Some((start, end, item)) = completion_apply {
-                    let item = self.lsp_completion_edits.get(&item).cloned().unwrap_or(item);
+                    let raw_item = self.lsp_completion_edits.get(&item).cloned().unwrap_or(item);
+                    let (item, snippet_cursor) = expand_lsp_snippet(&raw_item);
                     if start <= end && end <= tab.content.len() {
                         tab.content.replace_range(start..end, &item);
-                        let new_byte = start + item.len();
+                        let new_byte = start + snippet_cursor.unwrap_or(item.len());
                         let new_char = tab.content[..new_byte].chars().count();
                         let before = &tab.content[..new_byte];
                         tab.cursor_line = before.matches('\n').count();

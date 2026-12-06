@@ -528,6 +528,7 @@ pub struct VSCodeClone {
     inlay_hints_enabled: bool,
     line_numbers_enabled: bool,
     auto_save: bool,
+    zoom_level: i32,
     update_state: std::sync::Arc<std::sync::Mutex<updater::UpdateState>>,
     lsp: Option<LspClient>,
     lsp_startup: Option<std::sync::mpsc::Receiver<Result<LspClient, String>>>,
@@ -717,6 +718,7 @@ impl VSCodeClone {
             inlay_hints_enabled: false,
             line_numbers_enabled: true,
             auto_save: false,
+            zoom_level: 0,
             update_state: updater::spawn(),
             lsp: None,
             lsp_startup: Some(lsp_rx),
@@ -788,6 +790,7 @@ impl VSCodeClone {
         self.inlay_hints_enabled = value.get("editor.inlayHints.enabled").and_then(serde_json::Value::as_bool).unwrap_or(self.inlay_hints_enabled);
         self.line_numbers_enabled = value.get("editor.lineNumbers").and_then(serde_json::Value::as_str).map(|value| value != "off").unwrap_or(self.line_numbers_enabled);
         self.auto_save = value.get("files.autoSave").and_then(serde_json::Value::as_str).map(|value| value != "off").unwrap_or(self.auto_save);
+        self.zoom_level = value.get("window.zoomLevel").and_then(serde_json::Value::as_i64).unwrap_or(self.zoom_level as i64) as i32;
         if let Some(recent) = value.get("workbench.recentWorkspaces").and_then(serde_json::Value::as_array) {
             self.recent_workspaces = recent.iter().filter_map(serde_json::Value::as_str).map(PathBuf::from).collect();
         }
@@ -807,6 +810,7 @@ impl VSCodeClone {
         root.insert("editor.lineNumbers".into(), serde_json::json!(if self.line_numbers_enabled { "on" } else { "off" }));
         root.insert("files.autoSave".into(), serde_json::json!(if self.auto_save { "afterDelay" } else { "off" }));
         root.insert("workbench.colorTheme".into(), serde_json::json!("2026 Dark"));
+        root.insert("window.zoomLevel".into(), serde_json::json!(self.zoom_level));
         root.insert("extensions.installed".into(), serde_json::json!(self.extension_installed));
         root.insert("workbench.recentWorkspaces".into(), serde_json::json!(self.recent_workspaces.iter().map(|path| path.to_string_lossy()).collect::<Vec<_>>()));
         if let Ok(text) = serde_json::to_string_pretty(&serde_json::Value::Object(root)) { let _ = fs::write(file, text); }
@@ -1221,6 +1225,8 @@ impl VSCodeClone {
         let mut save_all = false;
         let mut save_as = false;
         let mut keybindings = false;
+        let mut zoom_delta = 0;
+        let mut zoom_reset = false;
         let mut chord_k = false;
         let mut palette = false;
         let mut menu_mnemonic: Option<&'static str> = None;
@@ -1270,6 +1276,9 @@ impl VSCodeClone {
                         if self.ctrl_k_at.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2)) { self.open_folder_picker(); self.ctrl_k_at = None; }
                         else { self.open_file_picker(); }
                     }
+                    if modifiers.ctrl && (*key == Key::Plus || *key == Key::Equals) { zoom_delta = 1; }
+                    if modifiers.ctrl && *key == Key::Minus { zoom_delta = -1; }
+                    if modifiers.ctrl && *key == Key::Num0 { zoom_reset = true; }
                     if modifiers.alt && !modifiers.shift && !modifiers.ctrl {
                         menu_mnemonic = match key {
                             Key::F => Some("File"),
@@ -1362,6 +1371,8 @@ impl VSCodeClone {
         if keybindings { self.open_keybindings(); self.ctrl_k_at = None; }
         if save_all { self.save_all(); self.ctrl_k_at = None; }
         if save_as { self.open_save_as_picker(); }
+        if zoom_reset { self.zoom_level = 0; self.save_user_settings(); }
+        if zoom_delta != 0 { self.zoom_level = (self.zoom_level + zoom_delta).clamp(-4, 8); self.save_user_settings(); }
         if sidebar { self.sidebar_visible = !self.sidebar_visible; }
         if panel { self.panel_visible = !self.panel_visible; }
         if close { let ix = self.active_tab; self.close_tab(ix); }
@@ -5225,6 +5236,7 @@ impl eframe::App for VSCodeClone {
     fn ui(&mut self, root_ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = root_ui.ctx().clone();
         let ctx = &ctx;
+        ctx.set_zoom_factor(1.0 + self.zoom_level as f32 * 0.1);
         if let Some(rx) = &self.folder_picker_rx {
             if let Ok(path) = rx.try_recv() {
                 let path = PathBuf::from(path);

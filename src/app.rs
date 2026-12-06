@@ -6312,6 +6312,12 @@ impl VSCodeClone {
                             }
                             Key::D => bytes.push(4),
                             Key::L => bytes.extend_from_slice(b"\x0c"),
+                            Key::ArrowLeft => bytes.extend_from_slice(b"\x1b[1;5D"),
+                            Key::ArrowRight => bytes.extend_from_slice(b"\x1b[1;5C"),
+                            Key::ArrowUp => bytes.extend_from_slice(b"\x1b[1;5A"),
+                            Key::ArrowDown => bytes.extend_from_slice(b"\x1b[1;5B"),
+                            Key::Backspace => bytes.push(0x17),
+                            Key::Delete => bytes.extend_from_slice(b"\x1b[3;5~"),
                             Key::V => {
                                 if let Ok(mut clipboard) = arboard::Clipboard::new() {
                                     if let Ok(text) = clipboard.get_text() {
@@ -6334,6 +6340,9 @@ impl VSCodeClone {
                             Key::ArrowLeft => bytes.extend_from_slice(if application_cursor { b"\x1bOD".as_slice() } else { b"\x1b[D".as_slice() }),
                             Key::Home => bytes.extend_from_slice(if application_cursor { b"\x1bOH".as_slice() } else { b"\x1b[H".as_slice() }),
                             Key::End => bytes.extend_from_slice(if application_cursor { b"\x1bOF".as_slice() } else { b"\x1b[F".as_slice() }),
+                            Key::Delete => bytes.extend_from_slice(b"\x1b[3~"),
+                            Key::PageUp => bytes.extend_from_slice(b"\x1b[5~"),
+                            Key::PageDown => bytes.extend_from_slice(b"\x1b[6~"),
                             Key::Escape => bytes.push(0x1b),
                             _ => {}
                         }

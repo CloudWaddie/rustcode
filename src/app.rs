@@ -2879,7 +2879,6 @@ impl VSCodeClone {
                         tab.extra_cursors.push(index);
                     }
                 }
-                tab.extra_cursors.sort_unstable();
                 tab.extra_cursors.dedup();
             }
         }

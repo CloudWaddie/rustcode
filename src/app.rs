@@ -7766,8 +7766,6 @@ impl VSCodeClone {
                     self.command_query = "@".into();
                     self.command_selected = 0;
                 }
-                p.text(crumb_rect.right_center() + Vec2::new(-32.0, -1.0), Align2::RIGHT_CENTER, "Text Editor", font(11.0), FG_DIM());
-                p.text(crumb_rect.right_center() + Vec2::new(-22.0, 0.0), Align2::CENTER_CENTER, icons::CHEVRON_DOWN.to_string(), font(11.0), FG_DIM());
             }
         }
 

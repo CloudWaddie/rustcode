@@ -1239,12 +1239,18 @@ impl VSCodeClone {
         else if let Some((path, title)) = active_key {
             self.active_tab = self.tabs.iter().position(|tab| tab.path == path && tab.title == title).unwrap_or(0);
         }
+        if let Some(dirty) = self.tabs.iter().position(|tab| !tab.welcome && !tab.settings_ui && !tab.keybindings_ui && tab.content != tab.saved) {
+            self.confirm_close = Some(dirty);
+        }
     }
 
     fn close_all_editors(&mut self) {
         self.tabs.retain(|tab| tab.pinned || (!tab.welcome && tab.content != tab.saved));
         if self.tabs.is_empty() { self.tabs.push(EditorTab::welcome()); }
         self.active_tab = self.active_tab.min(self.tabs.len() - 1);
+        if let Some(dirty) = self.tabs.iter().position(|tab| !tab.welcome && !tab.settings_ui && !tab.keybindings_ui && tab.content != tab.saved) {
+            self.confirm_close = Some(dirty);
+        }
     }
 
     fn close_tabs_to_right(&mut self) {

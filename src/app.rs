@@ -459,6 +459,7 @@ pub struct VSCodeClone {
     search_query: String,
     extensions_query: String,
     extension_installed: HashMap<String, bool>,
+    recent_workspaces: Vec<PathBuf>,
     search_case_sensitive: bool,
     search_whole_word: bool,
     search_regex: bool,
@@ -647,6 +648,7 @@ impl VSCodeClone {
             search_query: String::new(),
             extensions_query: String::new(),
             extension_installed: HashMap::from([("rust-lang.rust-analyzer".to_string(), true)]),
+            recent_workspaces: Vec::new(),
             search_case_sensitive: false,
             search_whole_word: false,
             search_regex: false,
@@ -760,6 +762,8 @@ impl VSCodeClone {
             completion_explicit: false,
         };
         app.load_user_settings();
+        app.remember_workspace();
+        app.save_user_settings();
         app.load_workspace_state();
         app
     }
@@ -767,6 +771,13 @@ impl VSCodeClone {
     fn settings_file() -> Option<PathBuf> {
         let home = std::env::var_os("HOME")?;
         Some(PathBuf::from(home).join(".config/rust-code/settings.json"))
+    }
+
+    fn remember_workspace(&mut self) {
+        let workspace = self.workspace.clone();
+        self.recent_workspaces.retain(|path| path != &workspace);
+        self.recent_workspaces.insert(0, workspace);
+        self.recent_workspaces.truncate(8);
     }
 
     fn load_user_settings(&mut self) {
@@ -777,6 +788,9 @@ impl VSCodeClone {
         self.inlay_hints_enabled = value.get("editor.inlayHints.enabled").and_then(serde_json::Value::as_bool).unwrap_or(self.inlay_hints_enabled);
         self.line_numbers_enabled = value.get("editor.lineNumbers").and_then(serde_json::Value::as_str).map(|value| value != "off").unwrap_or(self.line_numbers_enabled);
         self.auto_save = value.get("files.autoSave").and_then(serde_json::Value::as_str).map(|value| value != "off").unwrap_or(self.auto_save);
+        if let Some(recent) = value.get("workbench.recentWorkspaces").and_then(serde_json::Value::as_array) {
+            self.recent_workspaces = recent.iter().filter_map(serde_json::Value::as_str).map(PathBuf::from).collect();
+        }
         if let Some(installed) = value.get("extensions.installed").and_then(serde_json::Value::as_object) {
             for (id, enabled) in installed {
                 if let Some(enabled) = enabled.as_bool() { self.extension_installed.insert(id.clone(), enabled); }
@@ -794,6 +808,7 @@ impl VSCodeClone {
         root.insert("files.autoSave".into(), serde_json::json!(if self.auto_save { "afterDelay" } else { "off" }));
         root.insert("workbench.colorTheme".into(), serde_json::json!("2026 Dark"));
         root.insert("extensions.installed".into(), serde_json::json!(self.extension_installed));
+        root.insert("workbench.recentWorkspaces".into(), serde_json::json!(self.recent_workspaces.iter().map(|path| path.to_string_lossy()).collect::<Vec<_>>()));
         if let Ok(text) = serde_json::to_string_pretty(&serde_json::Value::Object(root)) { let _ = fs::write(file, text); }
     }
 
@@ -2784,10 +2799,26 @@ impl VSCodeClone {
         y += 10.0;
         p.text(Pos2::new(cx, y), Align2::LEFT_CENTER, "Recent", bold(14.0), FG);
         y += 27.0;
-        p.text(Pos2::new(cx, y), Align2::LEFT_CENTER, "You have no recent folders,", font(11.0), FG_DIM);
-        p.text(Pos2::new(cx + 164.0, y), Align2::LEFT_CENTER, "open a folder", font(11.0), LINK);
-        p.text(Pos2::new(cx + 244.0, y), Align2::LEFT_CENTER, "to", font(11.0), FG_DIM);
-        p.text(Pos2::new(cx, y + 25.0), Align2::LEFT_CENTER, "start.", font(11.0), FG_DIM);
+        let recents: Vec<PathBuf> = self.recent_workspaces.iter().filter(|path| **path != self.workspace).take(5).cloned().collect();
+        if recents.is_empty() {
+            p.text(Pos2::new(cx, y), Align2::LEFT_CENTER, "You have no recent folders,", font(11.0), FG_DIM);
+            p.text(Pos2::new(cx + 164.0, y), Align2::LEFT_CENTER, "open a folder", font(11.0), LINK);
+            p.text(Pos2::new(cx + 244.0, y), Align2::LEFT_CENTER, "to", font(11.0), FG_DIM);
+            p.text(Pos2::new(cx, y + 25.0), Align2::LEFT_CENTER, "start.", font(11.0), FG_DIM);
+        } else {
+            let mut open_recent = None;
+            for recent in recents {
+                let row = Rect::from_min_size(Pos2::new(cx - 4.0, y - 10.0), Vec2::new(300.0, 22.0));
+                let response = Self::hover_response(ui, row, &format!("recent-{}", recent.display()));
+                Self::paint_hover(ui, &response, row, 3, 0x10);
+                let name = recent.file_name().unwrap_or_default().to_string_lossy().to_string();
+                p.text(Pos2::new(cx, y), Align2::LEFT_CENTER, name, font(11.0), LINK);
+                p.text(Pos2::new(cx + 92.0, y), Align2::LEFT_CENTER, recent.parent().unwrap_or(&recent).to_string_lossy().chars().take(34).collect::<String>(), font(10.5), FG_DIM);
+                if response.clicked() { open_recent = Some(recent.clone()); }
+                y += 25.0;
+            }
+            if let Some(recent) = open_recent { self.pending_workspace = Some(recent); }
+        }
 
         let wx = cx + 345.0;
         let mut wy = top + 88.0;

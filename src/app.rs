@@ -122,7 +122,7 @@ fn terminal_color(color: vt100::Color, default: Color32) -> Color32 {
     }
 }
 
-fn paint_terminal_surface(p: &egui::Painter, parser: &std::sync::Arc<std::sync::Mutex<vt100::Parser>>, rect: Rect, focused: bool) {
+fn paint_terminal_surface(p: &egui::Painter, parser: &std::sync::Arc<std::sync::Mutex<vt100::Parser>>, rect: Rect, focused: bool, selection: Option<((usize, usize), (usize, usize))>) {
     let char_w = 7.0;
     let row_h = 16.0;
     let rows = ((rect.height() - 9.0) / row_h).floor().max(1.0) as u16;
@@ -141,6 +141,12 @@ fn paint_terminal_surface(p: &egui::Painter, parser: &std::sync::Arc<std::sync::
                 let mut bg = terminal_color(cell.bgcolor(), default_bg);
                 if cell.inverse() { std::mem::swap(&mut fg, &mut bg); }
                 if bg != default_bg { p.rect_filled(cell_rect, CornerRadius::ZERO, bg); }
+                if let Some(((start_row, start_col), (end_row, end_col))) = selection {
+                    let row = row as usize;
+                    let col = col as usize;
+                    let selected = (row > start_row || (row == start_row && col >= start_col)) && (row < end_row || (row == end_row && col <= end_col));
+                    if selected { p.rect_filled(cell_rect, CornerRadius::ZERO, Color32::from_rgba_unmultiplied(0x39, 0x94, 0xbc, 72)); }
+                }
                 let contents = cell.contents();
                 if !contents.trim().is_empty() {
                     p.text(cell_rect.left_top(), Align2::LEFT_TOP, contents, mono(11.5), fg);
@@ -746,6 +752,7 @@ pub struct VSCodeClone {
     debug_active: bool,
     terminal_size: (u16, u16),
     terminal_scrollback: usize,
+    terminal_selection: Option<((usize, usize), (usize, usize))>,
     terminal_sessions: Vec<Option<StoredTerminal>>,
     terminal_explicitly_closed: bool,
     terminal_split: bool,
@@ -1006,6 +1013,7 @@ impl VSCodeClone {
             debug_active: false,
             terminal_size: (24, 100),
             terminal_scrollback: 0,
+            terminal_selection: None,
             terminal_sessions: Vec::new(),
             terminal_explicitly_closed: false,
             terminal_split: false,
@@ -6032,8 +6040,53 @@ impl VSCodeClone {
         self.terminal_write_bytes(&bytes);
     }
 
+    fn terminal_selected_text(&self) -> Option<String> {
+        let ((start_row, start_col), (end_row, end_col)) = self.terminal_selection?;
+        let parser = self.terminal_parser.lock().ok()?;
+        let screen = parser.screen();
+        let mut out = String::new();
+        for row in start_row..=end_row {
+            let first_col = if row == start_row { start_col } else { 0 };
+            let last_col = if row == end_row { end_col } else { 200 };
+            let mut line = String::new();
+            for col in first_col..=last_col {
+                if row > u16::MAX as usize || col > u16::MAX as usize { break; }
+                if let Some(cell) = screen.cell(row as u16, col as u16) {
+                    let contents = cell.contents();
+                    if contents.is_empty() { line.push(' '); } else { line.push_str(&contents); }
+                }
+            }
+            out.push_str(line.trim_end());
+            if row != end_row { out.push('\n'); }
+        }
+        Some(out)
+    }
+
     fn handle_terminal_input(&mut self, ui: &mut Ui, body: Rect) {
-        let response = ui.interact(body, ui.id().with("terminal-input-area"), Sense::click());
+        let response = ui.interact(body, ui.id().with("terminal-input-area"), Sense::click_and_drag());
+        let grid_pos = |pos: Pos2| {
+            let col = ((pos.x - body.left() - 12.0) / 7.0).floor().max(0.0) as usize;
+            let row = ((pos.y - body.top() - 5.0) / 16.0).floor().max(0.0) as usize;
+            (row, col)
+        };
+        if response.drag_started() {
+            if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
+                let pos = grid_pos(pos);
+                self.terminal_selection = Some((pos, pos));
+            }
+        }
+        if response.dragged() {
+            if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
+                let pos = grid_pos(pos);
+                if let Some((start, _)) = self.terminal_selection { self.terminal_selection = Some((start, pos)); }
+            }
+        }
+        if response.drag_stopped() {
+            if let Some((start, end)) = self.terminal_selection {
+                if start == end { self.terminal_selection = None; }
+                else if (start.0, start.1) > (end.0, end.1) { self.terminal_selection = Some((end, start)); }
+            }
+        }
         if response.clicked() { self.terminal_focused = true; }
         if response.hovered() {
             let delta = ui.input(|i| i.smooth_scroll_delta.y);
@@ -6073,7 +6126,10 @@ impl VSCodeClone {
                         match key {
                             Key::C => {
                                 if modifiers.shift {
-                                    if let Ok(parser) = self.terminal_parser.lock() { ui.ctx().copy_text(parser.screen().contents()); }
+                                    let copied = self.terminal_selected_text().filter(|text| !text.is_empty()).or_else(|| {
+                                        self.terminal_parser.lock().ok().map(|parser| parser.screen().contents())
+                                    });
+                                    if let Some(text) = copied { ui.ctx().copy_text(text); }
                                 } else { bytes.push(3); }
                             }
                             Key::D => bytes.push(4),
@@ -6199,7 +6255,7 @@ impl VSCodeClone {
                     }
                 }
             }
-            paint_terminal_surface(&p, &self.terminal_parser, active_terminal_body, self.terminal_focused);
+            paint_terminal_surface(&p, &self.terminal_parser, active_terminal_body, self.terminal_focused, self.terminal_selection);
             if let (Some(other), Some(other_rect)) = (other_index, inactive_terminal_body) {
                 if let Some(stored) = self.terminal_sessions.get_mut(other).and_then(|stored| stored.as_mut()) {
                     let rows = ((other_rect.height() - 9.0) / row_h).floor().max(1.0) as u16;
@@ -6211,7 +6267,7 @@ impl VSCodeClone {
                             let _ = master.resize(portable_pty::PtySize { rows, cols, pixel_width: 0, pixel_height: 0 });
                         }
                     }
-                    paint_terminal_surface(&p, &stored.parser, other_rect, false);
+                    paint_terminal_surface(&p, &stored.parser, other_rect, false, None);
                 }
             }
             let list = Rect::from_min_max(Pos2::new(body.right() - terminal_list_width, body.top()), body.max);

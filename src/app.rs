@@ -13,6 +13,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use regex::RegexBuilder;
 use portable_pty::PtySystem;
+use notify::Watcher;
 
 const CODE_ICON_PNG: &[u8] = include_bytes!("../assets/code-32.png");
 
@@ -1338,6 +1339,8 @@ pub struct VSCodeClone {
     previous_primary_cursor: usize,
     box_select_anchor: Option<(usize, usize)>,
     editor_focused: bool,
+    fs_watcher: Option<notify::RecommendedWatcher>,
+    fs_watch_rx: std::sync::mpsc::Receiver<notify::Result<notify::Event>>,
     editor_cursor_restore: bool,
     editor_focus_request: bool,
     auto_close_backtrack: usize,
@@ -1633,6 +1636,11 @@ impl VSCodeClone {
         let (lsp_tx, lsp_rx) = std::sync::mpsc::channel();
         let lsp_workspace = workspace.clone();
         std::thread::spawn(move || { let _ = lsp_tx.send(LspClient::spawn(&lsp_workspace)); });
+        let (fs_tx, fs_rx) = std::sync::mpsc::channel();
+        let mut fs_watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| { let _ = fs_tx.send(event); }).ok();
+        if let Some(watcher) = &mut fs_watcher {
+            let _ = watcher.watch(&workspace, notify::RecursiveMode::Recursive);
+        }
         let mut app = Self {
             workspace,
             workspace_name,
@@ -1696,6 +1704,8 @@ impl VSCodeClone {
             previous_primary_cursor: 0,
             box_select_anchor: None,
             editor_focused: false,
+            fs_watcher,
+            fs_watch_rx: fs_rx,
             editor_cursor_restore: false,
             editor_focus_request: false,
             auto_close_backtrack: 0,
@@ -11413,6 +11423,11 @@ impl eframe::App for VSCodeClone {
         for path in dropped_paths {
             if path.is_file() { self.open_file(path); }
         }
+        let mut filesystem_changed = false;
+        while let Ok(event) = self.fs_watch_rx.try_recv() {
+            if event.is_ok() { filesystem_changed = true; }
+        }
+        if filesystem_changed { self.refresh_files(); }
         if self.custom_setting("git.autofetch", true) && self.last_git_fetch.map_or(true, |time| time.elapsed() > std::time::Duration::from_secs(300)) {
             self.last_git_fetch = Some(std::time::Instant::now());
             let workspace = self.workspace.clone();

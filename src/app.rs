@@ -1702,7 +1702,7 @@ impl VSCodeClone {
                         };
                     }
                     if modifiers.ctrl && !modifiers.shift && *key == Key::F { self.find_visible = true; self.find_needs_focus = true; }
-                    if modifiers.ctrl && *key == Key::H { self.find_visible = true; self.find_replace_open = true; self.find_needs_focus = true; }
+                    if modifiers.ctrl && !modifiers.shift && *key == Key::H { self.find_visible = true; self.find_replace_open = true; self.find_needs_focus = true; }
                     if *key == Key::F3 { find_direction = if modifiers.shift { -1 } else { 1 }; }
                     if modifiers.shift && *key == Key::F12 { find_references = true; }
                     else if *key == Key::F12 { go_definition = true; }

@@ -122,6 +122,48 @@ fn terminal_color(color: vt100::Color, default: Color32) -> Color32 {
     }
 }
 
+fn paint_terminal_surface(p: &egui::Painter, parser: &std::sync::Arc<std::sync::Mutex<vt100::Parser>>, rect: Rect, focused: bool) {
+    let char_w = 7.0;
+    let row_h = 16.0;
+    let rows = ((rect.height() - 9.0) / row_h).floor().max(1.0) as u16;
+    let cols = ((rect.width() - 24.0) / char_w).floor().max(1.0) as u16;
+    let origin = rect.left_top() + Vec2::new(12.0, 5.0);
+    if let Ok(parser) = parser.lock() {
+        let screen = parser.screen();
+        for row in 0..rows {
+            for col in 0..cols {
+                let Some(cell) = screen.cell(row, col) else { continue; };
+                if cell.is_wide_continuation() { continue; }
+                let cell_rect = Rect::from_min_size(origin + Vec2::new(col as f32 * char_w, row as f32 * row_h), Vec2::new(char_w * if cell.is_wide() { 2.0 } else { 1.0 }, row_h));
+                let default_fg = FG_DIM;
+                let default_bg = BG;
+                let mut fg = terminal_color(cell.fgcolor(), default_fg);
+                let mut bg = terminal_color(cell.bgcolor(), default_bg);
+                if cell.inverse() { std::mem::swap(&mut fg, &mut bg); }
+                if bg != default_bg { p.rect_filled(cell_rect, CornerRadius::ZERO, bg); }
+                let contents = cell.contents();
+                if !contents.trim().is_empty() {
+                    p.text(cell_rect.left_top(), Align2::LEFT_TOP, contents, mono(11.5), fg);
+                    if cell.underline() {
+                        p.line_segment([cell_rect.left_bottom() + Vec2::new(0.0, -2.0), cell_rect.right_bottom() + Vec2::new(0.0, -2.0)], Stroke::new(1.0, fg));
+                    }
+                }
+            }
+        }
+        if !screen.hide_cursor() {
+            let (cursor_row, cursor_col) = screen.cursor_position();
+            if cursor_row < rows && cursor_col < cols {
+                let cursor_rect = Rect::from_min_size(origin + Vec2::new(cursor_col as f32 * char_w, cursor_row as f32 * row_h + 1.0), Vec2::new(char_w, row_h - 2.0));
+                if focused {
+                    p.rect_filled(cursor_rect, CornerRadius::ZERO, Color32::from_white_alpha(72));
+                } else {
+                    p.rect_stroke(cursor_rect, CornerRadius::ZERO, Stroke::new(1.0, FG_DIM), StrokeKind::Inside);
+                }
+            }
+        }
+    }
+}
+
 fn hline(p: &egui::Painter, rect: Rect, y: f32, color: Color32) {
     p.line_segment(
         [Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)],
@@ -694,6 +736,7 @@ pub struct VSCodeClone {
     terminal_scrollback: usize,
     terminal_sessions: Vec<Option<StoredTerminal>>,
     terminal_explicitly_closed: bool,
+    terminal_split: bool,
     active_terminal: usize,
     status_save_flash: f32,
     last_edit_at: Option<std::time::Instant>,
@@ -950,6 +993,7 @@ impl VSCodeClone {
             terminal_scrollback: 0,
             terminal_sessions: Vec::new(),
             terminal_explicitly_closed: false,
+            terminal_split: false,
             active_terminal: 0,
             status_save_flash: 0.0,
             last_edit_at: None,
@@ -6029,8 +6073,17 @@ impl VSCodeClone {
         }
         if let Some(tab) = clicked_tab { self.bottom_tab = tab; }
         if self.bottom_tab == 3 {
-            let new_terminal = Rect::from_center_size(Pos2::new(rect.right() - 113.0, rect.top() + 19.0), Vec2::splat(24.0));
+            let new_terminal = Rect::from_center_size(Pos2::new(rect.right() - 143.0, rect.top() + 19.0), Vec2::splat(24.0));
             if Self::draw_icon_button(ui, new_terminal, icons::ADD, "terminal-new", false) { self.create_terminal(); }
+            let split_terminal = Rect::from_center_size(Pos2::new(rect.right() - 113.0, rect.top() + 19.0), Vec2::splat(24.0));
+            if Self::draw_icon_button(ui, split_terminal, icons::SPLIT_HORIZONTAL, "terminal-split", self.terminal_split) {
+                if self.terminal_sessions.iter().filter(|stored| stored.is_some()).count() == 0 && self.terminal_sessions.len() <= 1 {
+                    self.create_terminal();
+                    self.terminal_split = true;
+                } else {
+                    self.terminal_split = !self.terminal_split;
+                }
+            }
             let clear_terminal = Rect::from_center_size(Pos2::new(rect.right() - 83.0, rect.top() + 19.0), Vec2::splat(24.0));
             if Self::draw_icon_button(ui, clear_terminal, icons::CLEAR_ALL, "terminal-clear", false) {
                 if let Ok(mut parser) = self.terminal_parser.lock() { parser.process(b"\x1b[2J\x1b[H"); }
@@ -6049,13 +6102,24 @@ impl VSCodeClone {
         if self.bottom_tab == 3 {
             let terminal_list_width = 148.0_f32.min(body.width() * 0.28);
             let terminal_body = Rect::from_min_max(body.min, Pos2::new(body.right() - terminal_list_width, body.bottom()));
+            let other_index = if self.terminal_split {
+                (0..self.terminal_sessions.len()).find(|index| *index != self.active_terminal && self.terminal_sessions.get(*index).is_some_and(|stored| stored.is_some()))
+            } else { None };
+            let (active_terminal_body, inactive_terminal_body) = if let Some(other) = other_index {
+                let half = terminal_body.width() * 0.5;
+                let active_rect = Rect::from_min_max(terminal_body.min, Pos2::new(terminal_body.left() + half, terminal_body.bottom()));
+                let other_rect = Rect::from_min_max(Pos2::new(active_rect.right() + 1.0, terminal_body.top()), terminal_body.max);
+                let hit = ui.interact(other_rect, ui.id().with(("terminal-split-focus", other)), Sense::click());
+                if hit.clicked() { self.switch_terminal(other); }
+                (active_rect, Some(other_rect))
+            } else { (terminal_body, None) };
             let char_w = 7.0;
             let row_h = 16.0;
-            let rows = ((terminal_body.height() - 9.0) / row_h).floor().max(1.0) as u16;
-            let cols = ((terminal_body.width() - 24.0) / char_w).floor().max(1.0) as u16;
+            let rows = ((active_terminal_body.height() - 9.0) / row_h).floor().max(1.0) as u16;
+            let cols = ((active_terminal_body.width() - 24.0) / char_w).floor().max(1.0) as u16;
             self.resize_terminal(rows, cols);
-            self.handle_terminal_input(ui, terminal_body);
-            if ui.input(|i| i.pointer.hover_pos().is_some_and(|pos| terminal_body.contains(pos))) {
+            self.handle_terminal_input(ui, active_terminal_body);
+            if ui.input(|i| i.pointer.hover_pos().is_some_and(|pos| active_terminal_body.contains(pos))) {
                 let scroll_lines = (ui.input(|i| i.smooth_scroll_delta.y) / 18.0).round() as isize;
                 if scroll_lines != 0 {
                     if let Ok(mut parser) = self.terminal_parser.lock() {
@@ -6065,40 +6129,25 @@ impl VSCodeClone {
                     }
                 }
             }
-            let origin = terminal_body.left_top() + Vec2::new(12.0, 5.0);
-            if let Ok(parser) = self.terminal_parser.lock() {
-                let screen = parser.screen();
-                for row in 0..rows {
-                    for col in 0..cols {
-                        let Some(cell) = screen.cell(row, col) else { continue; };
-                        if cell.is_wide_continuation() { continue; }
-                        let cell_rect = Rect::from_min_size(origin + Vec2::new(col as f32 * char_w, row as f32 * row_h), Vec2::new(char_w * if cell.is_wide() { 2.0 } else { 1.0 }, row_h));
-                        let default_fg = FG_DIM;
-                        let default_bg = BG;
-                        let mut fg = terminal_color(cell.fgcolor(), default_fg);
-                        let mut bg = terminal_color(cell.bgcolor(), default_bg);
-                        if cell.inverse() { std::mem::swap(&mut fg, &mut bg); }
-                        if bg != default_bg { p.rect_filled(cell_rect, CornerRadius::ZERO, bg); }
-                        let contents = cell.contents();
-                        if !contents.trim().is_empty() {
-                            let font_id = if cell.bold() { mono(11.5) } else { mono(11.5) };
-                            p.text(cell_rect.left_top(), Align2::LEFT_TOP, contents, font_id, fg);
-                            if cell.underline() {
-                                p.line_segment([cell_rect.left_bottom() + Vec2::new(0.0, -2.0), cell_rect.right_bottom() + Vec2::new(0.0, -2.0)], Stroke::new(1.0, fg));
+            if let Some(other_rect) = inactive_terminal_body {
+                vline(&p, terminal_body, other_rect.left() - 0.5, BORDER);
+                if ui.input(|i| i.pointer.hover_pos().is_some_and(|pos| other_rect.contains(pos))) {
+                    let scroll_lines = (ui.input(|i| i.smooth_scroll_delta.y) / 18.0).round() as isize;
+                    if scroll_lines != 0 {
+                        if let Some(stored) = other_index.and_then(|index| self.terminal_sessions.get_mut(index)).and_then(|stored| stored.as_mut()) {
+                            if let Ok(mut parser) = stored.parser.lock() {
+                                let current = parser.screen().scrollback();
+                                let next = if scroll_lines > 0 { current + scroll_lines as usize } else { current.saturating_sub((-scroll_lines) as usize) };
+                                parser.set_scrollback(next);
                             }
                         }
                     }
                 }
-                if !screen.hide_cursor() {
-                    let (cursor_row, cursor_col) = screen.cursor_position();
-                    if cursor_row < rows && cursor_col < cols {
-                        let cursor_rect = Rect::from_min_size(origin + Vec2::new(cursor_col as f32 * char_w, cursor_row as f32 * row_h + 1.0), Vec2::new(char_w, row_h - 2.0));
-                        if self.terminal_focused {
-                            p.rect_filled(cursor_rect, CornerRadius::ZERO, Color32::from_white_alpha(72));
-                        } else {
-                            p.rect_stroke(cursor_rect, CornerRadius::ZERO, Stroke::new(1.0, FG_DIM), StrokeKind::Inside);
-                        }
-                    }
+            }
+            paint_terminal_surface(&p, &self.terminal_parser, active_terminal_body, self.terminal_focused);
+            if let (Some(other), Some(other_rect)) = (other_index, inactive_terminal_body) {
+                if let Some(stored) = self.terminal_sessions.get(other).and_then(|stored| stored.as_ref()) {
+                    paint_terminal_surface(&p, &stored.parser, other_rect, false);
                 }
             }
             let list = Rect::from_min_max(Pos2::new(body.right() - terminal_list_width, body.top()), body.max);

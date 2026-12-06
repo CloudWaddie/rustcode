@@ -2158,7 +2158,12 @@ impl VSCodeClone {
     fn remove_tab(&mut self, index: usize) {
         if index < self.tabs.len() {
             if let Some(path) = self.tabs[index].path.clone() {
-                if let Some(lsp) = &mut self.lsp { lsp.did_close(&path); }
+                let language = path_lsp_language(&path);
+                if language.is_some() && language == self.lsp_language.as_deref() {
+                    if let Some(lsp) = &mut self.lsp { lsp.did_close(&path); }
+                } else if let Some(language) = language {
+                    if let Some(lsp) = self.lsp_suspended.get_mut(language) { lsp.did_close(&path); }
+                }
                 self.lsp_versions.remove(&path);
                 self.lsp_diagnostics.remove(&path);
                 self.lsp_semantic_tokens.remove(&path);

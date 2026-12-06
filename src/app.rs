@@ -12430,7 +12430,10 @@ fn highlight_job(text: &str, extension: &str) -> egui::text::LayoutJob {
                 }
                 let inline_spans = markdown_inline_spans(content);
                 for (a, b, _, _, _) in &inline_spans {
+                    let delimiter_len = if content[*a..].starts_with("**") || content[*a..].starts_with("__") || content[*a..].starts_with("~~") { 2 } else { 1 };
                     points.push(*a);
+                    points.push((*a + delimiter_len).min(*b));
+                    points.push(b.saturating_sub(delimiter_len).max(*a));
                     points.push(*b);
                 }
                 for (a, b) in &code_spans {
@@ -12447,7 +12450,9 @@ fn highlight_job(text: &str, extension: &str) -> egui::text::LayoutJob {
                     let bold_span = inline.map(|(_, _, bold, _, _)| *bold).unwrap_or(false);
                     let italic_span = inline.map(|(_, _, _, italic, _)| *italic).unwrap_or(false);
                     let strike_span = inline.map(|(_, _, _, _, strike)| *strike).unwrap_or(false);
-                    let color = if in_code { SYN_MD_HEADING } else if bullet && a == leading { SYN_TYPE } else { base_color };
+                    let delimiter_len = inline.map(|(sa, _, _, _, _)| if content[*sa..].starts_with("**") || content[*sa..].starts_with("__") || content[*sa..].starts_with("~~") { 2 } else { 1 }).unwrap_or(0);
+                    let in_inline_delimiter = inline.is_some_and(|(sa, sb, _, _, _)| a < *sa + delimiter_len || a >= sb.saturating_sub(delimiter_len));
+                    let color = if in_code { SYN_MD_HEADING } else if bullet && a == leading { SYN_TYPE } else if in_inline_delimiter { SYN_TYPE } else { base_color };
                     let font_id = if heading || bold_span { editor_mono_bold() } else { editor_mono() };
                     push_section_decorated(&mut job, cursor + a, cursor + b, color, font_id, italic_span, false, strike_span);
                 }
@@ -12755,25 +12760,26 @@ fn push_section_with_format(job: &mut egui::text::LayoutJob, start: usize, end: 
 
 fn markdown_inline_spans(content: &str) -> Vec<(usize, usize, bool, bool, bool)> {
     let mut spans = Vec::new();
-    for (delimiter, bold, italic, strike) in [("**", true, false, false), ("__", true, false, false), ("~~", false, false, true), ("*", false, true, false), ("_", false, true, false)] {
-        let mut search = 0usize;
-        while let Some(open_rel) = content[search..].find(delimiter) {
-            let open = search + open_rel;
-            let inner_start = open + delimiter.len();
+    let delimiters: [(&str, bool, bool, bool); 5] = [("**", true, false, false), ("__", true, false, false), ("~~", false, false, true), ("*", false, true, false), ("_", false, true, false)];
+    let mut cursor = 0usize;
+    while cursor < content.len() {
+        let mut matched = false;
+        for (delimiter, bold, italic, strike) in delimiters {
+            if !content[cursor..].starts_with(delimiter) { continue; }
+            let inner_start = cursor + delimiter.len();
             if inner_start >= content.len() { break; }
             if let Some(close_rel) = content[inner_start..].find(delimiter) {
                 let close = inner_start + close_rel;
                 if close > inner_start {
                     let end = close + delimiter.len();
-                    let overlaps = spans.iter().any(|(a, b, _, _, _)| open < *b && end > *a);
-                    if !overlaps { spans.push((open, end, bold, italic, strike)); }
-                    search = end;
-                    continue;
+                    spans.push((cursor, end, bold, italic, strike));
+                    cursor = end;
+                    matched = true;
+                    break;
                 }
             }
-            search = inner_start;
         }
+        if !matched { cursor += 1; }
     }
-    spans.sort_unstable_by_key(|(start, _, _, _, _)| *start);
     spans
 }

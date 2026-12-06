@@ -519,6 +519,7 @@ pub struct VSCodeClone {
     confirm_close: Option<usize>,
     notifications: Vec<(String, std::time::Instant)>,
     notification_history: Vec<String>,
+    output_log: Vec<String>,
     notification_center_open: bool,
     command_query: String,
     command_selected: usize,
@@ -734,6 +735,7 @@ impl VSCodeClone {
             confirm_close: None,
             notifications: Vec::new(),
             notification_history: Vec::new(),
+            output_log: vec!["rust-code workbench started".into()],
             notification_center_open: false,
             command_query: String::new(),
             command_selected: 0,
@@ -4744,8 +4746,7 @@ impl VSCodeClone {
                 }
             } else {
                 let body_text = match self.bottom_tab {
-                    1 => "Log (Window): Ready
-Log (Extension Host): No extension host running".to_string(),
+                    1 => self.output_log.iter().rev().take(8).rev().cloned().collect::<Vec<_>>().join("\n"),
                     2 => "Debug console is ready. Start a debug session to evaluate expressions.".to_string(),
                     _ => "No ports are currently forwarded.".to_string(),
                 };
@@ -5411,6 +5412,8 @@ Log (Extension Host): No extension host running".to_string(),
     fn notify(&mut self, message: impl Into<String>) {
         let message = message.into();
         self.notification_history.push(message.clone());
+        self.output_log.push(message.clone());
+        self.output_log.truncate(200);
         self.notification_history.truncate(30);
         self.notifications.push((message, std::time::Instant::now()));
         self.notifications.truncate(4);

@@ -3220,8 +3220,10 @@ impl VSCodeClone {
                 "editor.action.clipboardCopyAction" => self.editor_copy_selection(false),
                 "editor.action.clipboardCutAction" => self.editor_copy_selection(true),
                 "editor.action.clipboardPasteAction" => self.editor_paste(),
-                "undo" => {},
-                "redo" => {},
+                "undo" | "redo" => {
+                    let undo = command == "undo";
+                    ctx.input_mut(|input| input.events.push(egui::Event::Key { key: if undo { Key::Z } else { Key::Y }, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::CTRL }));
+                }
                 "editor.action.showHover" => self.keyboard_hover_until = Some(std::time::Instant::now()),
                 "editor.action.triggerParameterHints" => {
                     if let Some(tab) = self.tabs.get(self.active_tab) {

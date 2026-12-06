@@ -4372,7 +4372,13 @@ impl VSCodeClone {
                         } else {
                             self.find_visible = true;
                             self.find_needs_focus = true;
-                            if let Some(text) = self.selected_editor_text() { self.find_query = text; self.find_match_index = 0; }
+                            if let Some(text) = self.selected_editor_text() {
+                                self.find_query = text;
+                                self.find_match_index = 0;
+                            } else if let Some(tab) = self.tabs.get(self.active_tab) {
+                                let word = word_at(&tab.content, tab.cursor_line, tab.cursor_col);
+                                if !word.is_empty() { self.find_query = word; self.find_match_index = 0; }
+                            }
                         }
                     }
                     if modifiers.ctrl && !modifiers.shift && *key == Key::H { self.find_visible = true; self.find_replace_open = true; self.find_needs_focus = true; }
@@ -9643,7 +9649,8 @@ impl VSCodeClone {
         if self.find_match_index >= matches { self.find_match_index = 0; }
         let label = if self.find_query.is_empty() { "No results".into() } else { format!("{} of {}", if matches > 0 { self.find_match_index + 1 } else { 0 }, matches) };
         p.text(Pos2::new(input.right() + 8.0, widget.center().y), Align2::LEFT_CENTER, label, font(10.5), FG_DIM);
-        for (i, icon) in [icons::CASE_SENSITIVE, icons::WHOLE_WORD, icons::REGEX, icons::PRESERVE_CASE].iter().enumerate() {
+        let mode_count = if self.find_replace_open { 4 } else { 3 };
+        for (i, icon) in [icons::CASE_SENSITIVE, icons::WHOLE_WORD, icons::REGEX, icons::PRESERVE_CASE].iter().enumerate().take(mode_count) {
             let center = Pos2::new(input.right() - 62.0 + i as f32 * 17.0, input.center().y);
             let r = Rect::from_center_size(center, Vec2::splat(16.0));
             let active = match i { 0 => self.find_case_sensitive, 1 => self.find_whole_word, 2 => self.find_regex, _ => self.find_preserve_case };

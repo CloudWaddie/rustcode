@@ -6279,7 +6279,7 @@ impl VSCodeClone {
         }
         if !self.terminal_focused { return; }
         let events = ui.input(|i| i.events.clone());
-        let bracketed_paste = self.terminal_parser.lock().ok().is_some_and(|parser| parser.screen().bracketed_paste());
+        let (bracketed_paste, application_cursor) = self.terminal_parser.lock().ok().map(|parser| (parser.screen().bracketed_paste(), parser.screen().application_cursor())).unwrap_or((false, false));
         let mut bytes = Vec::new();
         for event in events {
             match event {
@@ -6328,12 +6328,12 @@ impl VSCodeClone {
                             Key::Enter => bytes.push(b'\r'),
                             Key::Backspace => bytes.push(0x7f),
                             Key::Tab => bytes.push(b'\t'),
-                            Key::ArrowUp => bytes.extend_from_slice(b"\x1b[A"),
-                            Key::ArrowDown => bytes.extend_from_slice(b"\x1b[B"),
-                            Key::ArrowRight => bytes.extend_from_slice(b"\x1b[C"),
-                            Key::ArrowLeft => bytes.extend_from_slice(b"\x1b[D"),
-                            Key::Home => bytes.extend_from_slice(b"\x1b[H"),
-                            Key::End => bytes.extend_from_slice(b"\x1b[F"),
+                            Key::ArrowUp => bytes.extend_from_slice(if application_cursor { b"\x1bOA".as_slice() } else { b"\x1b[A".as_slice() }),
+                            Key::ArrowDown => bytes.extend_from_slice(if application_cursor { b"\x1bOB".as_slice() } else { b"\x1b[B".as_slice() }),
+                            Key::ArrowRight => bytes.extend_from_slice(if application_cursor { b"\x1bOC".as_slice() } else { b"\x1b[C".as_slice() }),
+                            Key::ArrowLeft => bytes.extend_from_slice(if application_cursor { b"\x1bOD".as_slice() } else { b"\x1b[D".as_slice() }),
+                            Key::Home => bytes.extend_from_slice(if application_cursor { b"\x1bOH".as_slice() } else { b"\x1b[H".as_slice() }),
+                            Key::End => bytes.extend_from_slice(if application_cursor { b"\x1bOF".as_slice() } else { b"\x1b[F".as_slice() }),
                             Key::Escape => bytes.push(0x1b),
                             _ => {}
                         }

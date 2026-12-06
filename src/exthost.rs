@@ -31,6 +31,7 @@ class Uri {
   static parse(value) { const match = /^([a-zA-Z][a-zA-Z0-9+.-]*):\/\/(.*)$/.exec(value); return new Uri(match ? match[1] : 'file', match ? '/' + match[2] : value); }
   toString() { return this.scheme === 'file' ? 'file://' + this.fsPath : this.scheme + '://' + this.fsPath; }
 }
+let activeEditor;
 const registeredCommands = new Map();
 const pendingCommands = [];
 function runCommand(command, args) {
@@ -75,8 +76,8 @@ const vscode = {
     getCommands() { return Promise.resolve([...registeredCommands.keys()]); }
   },
   window: {
-    activeTextEditor: undefined,
-    visibleTextEditors: [],
+    get activeTextEditor() { return activeEditor; },
+    get visibleTextEditors() { return activeEditor ? [activeEditor] : []; },
     showTextDocument(document) { const file = typeof document === 'string' ? document : (document && (document.fsPath || document.fileName || (document.uri && document.uri.fsPath)) || ''); send({ type: 'openFile', file }); return Promise.resolve(undefined); },
     showInformationMessage(message) { send({ type: 'message', level: 'info', message: String(message) }); return Promise.resolve(undefined); },
     showWarningMessage(message) { send({ type: 'message', level: 'warning', message: String(message) }); return Promise.resolve(undefined); },
@@ -136,6 +137,25 @@ pendingLines.on('line', (line) => {
   let message;
   try { message = JSON.parse(line); } catch (_) { return; }
   if (message.type === 'execute') runCommand(message.command, message.args || []);
+  if (message.type === 'activeEditor') {
+    const file = message.file || '';
+    const text = message.text || '';
+    const line = message.line || 0;
+    const character = message.character || 0;
+    const document = {
+      fileName: file,
+      uri: Uri.file(file),
+      languageId: message.language || 'plaintext',
+      lineCount: text.split(/\r\n|\r|\n/).length,
+      getText() { return text; },
+      save() { send({ type: 'saveActive' }); return Promise.resolve(true); }
+    };
+    activeEditor = {
+      document,
+      selection: { anchor: new vscode.Position(line, character), active: new vscode.Position(line, character), start: new vscode.Position(line, character), end: new vscode.Position(line, character), isEmpty: true },
+      edit(callback) { send({ type: 'editActiveUnsupported' }); return Promise.resolve(false); }
+    };
+  }
   if (message.type === 'shutdown') process.exit(0);
 });
 try {
@@ -260,6 +280,13 @@ impl ExtensionHostManager {
         if let Some(mut host) = self.hosts.remove(id) {
             let _ = writeln!(host.stdin, "{}", serde_json::json!({"type":"shutdown"}));
             let _ = host.child.kill();
+        }
+    }
+
+    pub fn broadcast(&mut self, value: &Value) {
+        let line = value.to_string();
+        for host in self.hosts.values_mut() {
+            let _ = writeln!(host.stdin, "{line}");
         }
     }
 

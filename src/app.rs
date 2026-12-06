@@ -1567,6 +1567,7 @@ pub struct VSCodeClone {
     extension_installing: HashSet<String>,
     extension_install_rx: Option<(String, std::sync::mpsc::Receiver<Result<(), String>>)>,
     extension_host: ExtensionHostManager,
+    extension_editor_state: Option<(PathBuf, u64)>,
     custom_settings: HashMap<String, bool>,
     editor_font_size: f32,
     editor_line_height: f32,
@@ -1975,6 +1976,7 @@ impl VSCodeClone {
             extension_installing: HashSet::new(),
             extension_install_rx: None,
             extension_host: ExtensionHostManager::new(config_dir().map(|path| path.join("extensions")).unwrap_or_default()),
+            extension_editor_state: None,
             custom_settings: HashMap::new(),
             editor_font_size: 14.0,
             editor_line_height: 19.0,
@@ -2628,6 +2630,29 @@ impl VSCodeClone {
         self.editor_scroll_target = Some((line as f32 * editor_line_height() - 95.0).max(0.0));
         self.navigating_history = false;
         self.navigation_index = target_index;
+    }
+
+    fn sync_extension_editor_state(&mut self) {
+        let Some(tab) = self.tabs.get(self.active_tab) else { return; };
+        let Some(path) = tab.path.clone() else { return; };
+        if tab.content.len() > 2 * 1024 * 1024 { return; }
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        tab.content.hash(&mut hasher);
+        tab.cursor_line.hash(&mut hasher);
+        tab.cursor_col.hash(&mut hasher);
+        let hash = hasher.finish();
+        if self.extension_editor_state.as_ref() == Some(&(path.clone(), hash)) { return; }
+        self.extension_editor_state = Some((path.clone(), hash));
+        let language = path_lsp_language(&path).unwrap_or("plaintext");
+        self.extension_host.broadcast(&serde_json::json!({
+            "type": "activeEditor",
+            "file": path.to_string_lossy(),
+            "text": tab.content,
+            "line": tab.cursor_line,
+            "character": tab.cursor_col,
+            "language": language
+        }));
     }
 
     fn activate_language_extensions(&mut self, path: &Path) {
@@ -12399,6 +12424,7 @@ impl eframe::App for VSCodeClone {
                     let message = event.value.get("message").and_then(serde_json::Value::as_str).unwrap_or_default();
                     self.terminal_write_bytes(message.as_bytes());
                 }
+                "saveActive" => self.save_active(),
                 "openFile" => {
                     let file = event.value.get("file").and_then(serde_json::Value::as_str).unwrap_or_default();
                     if !file.is_empty() { self.open_file(PathBuf::from(file)); }
@@ -12451,6 +12477,7 @@ impl eframe::App for VSCodeClone {
         self.window_focused_before = window_focused;
         if focus_right { self.swap_editor_groups(); }
         self.sync_split_editor_documents();
+        self.sync_extension_editor_state();
         if self.last_file_watch.elapsed() > std::time::Duration::from_millis(1500) {
             self.watch_workspace_files();
             self.last_file_watch = std::time::Instant::now();

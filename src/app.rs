@@ -576,6 +576,8 @@ pub struct VSCodeClone {
     editor_selection_len: usize,
     editor_selection_start: usize,
     editor_selection_end: usize,
+    editor_focused: bool,
+    auto_close_backtrack: usize,
     navigation_history: Vec<(PathBuf, usize, usize)>,
     recent_files: Vec<PathBuf>,
     closed_files: Vec<PathBuf>,
@@ -808,6 +810,8 @@ impl VSCodeClone {
             editor_selection_len: 0,
             editor_selection_start: 0,
             editor_selection_end: 0,
+            editor_focused: false,
+            auto_close_backtrack: 0,
             navigation_history: Vec::new(),
             recent_files: Vec::new(),
             closed_files: Vec::new(),
@@ -1592,6 +1596,33 @@ impl VSCodeClone {
             let path = file.path().to_path_buf();
             if path.is_file() { self.open_file(path); }
             else if path.is_dir() { self.pending_workspace = Some(path); }
+        }
+        let mut replacement_text: Option<(usize, String)> = None;
+        if self.editor_focused {
+            let events = ctx.input(|i| i.events.clone());
+            if let Some(tab) = self.tabs.get(self.active_tab) {
+                if !tab.read_only && !tab.welcome && !tab.settings_ui && !tab.keybindings_ui {
+                    for (event_index, event) in events.iter().enumerate() {
+                        if let egui::Event::Text(text) = event {
+                            let mut chars = text.chars();
+                            if let Some(ch) = chars.next() {
+                                if chars.next().is_none() && replacement_text.is_none() {
+                                    let close = match ch { '(' => ')', '[' => ']', '{' => '}', _ => '\0' };
+                                    if close != '\0' {
+                                        replacement_text = Some((event_index, format!("{ch}{close}")));
+                                        self.auto_close_backtrack = 1;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some((event_index, text)) = replacement_text {
+            ctx.input_mut(|input| {
+                if let Some(egui::Event::Text(target)) = input.events.get_mut(event_index) { *target = text; }
+            });
         }
         let mut save = false;
         let mut save_all = false;
@@ -4263,6 +4294,16 @@ impl VSCodeClone {
                     state.cursor.set_char_range(Some(range));
                     state.store(ui.ctx(), output.response.id);
                     self.select_all_pending = false;
+                }
+                self.editor_focused = output.response.has_focus();
+                if self.auto_close_backtrack > 0 {
+                    if let Some(cursor) = output.cursor_range {
+                        let index = cursor.primary.index.0.saturating_sub(self.auto_close_backtrack);
+                        let mut state = output.state.clone();
+                        state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(index))));
+                        state.store(ui.ctx(), output.response.id);
+                    }
+                    self.auto_close_backtrack = 0;
                 }
                 if self.select_line_pending {
                     let line_count = tab.content.lines().count();

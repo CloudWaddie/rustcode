@@ -2157,7 +2157,16 @@ impl VSCodeClone {
 
     fn remove_tab(&mut self, index: usize) {
         if index < self.tabs.len() {
-            if let Some(path) = self.tabs[index].path.clone() { self.closed_files.push(path); self.closed_files.truncate(30); }
+            if let Some(path) = self.tabs[index].path.clone() {
+                if let Some(lsp) = &mut self.lsp { lsp.did_close(&path); }
+                self.lsp_versions.remove(&path);
+                self.lsp_diagnostics.remove(&path);
+                self.lsp_semantic_tokens.remove(&path);
+                self.lsp_folding_ranges.remove(&path);
+                self.lsp_document_highlights.remove(&path);
+                self.closed_files.push(path);
+                self.closed_files.truncate(30);
+            }
             self.tabs.remove(index);
             if self.tabs.is_empty() {
                 self.active_tab = 0;

@@ -189,6 +189,10 @@ impl LspClient {
         let _ = self.notify("textDocument/didOpen", json!({"textDocument": {"uri": uri, "languageId": language_id, "version": 1, "text": text}}));
     }
 
+    pub fn did_close(&mut self, path: &Path) {
+        let _ = self.notify("textDocument/didClose", json!({"textDocument": {"uri": file_uri(path)}}));
+    }
+
     pub fn did_change(&mut self, path: &Path, text: &str, version: u64) {
         let uri = file_uri(path);
         let _ = self.notify("textDocument/didChange", json!({"textDocument": {"uri": uri, "version": version}, "contentChanges": [{"text": text}]}));

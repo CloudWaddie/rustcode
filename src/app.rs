@@ -4108,7 +4108,7 @@ impl VSCodeClone {
         let p = ui.painter().clone();
         p.rect_filled(rect, CornerRadius::ZERO, EDITOR_BG);
         let Some(tab) = self.tabs.get(self.active_tab) else { return; };
-        let mut y = rect.top() + 22.0;
+        let mut y = rect.top() + 22.0 - self.editor_scroll;
         let x = rect.left() + 34.0;
         let mut in_code = false;
         let mut paragraph = String::new();

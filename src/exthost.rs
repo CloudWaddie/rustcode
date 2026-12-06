@@ -173,7 +173,9 @@ const vscode = {
   StatusBarAlignment: { Left: 1, Right: 2 },
   ViewColumn: { Active: -1, Beside: -2, One: 1, Two: 2, Three: 3 },
   ProgressLocation: { SourceControl: 1, Window: 10, Notification: 15 },
-  DiagnosticSeverity: { Error: 0, Warning: 1, Information: 2, Hint: 3 }
+  DiagnosticSeverity: { Error: 0, Warning: 1, Information: 2, Hint: 3 },
+  FileType: { Unknown: 0, File: 1, Directory: 2, SymbolicLink: 64 },
+  TextDocumentSaveReason: { Manual: 1, AfterDelay: 2, FocusOut: 3 }
 };
 const originalLoad = Module._load;
 Module._load = function(request, parent, isMain) {

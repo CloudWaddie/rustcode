@@ -52,7 +52,7 @@ file-picker	Native file open dialog	docs/gallery/file-picker.png
 terminal-output	Terminal command output	docs/gallery/terminal-output.png
 settings-control	Settings control states	docs/gallery/settings-control.png
 color-theme-picker	Color theme picker	docs/gallery/color-theme-picker.png
-zen-mode	Zen mode layout	docs/gallery/zen-mode.png
+zen-mode	Zen mode	docs/gallery/zen-mode.png
 debug-python	Python debug stopped state	docs/gallery/debug-python.png
 debug-stepped	Python debug stepped into frame	docs/gallery/debug-stepped.png
 debug-variables	Debug variables and watch	docs/gallery/debug-variables.png

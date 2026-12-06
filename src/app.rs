@@ -8515,26 +8515,59 @@ impl VSCodeClone {
             let _ = crate::quiet_command("xdg-open").arg(&url).spawn();
         }
         if first_line > 0 && self.custom_setting("editor.stickyScroll.enabled", true) {
+            let target = visible_editor_lines.get(first_line).copied().unwrap_or(first_line);
+            let mut sticky_lines: Vec<usize> = Vec::new();
             if let Some(path) = active_file.as_ref() {
                 if let Some(symbols) = self.lsp_symbols.get(path) {
-                    let sticky = symbols.iter().enumerate().rev().filter(|(_, (line, _, _, _))| *line <= visible_editor_lines.get(first_line).copied().unwrap_or(first_line)).find_map(|(index, symbol)| {
-                        let (_, _, _, depth) = symbol;
-                        let enclosed = symbols.iter().skip(index + 1).find(|(next_line, _, _, next_depth)| next_line > &visible_editor_lines.get(first_line).copied().unwrap_or(first_line) && next_depth <= depth).is_none();
-                        enclosed.then_some(symbol)
-                    });
-                    if let Some((symbol_line, name, _, _)) = sticky {
-                        let sticky_rect = Rect::from_min_size(Pos2::new(text_left, rect.top()), Vec2::new(rect.width() - gutter_w - 112.0, editor_line_height()));
-                        p.rect_filled(sticky_rect, CornerRadius::ZERO, EDITOR_BG());
-                        p.line_segment([sticky_rect.left_bottom(), sticky_rect.right_bottom()], Stroke::new(1.0, BORDER()));
-                        if let Some(text) = editor_lines.get(*symbol_line) {
-                            p.text(sticky_rect.left_center() + Vec2::new(0.0, 0.5), Align2::LEFT_CENTER, text.chars().take(118).collect::<String>(), editor_mono(), EDITOR_FG());
+                    let mut depth_limit = usize::MAX;
+                    for (line, _, _, depth) in symbols.iter().rev() {
+                        if *line <= target && *depth < depth_limit {
+                            let enclosed = sticky_lines.last().map(|_| true).unwrap_or(true);
+                            if enclosed {
+                                sticky_lines.push(*line);
+                                depth_limit = *depth;
+                                if *depth == 0 { break; }
+                            }
                         }
-                        let hit = ui.interact(sticky_rect, ui.id().with("sticky-scroll"), Sense::click());
-                        if hit.clicked() {
-                            self.editor_scroll_target = visual_line_index(*symbol_line, &hidden_editor_lines).map(|visual| visual as f32 * editor_line_height());
-                        }
-                        let _ = name;
+                        if sticky_lines.len() >= 5 { break; }
                     }
+                    sticky_lines.reverse();
+                }
+            }
+            if sticky_lines.is_empty() {
+                let indent_of = |i: usize| -> Option<usize> {
+                    let line = editor_lines.get(i)?;
+                    if line.trim().is_empty() { return None; }
+                    Some(line.len() - line.trim_start().len())
+                };
+                let mut min_indent = indent_of(target).unwrap_or(0);
+                if min_indent > 0 {
+                    let mut i = target;
+                    while i > 0 && sticky_lines.len() < 5 {
+                        i -= 1;
+                        if let Some(ind) = indent_of(i) {
+                            if ind < min_indent {
+                                sticky_lines.push(i);
+                                min_indent = ind;
+                                if ind == 0 { break; }
+                            }
+                        }
+                    }
+                    sticky_lines.reverse();
+                }
+            }
+            for (pos, symbol_line) in sticky_lines.iter().enumerate() {
+                let sticky_rect = Rect::from_min_size(Pos2::new(text_left, rect.top() + pos as f32 * editor_line_height()), Vec2::new(rect.width() - gutter_w - 112.0, editor_line_height()));
+                p.rect_filled(sticky_rect, CornerRadius::ZERO, EDITOR_BG());
+                if pos + 1 == sticky_lines.len() {
+                    p.line_segment([sticky_rect.left_bottom(), sticky_rect.right_bottom()], Stroke::new(1.0, BORDER()));
+                }
+                if let Some(text) = editor_lines.get(*symbol_line) {
+                    p.text(sticky_rect.left_center() + Vec2::new(0.0, 0.5), Align2::LEFT_CENTER, text.chars().take(118).collect::<String>(), editor_mono(), EDITOR_FG());
+                }
+                let hit = ui.interact(sticky_rect, ui.id().with(("sticky-scroll", pos)), Sense::click());
+                if hit.clicked() {
+                    self.editor_scroll_target = visual_line_index(*symbol_line, &hidden_editor_lines).map(|visual| visual as f32 * editor_line_height());
                 }
             }
         }

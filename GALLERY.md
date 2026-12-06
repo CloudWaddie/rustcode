@@ -75,9 +75,9 @@ Comparison key: `notification-center`
 
 Comparison key: `color-theme-picker`
 
-### Zen mode layout
+### Zen mode
 
-![Zen mode layout](docs/gallery/zen-mode.png)
+![Zen mode](docs/gallery/zen-mode.png)
 
 Comparison key: `zen-mode`
 

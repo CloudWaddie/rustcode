@@ -95,3 +95,5 @@ pub const SYMBOL_VARIABLE: char = '\u{ea88}';
 pub const SYMBOL_METHOD: char = '\u{ea8c}';
 pub const SYMBOL_KEYWORD: char = '\u{eb62}';
 pub const SYMBOL_SNIPPET: char = '\u{eb66}';
+
+pub const DISCARD: char = '\u{eae2}';

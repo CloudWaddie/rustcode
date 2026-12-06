@@ -616,6 +616,7 @@ pub struct VSCodeClone {
     command_palette: bool,
     confirm_close: Option<usize>,
     confirm_replace_all: bool,
+    confirm_discard: Option<PathBuf>,
     notifications: Vec<(String, std::time::Instant)>,
     notification_history: Vec<String>,
     output_log: Vec<String>,
@@ -865,6 +866,7 @@ impl VSCodeClone {
             command_palette: false,
             confirm_close: None,
             confirm_replace_all: false,
+            confirm_discard: None,
             notifications: Vec::new(),
             notification_history: Vec::new(),
             output_log: vec!["rust-code workbench started".into()],
@@ -2431,6 +2433,7 @@ impl VSCodeClone {
         self.draw_command_palette(ui, rect);
         self.draw_confirm_close(ui, rect);
         self.draw_confirm_replace_all(ui, rect);
+        self.draw_confirm_discard(ui, rect);
         self.draw_rename_dialog(ui, rect);
         self.draw_symbol_rename(ui, rect);
         self.draw_code_actions(ui, rect);
@@ -3436,6 +3439,13 @@ impl VSCodeClone {
             let y_status = line.chars().nth(1).unwrap_or(' ');
             let staged = x_status != ' ' && x_status != '?';
             let unstaged = y_status != ' ' || x_status == '?';
+            let discard_rect = Rect::from_center_size(row.right_center() + Vec2::new(-52.0, 0.0), Vec2::splat(17.0));
+            let discard_response = Self::hover_response(ui, discard_rect, &format!("git-discard-{line}"));
+            Self::paint_hover(ui, &discard_response, discard_rect, 3, 0x18);
+            p.text(discard_rect.center(), Align2::CENTER_CENTER, icons::DISCARD.to_string(), font(10.5), FG_DIM);
+            if discard_response.clicked() {
+                self.confirm_discard = Some(self.workspace.join(path_text));
+            }
             let stage_rect = Rect::from_center_size(row.right_center() + Vec2::new(-32.0, 0.0), Vec2::splat(17.0));
             let stage_response = Self::hover_response(ui, stage_rect, &format!("git-stage-{line}"));
             Self::paint_hover(ui, &stage_response, stage_rect, 3, 0x18);
@@ -6913,6 +6923,35 @@ impl VSCodeClone {
         }
         if Self::text_button(ui, cancel_rect, "Cancel", "confirm-cancel", false) || ui.input(|i| i.key_pressed(Key::Escape)) {
             self.confirm_close = None;
+        }
+    }
+
+    fn draw_confirm_discard(&mut self, ui: &mut Ui, root: Rect) {
+        let Some(path) = self.confirm_discard.clone() else { return; };
+        let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
+        let rect = Rect::from_center_size(root.center(), Vec2::new(450.0, 145.0));
+        let p = ui.painter().clone();
+        p.rect_filled(root, CornerRadius::ZERO, Color32::from_black_alpha(60));
+        p.rect_filled(rect, CornerRadius::same(5), PANEL_ALT);
+        p.rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, BORDER), StrokeKind::Inside);
+        p.text(rect.left_top() + Vec2::new(20.0, 26.0), Align2::LEFT_CENTER, format!("Are you sure you want to discard changes in {name}?"), bold(12.5), FG);
+        p.text(rect.left_top() + Vec2::new(20.0, 49.0), Align2::LEFT_CENTER, "This action is irreversible.", font(11.5), FG_DIM);
+        let discard_rect = Rect::from_min_size(Pos2::new(rect.right() - 106.0, rect.bottom() - 42.0), Vec2::new(90.0, 28.0));
+        let cancel_rect = Rect::from_min_size(Pos2::new(rect.right() - 186.0, rect.bottom() - 42.0), Vec2::new(70.0, 28.0));
+        if Self::text_button(ui, discard_rect, "Discard", "discard-confirm", true) || ui.input(|i| i.key_pressed(Key::Enter)) {
+            let relative = path.strip_prefix(&self.workspace).unwrap_or(&path).to_string_lossy().to_string();
+            let tracked = crate::quiet_command("git").args(["ls-files", "--", &relative]).current_dir(&self.workspace).output()
+                .map(|output| !output.stdout.is_empty()).unwrap_or(false);
+            if tracked {
+                let _ = crate::quiet_command("git").args(["checkout", "--", &relative]).current_dir(&self.workspace).output();
+            } else {
+                let _ = fs::remove_file(&path);
+            }
+            self.git_status_dirty = true;
+            self.confirm_discard = None;
+        }
+        if Self::text_button(ui, cancel_rect, "Cancel", "discard-cancel", false) || ui.input(|i| i.key_pressed(Key::Escape)) {
+            self.confirm_discard = None;
         }
     }
 

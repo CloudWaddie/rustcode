@@ -102,6 +102,23 @@ function applyEditOperations(callback) {
 }
 let userSettings = {};
 try { userSettings = JSON.parse(fs.readFileSync(settingsFile, 'utf8')); } catch (_) {}
+class WorkspaceEdit {
+  constructor() { this.entriesList = []; }
+  fileOperations() { return []; }
+  entries() { return this.entriesList.map((entry) => entry); }
+  add(file, operation) { this.entriesList.push({ file: file && file.fsPath || String(file || ''), operations: [operation] }); }
+  insert(uri, position, value) { this.add(uri, { kind: 'insert', position: positionValue(position), value: String(value) }); }
+  replace(uri, range, value) { this.add(uri, { kind: 'replace', range: rangeValue(range), value: String(value) }); }
+  delete(uri, range) { this.add(uri, { kind: 'delete', range: rangeValue(range) }); }
+  set(uri, edits) {
+    this.entriesList = this.entriesList.filter((entry) => entry.file !== (uri && uri.fsPath));
+    const operations = [];
+    for (const edit of edits || []) {
+      if (edit.range) operations.push({ kind: 'replace', range: rangeValue(edit.range), value: String(edit.newText || '') });
+    }
+    this.entriesList.push({ file: uri && uri.fsPath || String(uri || ''), operations });
+  }
+}
 class ExtensionStatusBarItem {
   constructor() {
     this.id = nextStatusBarItemId++;
@@ -155,6 +172,7 @@ const vscode = {
   version: '1.96.0',
   EventEmitter,
   Uri,
+  WorkspaceEdit,
   commands: {
     registerCommand(command, callback) {
       registeredCommands.set(command, callback);
@@ -215,6 +233,10 @@ const vscode = {
         has(key) { const full = key && key.includes('.') ? key : prefix + key; return Object.prototype.hasOwnProperty.call(userSettings, full); },
         update(key, value) { const full = key && key.includes('.') ? key : prefix + key; userSettings[full] = value; try { fs.writeFileSync(settingsFile, JSON.stringify(userSettings, null, 2) + '\n'); } catch (_) {} send({ type: 'configurationChanged' }); return Promise.resolve(); }
       };
+    },
+    applyEdit(edit) {
+      send({ type: 'workspaceEdit', entries: edit && typeof edit.entries === 'function' ? edit.entries() : [] });
+      return Promise.resolve(true);
     },
     openTextDocument(file) {
       const filename = typeof file === 'string' ? file : (file && file.fsPath || '');

@@ -2801,6 +2801,54 @@ impl VSCodeClone {
         self.extension_host.send_to(extension, &serde_json::json!({"type":"editResult","id":id,"success":success}));
     }
 
+    fn apply_extension_workspace_edit(&mut self, value: &serde_json::Value) {
+        let mut touched = false;
+        for entry in value.get("entries").and_then(serde_json::Value::as_array).into_iter().flatten() {
+            let file = entry.get("file").and_then(serde_json::Value::as_str).unwrap_or_default();
+            if file.is_empty() { continue; }
+            let path = PathBuf::from(file);
+            let path = if path.is_absolute() { path } else { self.workspace.join(path) };
+            let tab_index = self.tabs.iter().position(|tab| tab.path.as_ref() == Some(&path));
+            let mut text = tab_index.and_then(|index| self.tabs.get(index).map(|tab| tab.content.clone()))
+                .or_else(|| fs::read_to_string(&path).ok())
+                .unwrap_or_default();
+            let original = text.clone();
+            let mut edits = Vec::new();
+            for operation in entry.get("operations").and_then(serde_json::Value::as_array).into_iter().flatten() {
+                let replacement = operation.get("value").and_then(serde_json::Value::as_str).unwrap_or("").to_string();
+                let range = if operation.get("kind").and_then(serde_json::Value::as_str) == Some("insert") {
+                    operation.get("position").and_then(json_position).map(|(line, character)| {
+                        let byte = byte_index_at_utf16(&original, line, character);
+                        (byte, byte)
+                    })
+                } else {
+                    operation.get("range").and_then(|range| {
+                        let (start_line, start_character) = json_position(range.get("start")?)?;
+                        let (end_line, end_character) = json_position(range.get("end")?)?;
+                        Some((byte_index_at_utf16(&original, start_line, start_character), byte_index_at_utf16(&original, end_line, end_character)))
+                    })
+                };
+                if let Some((start, end)) = range.filter(|(start, end)| start <= end && *end <= original.len()) {
+                    edits.push((start, end, replacement));
+                }
+            }
+            edits.sort_by(|a, b| b.0.cmp(&a.0));
+            for (start, end, replacement) in edits { text.replace_range(start..end, &replacement); }
+            if let Some(index) = tab_index {
+                if let Some(tab) = self.tabs.get_mut(index) {
+                    tab.content = text;
+                    touched = true;
+                }
+            } else if fs::write(&path, text).is_ok() {
+                touched = true;
+            }
+        }
+        if touched {
+            self.extension_editor_state = None;
+            self.refresh_files();
+        }
+    }
+
     fn sync_extension_editor_state(&mut self) {
         let Some(tab) = self.tabs.get(self.active_tab) else { return; };
         let Some(path) = tab.path.clone() else { return; };
@@ -12972,6 +13020,7 @@ impl eframe::App for VSCodeClone {
                 }
                 "configurationChanged" => self.load_user_settings(),
                 "editActive" => self.apply_extension_edit(&event.extension, &event.value),
+                "workspaceEdit" => self.apply_extension_workspace_edit(&event.value),
                 "saveActive" => self.save_active(),
                 "openFile" => {
                     let file = event.value.get("file").and_then(serde_json::Value::as_str).unwrap_or_default();

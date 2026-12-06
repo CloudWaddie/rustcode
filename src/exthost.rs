@@ -39,6 +39,7 @@ let nextUiRequestId = 1;
 const pendingUiRequests = new Map();
 let nextProviderId = 1;
 const completionProviders = new Map();
+const hoverProviders = new Map();
 const pendingClipboardReads = new Map();
 const pendingEdits = new Map();
 const registeredCommands = new Map();
@@ -158,7 +159,14 @@ const vscode = {
       send({ type: 'registerCompletionProvider', id, languages });
       return makeDisposable(() => { completionProviders.delete(id); send({ type: 'unregisterCompletionProvider', id }); });
     },
-    registerHoverProvider() { return makeDisposable(() => {}); },
+    registerHoverProvider(selector, provider) {
+      const id = nextProviderId++;
+      const selectors = Array.isArray(selector) ? selector : [selector];
+      const languages = selectors.map((item) => typeof item === 'string' ? item : (item && item.language || '*')).filter(Boolean);
+      hoverProviders.set(id, { provider, languages });
+      send({ type: 'registerHoverProvider', id, languages });
+      return makeDisposable(() => { hoverProviders.delete(id); send({ type: 'unregisterHoverProvider', id }); });
+    },
     registerDefinitionProvider() { return makeDisposable(() => {}); },
     registerCodeActionsProvider() { return makeDisposable(() => {}); },
     registerDocumentFormattingEditProvider() { return makeDisposable(() => {}); },
@@ -252,6 +260,27 @@ pendingLines.on('line', (line) => {
         }));
         send({ type: 'completionResult', requestId: message.requestId, items });
       }).catch((error) => send({ type: 'completionResult', requestId: message.requestId, items: [], error: String(error && error.stack || error) }));
+    }
+  }
+  if (message.type === 'hoverRequest') {
+    const entry = hoverProviders.get(message.providerId);
+    if (!entry || !entry.provider || typeof entry.provider.provideHover !== 'function') {
+      send({ type: 'hoverResult', requestId: message.requestId, contents: [] });
+    } else {
+      const text = message.text || '';
+      const lines = text.split(/\r\n|\r|\n/);
+      const document = {
+        fileName: message.file || '', uri: Uri.file(message.file || ''), languageId: message.language || 'plaintext', lineCount: lines.length,
+        getText() { return text; },
+        lineAt(line) { return { text: lines[line] || '', lineNumber: line }; }
+      };
+      const position = new vscode.Position(message.line || 0, message.character || 0);
+      const token = { isCancellationRequested: false, onCancellationRequested() { return makeDisposable(() => {}); } };
+      Promise.resolve(entry.provider.provideHover(document, position, token)).then((hover) => {
+        const raw = hover && hover.contents ? (Array.isArray(hover.contents) ? hover.contents : [hover.contents]) : [];
+        const contents = raw.map((item) => typeof item === 'string' ? item : (item && (item.value || item.code) || String(item)));
+        send({ type: 'hoverResult', requestId: message.requestId, contents });
+      }).catch(() => send({ type: 'hoverResult', requestId: message.requestId, contents: [] }));
     }
   }
   if (message.type === 'editResult') {

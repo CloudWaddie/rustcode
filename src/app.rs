@@ -1613,6 +1613,10 @@ pub struct VSCodeClone {
     extension_completion_request: Option<u64>,
     extension_completion_position: Option<(PathBuf, usize, usize)>,
     extension_completion_sequence: u64,
+    extension_hover_providers: Vec<(String, u64, Vec<String>)>,
+    extension_hover_text: Option<(PathBuf, usize, usize, String)>,
+    extension_hover_request: Option<u64>,
+    extension_hover_position: Option<(PathBuf, usize, usize)>,
     custom_settings: HashMap<String, bool>,
     editor_font_size: f32,
     editor_line_height: f32,
@@ -2029,6 +2033,10 @@ impl VSCodeClone {
             extension_completion_request: None,
             extension_completion_position: None,
             extension_completion_sequence: 0,
+            extension_hover_providers: Vec::new(),
+            extension_hover_text: None,
+            extension_hover_request: None,
+            extension_hover_position: None,
             custom_settings: HashMap::new(),
             editor_font_size: 14.0,
             editor_line_height: 19.0,
@@ -8211,6 +8219,41 @@ impl VSCodeClone {
                                 }
                             }
                             if hover_lines.is_none() {
+                                if let Some(path) = tab.path.clone() {
+                                    let key = (path.clone(), hover_line, word_start + 1);
+                                    if let Some((cached_path, cached_line, cached_col, text)) = &self.extension_hover_text {
+                                        if (cached_path.clone(), *cached_line, *cached_col) == key {
+                                            hover_lines = Some(text.lines().map(str::to_string).collect::<Vec<_>>());
+                                        }
+                                    }
+                                    if hover_lines.is_none() && self.extension_hover_position.as_ref() != Some(&key) {
+                                        let language = path_lsp_language(&path).unwrap_or("plaintext").to_string();
+                                        let providers: Vec<(String, u64)> = self.extension_hover_providers.iter()
+                                            .filter(|(_, _, languages)| languages.iter().any(|language_pattern| language_pattern == "*" || language_pattern == &language))
+                                            .map(|(extension, provider, _)| (extension.clone(), *provider))
+                                            .collect();
+                                        if !providers.is_empty() {
+                                            self.extension_completion_sequence += 1;
+                                            let request_id = self.extension_completion_sequence;
+                                            self.extension_hover_request = Some(request_id);
+                                            self.extension_hover_position = Some(key);
+                                            for (extension, provider_id) in providers {
+                                                self.extension_host.send_to(&extension, &serde_json::json!({
+                                                    "type":"hoverRequest",
+                                                    "requestId":request_id,
+                                                    "providerId":provider_id,
+                                                    "file":path.to_string_lossy(),
+                                                    "language":language,
+                                                    "text":tab.content,
+                                                    "line":hover_line,
+                                                    "character":word_start + 1
+                                                }));
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if hover_lines.is_none() {
                                 if let Some((signature, documentation)) = completion_documentation(&word) {
                                     hover_lines = Some(vec![signature.to_string(), documentation.to_string()]);
                                 }
@@ -12630,6 +12673,24 @@ impl eframe::App for VSCodeClone {
                 "unregisterCompletionProvider" => {
                     let id = event.value.get("id").and_then(serde_json::Value::as_u64).unwrap_or(0);
                     self.extension_completion_providers.retain(|(extension, provider, _)| !(extension == &event.extension && *provider == id));
+                }
+                "registerHoverProvider" => {
+                    let id = event.value.get("id").and_then(serde_json::Value::as_u64).unwrap_or(0);
+                    let languages = event.value.get("languages").and_then(serde_json::Value::as_array).map(|items| items.iter().filter_map(|item| item.as_str().map(str::to_string)).collect()).unwrap_or_default();
+                    self.extension_hover_providers.push((event.extension.clone(), id, languages));
+                }
+                "unregisterHoverProvider" => {
+                    let id = event.value.get("id").and_then(serde_json::Value::as_u64).unwrap_or(0);
+                    self.extension_hover_providers.retain(|(extension, provider, _)| !(extension == &event.extension && *provider == id));
+                }
+                "hoverResult" => {
+                    if self.extension_hover_request == event.value.get("requestId").and_then(serde_json::Value::as_u64) {
+                        if let Some((path, line, col)) = self.extension_hover_position.clone() {
+                            let text = event.value.get("contents").and_then(serde_json::Value::as_array).map(|items| items.iter().filter_map(|item| item.as_str()).collect::<Vec<_>>().join("\n")).unwrap_or_default();
+                            if !text.trim().is_empty() { self.extension_hover_text = Some((path, line, col, text)); }
+                        }
+                        self.extension_hover_request = None;
+                    }
                 }
                 "completionResult" => {
                     if self.extension_completion_request == event.value.get("requestId").and_then(serde_json::Value::as_u64) {

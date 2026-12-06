@@ -122,6 +122,19 @@ fn terminal_color(color: vt100::Color, default: Color32) -> Color32 {
     }
 }
 
+fn terminal_mouse_sequence(mode: vt100::MouseProtocolMode, encoding: vt100::MouseProtocolEncoding, button: u8, row: usize, col: usize, release: bool) -> Vec<u8> {
+    if mode == vt100::MouseProtocolMode::None { return Vec::new(); }
+    let row = (row + 1).min(223);
+    let col = (col + 1).min(223);
+    match encoding {
+        vt100::MouseProtocolEncoding::Sgr => {
+            let suffix = if release { 'm' } else { 'M' };
+            format!("\x1b[<{};{};{}{}", button, col, row, suffix).into_bytes()
+        }
+        _ => vec![0x1b, b'[', b'M', 32 + button, 32 + col as u8, 32 + row as u8],
+    }
+}
+
 fn terminal_line_text(screen: &vt100::Screen, row: u16, cols: u16) -> String {
     let mut out = String::new();
     for col in 0..cols {
@@ -774,6 +787,9 @@ pub struct VSCodeClone {
     terminal_scrollback: usize,
     terminal_selection: Option<((usize, usize), (usize, usize))>,
     terminal_menu: Option<Pos2>,
+    terminal_mouse_left_down: bool,
+    terminal_mouse_right_down: bool,
+    terminal_mouse_last_cell: Option<(usize, usize)>,
     terminal_sessions: Vec<Option<StoredTerminal>>,
     terminal_explicitly_closed: bool,
     terminal_split: bool,
@@ -1040,6 +1056,9 @@ impl VSCodeClone {
             terminal_scrollback: 0,
             terminal_selection: None,
             terminal_menu: None,
+            terminal_mouse_left_down: false,
+            terminal_mouse_right_down: false,
+            terminal_mouse_last_cell: None,
             terminal_sessions: Vec::new(),
             terminal_explicitly_closed: false,
             terminal_split: false,
@@ -6178,19 +6197,59 @@ impl VSCodeClone {
             let row = ((pos.y - body.top() - 5.0) / 16.0).floor().max(0.0) as usize;
             (row, col)
         };
-        if response.drag_started() {
+        let (mouse_mode, mouse_encoding) = self.terminal_parser.lock().ok().map(|parser| {
+            (parser.screen().mouse_protocol_mode(), parser.screen().mouse_protocol_encoding())
+        }).unwrap_or((vt100::MouseProtocolMode::None, vt100::MouseProtocolEncoding::Default));
+        let mouse_reporting = mouse_mode != vt100::MouseProtocolMode::None && !ui.input(|i| i.modifiers.shift);
+        if mouse_reporting {
+            if let Some(pos) = ui.input(|i| i.pointer.interact_pos()).filter(|pos| body.contains(*pos)) {
+                let (row, col) = grid_pos(pos);
+                let left_down = ui.input(|i| i.pointer.primary_down());
+                let right_down = ui.input(|i| i.pointer.secondary_down());
+                if left_down != self.terminal_mouse_left_down {
+                    let release = !left_down;
+                    if !release || mouse_mode != vt100::MouseProtocolMode::Press {
+                        let bytes = terminal_mouse_sequence(mouse_mode, mouse_encoding, if release { 3 } else { 0 }, row, col, release);
+                        self.terminal_write_bytes(&bytes);
+                    }
+                    self.terminal_mouse_left_down = left_down;
+                }
+                if right_down != self.terminal_mouse_right_down {
+                    let release = !right_down;
+                    if !release || mouse_mode != vt100::MouseProtocolMode::Press {
+                        let bytes = terminal_mouse_sequence(mouse_mode, mouse_encoding, if release { 3 } else { 2 }, row, col, release);
+                        self.terminal_write_bytes(&bytes);
+                    }
+                    self.terminal_mouse_right_down = right_down;
+                }
+                let motion_enabled = matches!(mouse_mode, vt100::MouseProtocolMode::AnyMotion) || (matches!(mouse_mode, vt100::MouseProtocolMode::ButtonMotion) && (left_down || right_down));
+                if motion_enabled && self.terminal_mouse_last_cell != Some((row, col)) {
+                    let button = if left_down || right_down { 32 } else { 35 };
+                    let bytes = terminal_mouse_sequence(mouse_mode, mouse_encoding, button, row, col, false);
+                    self.terminal_write_bytes(&bytes);
+                    self.terminal_mouse_last_cell = Some((row, col));
+                }
+                let delta = ui.input(|i| i.smooth_scroll_delta.y);
+                if delta != 0.0 {
+                    let button = if delta > 0.0 { 64 } else { 65 };
+                    let bytes = terminal_mouse_sequence(mouse_mode, mouse_encoding, button, row, col, false);
+                    self.terminal_write_bytes(&bytes);
+                }
+            }
+        }
+        if !mouse_reporting && response.drag_started() {
             if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
                 let pos = grid_pos(pos);
                 self.terminal_selection = Some((pos, pos));
             }
         }
-        if response.dragged() {
+        if !mouse_reporting && response.dragged() {
             if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
                 let pos = grid_pos(pos);
                 if let Some((start, _)) = self.terminal_selection { self.terminal_selection = Some((start, pos)); }
             }
         }
-        if response.drag_stopped() {
+        if !mouse_reporting && response.drag_stopped() {
             if let Some((start, end)) = self.terminal_selection {
                 if start == end { self.terminal_selection = None; }
                 else if (start.0, start.1) > (end.0, end.1) { self.terminal_selection = Some((end, start)); }
@@ -6201,7 +6260,7 @@ impl VSCodeClone {
             self.terminal_focused = true;
             self.terminal_menu = ui.input(|i| i.pointer.interact_pos());
         }
-        if response.hovered() {
+        if response.hovered() && !mouse_reporting {
             let delta = ui.input(|i| i.smooth_scroll_delta.y);
             if delta != 0.0 {
                 if let Ok(mut parser) = self.terminal_parser.lock() {

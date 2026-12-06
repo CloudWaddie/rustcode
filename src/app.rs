@@ -5237,7 +5237,18 @@ impl VSCodeClone {
                 "Explorer" => { self.activity = Activity::Explorer; self.sidebar_visible = true; }
                 "Toggle Panel" => self.panel_visible = !self.panel_visible,
                 "Close Editor" => { let ix = self.active_tab; self.close_tab(ix); }
-                "Search" | "Find" => { self.activity = Activity::Search; self.sidebar_visible = true; }
+                "Search" => { self.activity = Activity::Search; self.sidebar_visible = true; }
+                "Find" => { self.find_visible = true; self.find_needs_focus = true; }
+                "Undo" | "Redo" => {
+                    let undo = action == "Undo";
+                    ui.ctx().input_mut(|input| input.events.push(egui::Event::Key {
+                        key: if undo { Key::Z } else { Key::Y },
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::CTRL,
+                    }));
+                }
                 "Extensions" => { self.activity = Activity::Extensions; self.sidebar_visible = true; }
                 "New Text File" => {
                     self.untitled_count += 1;

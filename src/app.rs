@@ -959,7 +959,7 @@ fn paint_terminal_surface(p: &egui::Painter, char_w: f32, parser: &std::sync::Ar
                 }
                 let contents = cell.contents();
                 if !contents.trim().is_empty() {
-                    p.text(cell_rect.left_top(), Align2::LEFT_TOP, contents, mono(11.5), fg);
+                    p.text(cell_rect.left_top() + Vec2::new(0.0, 1.0), Align2::LEFT_TOP, contents, editor_mono(), fg);
                     if cell.underline() {
                         p.line_segment([cell_rect.left_bottom() + Vec2::new(0.0, -2.0), cell_rect.right_bottom() + Vec2::new(0.0, -2.0)], Stroke::new(1.0, fg));
                     }

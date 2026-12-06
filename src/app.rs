@@ -441,6 +441,7 @@ pub struct VSCodeClone {
     git_branch_cache: String,
     git_diff_cache: HashMap<PathBuf, Vec<(usize, char)>>,
     breakpoints: HashMap<PathBuf, HashSet<usize>>,
+    last_state_save: std::time::Instant,
     git_commit_message: String,
     git_status_dirty: bool,
     chat_input: String,
@@ -573,7 +574,7 @@ impl VSCodeClone {
         let (lsp_tx, lsp_rx) = std::sync::mpsc::channel();
         let lsp_workspace = workspace.clone();
         std::thread::spawn(move || { let _ = lsp_tx.send(LspClient::spawn(&lsp_workspace)); });
-        Self {
+        let mut app = Self {
             workspace,
             workspace_name,
             tree,
@@ -609,6 +610,7 @@ impl VSCodeClone {
             git_branch_cache: String::new(),
             git_diff_cache: HashMap::new(),
             breakpoints: HashMap::new(),
+            last_state_save: std::time::Instant::now(),
             git_commit_message: String::new(),
             git_status_dirty: true,
             chat_input: String::new(),
@@ -687,10 +689,93 @@ impl VSCodeClone {
             completion_open: false,
             completion_selected: 0,
             completion_explicit: false,
+        };
+        app.load_workspace_state();
+        app
+    }
+
+    fn state_file(&self) -> Option<PathBuf> {
+        use std::hash::{Hash, Hasher};
+        let home = std::env::var_os("HOME")?;
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.workspace.to_string_lossy().hash(&mut hasher);
+        Some(PathBuf::from(home).join(".local/state/rust-code").join(format!("{}.json", hasher.finish())))
+    }
+
+    fn load_workspace_state(&mut self) {
+        let Some(file) = self.state_file() else { return; };
+        let Ok(text) = fs::read_to_string(file) else { return; };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else { return; };
+        self.sidebar_visible = value.get("sidebarVisible").and_then(serde_json::Value::as_bool).unwrap_or(self.sidebar_visible);
+        self.chat_visible = value.get("chatVisible").and_then(serde_json::Value::as_bool).unwrap_or(self.chat_visible);
+        self.panel_visible = value.get("panelVisible").and_then(serde_json::Value::as_bool).unwrap_or(self.panel_visible);
+        self.activity = match value.get("activity").and_then(serde_json::Value::as_str).unwrap_or("explorer") {
+            "search" => Activity::Search,
+            "source-control" => Activity::SourceControl,
+            "run" => Activity::Run,
+            "extensions" => Activity::Extensions,
+            _ => Activity::Explorer,
+        };
+        if let Some(files) = value.get("files").and_then(serde_json::Value::as_array) {
+            let mut opened = false;
+            for file in files.iter().filter_map(serde_json::Value::as_str) {
+                let path = PathBuf::from(file);
+                if path.is_file() {
+                    self.open_file(path);
+                    opened = true;
+                }
+            }
+            if opened {
+                self.tabs.retain(|tab| !tab.welcome);
+                let active = value.get("activeFile").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
+                let welcome_visible = value.get("welcomeVisible").and_then(serde_json::Value::as_bool).unwrap_or(false);
+                if welcome_visible { self.tabs.insert(0, EditorTab::welcome()); }
+                self.active_tab = (active + usize::from(welcome_visible)).min(self.tabs.len().saturating_sub(1));
+            }
+        }
+        if let Some(items) = value.get("breakpoints").and_then(serde_json::Value::as_array) {
+            for item in items {
+                let Some(path) = item.get("path").and_then(serde_json::Value::as_str).map(PathBuf::from) else { continue; };
+                let lines = item.get("lines").and_then(serde_json::Value::as_array).into_iter().flatten()
+                    .filter_map(serde_json::Value::as_u64).map(|line| line as usize).collect::<HashSet<_>>();
+                if !lines.is_empty() { self.breakpoints.insert(path, lines); }
+            }
         }
     }
 
-
+    fn save_workspace_state(&mut self) {
+        let Some(file) = self.state_file() else { return; };
+        if let Some(parent) = file.parent() { let _ = fs::create_dir_all(parent); }
+        let files: Vec<String> = self.tabs.iter().filter_map(|tab| tab.path.as_ref().map(|path| path.to_string_lossy().to_string())).collect();
+        let activity = match self.activity {
+            Activity::Explorer => "explorer",
+            Activity::Search => "search",
+            Activity::SourceControl => "source-control",
+            Activity::Run => "run",
+            Activity::Extensions => "extensions",
+        };
+        let breakpoints = self.breakpoints.iter().map(|(path, lines)| {
+            let mut lines: Vec<_> = lines.iter().copied().collect();
+            lines.sort_unstable();
+            serde_json::json!({"path": path.to_string_lossy(), "lines": lines})
+        }).collect::<Vec<_>>();
+        let active_file = self.tabs.get(self.active_tab)
+            .and_then(|tab| tab.path.as_ref())
+            .and_then(|active| files.iter().position(|path| path == &active.to_string_lossy()))
+            .unwrap_or(0);
+        let value = serde_json::json!({
+            "version": 1,
+            "sidebarVisible": self.sidebar_visible,
+            "chatVisible": self.chat_visible,
+            "panelVisible": self.panel_visible,
+            "activity": activity,
+            "files": files,
+            "activeFile": active_file,
+            "welcomeVisible": self.tabs.iter().any(|tab| tab.welcome),
+            "breakpoints": breakpoints,
+        });
+        if let Ok(text) = serde_json::to_string_pretty(&value) { let _ = fs::write(file, text); }
+    }
 
     fn sync_split_editor_documents(&mut self) {
         if !self.editor_split { return; }
@@ -4248,6 +4333,10 @@ impl eframe::App for VSCodeClone {
         }
         if focus_right { self.swap_editor_groups(); }
         self.sync_split_editor_documents();
+        if self.last_state_save.elapsed() > std::time::Duration::from_secs(2) {
+            self.save_workspace_state();
+            self.last_state_save = std::time::Instant::now();
+        }
         ctx.request_repaint_after(std::time::Duration::from_millis(120));
     }
 }

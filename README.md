@@ -70,7 +70,7 @@ Development executables under Cargo's `target/` directory are not overwritten. S
 
 ## Implemented workbench features
 
-- Undecorated 1440×900 desktop workbench with VS Code-style titlebar, menu bar, command center, infobar, activity bar, primary sidebar, editor area, chat panel, bottom panel, and statusbar.
+- Undecorated 1440×900 desktop workbench with VS Code-style titlebar, menu bar, command center, infobar, activity bar, primary sidebar, editor area, chat panel, bottom panel, and statusbar. Per-workspace sessions restore open file tabs, the Welcome tab, layout visibility, activity selection, and breakpoints.
 - Animated sidebar, chat, panel, activity-state, and hover transitions.
 - Explorer tree with expansion, file-type icons, selection, new file/folder creation, rename, delete, cut/copy/paste, context menu, drag-and-drop file opening, refresh, and collapse-all.
 - Multi-tab editor with tab close/reorder, numbered tab shortcuts, dirty-state confirmation, save/save-all, untitled-file save behavior, cursor-line highlight, line numbers, indentation guides, minimap, viewport scrollbar, and editor scrolling.

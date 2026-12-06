@@ -1411,11 +1411,13 @@ impl VSCodeClone {
             if a >= b || b > tab.content.len() { return; }
             let selected = tab.content[a..b].to_string();
             let trimmed = selected.trim();
-            if trimmed.starts_with("/*") && trimmed.ends_with("*/") {
-                let inner = trimmed.strip_prefix("/*").and_then(|text| text.strip_suffix("*/")).unwrap_or(trimmed).trim().to_string();
+            let extension = Self::syntax_extension_for(tab);
+            let (open, close) = if matches!(extension.as_str(), "md" | "html" | "xml") { ("<!--", "-->") } else { ("/*", "*/") };
+            if trimmed.starts_with(open) && trimmed.ends_with(close) {
+                let inner = trimmed.strip_prefix(open).and_then(|text| text.strip_suffix(close)).unwrap_or(trimmed).trim().to_string();
                 tab.content.replace_range(a..b, &inner);
             } else {
-                tab.content.replace_range(a..b, &format!("/* {selected} */"));
+                tab.content.replace_range(a..b, &format!("{open} {selected} {close}"));
             }
         }
     }

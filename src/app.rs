@@ -13031,6 +13031,8 @@ impl VSCodeClone {
                 }
             } else if let Some(path) = action.strip_prefix("workspace:") {
                 self.pending_workspace = Some(PathBuf::from(path));
+            } else if let Some(path) = action.strip_prefix("file:") {
+                self.open_file(PathBuf::from(path));
             } else if let Some(command) = action.strip_prefix("extension-command:") {
                 if !self.extension_host.execute_command(command) { self.notify(format!("Extension command unavailable: {command}")); }
             } else {

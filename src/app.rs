@@ -546,6 +546,7 @@ pub struct VSCodeClone {
     editor_selection_end: usize,
     navigation_history: Vec<(PathBuf, usize, usize)>,
     recent_files: Vec<PathBuf>,
+    closed_files: Vec<PathBuf>,
     navigation_index: isize,
     navigating_history: bool,
     find_match_index: usize,
@@ -769,6 +770,7 @@ impl VSCodeClone {
             editor_selection_end: 0,
             navigation_history: Vec::new(),
             recent_files: Vec::new(),
+            closed_files: Vec::new(),
             navigation_index: -1,
             navigating_history: false,
             find_match_index: 0,
@@ -1272,6 +1274,7 @@ impl VSCodeClone {
 
     fn remove_tab(&mut self, index: usize) {
         if index < self.tabs.len() {
+            if let Some(path) = self.tabs[index].path.clone() { self.closed_files.push(path); self.closed_files.truncate(30); }
             self.tabs.remove(index);
             if self.tabs.is_empty() {
                 self.tabs.push(EditorTab::welcome());
@@ -1555,6 +1558,7 @@ impl VSCodeClone {
         let mut select_word = false;
         let mut select_line = false;
         let mut block_comment = false;
+        let mut reopen_closed = false;
         let mut markdown_preview = false;
         let mut document_symbols = false;
         ctx.input(|input| {
@@ -1649,7 +1653,8 @@ impl VSCodeClone {
                         if modifiers.ctrl { run_without_debug = true; } else { start_debug = true; }
                     }
                     if modifiers.ctrl && modifiers.shift && *key == Key::B { build_task = true; }
-                    if modifiers.ctrl && !modifiers.shift && *key == Key::T { workspace_symbols = true; }
+                    if modifiers.ctrl && modifiers.shift && *key == Key::T { reopen_closed = true; }
+                    else if modifiers.ctrl && !modifiers.shift && *key == Key::T { workspace_symbols = true; }
                     if modifiers.ctrl && modifiers.shift && *key == Key::O { document_symbols = true; }
                     if modifiers.alt && modifiers.shift && *key == Key::F { format_document = true; }
                     if *key == Key::Escape && self.find_visible { self.find_visible = false; }
@@ -1666,6 +1671,9 @@ impl VSCodeClone {
         if start_debug { self.start_debugging(); }
         if run_without_debug { self.run_without_debugging(); }
         if build_task { self.run_build_task(); }
+        if reopen_closed {
+            if let Some(path) = self.closed_files.pop().filter(|path| path.is_file()) { self.open_file(path); }
+        }
         if workspace_symbols {
             self.command_palette = true;
             self.command_query = "#".into();

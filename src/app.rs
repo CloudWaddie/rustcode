@@ -12473,9 +12473,15 @@ impl eframe::App for VSCodeClone {
                     let message = event.value.get("message").and_then(serde_json::Value::as_str).unwrap_or_default();
                     self.output_log.push(format!("[{name}] {message}"));
                 }
+                "terminal" => {
+                    self.panel_visible = true;
+                    self.bottom_tab = 3;
+                    self.create_terminal();
+                }
                 "terminalText" => {
                     let message = event.value.get("message").and_then(serde_json::Value::as_str).unwrap_or_default();
                     self.terminal_write_bytes(message.as_bytes());
+                    self.terminal_write_bytes(b"\n");
                 }
                 "configurationChanged" => self.load_user_settings(),
                 "editActive" => self.apply_extension_edit(&event.extension, &event.value),

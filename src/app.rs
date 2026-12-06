@@ -9721,9 +9721,11 @@ impl VSCodeClone {
             }
             if self.bottom_tab == 0 {
                 let mut problems: Vec<(PathBuf, usize, usize, String, u64)> = Vec::new();
-                for (path, diagnostics) in &self.lsp_diagnostics {
-                    for (line, col, _, _, message, severity) in diagnostics {
-                        problems.push((path.clone(), *line, *col, message.clone(), *severity));
+                for diagnostics in [&self.lsp_diagnostics, &self.task_diagnostics] {
+                    for (path, diagnostics) in diagnostics {
+                        for (line, col, _, _, message, severity) in diagnostics {
+                            problems.push((path.clone(), *line, *col, message.clone(), *severity));
+                        }
                     }
                 }
                 problems.sort_by_key(|(path, line, col, _, _)| (path.clone(), *line, *col));

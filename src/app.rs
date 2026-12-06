@@ -1683,6 +1683,12 @@ fn preserve_case_replacement(original: &str, replacement: &str) -> String {
     replacement.to_string()
 }
 
+fn expand_find_replacement(caps: &regex::Captures, template: &str, preserve_case: bool) -> String {
+    let mut replacement = String::new();
+    caps.expand(template, &mut replacement);
+    if preserve_case { preserve_case_replacement(caps.get(0).map(|m| m.as_str()).unwrap_or_default(), &replacement) } else { replacement }
+}
+
 impl VSCodeClone {
     pub fn new(workspace: PathBuf) -> Self {
         let original_workspace = workspace.clone();
@@ -7850,15 +7856,14 @@ impl VSCodeClone {
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
             let replacement_template = self.replace_query.clone();
             let preserve_case = self.find_preserve_case;
-            let replacer = |caps: &regex::Captures| {
-                let mut replacement = String::new();
-                caps.expand(&replacement_template, &mut replacement);
-                if preserve_case { preserve_case_replacement(caps.get(0).map(|m| m.as_str()).unwrap_or_default(), &replacement) } else { replacement }
-            };
+            let replacer = |caps: &regex::Captures| expand_find_replacement(caps, &replacement_template, preserve_case);
             if all {
                 tab.content = regex.replace_all(&tab.content, replacer).to_string();
-            } else {
-                tab.content = regex.replace(&tab.content, replacer).to_string();
+            } else if let Some(captures) = regex.captures_iter(&tab.content).nth(self.find_match_index).or_else(|| regex.captures(&tab.content)) {
+                if let Some(found) = captures.get(0) {
+                    let replacement = expand_find_replacement(&captures, &replacement_template, preserve_case);
+                    tab.content.replace_range(found.range(), &replacement);
+                }
             }
         }
     }

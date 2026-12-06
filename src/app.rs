@@ -5074,10 +5074,12 @@ impl VSCodeClone {
                         p.line_segment([Pos2::new(x, link_y), Pos2::new(x + width, link_y)], Stroke::new(1.0, LINK));
                     }
                 }
-                let spaces = text.chars().take_while(|ch| *ch == ' ').count();
-                for indent in (self.tab_size..=spaces).step_by(self.tab_size.max(1)) {
-                    let x = rect.left() + gutter_w + indent as f32 * indent_char_w;
-                    p.line_segment([Pos2::new(x, y - LINE_H * 0.5 + 2.0), Pos2::new(x, y + LINE_H * 0.5 - 2.0)], Stroke::new(1.0, Color32::from_rgb(0x2a, 0x2b, 0x2c)));
+                if self.custom_setting("editor.guides.bracketPairs", true) {
+                    let spaces = text.chars().take_while(|ch| *ch == ' ').count();
+                    for indent in (self.tab_size..=spaces).step_by(self.tab_size.max(1)) {
+                        let x = rect.left() + gutter_w + indent as f32 * indent_char_w;
+                        p.line_segment([Pos2::new(x, y - LINE_H * 0.5 + 2.0), Pos2::new(x, y + LINE_H * 0.5 - 2.0)], Stroke::new(1.0, Color32::from_rgb(0x2a, 0x2b, 0x2c)));
+                    }
                 }
                 if self.render_whitespace {
                     for (column, ch) in text.chars().enumerate().take(180) {
@@ -5088,7 +5090,7 @@ impl VSCodeClone {
                         }
                     }
                 }
-                if cursor_word.len() > 1 {
+                if cursor_word.len() > 1 && self.custom_setting("editor.occurrencesHighlight", true) {
                     for (byte_index, _) in text.match_indices(&cursor_word) {
                         let before = text[..byte_index].chars().last();
                         let after = text[byte_index + cursor_word.len()..].chars().next();
@@ -5184,7 +5186,16 @@ impl VSCodeClone {
             }
         }
         if show_code_actions { self.request_code_actions(); }
-        let scroll_target = self.editor_scroll_target.take();
+        let scroll_target = self.editor_scroll_target.take().map(|target| {
+            if self.custom_setting("editor.smoothScrolling", false) {
+                let next = self.editor_scroll + (target - self.editor_scroll) * 0.32;
+                if (target - next).abs() > 0.8 {
+                    self.editor_scroll_target = Some(target);
+                    ui.ctx().request_repaint();
+                    next
+                } else { target }
+            } else { target }
+        });
         let completion_context = self.tabs.get(self.active_tab).and_then(|tab| {
             if tab.welcome || tab.settings_ui || tab.keybindings_ui { return None; }
             let extension = Self::syntax_extension_for(tab);
@@ -5274,6 +5285,7 @@ impl VSCodeClone {
         }
         let parameter_hints_enabled = self.custom_setting("editor.parameterHints.enabled", true);
         let folding_enabled = self.custom_setting("editor.folding", true);
+        let bracket_pair_colorization = self.custom_setting("editor.bracketPairColorization.enabled", true);
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
             let extension = Self::syntax_extension_for(tab);
             let is_rust_file = extension == "rs";
@@ -5400,7 +5412,7 @@ impl VSCodeClone {
                         }
                     }
                 }
-                if !tab.welcome && !tab.settings_ui && !tab.keybindings_ui {
+                if !tab.welcome && !tab.settings_ui && !tab.keybindings_ui && bracket_pair_colorization {
                     let colors = [
                         Color32::from_rgb(0xff, 0xd7, 0x00),
                         Color32::from_rgb(0xda, 0x70, 0xd6),

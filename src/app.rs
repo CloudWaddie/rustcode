@@ -2913,6 +2913,7 @@ impl VSCodeClone {
         let row_h = 22.0;
         let mut y = section_y + 22.0;
         if self.creating_file {
+            let create_enter = ui.input(|i| i.key_pressed(Key::Enter));
             let input_rect = Rect::from_min_size(Pos2::new(rect.left() + 25.0, y + 1.0), Vec2::new(rect.width() - 38.0, 20.0));
             ui.scope_builder(UiBuilder::new().max_rect(input_rect).layout(Layout::left_to_right(Align::Center)), |ui| {
                 let edit = egui::TextEdit::singleline(&mut self.new_file_name)
@@ -2925,7 +2926,7 @@ impl VSCodeClone {
                 out.request_focus();
             });
             p.rect_stroke(input_rect, CornerRadius::same(2), Stroke::new(1.0, ACCENT), StrokeKind::Inside);
-            if ui.input(|i| i.key_pressed(Key::Enter)) && !self.new_file_name.trim().is_empty() {
+            if create_enter && !self.new_file_name.trim().is_empty() {
                 let path = self.workspace.join(self.new_file_name.trim());
                 let created = if self.creating_folder {
                     fs::create_dir_all(&path).is_ok()

@@ -25,11 +25,63 @@ pub fn quiet_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Comm
     command
 }
 
+#[cfg(not(windows))]
+fn fontconfig_match(query: &str, field: &str) -> Option<String> {
+    let output = quiet_command("fc-match").arg("-f").arg(field).arg(query).output().ok()?;
+    output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_string()).filter(|value| !value.is_empty())
+}
+
+#[cfg(not(windows))]
+fn exact_system_font(family: &str, bold: bool) -> Option<Vec<u8>> {
+    let query = if bold { format!("{family}:style=Bold") } else { family.to_string() };
+    let matched = fontconfig_match(&query, "%{family}")?;
+    let exact = matched.split(',').next().unwrap_or_default().trim().eq_ignore_ascii_case(family);
+    if !exact { return None; }
+    let path = fontconfig_match(&query, "%{file}")?;
+    std::fs::read(path).ok()
+}
+
+#[cfg(not(windows))]
+fn generic_system_font(family: &str, bold: bool) -> Option<Vec<u8>> {
+    let query = if bold { format!("{family}:style=Bold") } else { family.to_string() };
+    let path = fontconfig_match(&query, "%{file}")?;
+    std::fs::read(path).ok()
+}
+
 fn install_fonts(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
     #[cfg(windows)]
     if let Ok(segoe) = std::fs::read(r"C:\Windows\Fonts\segoeui.ttf") {
         fonts.font_data.insert("Segoe UI".into(), Arc::new(FontData::from_owned(segoe)));
+    }
+    #[cfg(not(windows))]
+    {
+        if let Some(system) = generic_system_font("system-ui", false) {
+            fonts.font_data.insert("SystemUI".into(), Arc::new(FontData::from_owned(system)));
+        }
+        if let Some(system_bold) = generic_system_font("system-ui", true) {
+            fonts.font_data.insert("SystemUIBold".into(), Arc::new(FontData::from_owned(system_bold)));
+        }
+        let mono = ["Ubuntu Mono", "Liberation Mono", "DejaVu Sans Mono"].iter()
+            .find(|family| exact_system_font(family, false).is_some())
+            .copied();
+        if let Some(family) = mono {
+            if let Some(regular) = exact_system_font(family, false) {
+                fonts.font_data.insert("SystemMono".into(), Arc::new(FontData::from_owned(regular)));
+            }
+            if let Some(bold) = exact_system_font(family, true) {
+                fonts.font_data.insert("SystemMonoBold".into(), Arc::new(FontData::from_owned(bold)));
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        if let Ok(consolas) = std::fs::read(r"C:\Windows\Fonts\consola.ttf") {
+            fonts.font_data.insert("SystemMono".into(), Arc::new(FontData::from_owned(consolas)));
+        }
+        if let Ok(consolas_bold) = std::fs::read(r"C:\Windows\Fonts\consolab.ttf") {
+            fonts.font_data.insert("SystemMonoBold".into(), Arc::new(FontData::from_owned(consolas_bold)));
+        }
     }
     fonts.font_data.insert(
         "DejaVuSans".into(),
@@ -66,9 +118,12 @@ fn install_fonts(ctx: &egui::Context) {
         if family == FontFamily::Proportional {
             #[cfg(windows)]
             if fonts.font_data.contains_key("Segoe UI") { list.insert(1, "Segoe UI".into()); }
-            list.insert(if fonts.font_data.contains_key("Segoe UI") { 2 } else { 1 }, "DejaVuSans".into());
+            #[cfg(not(windows))]
+            if fonts.font_data.contains_key("SystemUI") { list.insert(1, "SystemUI".into()); }
+            list.insert(if fonts.font_data.contains_key("Segoe UI") || fonts.font_data.contains_key("SystemUI") { 2 } else { 1 }, "DejaVuSans".into());
         } else {
-            list.insert(1, "DejaVuSansMono".into());
+            if fonts.font_data.contains_key("SystemMono") { list.insert(1, "SystemMono".into()); }
+            list.insert(if fonts.font_data.contains_key("SystemMono") { 2 } else { 1 }, "DejaVuSansMono".into());
         }
     }
     fonts.families.insert(
@@ -81,11 +136,11 @@ fn install_fonts(ctx: &egui::Context) {
     );
     fonts.families.insert(
         FontFamily::Name("mono-bold".into()),
-        vec!["DejaVuSansMonoBold".into(), "DejaVuSansMono".into(), "codicon".into(), "seti".into()],
+        vec![if fonts.font_data.contains_key("SystemMonoBold") { "SystemMonoBold".into() } else { "DejaVuSansMonoBold".into() }, if fonts.font_data.contains_key("SystemMono") { "SystemMono".into() } else { "DejaVuSansMono".into() }, "codicon".into(), "seti".into()],
     );
     fonts.families.insert(
         FontFamily::Name("bold".into()),
-        vec!["DejaVuSansBold".into(), "DejaVuSans".into(), "codicon".into(), "seti".into()],
+        vec![if fonts.font_data.contains_key("SystemUIBold") { "SystemUIBold".into() } else { "DejaVuSansBold".into() }, if fonts.font_data.contains_key("SystemUI") { "SystemUI".into() } else { "DejaVuSans".into() }, "codicon".into(), "seti".into()],
     );
     ctx.set_fonts(fonts);
 }

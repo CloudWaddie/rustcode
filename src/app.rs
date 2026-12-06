@@ -122,6 +122,18 @@ fn terminal_color(color: vt100::Color, default: Color32) -> Color32 {
     }
 }
 
+fn terminal_line_text(screen: &vt100::Screen, row: u16, cols: u16) -> String {
+    let mut out = String::new();
+    for col in 0..cols {
+        if let Some(cell) = screen.cell(row, col) {
+            if cell.is_wide_continuation() { continue; }
+            let contents = cell.contents();
+            if contents.is_empty() { out.push(' '); } else { out.push_str(&contents); }
+        }
+    }
+    out
+}
+
 fn paint_terminal_surface(p: &egui::Painter, parser: &std::sync::Arc<std::sync::Mutex<vt100::Parser>>, rect: Rect, focused: bool, selection: Option<((usize, usize), (usize, usize))>) {
     let char_w = 7.0;
     let row_h = 16.0;
@@ -154,6 +166,14 @@ fn paint_terminal_surface(p: &egui::Painter, parser: &std::sync::Arc<std::sync::
                         p.line_segment([cell_rect.left_bottom() + Vec2::new(0.0, -2.0), cell_rect.right_bottom() + Vec2::new(0.0, -2.0)], Stroke::new(1.0, fg));
                     }
                 }
+            }
+        }
+        for row in 0..rows {
+            let line = terminal_line_text(screen, row, cols);
+            for (start, end, _) in url_spans(&line) {
+                let x = origin.x + start as f32 * char_w;
+                let y = origin.y + row as f32 * row_h + row_h - 3.0;
+                p.line_segment([Pos2::new(x, y), Pos2::new(x + (end - start) as f32 * char_w, y)], Stroke::new(1.0, LINK));
             }
         }
         if !screen.hide_cursor() {
@@ -6316,6 +6336,25 @@ impl VSCodeClone {
                                 parser.set_scrollback(next);
                             }
                         }
+                    }
+                }
+            }
+            if ui.input(|i| i.modifiers.ctrl && i.pointer.primary_clicked()) {
+                if let Some(pos) = ui.input(|i| i.pointer.interact_pos()).filter(|pos| active_terminal_body.contains(*pos)) {
+                    let row = ((pos.y - active_terminal_body.top() - 5.0) / 16.0).floor().max(0.0) as u16;
+                    let col = ((pos.x - active_terminal_body.left() - 12.0) / 7.0).floor().max(0.0) as usize;
+                    let cols = ((active_terminal_body.width() - 24.0) / 7.0).floor().max(1.0) as u16;
+                    let url = self.terminal_parser.lock().ok().and_then(|parser| {
+                        let line = terminal_line_text(parser.screen(), row, cols);
+                        url_spans(&line).into_iter().find(|(start, end, _)| col >= *start && col < *end).map(|(_, _, url)| url)
+                    });
+                    if let Some(url) = url {
+                        #[cfg(windows)]
+                        let _ = crate::quiet_command("cmd").args(["/C", "start", "", &url]).spawn();
+                        #[cfg(target_os = "macos")]
+                        let _ = crate::quiet_command("open").arg(&url).spawn();
+                        #[cfg(all(unix, not(target_os = "macos")))]
+                        let _ = crate::quiet_command("xdg-open").arg(&url).spawn();
                     }
                 }
             }

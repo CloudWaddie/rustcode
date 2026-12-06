@@ -42,6 +42,7 @@ const completionProviders = new Map();
 const hoverProviders = new Map();
 const formattingProviders = new Map();
 const documentSymbolProviders = new Map();
+const definitionProviders = new Map();
 let nextStatusBarItemId = 1;
 const activeEditorEmitter = new EventEmitter();
 const textDocumentEmitter = new EventEmitter();
@@ -287,6 +288,14 @@ const vscode = {
       send({ type: 'registerCompletionProvider', id, languages });
       return makeDisposable(() => { completionProviders.delete(id); send({ type: 'unregisterCompletionProvider', id }); });
     },
+    registerDefinitionProvider(selector, provider) {
+      const id = nextProviderId++;
+      const selectors = Array.isArray(selector) ? selector : [selector];
+      const languages = selectors.map((item) => typeof item === 'string' ? item : (item && item.language || '*')).filter(Boolean);
+      definitionProviders.set(id, { provider, languages });
+      send({ type: 'registerDefinitionProvider', id, languages });
+      return makeDisposable(() => { definitionProviders.delete(id); send({ type: 'unregisterDefinitionProvider', id }); });
+    },
     registerDocumentSymbolProvider(selector, provider) {
       const id = nextProviderId++;
       const selectors = Array.isArray(selector) ? selector : [selector];
@@ -383,6 +392,27 @@ pendingLines.on('line', (line) => {
     const contentChanges = oldText === undefined || oldText === text ? [] : documentContentChange(oldText, text);
     activeEditorEmitter.fire(activeEditor);
     textDocumentEmitter.fire({ document, contentChanges });
+  }
+  if (message.type === 'definitionRequest') {
+    const entry = definitionProviders.get(message.providerId);
+    if (!entry || !entry.provider || typeof entry.provider.provideDefinition !== 'function') {
+      send({ type: 'definitionResult', requestId: message.requestId, locations: [] });
+    } else {
+      const text = message.text || '';
+      const lines = text.split(/\r\n|\r|\n/);
+      const document = { fileName: message.file || '', uri: Uri.file(message.file || ''), languageId: message.language || 'plaintext', lineCount: lines.length, getText() { return text; }, lineAt(line) { return { text: lines[line] || '', lineNumber: line }; } };
+      const position = new vscode.Position(message.line || 0, message.character || 0);
+      const token = { isCancellationRequested: false, onCancellationRequested() { return makeDisposable(() => {}); } };
+      const serializeLocation = (location) => ({
+        file: location.targetUri && location.targetUri.fsPath || location.uri && location.uri.fsPath || '',
+        range: rangeValue(location.targetRange || location.range),
+        selectionRange: rangeValue(location.targetSelectionRange || location.range)
+      });
+      Promise.resolve(entry.provider.provideDefinition(document, position, token)).then((result) => {
+        const locations = (Array.isArray(result) ? result : result ? [result] : []).map(serializeLocation).filter((location) => location.file);
+        send({ type: 'definitionResult', requestId: message.requestId, locations });
+      }).catch(() => send({ type: 'definitionResult', requestId: message.requestId, locations: [] }));
+    }
   }
   if (message.type === 'documentSymbolRequest') {
     const entry = documentSymbolProviders.get(message.providerId);

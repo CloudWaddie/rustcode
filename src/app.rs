@@ -1695,6 +1695,8 @@ pub struct VSCodeClone {
     extension_hover_text: Option<(PathBuf, usize, usize, String)>,
     extension_hover_request: Option<u64>,
     extension_hover_position: Option<(PathBuf, usize, usize)>,
+    extension_definition_providers: Vec<(String, u64, Vec<String>)>,
+    extension_definition_request: Option<u64>,
     extension_document_symbol_providers: Vec<(String, u64, Vec<String>)>,
     extension_document_symbol_request: Option<(u64, PathBuf)>,
     extension_document_symbol_requested: HashMap<PathBuf, u64>,
@@ -2124,6 +2126,8 @@ impl VSCodeClone {
             extension_hover_text: None,
             extension_hover_request: None,
             extension_hover_position: None,
+            extension_definition_providers: Vec::new(),
+            extension_definition_request: None,
             extension_document_symbol_providers: Vec::new(),
             extension_document_symbol_request: None,
             extension_document_symbol_requested: HashMap::new(),
@@ -2899,6 +2903,32 @@ impl VSCodeClone {
             "selectionEmpty": self.editor_selection_len == 0,
             "language": language
         }));
+    }
+
+    fn request_extension_definition(&mut self, path: &Path, line: usize, character: usize) -> bool {
+        let language = path_lsp_language(path).unwrap_or("plaintext").to_string();
+        let providers: Vec<(String, u64)> = self.extension_definition_providers.iter()
+            .filter(|(_, _, languages)| languages.iter().any(|item| item == "*" || item == &language))
+            .map(|(extension, provider, _)| (extension.clone(), *provider))
+            .collect();
+        if providers.is_empty() { return false; }
+        let Some(text) = self.tabs.iter().find(|tab| tab.path.as_ref() == Some(&path.to_path_buf())).map(|tab| tab.content.clone()) else { return false; };
+        self.extension_completion_sequence += 1;
+        let request_id = self.extension_completion_sequence;
+        self.extension_definition_request = Some(request_id);
+        for (extension, provider_id) in providers {
+            self.extension_host.send_to(&extension, &serde_json::json!({
+                "type":"definitionRequest",
+                "requestId":request_id,
+                "providerId":provider_id,
+                "file":path.to_string_lossy(),
+                "language":language,
+                "text":text,
+                "line":line,
+                "character":character
+            }));
+        }
+        true
     }
 
     fn request_extension_document_symbols(&mut self, path: &Path) {
@@ -12041,11 +12071,14 @@ impl VSCodeClone {
 
     fn go_to_definition(&mut self) {
         let definition_position = self.tabs.get(self.active_tab).and_then(|tab| {
-            if tab.path.as_ref().and_then(|path| path_lsp_language(path)).is_some() {
-                tab.path.clone().map(|path| (path, tab.cursor_line, tab.cursor_col))
-            } else { None }
+            tab.path.clone().and_then(|path| {
+                let language = path_lsp_language(&path).unwrap_or("plaintext");
+                let has_provider = path_lsp_language(&path).is_some() || self.extension_definition_providers.iter().any(|(_, _, languages)| languages.iter().any(|item| item == "*" || item == language));
+                has_provider.then_some((path, tab.cursor_line, tab.cursor_col))
+            })
         });
         if let Some((path, line, col)) = definition_position {
+            if self.request_extension_definition(&path, line, col) { return; }
             if let Some(lsp) = &mut self.lsp {
                 if let Some(id) = lsp.definition(&path, line, col) {
                     self.lsp_definition_request = Some((id, std::time::Instant::now()));
@@ -13015,6 +13048,36 @@ impl eframe::App for VSCodeClone {
                 "statusBarItemDisposed" => {
                     let id = event.value.get("id").and_then(serde_json::Value::as_u64).unwrap_or(0);
                     self.extension_status_items.remove(&format!("{}:{id}", event.extension));
+                }
+                "registerDefinitionProvider" => {
+                    let id = event.value.get("id").and_then(serde_json::Value::as_u64).unwrap_or(0);
+                    let languages = event.value.get("languages").and_then(serde_json::Value::as_array).map(|items| items.iter().filter_map(|item| item.as_str().map(str::to_string)).collect()).unwrap_or_default();
+                    self.extension_definition_providers.push((event.extension.clone(), id, languages));
+                }
+                "unregisterDefinitionProvider" => {
+                    let id = event.value.get("id").and_then(serde_json::Value::as_u64).unwrap_or(0);
+                    self.extension_definition_providers.retain(|(extension, provider, _)| !(extension == &event.extension && *provider == id));
+                }
+                "definitionResult" => {
+                    if Some(event.value.get("requestId").and_then(serde_json::Value::as_u64).unwrap_or(0)) == self.extension_definition_request {
+                        self.extension_definition_request = None;
+                        if let Some(location) = event.value.get("locations").and_then(serde_json::Value::as_array).and_then(|items| items.first()) {
+                            let file = location.get("file").and_then(serde_json::Value::as_str).unwrap_or_default();
+                            let path = PathBuf::from(file);
+                            if path.is_file() {
+                                let range = location.get("selectionRange").or_else(|| location.get("range")).cloned().unwrap_or_default();
+                                let start = range.get("start").cloned().unwrap_or_default();
+                                let line = start.get("line").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
+                                let col = start.get("character").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
+                                self.open_file(path);
+                                if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                                    tab.cursor_line = line;
+                                    tab.cursor_col = col;
+                                }
+                                self.editor_scroll_target = Some((line as f32 * editor_line_height() - 95.0).max(0.0));
+                            } else { self.fallback_go_to_definition(); }
+                        } else { self.fallback_go_to_definition(); }
+                    }
                 }
                 "registerDocumentSymbolProvider" => {
                     let id = event.value.get("id").and_then(serde_json::Value::as_u64).unwrap_or(0);

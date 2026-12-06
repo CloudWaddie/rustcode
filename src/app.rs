@@ -6820,13 +6820,16 @@ impl VSCodeClone {
             if y_status != ' ' || x_status == '?' { entries.push((false, line)); }
         }
         let mut current_section = None;
+        let has_staged_group = entries.iter().any(|(staged, _)| *staged);
+        let has_unstaged_group = entries.iter().any(|(staged, _)| !*staged);
+        let single_group = !(has_staged_group && has_unstaged_group);
         for (staged_section, line) in entries.iter().take(24) {
             if current_section != Some(*staged_section) {
                 current_section = Some(*staged_section);
                 let xy = &line[..2.min(line.len())];
                 let conflicted = xy.contains('U') || xy == "AA" || xy == "DD";
                 let heading = if conflicted && !*staged_section { "Merge Changes" } else if *staged_section { "Staged Changes" } else { "Changes" };
-                p.text(Pos2::new(rect.left() + 14.0, y), Align2::LEFT_CENTER, heading, font(10.5), FG_DIM());
+                if !(single_group && heading == "Changes") { p.text(Pos2::new(rect.left() + 14.0, y), Align2::LEFT_CENTER, heading, font(10.5), FG_DIM()); }
                 let all_rect = Rect::from_center_size(Pos2::new(rect.right() - 24.0, y), Vec2::splat(17.0));
                 let all_response = Self::hover_response(ui, all_rect, &format!("git-section-all-{staged_section}"));
                 Self::paint_hover(ui, &all_response, all_rect, 3, 0x18);

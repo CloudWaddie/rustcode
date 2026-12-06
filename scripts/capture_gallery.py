@@ -116,8 +116,16 @@ def panel_open(wid):
 
 
 def capture_active(path):
-    out = subprocess.run(["xdotool", "getactivewindow"], env={**os.environ, "DISPLAY": DISPLAY}, stdout=subprocess.PIPE, text=True)
-    wid = out.stdout.strip()
+    wid = ""
+    listing = subprocess.run(["wmctrl", "-l"], env={**os.environ, "DISPLAY": DISPLAY}, stdout=subprocess.PIPE, text=True).stdout
+    for line in reversed(listing.strip().splitlines()):
+        parts = line.split(None, 3)
+        if len(parts) == 4 and any(name in parts[3] for name in ("Open File", "Save File", "Select Folder")):
+            wid = parts[0]
+            break
+    if not wid:
+        out = subprocess.run(["xdotool", "getactivewindow"], env={**os.environ, "DISPLAY": DISPLAY}, stdout=subprocess.PIPE, text=True)
+        wid = out.stdout.strip()
     if wid:
         subprocess.run(["timeout", "6s", "import", "-display", DISPLAY, "-window", wid, str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 

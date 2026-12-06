@@ -6904,7 +6904,7 @@ impl VSCodeClone {
                 "run" => { self.activity = Activity::Run; self.sidebar_visible = true; }
                 "start-debugging" => self.start_debugging(),
                 "run-without-debugging" => self.run_without_debugging(),
-                "run-task" => self.task_picker_open = true,
+                "run-task" => { self.task_picker_open = true; self.task_picker_selected = 0; },
                 "build-task" => self.run_build_task(),
                 "test-task" => self.run_test_task(),
                 "extensions" => { self.activity = Activity::Extensions; self.sidebar_visible = true; }

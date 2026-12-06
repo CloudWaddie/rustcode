@@ -4986,6 +4986,7 @@ impl VSCodeClone {
         let hidden_editor_lines = if overlay_folding_enabled { folded_hidden_lines(&editor_lines, &overlay_folds) } else { HashSet::new() };
         let visible_editor_lines: Vec<usize> = (0..line_count).filter(|line| !hidden_editor_lines.contains(line)).collect();
         let cursor_word = self.tabs.get(self.active_tab).map(|tab| word_at(&tab.content, tab.cursor_line, tab.cursor_col)).unwrap_or_default();
+        let selection_highlight = if self.custom_setting("editor.selectionHighlight", true) { self.selected_editor_text().filter(|text| !text.contains('\n') && !text.trim().is_empty()) } else { None };
         let find_ranges = if self.find_visible && !self.find_query.is_empty() { self.find_matches_detailed() } else { Vec::new() };
         let active_file = self.tabs.get(self.active_tab).and_then(|tab| tab.path.clone());
         let clicked_editor_link = if self.custom_setting("editor.links", true) && ui.input(|i| i.modifiers.ctrl && i.pointer.primary_clicked()) {
@@ -5088,6 +5089,14 @@ impl VSCodeClone {
                             if ch == ' ' { p.circle_filled(Pos2::new(x, y), 0.8, Color32::from_rgb(0x4b, 0x4d, 0x4e)); }
                             else { p.line_segment([Pos2::new(x - 3.0, y), Pos2::new(x + 3.0, y)], Stroke::new(1.0, Color32::from_rgb(0x4b, 0x4d, 0x4e))); }
                         }
+                    }
+                }
+                if let Some(selected) = selection_highlight.as_ref().filter(|selected| selected.len() > 1) {
+                    for (byte_index, _) in text.match_indices(selected) {
+                        let column = text[..byte_index].chars().count();
+                        let x = rect.left() + gutter_w + column as f32 * indent_char_w;
+                        let occurrence_rect = Rect::from_min_size(Pos2::new(x, y - LINE_H * 0.5 + 2.0), Vec2::new(selected.chars().count() as f32 * indent_char_w, LINE_H - 4.0));
+                        p.rect_filled(occurrence_rect, CornerRadius::same(2), Color32::from_rgba_unmultiplied(0x52, 0x5a, 0x66, 46));
                     }
                 }
                 if cursor_word.len() > 1 && self.custom_setting("editor.occurrencesHighlight", true) {

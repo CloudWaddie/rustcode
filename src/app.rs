@@ -12477,6 +12477,7 @@ impl eframe::App for VSCodeClone {
                     let message = event.value.get("message").and_then(serde_json::Value::as_str).unwrap_or_default();
                     self.terminal_write_bytes(message.as_bytes());
                 }
+                "configurationChanged" => self.load_user_settings(),
                 "editActive" => self.apply_extension_edit(&event.extension, &event.value),
                 "saveActive" => self.save_active(),
                 "openFile" => {

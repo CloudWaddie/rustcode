@@ -12,7 +12,7 @@ pub struct GdbMiClient {
 }
 
 impl GdbMiClient {
-    pub fn spawn(program: &Path, args: &[String], cwd: &Path, breakpoints: &[(String, usize)]) -> Result<Self, String> {
+    pub fn spawn(program: &Path, args: &[String], cwd: &Path, breakpoints: &[(String, usize)], function_breakpoints: &[String]) -> Result<Self, String> {
         let mut command = crate::quiet_command("gdb");
         command
             .arg("-q")
@@ -56,6 +56,9 @@ impl GdbMiClient {
         for (file, line) in breakpoints {
             client.command(&format!("-break-insert \"{}:{}\"", mi_escape(file), line));
         }
+        for function in function_breakpoints {
+            client.command(&format!("-break-insert \"{}\"", mi_escape(function)));
+        }
         client.command("-exec-run");
         Ok(client)
     }
@@ -78,6 +81,9 @@ impl GdbMiClient {
     pub fn evaluate(&mut self, expression: &str) -> u64 { self.command(&format!("-data-evaluate-expression {}", expression)) }
     pub fn insert_breakpoint(&mut self, file: &str, line: usize) -> u64 {
         self.command(&format!("-break-insert \"{}:{}\"", mi_escape(file), line))
+    }
+    pub fn insert_function_breakpoint(&mut self, function: &str) -> u64 {
+        self.command(&format!("-break-insert \"{}\"", mi_escape(function)))
     }
     pub fn clear_breakpoint(&mut self, file: &str, line: usize) -> u64 {
         self.command(&format!("-interpreter-exec console \"clear {}:{}\"", mi_escape(file), line))
@@ -280,7 +286,7 @@ mod tests {
         let output = crate::quiet_command("rustc").arg("-g").arg(&source).arg("-o").arg(&binary).output().unwrap();
         if !output.status.success() { return; }
         let breakpoint = (source.to_string_lossy().to_string(), 3);
-        let mut client = GdbMiClient::spawn(&binary, &[], &root, &[breakpoint]).expect("gdb client should start");
+        let mut client = GdbMiClient::spawn(&binary, &[], &root, &[breakpoint], &[]).expect("gdb client should start");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
         let mut stopped = None;
         while std::time::Instant::now() < deadline && stopped.is_none() {

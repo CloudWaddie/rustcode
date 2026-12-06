@@ -1362,6 +1362,9 @@ pub struct VSCodeClone {
     image_textures: HashMap<PathBuf, egui::TextureHandle>,
     workspace_tree_signature: Option<u64>,
     breakpoints: HashMap<PathBuf, HashSet<usize>>,
+    function_breakpoints: Vec<String>,
+    function_breakpoint_input_open: bool,
+    function_breakpoint_input: String,
     launch_configuration_selected: usize,
     last_state_save: std::time::Instant,
     last_file_watch: std::time::Instant,
@@ -1685,6 +1688,9 @@ impl VSCodeClone {
             image_textures: HashMap::new(),
             workspace_tree_signature: None,
             breakpoints: HashMap::new(),
+            function_breakpoints: Vec::new(),
+            function_breakpoint_input_open: false,
+            function_breakpoint_input: String::new(),
             launch_configuration_selected: 0,
             last_state_save: std::time::Instant::now(),
             last_file_watch: std::time::Instant::now(),
@@ -2043,6 +2049,9 @@ impl VSCodeClone {
                 self.right_active_tab = self.active_tab;
             }
         }
+        if let Some(items) = value.get("functionBreakpoints").and_then(serde_json::Value::as_array) {
+            self.function_breakpoints = items.iter().filter_map(serde_json::Value::as_str).map(str::to_string).filter(|name| !name.is_empty()).collect();
+        }
         if let Some(items) = value.get("breakpoints").and_then(serde_json::Value::as_array) {
             for item in items {
                 let Some(path) = item.get("path").and_then(serde_json::Value::as_str).map(PathBuf::from) else { continue; };
@@ -2107,6 +2116,7 @@ impl VSCodeClone {
             "workspaceTrusted": self.workspace_trusted,
             "launchConfigurationSelected": self.launch_configuration_selected,
             "breakpoints": breakpoints,
+            "functionBreakpoints": self.function_breakpoints,
         });
         if let Ok(text) = serde_json::to_string_pretty(&value) { let _ = fs::write(file, text); }
     }
@@ -4231,6 +4241,7 @@ impl VSCodeClone {
         let breakpoints = self.breakpoints.iter()
             .flat_map(|(path, lines)| lines.iter().map(move |line| (path.to_string_lossy().to_string(), *line)))
             .collect::<Vec<_>>();
+        let function_breakpoints = self.function_breakpoints.clone();
         let workspace = self.workspace.clone();
         let cargo_workspace = workspace.join("Cargo.toml").exists() && launch.is_none();
         let task_command = if pre_launch.is_empty() { None } else {
@@ -4269,7 +4280,7 @@ impl VSCodeClone {
                 let _ = tx.send((Err(format!("debug target not found: {}", program_path.display())), logs));
                 return;
             }
-            let result = GdbMiClient::spawn(&program_path, &args, &cwd, &breakpoints);
+            let result = GdbMiClient::spawn(&program_path, &args, &cwd, &breakpoints, &function_breakpoints);
             let _ = tx.send((result, logs));
         });
         self.debug_start_rx = Some(rx);
@@ -4468,13 +4479,13 @@ impl VSCodeClone {
         p.text(Pos2::new(rect.left() + 16.0, rect.top() + help_top + 17.0), Align2::LEFT_CENTER, "create a launch.json file.", font(11.0), FG_DIM);
         let mut y = rect.top() + 145.0;
         for section in ["Variables", "Watch", "Call Stack", "Breakpoints"] {
-            let expanded = (section == "Breakpoints" && !self.breakpoints.is_empty())
+            let expanded = (section == "Breakpoints" && (!self.breakpoints.is_empty() || !self.function_breakpoints.is_empty() || self.function_breakpoint_input_open))
                 || (self.debug_active && matches!(section, "Variables" | "Watch" | "Call Stack"));
             hline(&p, rect, y - 10.0, BORDER);
             p.text(Pos2::new(rect.left() + 17.0, y), Align2::CENTER_CENTER, if expanded { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT }.to_string(), font(10.5), FG_DIM);
             p.text(Pos2::new(rect.left() + 34.0, y), Align2::LEFT_CENTER, section, font(11.5), FG_DIM);
             if expanded && section == "Breakpoints" {
-                p.text(Pos2::new(rect.right() - 22.0, y), Align2::RIGHT_CENTER, self.breakpoints.values().map(HashSet::len).sum::<usize>().to_string(), font(10.5), FG_DIM);
+                p.text(Pos2::new(rect.right() - 22.0, y), Align2::RIGHT_CENTER, (self.breakpoints.values().map(HashSet::len).sum::<usize>() + self.function_breakpoints.len()).to_string(), font(10.5), FG_DIM);
             }
             y += 27.0;
             if expanded {
@@ -4560,6 +4571,50 @@ impl VSCodeClone {
                         }
                     }
                     _ => {
+                        let add_row = Rect::from_min_size(Pos2::new(rect.left() + 10.0, y - 10.0), Vec2::new(rect.width() - 20.0, 21.0));
+                        if self.function_breakpoint_input_open {
+                            let input_rect = add_row.shrink2(Vec2::new(24.0, 1.0));
+                            p.rect_filled(input_rect, CornerRadius::same(2), BG);
+                            let enter = ui.input(|i| i.key_pressed(Key::Enter));
+                            ui.scope_builder(UiBuilder::new().max_rect(input_rect), |ui| {
+                                ui.add(egui::TextEdit::singleline(&mut self.function_breakpoint_input).frame(Frame::NONE).margin(Margin::ZERO).font(mono(10.5)).text_color(FG).hint_text("Function name"));
+                            });
+                            if ui.input(|i| i.key_pressed(Key::Escape)) {
+                                self.function_breakpoint_input_open = false;
+                                self.function_breakpoint_input.clear();
+                            }
+                            if enter && !self.function_breakpoint_input.trim().is_empty() {
+                                let function = self.function_breakpoint_input.trim().to_string();
+                                if !self.function_breakpoints.contains(&function) {
+                                    if let Some(client) = &mut self.debug_client { client.insert_function_breakpoint(&function); }
+                                    self.function_breakpoints.push(function);
+                                    self.save_workspace_state();
+                                }
+                                self.function_breakpoint_input.clear();
+                                self.function_breakpoint_input_open = false;
+                            }
+                        } else {
+                            let response = Self::hover_response(ui, add_row, "add-function-breakpoint");
+                            Self::paint_hover(ui, &response, add_row, 3, 0x12);
+                            p.text(add_row.left_center() + Vec2::new(24.0, 0.0), Align2::LEFT_CENTER, "+ Add function breakpoint", font(10.5), FG_DIM);
+                            if response.clicked() { self.function_breakpoint_input_open = true; }
+                        }
+                        y += 21.0;
+                        let mut remove_function_breakpoint = None;
+                        for (index, function) in self.function_breakpoints.iter().enumerate() {
+                            let row = Rect::from_min_size(Pos2::new(rect.left() + 10.0, y - 10.0), Vec2::new(rect.width() - 20.0, 21.0));
+                            let response = Self::hover_response(ui, row, &format!("function-breakpoint-{index}"));
+                            Self::paint_hover(ui, &response, row, 3, 0x12);
+                            p.circle_filled(row.left_center() + Vec2::new(15.0, 0.0), 4.0, Color32::from_rgb(0xe5, 0x14, 0x28));
+                            p.text(row.left_center() + Vec2::new(28.0, 0.0), Align2::LEFT_CENTER, function, mono(10.5), FG);
+                            let remove = Rect::from_center_size(row.right_center() + Vec2::new(-12.0, 0.0), Vec2::splat(17.0));
+                            if Self::draw_icon_button(ui, remove, icons::CLOSE, &format!("remove-function-breakpoint-{index}"), false) { remove_function_breakpoint = Some(index); }
+                            y += 21.0;
+                        }
+                        if let Some(index) = remove_function_breakpoint {
+                            self.function_breakpoints.remove(index);
+                            self.save_workspace_state();
+                        }
                         let mut entries = Vec::new();
                         for (path, lines) in &self.breakpoints {
                             for line in lines { entries.push((path.clone(), *line)); }
@@ -10477,7 +10532,7 @@ impl VSCodeClone {
                 ("Add Cursors to Line Ends", "add-cursors-line-ends"),
                 ("Add Cursors to Top", "add-cursors-top"),
                 ("Add Data Breakpoint at Address", "noop"),
-                ("Add Function Breakpoint", "noop"),
+                ("Add Function Breakpoint", "add-function-breakpoint"),
                 ("Add Line Comment", "toggle-comment"),
                 ("Toggle Line Comment", "toggle-comment"),
                 ("Delete Line", "delete-line"),
@@ -10786,6 +10841,11 @@ impl VSCodeClone {
                 "add-cursors-bottom" => self.add_cursors_to_top_bottom(true),
                 "add-cursors-top" => self.add_cursors_to_top_bottom(false),
                 "add-cursors-line-ends" => self.add_cursors_to_line_ends(),
+                "add-function-breakpoint" => {
+                    self.activity = Activity::Run;
+                    self.sidebar_visible = true;
+                    self.function_breakpoint_input_open = true;
+                }
                 "fold-all" => self.fold_all_regions(),
                 "unfold-all" => self.unfold_all_regions(),
                 "toggle-zen" => self.toggle_zen_mode(),

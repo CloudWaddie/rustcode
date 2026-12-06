@@ -275,6 +275,10 @@ fn encoded_line_endings(content: &str, crlf: bool) -> String {
     if crlf { content.replace('\n', "\r\n") } else { content.to_string() }
 }
 
+fn editor_line_count(content: &str) -> usize {
+    content.lines().count().max(1) + usize::from(content.ends_with('\n') && !content.is_empty())
+}
+
 fn byte_index_at(text: &str, line: usize, col: usize) -> usize {
     let mut byte = 0;
     for (index, part) in text.split('\n').enumerate() {
@@ -3334,7 +3338,7 @@ impl VSCodeClone {
         if show_editor_chrome {
             let scroll_rect = Rect::from_min_max(Pos2::new(scrollbar_left, crumb_rect.bottom()), Pos2::new(lane_left, rect.bottom()));
             p.rect_filled(scroll_rect, CornerRadius::ZERO, Color32::from_rgb(0x1e, 0x1e, 0x20));
-            let line_count = self.tabs.get(self.active_tab).map(|t| t.content.lines().count().max(1)).unwrap_or(1);
+            let line_count = self.tabs.get(self.active_tab).map(|t| editor_line_count(&t.content)).unwrap_or(1);
             let content_h = line_count as f32 * LINE_H;
             let visible_h = rect.height().max(1.0);
             let thumb_h = (scroll_rect.height() * visible_h / content_h.max(visible_h)).max(18.0).min(scroll_rect.height());
@@ -3705,7 +3709,7 @@ impl VSCodeClone {
         p.rect_filled(rect, CornerRadius::ZERO, EDITOR_BG);
         let gutter_w = 75.0;
         let text_rect = Rect::from_min_max(Pos2::new(rect.left() + gutter_w, rect.top()), rect.max);
-        let line_count = self.tabs.get(self.active_tab).map(|t| t.content.lines().count().max(1)).unwrap_or(1);
+        let line_count = self.tabs.get(self.active_tab).map(|t| editor_line_count(&t.content)).unwrap_or(1);
         let cursor_line = self.tabs.get(self.active_tab).map(|t| t.cursor_line).unwrap_or(0);
         if cursor_line < line_count {
             let y = rect.top() + cursor_line as f32 * LINE_H - self.editor_scroll;

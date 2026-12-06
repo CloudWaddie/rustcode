@@ -1258,6 +1258,7 @@ impl VSCodeClone {
         let mut code_action = false;
         let mut breakpoint_toggle = false;
         let mut start_debug = false;
+        let mut run_without_debug = false;
         let mut build_task = false;
         let mut workspace_symbols = false;
         let mut document_symbols = false;
@@ -1333,7 +1334,9 @@ impl VSCodeClone {
                     if *key == Key::F2 { rename_symbol = true; }
                     if modifiers.ctrl && *key == Key::Period { code_action = true; }
                     if *key == Key::F9 { breakpoint_toggle = true; }
-                    if *key == Key::F5 { start_debug = true; }
+                    if *key == Key::F5 {
+                        if modifiers.ctrl { run_without_debug = true; } else { start_debug = true; }
+                    }
                     if modifiers.ctrl && modifiers.shift && *key == Key::B { build_task = true; }
                     if modifiers.ctrl && !modifiers.shift && *key == Key::T { workspace_symbols = true; }
                     if modifiers.ctrl && modifiers.shift && *key == Key::O { document_symbols = true; }
@@ -1350,6 +1353,7 @@ impl VSCodeClone {
         if rename_symbol { self.open_symbol_rename(); }
         if code_action { self.request_code_actions(); }
         if start_debug { self.start_debugging(); }
+        if run_without_debug { self.run_without_debugging(); }
         if build_task { self.run_build_task(); }
         if workspace_symbols {
             self.command_palette = true;

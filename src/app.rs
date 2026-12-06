@@ -978,6 +978,28 @@ impl VSCodeClone {
         }
     }
 
+    fn close_other_tabs(&mut self) {
+        let active = self.active_tab;
+        for index in (0..self.tabs.len()).rev() {
+            if index != active && (self.tabs[index].welcome || self.tabs[index].content == self.tabs[index].saved) {
+                self.tabs.remove(index);
+            }
+        }
+        if self.tabs.is_empty() { self.tabs.push(EditorTab::welcome()); self.active_tab = 0; }
+        else {
+            self.active_tab = self.tabs.iter().take(active).filter(|tab| !tab.welcome && tab.content != tab.saved).count().min(self.tabs.len() - 1);
+        }
+    }
+
+    fn close_tabs_to_right(&mut self) {
+        let active = self.active_tab;
+        for index in (active + 1..self.tabs.len()).rev() {
+            if self.tabs[index].welcome || self.tabs[index].content == self.tabs[index].saved {
+                self.tabs.remove(index);
+            }
+        }
+    }
+
     fn remove_tab(&mut self, index: usize) {
         if index < self.tabs.len() {
             self.tabs.remove(index);
@@ -4547,6 +4569,8 @@ Log (Extension Host): No extension host running".to_string(),
                 ("File: Open File...", "open-file"),
                 ("File: Open Folder...", "open-folder"),
                 ("File: Close Editor", "close"),
+                ("View: Close Other Editors", "close-others"),
+                ("View: Close Editors to the Right", "close-right"),
                 ("File: Revert File", "revert"),
                 ("View: Toggle Primary Side Bar", "sidebar"),
                 ("View: Toggle Panel", "panel"),
@@ -4724,6 +4748,8 @@ Log (Extension Host): No extension host running".to_string(),
                 "panel" => self.panel_visible = !self.panel_visible,
                 "chat" => self.chat_visible = !self.chat_visible,
                 "close" => { let ix = self.active_tab; self.close_tab(ix); }
+                "close-others" => self.close_other_tabs(),
+                "close-right" => self.close_tabs_to_right(),
                 "terminal" => { self.panel_visible = true; self.bottom_tab = 3; }
                 "explorer" => { self.activity = Activity::Explorer; self.sidebar_visible = true; }
                 "search" => { self.activity = Activity::Search; self.sidebar_visible = true; }

@@ -7422,11 +7422,11 @@ impl VSCodeClone {
             if self.tabs[index].pinned {
                 p.text(Pos2::new(tr.right() - 34.0, tr.center().y), Align2::CENTER_CENTER, icons::PINNED.to_string(), font(10.0), FG_DIM());
             }
-            if self.tabs[index].dirty() {
+            let xr = Rect::from_center_size(Pos2::new(tr.right() - 17.0, tr.center().y), Vec2::splat(20.0));
+            let close_response = Self::hover_response(ui, xr, &format!("close-tab-{index}"));
+            if self.tabs[index].dirty() && !close_response.hovered() {
                 p.circle_filled(Pos2::new(tr.right() - 17.0, tr.center().y), 4.0, FG_DIM());
-            } else {
-                let xr = Rect::from_center_size(Pos2::new(tr.right() - 17.0, tr.center().y), Vec2::splat(20.0));
-                let close_response = Self::hover_response(ui, xr, &format!("close-tab-{index}"));
+            } else if active || response.hovered() || close_response.hovered() {
                 Self::paint_hover(ui, &close_response, xr, 3, 0x18);
                 p.text(xr.center(), Align2::CENTER_CENTER, icons::CLOSE.to_string(), font(12.0), FG_DIM());
                 if close_response.clicked() { close_clicked = Some(index); }

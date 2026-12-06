@@ -15115,11 +15115,14 @@ fn first_heading(text: &str) -> String {
 
 impl eframe::App for VSCodeClone {
     fn ui(&mut self, root_ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        if std::env::var_os("RUST_CODE_FPS_LOG").is_some() {
-            let n = self.frame_counter + 1;
-            self.frame_counter = n;
-            if n % 60 == 0 { eprintln!("frame {n}"); }
+        if std::env::var_os("RUST_CODE_FONT_METRICS").is_some() && self.frame_counter == 2 {
+            root_ui.ctx().fonts_mut(|f| {
+                let id = editor_mono();
+                eprintln!("font-metrics size={} m_width={} x_height-ish={}", id.size, f.glyph_width(&id, 'm'), f.glyph_width(&id, 'x'));
+            });
         }
+        self.frame_counter += 1;
+        if std::env::var_os("RUST_CODE_FPS_LOG").is_some() && self.frame_counter % 60 == 0 { eprintln!("frame {}", self.frame_counter); }
         if self.zen_fullscreen_request {
             self.zen_fullscreen_request = false;
             let target = self.zen_mode;

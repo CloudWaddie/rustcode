@@ -46,6 +46,7 @@ const activeEditorEmitter = new EventEmitter();
 const textDocumentEmitter = new EventEmitter();
 const saveDocumentEmitter = new EventEmitter();
 const watchers = new Set();
+const documentTextByFile = new Map();
 const pendingClipboardReads = new Map();
 const pendingEdits = new Map();
 const registeredCommands = new Map();
@@ -123,6 +124,26 @@ function showMessage(level, message, items) {
   const id = nextUiRequestId++;
   send({ type: 'message', level, message: String(message), items: labels, id });
   return new Promise((resolve) => pendingUiRequests.set(id, (index) => index == null || index < 0 ? undefined : (items || [])[index]));
+}
+function positionAtText(text, offset) {
+  const before = text.slice(0, offset).split(/\r\n|\r|\n/);
+  return { line: before.length - 1, character: before[before.length - 1].length };
+}
+function documentContentChange(oldText, newText) {
+  let prefix = 0;
+  const maxPrefix = Math.min(oldText.length, newText.length);
+  while (prefix < maxPrefix && oldText[prefix] === newText[prefix]) prefix++;
+  let suffix = 0;
+  while (suffix < Math.min(oldText.length, newText.length) - prefix && oldText[oldText.length - 1 - suffix] === newText[newText.length - 1 - suffix]) suffix++;
+  const oldEnd = oldText.length - suffix;
+  const text = newText.slice(prefix, newText.length - suffix);
+  if (prefix === oldEnd && text.length === 0) return [];
+  return [{
+    range: { start: positionAtText(oldText, prefix), end: positionAtText(oldText, oldEnd) },
+    rangeOffset: prefix,
+    rangeLength: oldEnd - prefix,
+    text
+  }];
 }
 const vscode = {
   version: '1.96.0',
@@ -293,8 +314,11 @@ pendingLines.on('line', (line) => {
         return new Promise((resolve) => pendingEdits.set(id, resolve));
       }
     };
+    const oldText = documentTextByFile.get(file);
+    documentTextByFile.set(file, text);
+    const contentChanges = oldText === undefined || oldText === text ? [] : documentContentChange(oldText, text);
     activeEditorEmitter.fire(activeEditor);
-    textDocumentEmitter.fire({ document, contentChanges: [] });
+    textDocumentEmitter.fire({ document, contentChanges });
   }
   if (message.type === 'completionRequest') {
     const entry = completionProviders.get(message.providerId);

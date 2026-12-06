@@ -734,6 +734,7 @@ pub struct VSCodeClone {
     completion_explicit: bool,
     select_all_pending: bool,
     select_word_pending: bool,
+    select_next_occurrence_pending: bool,
     select_line_pending: bool,
 }
 
@@ -972,6 +973,7 @@ impl VSCodeClone {
             completion_explicit: false,
             select_all_pending: false,
             select_word_pending: false,
+            select_next_occurrence_pending: false,
             select_line_pending: false,
         };
         app.load_user_settings();
@@ -1868,7 +1870,9 @@ impl VSCodeClone {
                     if modifiers.ctrl && modifiers.shift && *key == Key::X { extensions = true; }
                     if modifiers.ctrl && modifiers.shift && *key == Key::G { source_control = true; }
                     if modifiers.ctrl && modifiers.shift && *key == Key::D { run_view = true; }
-                    if modifiers.ctrl && !modifiers.shift && *key == Key::D { select_word = true; }
+                    if modifiers.ctrl && !modifiers.shift && *key == Key::D {
+                        if self.editor_selection_len > 0 { self.select_next_occurrence_pending = true; } else { select_word = true; }
+                    }
                     if modifiers.ctrl && !modifiers.shift && *key == Key::L { select_line = true; }
                     if modifiers.ctrl && modifiers.shift && *key == Key::M { bottom_panel_tab = Some(0); }
                     if modifiers.ctrl && modifiers.shift && *key == Key::U { bottom_panel_tab = Some(1); }
@@ -4450,6 +4454,26 @@ impl VSCodeClone {
                     }
                     self.auto_close_backtrack = 0;
                     self.overtype_forward = 0;
+                }
+                if self.select_next_occurrence_pending {
+                    if self.editor_selection_len > 0 {
+                        let byte_at = |chars: usize| tab.content.char_indices().nth(chars).map(|(index, _)| index).unwrap_or(tab.content.len());
+                        let start_byte = byte_at(self.editor_selection_start);
+                        let end_byte = byte_at(self.editor_selection_end);
+                        if start_byte < end_byte && end_byte <= tab.content.len() {
+                            let needle = &tab.content[start_byte..end_byte];
+                            let found = tab.content[end_byte..].find(needle).map(|index| end_byte + index)
+                                .or_else(|| tab.content[..start_byte].find(needle));
+                            if let Some(found_byte) = found {
+                                let start_char = tab.content[..found_byte].chars().count();
+                                let len_chars = needle.chars().count();
+                                let mut state = output.state.clone();
+                                state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(start_char), egui::text::CCursor::new(start_char + len_chars))));
+                                state.store(ui.ctx(), output.response.id);
+                            }
+                        }
+                    }
+                    self.select_next_occurrence_pending = false;
                 }
                 if self.snippet_advance_pending {
                     if !self.snippet_tabstops.is_empty() {

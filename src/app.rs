@@ -1865,6 +1865,7 @@ pub struct VSCodeClone {
     command_palette: bool,
     confirm_close: Option<usize>,
     editor_context_menu: Option<Pos2>,
+    hover_stable_since: Option<((usize, usize), std::time::Instant)>,
     confirm_replace_all: bool,
     confirm_discard: Option<PathBuf>,
     confirm_git_sync: bool,
@@ -2340,6 +2341,7 @@ impl VSCodeClone {
             command_palette: false,
             confirm_close: None,
             editor_context_menu: None,
+            hover_stable_since: None,
             confirm_replace_all: false,
             confirm_discard: None,
             confirm_git_sync: false,
@@ -9806,6 +9808,22 @@ impl VSCodeClone {
                             if hover_lines.is_none() {
                                 if let Some((signature, documentation)) = completion_documentation(&word) {
                                     hover_lines = Some(vec![signature.to_string(), documentation.to_string()]);
+                                }
+                            }
+                            let hover_key = (hover_line, word_start);
+                            let keyboard_hover = keyboard_hover_pos.is_some();
+                            if !keyboard_hover {
+                                match &self.hover_stable_since {
+                                    Some((key, at)) if *key == hover_key && at.elapsed().as_millis() >= 300 => {}
+                                    Some((key, _)) if *key == hover_key => {
+                                        ui.ctx().request_repaint_after(std::time::Duration::from_millis(120));
+                                        hover_lines = None;
+                                    }
+                                    _ => {
+                                        self.hover_stable_since = Some((hover_key, std::time::Instant::now()));
+                                        ui.ctx().request_repaint_after(std::time::Duration::from_millis(320));
+                                        hover_lines = None;
+                                    }
                                 }
                             }
                             if let Some(lines) = hover_lines {

@@ -525,6 +525,9 @@ pub struct VSCodeClone {
     untitled_count: usize,
     editor_scroll: f32,
     editor_scroll_target: Option<f32>,
+    navigation_history: Vec<(PathBuf, usize, usize)>,
+    navigation_index: isize,
+    navigating_history: bool,
     find_match_index: usize,
     bottom_tab: usize,
     git_status_cache: String,
@@ -728,6 +731,9 @@ impl VSCodeClone {
             untitled_count: 0,
             editor_scroll: 0.0,
             editor_scroll_target: None,
+            navigation_history: Vec::new(),
+            navigation_index: -1,
+            navigating_history: false,
             find_match_index: 0,
             bottom_tab: 3,
             git_status_cache: String::new(),
@@ -1082,7 +1088,37 @@ impl VSCodeClone {
         }
     }
 
+    fn record_navigation(&mut self) {
+        if self.navigating_history { return; }
+        let Some(tab) = self.tabs.get(self.active_tab) else { return; };
+        let Some(path) = tab.path.clone() else { return; };
+        let entry = (path, tab.cursor_line, tab.cursor_col);
+        if self.navigation_index >= 0 && self.navigation_history.get(self.navigation_index as usize) == Some(&entry) { return; }
+        if self.navigation_index + 1 < self.navigation_history.len() as isize {
+            self.navigation_history.truncate((self.navigation_index + 1).max(0) as usize);
+        }
+        self.navigation_history.push(entry);
+        self.navigation_index = self.navigation_history.len() as isize - 1;
+    }
+
+    fn navigate_history(&mut self, direction: isize) {
+        self.record_navigation();
+        let target_index = self.navigation_index + direction;
+        if target_index < 0 || target_index >= self.navigation_history.len() as isize { return; }
+        let Some((path, line, col)) = self.navigation_history.get(target_index as usize).cloned() else { return; };
+        self.navigating_history = true;
+        self.open_file(path);
+        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            tab.cursor_line = line;
+            tab.cursor_col = col;
+        }
+        self.editor_scroll_target = Some((line as f32 * LINE_H - 95.0).max(0.0));
+        self.navigating_history = false;
+        self.navigation_index = target_index;
+    }
+
     fn open_file(&mut self, path: PathBuf) {
+        self.record_navigation();
         if let Some(index) = self.tabs.iter().position(|t| t.path.as_ref() == Some(&path)) {
             self.active_tab = index;
             return;
@@ -1375,6 +1411,7 @@ impl VSCodeClone {
         let mut indent_line = false;
         let mut outdent_line = false;
         let mut toggle_word_wrap = false;
+        let mut navigate_history = 0isize;
         let mut copy_line: Option<i32> = None;
         let mut move_line: Option<i32> = None;
         let mut next_tab = false;
@@ -1443,6 +1480,8 @@ impl VSCodeClone {
                     if modifiers.alt && modifiers.shift && *key == Key::ArrowDown { copy_line = Some(1); }
                     if modifiers.alt && modifiers.shift && *key == Key::ArrowUp { copy_line = Some(-1); }
                     if modifiers.alt && !modifiers.shift && *key == Key::Z { toggle_word_wrap = true; }
+                    if modifiers.alt && !modifiers.shift && *key == Key::ArrowLeft { navigate_history = -1; }
+                    if modifiers.alt && !modifiers.shift && *key == Key::ArrowRight { navigate_history = 1; }
                     if modifiers.alt && !modifiers.shift && *key == Key::ArrowDown { move_line = Some(1); }
                     if modifiers.alt && !modifiers.shift && *key == Key::ArrowUp { move_line = Some(-1); }
                     if modifiers.ctrl && *key == Key::Backtick { terminal_toggle = true; }
@@ -1546,6 +1585,7 @@ impl VSCodeClone {
         if indent_line { self.indent_active_line(true); }
         if outdent_line { self.indent_active_line(false); }
         if let Some(direction) = copy_line { self.copy_active_line(direction); }
+        if navigate_history != 0 { self.navigate_history(navigate_history); }
         if toggle_word_wrap { self.word_wrap = !self.word_wrap; self.save_user_settings(); }
         if let Some(direction) = move_line { self.move_active_line(direction); }
         if settings { self.open_settings(); }
@@ -1727,9 +1767,8 @@ impl VSCodeClone {
         for (i, icon) in [icons::ARROW_LEFT, icons::ARROW_RIGHT].iter().enumerate() {
             let center = Pos2::new(center_rect.left() - 46.0 + i as f32 * 22.0, rect.center().y);
             let r = Rect::from_center_size(center, Vec2::splat(20.0));
-            if Self::draw_icon_button(ui, r, *icon, &format!("nav-{i}"), false) && !self.tabs.is_empty() {
-                if i == 0 { self.active_tab = (self.active_tab + self.tabs.len() - 1) % self.tabs.len(); }
-                else { self.active_tab = (self.active_tab + 1) % self.tabs.len(); }
+            if Self::draw_icon_button(ui, r, *icon, &format!("nav-{i}"), false) {
+                self.navigate_history(if i == 0 { -1 } else { 1 });
             }
         }
 

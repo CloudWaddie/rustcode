@@ -115,6 +115,10 @@ fn mono(size: f32) -> FontId {
     FontId::new(size, FontFamily::Monospace)
 }
 
+fn mono_bold(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("mono-bold".into()))
+}
+
 fn seti_font(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("seti".into()))
 }
@@ -12219,7 +12223,8 @@ fn highlight_job(text: &str, extension: &str) -> egui::text::LayoutJob {
             let content_len = line.trim_end_matches('\n').len();
             let content = &line[..content_len];
             let trimmed = content.trim_start();
-            let base_color = if trimmed.starts_with('#') { SYN_MD_HEADING } else if trimmed.starts_with('>') { SYN_PROPERTY } else { EDITOR_FG };
+            let heading = trimmed.starts_with('#');
+            let base_color = if heading { SYN_MD_HEADING } else if trimmed.starts_with('>') { SYN_PROPERTY } else { EDITOR_FG };
             let leading = content.len() - trimmed.len();
             if content_len > 0 {
                 let mut code_spans = Vec::new();
@@ -12249,7 +12254,8 @@ fn highlight_job(text: &str, extension: &str) -> egui::text::LayoutJob {
                     if a >= b { continue; }
                     let in_code = code_spans.iter().any(|(ca, cb)| a >= *ca && b <= *cb);
                     let color = if in_code { SYN_MD_HEADING } else if bullet && a == leading { SYN_TYPE } else { base_color };
-                    push_section(&mut job, cursor + a, cursor + b, color);
+                    let font_id = if heading { mono_bold(14.0) } else { mono(14.0) };
+                    push_section_styled(&mut job, cursor + a, cursor + b, color, font_id);
                 }
             }
             if line.len() > content_len {
@@ -12511,13 +12517,17 @@ fn highlight_job(text: &str, extension: &str) -> egui::text::LayoutJob {
 }
 
 fn push_section(job: &mut egui::text::LayoutJob, start: usize, end: usize, color: Color32) {
+    push_section_styled(job, start, end, color, mono(14.0));
+}
+
+fn push_section_styled(job: &mut egui::text::LayoutJob, start: usize, end: usize, color: Color32, font_id: FontId) {
     use egui::text::{ByteIndex, LayoutSection, TextFormat};
     job.sections.push(LayoutSection {
         leading_space: 0.0,
         wrap_indent: 0.0,
         byte_range: ByteIndex(start)..ByteIndex(end),
         format: TextFormat {
-            font_id: mono(14.0),
+            font_id,
             line_height: Some(LINE_H),
             color,
             ..Default::default()

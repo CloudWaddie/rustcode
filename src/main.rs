@@ -43,7 +43,11 @@ fn install_fonts(ctx: &egui::Context) {
     );
     fonts.font_data.insert(
         "DejaVuSansMono".into(),
-        Arc::new(FontData::from_static(include_bytes!("../assets/LiberationMono-Regular.ttf"))),
+        Arc::new(FontData::from_static(include_bytes!("../assets/DejaVuSansMono.ttf"))),
+    );
+    fonts.font_data.insert(
+        "DejaVuSansMonoBold".into(),
+        Arc::new(FontData::from_static(include_bytes!("../assets/DejaVuSansMono-Bold.ttf"))),
     );
     fonts.font_data.insert(
         "seti".into(),
@@ -72,6 +76,10 @@ fn install_fonts(ctx: &egui::Context) {
     fonts.families.insert(
         FontFamily::Name("italic".into()),
         vec!["DejaVuSansOblique".into(), "DejaVuSans".into(), "codicon".into(), "seti".into()],
+    );
+    fonts.families.insert(
+        FontFamily::Name("mono-bold".into()),
+        vec!["DejaVuSansMonoBold".into(), "DejaVuSansMono".into(), "codicon".into(), "seti".into()],
     );
     fonts.families.insert(
         FontFamily::Name("bold".into()),

@@ -146,7 +146,7 @@ SCENARIOS = [
     ("debug-console", "Debug Console panel", [("key", "ctrl+shift+y"), ("sleep", 0.6)]),
     ("markdown-preview", "Markdown preview", open_file("typography.md") + [("key", "ctrl+shift+v"), ("sleep", 0.8)]),
     ("split-editor", "Split editor groups", open_file("sample.rs") + [("key", "ctrl+backslash"), ("sleep", 0.7)]),
-    ("autocomplete", "IntelliSense completion popup", open_file("sample.rs") + [("keys", ("ctrl+End",)), ("key", "ctrl+space"), ("sleep", 0.8)]),
+    ("autocomplete", "IntelliSense completion popup", [("key", "ctrl+shift+e")] + open_file("sample.rs") + [("click", (620, 210)), ("key", "ctrl+space"), ("sleep", 0.8)]),
     ("file-menu", "File menu dropdown", [("click", (54, 18)), ("sleep", 0.4)]),
     ("editor-context-menu", "Editor context menu", open_file("sample.rs") + [("rightclick", (610, 210)), ("sleep", 0.45)]),
     ("language-menu", "Language mode selector", [("click", (1320, 888)), ("sleep", 0.45)]),
@@ -168,13 +168,12 @@ def main():
         # Close transient overlays before constructing the next state.
         for wid in (ref, clone):
             perform(wid, [("key", "Escape"), ("key", "Escape")])
-        perform(ref, actions)
-        perform(clone, actions)
-        time.sleep(0.25)
         ref_png = RAW / f"{slug}-reference.png"
         clone_png = RAW / f"{slug}-rust-code.png"
         output = OUT / f"{slug}.png"
+        perform(ref, actions)
         capture(ref, ref_png)
+        perform(clone, actions)
         capture(clone, clone_png)
         if ref_png.exists() and clone_png.exists():
             compose(ref_png, clone_png, output, caption)

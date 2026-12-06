@@ -4413,8 +4413,18 @@ impl VSCodeClone {
                 p.rect_filled(Rect::from_min_size(Pos2::new(x - 1.0, pos.y - size * 0.63), Vec2::new(width + 3.0, size + 5.0)), CornerRadius::same(2), Color32::from_rgb(0x1b, 0x1c, 0x1d));
             }
             p.text(Pos2::new(x, pos.y), Align2::LEFT_CENTER, text.clone(), font, color);
-            if url.is_some() {
+            if let Some(link) = url {
+                let segment_rect = Rect::from_min_size(Pos2::new(x, pos.y - size * 0.6), Vec2::new(width, size + 4.0));
                 p.line_segment([Pos2::new(x, pos.y + size * 0.55), Pos2::new(x + width, pos.y + size * 0.55)], Stroke::new(0.8, LINK));
+                let clicked = p.ctx().input(|input| input.pointer.primary_clicked() && input.pointer.interact_pos().is_some_and(|pointer| segment_rect.contains(pointer)));
+                if clicked {
+                    #[cfg(windows)]
+                    let _ = crate::quiet_command("cmd").args(["/C", "start", "", &link]).spawn();
+                    #[cfg(target_os = "macos")]
+                    let _ = crate::quiet_command("open").arg(&link).spawn();
+                    #[cfg(all(unix, not(target_os = "macos")))]
+                    let _ = crate::quiet_command("xdg-open").arg(&link).spawn();
+                }
             }
             x += width;
         }

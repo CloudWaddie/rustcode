@@ -147,7 +147,7 @@ fn terminal_line_text(screen: &vt100::Screen, row: u16, cols: u16) -> String {
     out
 }
 
-fn paint_terminal_surface(p: &egui::Painter, parser: &std::sync::Arc<std::sync::Mutex<vt100::Parser>>, rect: Rect, focused: bool, selection: Option<((usize, usize), (usize, usize))>) {
+fn paint_terminal_surface(p: &egui::Painter, parser: &std::sync::Arc<std::sync::Mutex<vt100::Parser>>, rect: Rect, focused: bool, blinking: bool, selection: Option<((usize, usize), (usize, usize))>) {
     let char_w = 7.0;
     let row_h = 16.0;
     let rows = ((rect.height() - 9.0) / row_h).floor().max(1.0) as u16;
@@ -192,12 +192,17 @@ fn paint_terminal_surface(p: &egui::Painter, parser: &std::sync::Arc<std::sync::
         if !screen.hide_cursor() {
             let (cursor_row, cursor_col) = screen.cursor_position();
             if cursor_row < rows && cursor_col < cols {
-                let cursor_rect = Rect::from_min_size(origin + Vec2::new(cursor_col as f32 * char_w, cursor_row as f32 * row_h + 1.0), Vec2::new(char_w, row_h - 2.0));
-                if focused {
-                    p.rect_filled(cursor_rect, CornerRadius::ZERO, Color32::from_white_alpha(72));
-                } else {
-                    p.rect_stroke(cursor_rect, CornerRadius::ZERO, Stroke::new(1.0, FG_DIM), StrokeKind::Inside);
+                let phase = p.ctx().input(|input| input.time) % 1.1;
+                let visible = !blinking || phase < 0.65;
+                if visible {
+                    let cursor_rect = Rect::from_min_size(origin + Vec2::new(cursor_col as f32 * char_w, cursor_row as f32 * row_h + 1.0), Vec2::new(char_w, row_h - 2.0));
+                    if focused {
+                        p.rect_filled(cursor_rect, CornerRadius::ZERO, Color32::from_white_alpha(72));
+                    } else {
+                        p.rect_stroke(cursor_rect, CornerRadius::ZERO, Stroke::new(1.0, FG_DIM), StrokeKind::Inside);
+                    }
                 }
+                if blinking { p.ctx().request_repaint_after(std::time::Duration::from_millis(550)); }
             }
         }
     }
@@ -6600,7 +6605,8 @@ impl VSCodeClone {
                     }
                 }
             }
-            paint_terminal_surface(&p, &self.terminal_parser, active_terminal_body, self.terminal_focused, self.terminal_selection);
+            let cursor_blinking = self.custom_setting("terminal.integrated.cursorBlinking", true);
+            paint_terminal_surface(&p, &self.terminal_parser, active_terminal_body, self.terminal_focused, cursor_blinking, self.terminal_selection);
             self.draw_terminal_menu(ui, terminal_body);
             if let (Some(other), Some(other_rect)) = (other_index, inactive_terminal_body) {
                 if let Some(stored) = self.terminal_sessions.get_mut(other).and_then(|stored| stored.as_mut()) {
@@ -6613,7 +6619,7 @@ impl VSCodeClone {
                             let _ = master.resize(portable_pty::PtySize { rows, cols, pixel_width: 0, pixel_height: 0 });
                         }
                     }
-                    paint_terminal_surface(&p, &stored.parser, other_rect, false, None);
+                    paint_terminal_surface(&p, &stored.parser, other_rect, false, cursor_blinking, None);
                 }
             }
             let list = Rect::from_min_max(Pos2::new(body.right() - terminal_list_width, body.top()), body.max);

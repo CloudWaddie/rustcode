@@ -11788,6 +11788,67 @@ fn highlight_job(text: &str, extension: &str) -> egui::text::LayoutJob {
         if cursor < text.len() { push_section(&mut job, cursor, text.len(), EDITOR_FG); }
         return job;
     }
+    if matches!(extension, "css" | "scss" | "less") {
+        let bytes = text.as_bytes();
+        let mut i = 0usize;
+        let mut depth = 0usize;
+        while i < bytes.len() {
+            let start = i;
+            let byte = bytes[i];
+            if byte == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                i += 2;
+                while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') { i += 1; }
+                i = (i + 2).min(bytes.len());
+                push_section(&mut job, start, i, SYN_COMMENT);
+                continue;
+            }
+            if byte == 34u8 || byte == 39u8 {
+                i += 1;
+                while i < bytes.len() && bytes[i] != byte {
+                    if bytes[i] == 92u8 { i += 1; }
+                    i += 1;
+                }
+                i = (i + 1).min(bytes.len());
+                push_section(&mut job, start, i, SYN_STRING);
+                continue;
+            }
+            if byte == b'{' {
+                depth += 1;
+                i += 1;
+                push_section(&mut job, start, i, SYN_OPERATOR);
+                continue;
+            }
+            if byte == b'}' {
+                depth = depth.saturating_sub(1);
+                i += 1;
+                push_section(&mut job, start, i, SYN_OPERATOR);
+                continue;
+            }
+            if byte.is_ascii_digit() {
+                i += 1;
+                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'.' | b'%')) { i += 1; }
+                push_section(&mut job, start, i, SYN_NUMBER);
+                continue;
+            }
+            if byte.is_ascii_alphabetic() || matches!(byte, b'#' | b'.' | b'-' | b'_' | b'@') {
+                i += 1;
+                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'-' | b'_' | b'#' | b'.')) { i += 1; }
+                let mut lookahead = i;
+                while lookahead < bytes.len() && bytes[lookahead].is_ascii_whitespace() { lookahead += 1; }
+                let word = &text[start..i];
+                let color = if depth > 0 && bytes.get(lookahead) == Some(&b':') { SYN_VARIABLE }
+                    else if depth == 0 || word.starts_with('@') { SYN_KEYWORD }
+                    else if word.eq_ignore_ascii_case("important") { SYN_CONTROL }
+                    else { EDITOR_FG };
+                push_section(&mut job, start, i, color);
+                continue;
+            }
+            i += 1;
+            let color = if matches!(byte, b':' | b';' | b',' | b'(' | b')' | b'[' | b']') { SYN_OPERATOR } else { EDITOR_FG };
+            push_section(&mut job, start, i, color);
+        }
+        return job;
+    }
     if matches!(extension, "html" | "xml" | "svg") {
         let bytes = text.as_bytes();
         let mut cursor = 0usize;

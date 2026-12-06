@@ -3612,12 +3612,25 @@ impl VSCodeClone {
             let results = self.reference_results.clone().unwrap_or_else(|| self.search_files());
             p.text(Pos2::new(rect.left() + 16.0, result_y), Align2::LEFT_CENTER, format!("{} results in {} files", results.len(), results.iter().map(|r| r.0.clone()).collect::<HashSet<_>>().len()), font(11.0), FG_DIM);
             result_y += 21.0;
-            for (path, line_no, line) in results.into_iter().take(24) {
+            let mut current_file: Option<PathBuf> = None;
+            let mut shown = 0usize;
+            for (path, line_no, line) in results.into_iter() {
+                if shown >= 24 { break; }
+                if current_file.as_ref() != Some(&path) {
+                    current_file = Some(path.clone());
+                    let header = Rect::from_min_size(Pos2::new(rect.left() + 6.0, result_y), Vec2::new(rect.width() - 12.0, 20.0));
+                    p.text(header.left_center() + Vec2::new(15.0, 0.0), Align2::CENTER_CENTER, icons::CHEVRON_DOWN.to_string(), font(9.5), FG_DIM);
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    let (icon, color) = file_icon(&name);
+                    p.text(header.left_center() + Vec2::new(28.0, 0.0), Align2::CENTER_CENTER, icon.to_string(), seti_font(14.0), color);
+                    p.text(header.left_center() + Vec2::new(43.0, 0.0), Align2::LEFT_CENTER, name.to_string(), bold(10.5), FG);
+                    result_y += 20.0;
+                }
                 let rr = Rect::from_min_size(Pos2::new(rect.left() + 8.0, result_y), Vec2::new(rect.width() - 16.0, 21.0));
                 let response = Self::hover_response(ui, rr, &format!("search-result-{path:?}-{line_no}"));
                 Self::paint_hover(ui, &response, rr, 3, 0x14);
-                p.text(rr.left_center() + Vec2::new(18.0, 0.0), Align2::LEFT_CENTER, format!("{}:{}", path.file_name().unwrap_or_default().to_string_lossy(), line_no), font(11.0), LINK);
-                p.text(rr.left_center() + Vec2::new(115.0, 0.0), Align2::LEFT_CENTER, line.trim().chars().take(28).collect::<String>(), font(11.0), FG);
+                p.text(rr.left_center() + Vec2::new(48.0, 0.0), Align2::LEFT_CENTER, line_no.to_string(), font(10.0), FG_DIM);
+                p.text(rr.left_center() + Vec2::new(78.0, 0.0), Align2::LEFT_CENTER, line.trim().chars().take(34).collect::<String>(), font(11.0), FG);
                 if response.clicked() {
                     self.open_file(path.clone());
                     if let Some(tab) = self.tabs.get_mut(self.active_tab) {
@@ -3627,6 +3640,7 @@ impl VSCodeClone {
                     }
                 }
                 result_y += 21.0;
+                shown += 1;
             }
         }
     }

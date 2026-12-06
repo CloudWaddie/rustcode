@@ -6023,6 +6023,9 @@ impl VSCodeClone {
                     Ok(()) => {
                         self.extension_installed.insert(installing_id.clone(), true);
                         self.extension_host.refresh();
+                        if let Some(info) = self.extension_host.infos.iter().find(|info| info.id == installing_id).cloned() {
+                            if info.activation_events.iter().any(|event| event == "*" || event == "onStartupFinished") { self.extension_host.start(&info); }
+                        }
                         self.save_user_settings();
                         self.notify(format!("{installing_id} installed"));
                     }
@@ -6088,6 +6091,7 @@ impl VSCodeClone {
                     } else {
                         self.notify(format!("{} disabled", name));
                     }
+                    self.extension_host.stop(&id);
                     self.extension_installed.insert(id.to_string(), false);
                     self.save_user_settings();
                     if id == "rust-lang.rust-analyzer" {

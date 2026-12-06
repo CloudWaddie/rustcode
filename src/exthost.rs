@@ -234,6 +234,13 @@ impl ExtensionHostManager {
         writeln!(host.stdin, "{line}").is_ok()
     }
 
+    pub fn stop(&mut self, id: &str) {
+        if let Some(mut host) = self.hosts.remove(id) {
+            let _ = writeln!(host.stdin, "{}", serde_json::json!({"type":"shutdown"}));
+            let _ = host.child.kill();
+        }
+    }
+
     pub fn poll(&mut self) -> Vec<HostEvent> {
         let mut events = Vec::new();
         while let Ok(event) = self.rx.try_recv() { events.push(event); }

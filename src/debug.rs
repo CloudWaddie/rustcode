@@ -12,7 +12,7 @@ pub struct GdbMiClient {
 }
 
 impl GdbMiClient {
-    pub fn spawn(program: &Path, args: &[String], cwd: &Path, breakpoints: &[(String, usize)], function_breakpoints: &[String]) -> Result<Self, String> {
+    pub fn spawn(program: &Path, args: &[String], cwd: &Path, breakpoints: &[(String, usize, String)], function_breakpoints: &[String]) -> Result<Self, String> {
         let mut command = crate::quiet_command("gdb");
         command
             .arg("-q")
@@ -53,8 +53,8 @@ impl GdbMiClient {
         client.command("-gdb-set target-async on");
         client.command("-gdb-set print pretty on");
         client.command("-gdb-set confirm off");
-        for (file, line) in breakpoints {
-            client.command(&format!("-break-insert \"{}:{}\"", mi_escape(file), line));
+        for (file, line, condition) in breakpoints {
+            client.insert_breakpoint_with_condition(file, *line, if condition.is_empty() { None } else { Some(condition) });
         }
         for function in function_breakpoints {
             client.command(&format!("-break-insert \"{}\"", mi_escape(function)));
@@ -84,7 +84,15 @@ impl GdbMiClient {
     pub fn variables(&mut self) -> u64 { self.command("-stack-list-variables --all-values") }
     pub fn evaluate(&mut self, expression: &str) -> u64 { self.command(&format!("-data-evaluate-expression {}", expression)) }
     pub fn insert_breakpoint(&mut self, file: &str, line: usize) -> u64 {
-        self.command(&format!("-break-insert \"{}:{}\"", mi_escape(file), line))
+        self.insert_breakpoint_with_condition(file, line, None)
+    }
+    pub fn insert_breakpoint_with_condition(&mut self, file: &str, line: usize, condition: Option<&str>) -> u64 {
+        let location = format!("\"{}:{}\"", mi_escape(file), line);
+        if let Some(condition) = condition.filter(|condition| !condition.trim().is_empty()) {
+            self.command(&format!("-break-insert -c \"{}\" {}", mi_escape(condition), location))
+        } else {
+            self.command(&format!("-break-insert {}", location))
+        }
     }
     pub fn insert_function_breakpoint(&mut self, function: &str) -> u64 {
         self.command(&format!("-break-insert \"{}\"", mi_escape(function)))
@@ -292,7 +300,7 @@ mod tests {
         std::fs::write(&source, "fn main() {\n    let value = 40;\n    println!(\"value {}\", value + 2);\n}\n").unwrap();
         let output = crate::quiet_command("rustc").arg("-g").arg(&source).arg("-o").arg(&binary).output().unwrap();
         if !output.status.success() { return; }
-        let breakpoint = (source.to_string_lossy().to_string(), 3);
+        let breakpoint = (source.to_string_lossy().to_string(), 3, String::new());
         let mut client = GdbMiClient::spawn(&binary, &[], &root, &[breakpoint], &[]).expect("gdb client should start");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
         let mut stopped = None;

@@ -1444,6 +1444,9 @@ pub struct VSCodeClone {
     workspace_tree_signature: Option<u64>,
     breakpoints: HashMap<PathBuf, HashSet<usize>>,
     disabled_breakpoints: HashMap<PathBuf, HashSet<usize>>,
+    breakpoint_conditions: HashMap<PathBuf, HashMap<usize, String>>,
+    breakpoint_condition_edit: Option<(PathBuf, usize)>,
+    breakpoint_condition_input: String,
     function_breakpoints: Vec<String>,
     function_breakpoint_input_open: bool,
     function_breakpoint_input: String,
@@ -1839,6 +1842,9 @@ impl VSCodeClone {
             workspace_tree_signature: None,
             breakpoints: HashMap::new(),
             disabled_breakpoints: HashMap::new(),
+            breakpoint_conditions: HashMap::new(),
+            breakpoint_condition_edit: None,
+            breakpoint_condition_input: String::new(),
             function_breakpoints: Vec::new(),
             function_breakpoint_input_open: false,
             function_breakpoint_input: String::new(),
@@ -2236,6 +2242,14 @@ impl VSCodeClone {
                 if !lines.is_empty() { self.disabled_breakpoints.insert(path, lines); }
             }
         }
+        if let Some(items) = value.get("breakpointConditions").and_then(serde_json::Value::as_array) {
+            for item in items {
+                let Some(path) = item.get("path").and_then(serde_json::Value::as_str).map(PathBuf::from) else { continue; };
+                let Some(line) = item.get("line").and_then(serde_json::Value::as_u64).map(|line| line as usize) else { continue; };
+                let Some(condition) = item.get("condition").and_then(serde_json::Value::as_str) else { continue; };
+                if !condition.is_empty() { self.breakpoint_conditions.entry(path).or_default().insert(line, condition.to_string()); }
+            }
+        }
     }
 
     fn save_workspace_state(&mut self) {
@@ -2265,6 +2279,9 @@ impl VSCodeClone {
         }).collect::<Vec<_>>();
         let breakpoints = serialize_breakpoints(&self.breakpoints);
         let disabled_breakpoints = serialize_breakpoints(&self.disabled_breakpoints);
+        let breakpoint_conditions = self.breakpoint_conditions.iter().flat_map(|(path, conditions)| {
+            conditions.iter().map(|(line, condition)| serde_json::json!({"path": path.to_string_lossy(), "line": line, "condition": condition})).collect::<Vec<_>>()
+        }).collect::<Vec<_>>();
         let active_file = self.tabs.get(self.active_tab)
             .and_then(|tab| tab.path.as_ref())
             .and_then(|active| files.iter().position(|file| file.get("path").and_then(serde_json::Value::as_str) == Some(active.to_string_lossy().as_ref())))
@@ -2299,6 +2316,7 @@ impl VSCodeClone {
             "launchConfigurationSelected": self.launch_configuration_selected,
             "breakpoints": breakpoints,
             "disabledBreakpoints": disabled_breakpoints,
+            "breakpointConditions": breakpoint_conditions,
             "functionBreakpoints": self.function_breakpoints,
         });
         if let Ok(text) = serde_json::to_string_pretty(&value) { let _ = fs::write(file, text); }
@@ -3870,6 +3888,7 @@ impl VSCodeClone {
         self.draw_confirm_replace_all(ui, rect);
         self.draw_confirm_discard(ui, rect);
         self.draw_confirm_git_sync(ui, rect);
+        self.draw_breakpoint_condition_dialog(ui, rect);
         ui.ctx().animate_bool(ui.id().with("rename-dialog"), self.renaming_path.is_some());
         ui.ctx().animate_bool(ui.id().with("folder-dialog"), self.folder_dialog_open);
         ui.ctx().animate_bool(ui.id().with("about-dialog"), self.about_open);
@@ -3877,6 +3896,7 @@ impl VSCodeClone {
         ui.ctx().animate_bool(ui.id().with("keybinding-edit-dialog"), self.keybinding_edit.is_some());
         ui.ctx().animate_bool(ui.id().with("replace-all-dialog"), self.confirm_replace_all);
         ui.ctx().animate_bool(ui.id().with("git-sync-dialog"), self.confirm_git_sync);
+        ui.ctx().animate_bool(ui.id().with("breakpoint-condition-dialog"), self.breakpoint_condition_edit.is_some());
         self.draw_rename_dialog(ui, rect);
         self.draw_symbol_rename(ui, rect);
         self.draw_code_actions(ui, rect);
@@ -4552,8 +4572,11 @@ impl VSCodeClone {
             if path.is_absolute() { path } else { cwd.join(path) }
         };
         let disabled_breakpoints = &self.disabled_breakpoints;
+        let breakpoint_conditions = &self.breakpoint_conditions;
         let breakpoints = self.breakpoints.iter()
-            .flat_map(|(path, lines)| lines.iter().filter(move |line| !disabled_breakpoints.get(path).is_some_and(|disabled| disabled.contains(*line))).map(move |line| (path.to_string_lossy().to_string(), *line)))
+            .flat_map(|(path, lines)| lines.iter().filter(move |line| !disabled_breakpoints.get(path).is_some_and(|disabled| disabled.contains(*line))).map(move |line| {
+                (path.to_string_lossy().to_string(), *line, breakpoint_conditions.get(path).and_then(|conditions| conditions.get(line)).cloned().unwrap_or_default())
+            }))
             .collect::<Vec<_>>();
         let function_breakpoints = self.function_breakpoints.clone();
         let workspace = self.workspace.clone();
@@ -4995,11 +5018,20 @@ impl VSCodeClone {
                                 if disabled_lines.is_empty() { self.disabled_breakpoints.remove(&path); }
                                 if let Some(client) = &mut self.debug_client {
                                     let file = path.to_string_lossy().to_string();
-                                    if disabled { client.insert_breakpoint(&file, line); } else { client.clear_breakpoint(&file, line); }
+                                    if disabled {
+                                        let condition = self.breakpoint_conditions.get(&path).and_then(|conditions| conditions.get(&line)).map(String::as_str);
+                                        client.insert_breakpoint_with_condition(&file, line, condition);
+                                    } else { client.clear_breakpoint(&file, line); }
                                 }
                                 self.save_workspace_state();
                             }
-                            p.text(row.left_center() + Vec2::new(28.0, 0.0), Align2::LEFT_CENTER, format!("{}:{line}", path.file_name().unwrap_or_default().to_string_lossy()), font(11.0), if disabled { FG_DIM } else { FG });
+                            let label = format!("{}:{line}", path.file_name().unwrap_or_default().to_string_lossy());
+                            let label = self.breakpoint_conditions.get(&path).and_then(|conditions| conditions.get(&line)).map(|condition| format!("{label}  when {condition}")).unwrap_or(label);
+                            p.text(row.left_center() + Vec2::new(28.0, 0.0), Align2::LEFT_CENTER, label.chars().take(34).collect::<String>(), font(11.0), if disabled { FG_DIM } else { FG });
+                            if response.secondary_clicked() {
+                                self.breakpoint_condition_input = self.breakpoint_conditions.get(&path).and_then(|conditions| conditions.get(&line)).cloned().unwrap_or_default();
+                                self.breakpoint_condition_edit = Some((path.clone(), line));
+                            }
                             let remove = Rect::from_center_size(row.right_center() + Vec2::new(-12.0, 0.0), Vec2::splat(17.0));
                             let remove_response = Self::hover_response(ui, remove, &format!("remove-breakpoint-{path:?}-{line}"));
                             Self::paint_hover(ui, &remove_response, remove, 3, 0x18);
@@ -5020,6 +5052,10 @@ impl VSCodeClone {
                             if let Some(disabled) = self.disabled_breakpoints.get_mut(&path) {
                                 disabled.remove(&line);
                                 if disabled.is_empty() { self.disabled_breakpoints.remove(&path); }
+                            }
+                            if let Some(conditions) = self.breakpoint_conditions.get_mut(&path) {
+                                conditions.remove(&line);
+                                if conditions.is_empty() { self.breakpoint_conditions.remove(&path); }
                             }
                         }
                     }
@@ -10414,6 +10450,52 @@ impl VSCodeClone {
                 _ => {}
             }
             self.editor_menu = None;
+        }
+    }
+
+    fn draw_breakpoint_condition_dialog(&mut self, ui: &mut Ui, root: Rect) {
+        let Some((path, line)) = self.breakpoint_condition_edit.clone() else { return; };
+        let t = ui.ctx().animate_bool(ui.id().with("breakpoint-condition-dialog"), true);
+        let width = 420.0 * (0.94 + 0.06 * t);
+        let height = 145.0 * (0.94 + 0.06 * t);
+        let dialog = Rect::from_center_size(root.center(), Vec2::new(width, height));
+        ui.painter().rect_filled(root, CornerRadius::ZERO, Color32::from_black_alpha((90.0 * t) as u8));
+        let p = ui.painter().clone();
+        p.rect_filled(dialog, CornerRadius::same(6), PANEL_ALT);
+        p.rect_stroke(dialog, CornerRadius::same(6), Stroke::new(1.0, BORDER), StrokeKind::Inside);
+        p.text(dialog.left_top() + Vec2::new(18.0, 27.0), Align2::LEFT_CENTER, "Edit Breakpoint Condition", bold(13.0), FG);
+        p.text(dialog.left_top() + Vec2::new(18.0, 49.0), Align2::LEFT_CENTER, format!("{}:{line}", path.file_name().unwrap_or_default().to_string_lossy()), font(11.0), FG_DIM);
+        let input_rect = Rect::from_min_size(Pos2::new(dialog.left() + 17.0, dialog.top() + 63.0), Vec2::new(dialog.width() - 34.0, 26.0));
+        p.rect_filled(input_rect, CornerRadius::same(3), BG);
+        p.rect_stroke(input_rect, CornerRadius::same(3), Stroke::new(1.0, ACCENT), StrokeKind::Inside);
+        let enter = ui.input(|i| i.key_pressed(Key::Enter));
+        ui.scope_builder(UiBuilder::new().max_rect(input_rect.shrink2(Vec2::new(7.0, 3.0))), |ui| {
+            let response = ui.add(egui::TextEdit::singleline(&mut self.breakpoint_condition_input).frame(Frame::NONE).margin(Margin::ZERO).font(mono(11.5)).text_color(FG).hint_text("Condition (empty for unconditional)"));
+            ui.memory_mut(|memory| memory.request_focus(response.id));
+        });
+        let cancel = Rect::from_min_size(Pos2::new(dialog.right() - 172.0, dialog.bottom() - 39.0), Vec2::new(74.0, 25.0));
+        let save = Rect::from_min_size(Pos2::new(dialog.right() - 91.0, dialog.bottom() - 39.0), Vec2::new(74.0, 25.0));
+        let cancel_clicked = Self::text_button(ui, cancel, "Cancel", "breakpoint-condition-cancel", false);
+        let save_clicked = Self::text_button(ui, save, "Save", "breakpoint-condition-save", true);
+        if ui.input(|i| i.key_pressed(Key::Escape)) || cancel_clicked {
+            self.breakpoint_condition_edit = None;
+        } else if enter || save_clicked {
+            let condition = self.breakpoint_condition_input.trim().to_string();
+            if condition.is_empty() {
+                if let Some(conditions) = self.breakpoint_conditions.get_mut(&path) {
+                    conditions.remove(&line);
+                    if conditions.is_empty() { self.breakpoint_conditions.remove(&path); }
+                }
+            } else {
+                self.breakpoint_conditions.entry(path.clone()).or_default().insert(line, condition.clone());
+            }
+            if let Some(client) = &mut self.debug_client {
+                let file = path.to_string_lossy().to_string();
+                client.clear_breakpoint(&file, line);
+                client.insert_breakpoint_with_condition(&file, line, if condition.is_empty() { None } else { Some(condition.as_str()) });
+            }
+            self.save_workspace_state();
+            self.breakpoint_condition_edit = None;
         }
     }
 

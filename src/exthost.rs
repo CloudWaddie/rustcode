@@ -40,6 +40,7 @@ const pendingUiRequests = new Map();
 let nextProviderId = 1;
 const completionProviders = new Map();
 const hoverProviders = new Map();
+const formattingProviders = new Map();
 const pendingClipboardReads = new Map();
 const pendingEdits = new Map();
 const registeredCommands = new Map();
@@ -169,7 +170,14 @@ const vscode = {
     },
     registerDefinitionProvider() { return makeDisposable(() => {}); },
     registerCodeActionsProvider() { return makeDisposable(() => {}); },
-    registerDocumentFormattingEditProvider() { return makeDisposable(() => {}); },
+    registerDocumentFormattingEditProvider(selector, provider) {
+      const id = nextProviderId++;
+      const selectors = Array.isArray(selector) ? selector : [selector];
+      const languages = selectors.map((item) => typeof item === 'string' ? item : (item && item.language || '*')).filter(Boolean);
+      formattingProviders.set(id, { provider, languages });
+      send({ type: 'registerFormattingProvider', id, languages });
+      return makeDisposable(() => { formattingProviders.delete(id); send({ type: 'unregisterFormattingProvider', id }); });
+    },
     createDiagnosticCollection() { return { set() {}, clear() {}, dispose() {} }; }
   },
   debug: { registerDebugConfigurationProvider() { return makeDisposable(() => {}); }, registerDebugAdapterDescriptorFactory() { return makeDisposable(() => {}); } },
@@ -281,6 +289,22 @@ pendingLines.on('line', (line) => {
         const contents = raw.map((item) => typeof item === 'string' ? item : (item && (item.value || item.code) || String(item)));
         send({ type: 'hoverResult', requestId: message.requestId, contents });
       }).catch(() => send({ type: 'hoverResult', requestId: message.requestId, contents: [] }));
+    }
+  }
+  if (message.type === 'formattingRequest') {
+    const entry = formattingProviders.get(message.providerId);
+    if (!entry || !entry.provider || typeof entry.provider.provideDocumentFormattingEdits !== 'function') {
+      send({ type: 'formattingResult', requestId: message.requestId, edits: [] });
+    } else {
+      const text = message.text || '';
+      const lines = text.split(/\r\n|\r|\n/);
+      const document = { fileName: message.file || '', uri: Uri.file(message.file || ''), languageId: message.language || 'plaintext', lineCount: lines.length, getText() { return text; }, lineAt(line) { return { text: lines[line] || '', lineNumber: line }; } };
+      const options = { tabSize: message.tabSize || 4, insertSpaces: message.insertSpaces !== false };
+      const token = { isCancellationRequested: false, onCancellationRequested() { return makeDisposable(() => {}); } };
+      Promise.resolve(entry.provider.provideDocumentFormattingEdits(document, options, token)).then((result) => {
+        const edits = (Array.isArray(result) ? result : []).map((edit) => ({ range: rangeValue(edit.range), newText: String(edit.newText || '') })).filter((edit) => edit.range);
+        send({ type: 'formattingResult', requestId: message.requestId, edits });
+      }).catch(() => send({ type: 'formattingResult', requestId: message.requestId, edits: [] }));
     }
   }
   if (message.type === 'editResult') {

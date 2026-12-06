@@ -1617,6 +1617,8 @@ pub struct VSCodeClone {
     extension_hover_text: Option<(PathBuf, usize, usize, String)>,
     extension_hover_request: Option<u64>,
     extension_hover_position: Option<(PathBuf, usize, usize)>,
+    extension_format_providers: Vec<(String, u64, Vec<String>)>,
+    extension_format_request: Option<(u64, PathBuf)>,
     custom_settings: HashMap<String, bool>,
     editor_font_size: f32,
     editor_line_height: f32,
@@ -2037,6 +2039,8 @@ impl VSCodeClone {
             extension_hover_text: None,
             extension_hover_request: None,
             extension_hover_position: None,
+            extension_format_providers: Vec::new(),
+            extension_format_request: None,
             custom_settings: HashMap::new(),
             editor_font_size: 14.0,
             editor_line_height: 19.0,
@@ -11673,6 +11677,27 @@ impl VSCodeClone {
     }
 
     fn format_active_document(&mut self) {
+        if let Some((path, language, content)) = self.tabs.get(self.active_tab).and_then(|tab| tab.path.clone().and_then(|path| path_lsp_language(&path).map(|language| (path, language.to_string(), tab.content.clone())))) {
+            if let Some((extension, provider_id)) = self.extension_format_providers.iter()
+                .filter(|(_, _, languages)| languages.iter().any(|language_pattern| language_pattern == "*" || language_pattern == &language))
+                .map(|(extension, provider, _)| (extension.clone(), *provider))
+                .next() {
+                self.extension_completion_sequence += 1;
+                let request_id = self.extension_completion_sequence;
+                self.extension_format_request = Some((request_id, path.clone()));
+                self.extension_host.send_to(&extension, &serde_json::json!({
+                    "type":"formattingRequest",
+                    "requestId":request_id,
+                    "providerId":provider_id,
+                    "file":path.to_string_lossy(),
+                    "language":language,
+                    "text":content,
+                    "tabSize":self.tab_size,
+                    "insertSpaces":self.insert_spaces
+                }));
+                return;
+            }
+        }
         if let Some((path, language)) = self.tabs.get(self.active_tab).and_then(|tab| tab.path.clone().and_then(|path| path_lsp_language(&path).map(|language| (path, language)))) {
             if matches!(language, "typescript" | "html" | "css" | "markdown") {
                 if let Some(lsp) = &mut self.lsp {
@@ -12673,6 +12698,37 @@ impl eframe::App for VSCodeClone {
                 "unregisterCompletionProvider" => {
                     let id = event.value.get("id").and_then(serde_json::Value::as_u64).unwrap_or(0);
                     self.extension_completion_providers.retain(|(extension, provider, _)| !(extension == &event.extension && *provider == id));
+                }
+                "registerFormattingProvider" => {
+                    let id = event.value.get("id").and_then(serde_json::Value::as_u64).unwrap_or(0);
+                    let languages = event.value.get("languages").and_then(serde_json::Value::as_array).map(|items| items.iter().filter_map(|item| item.as_str().map(str::to_string)).collect()).unwrap_or_default();
+                    self.extension_format_providers.push((event.extension.clone(), id, languages));
+                }
+                "unregisterFormattingProvider" => {
+                    let id = event.value.get("id").and_then(serde_json::Value::as_u64).unwrap_or(0);
+                    self.extension_format_providers.retain(|(extension, provider, _)| !(extension == &event.extension && *provider == id));
+                }
+                "formattingResult" => {
+                    if let Some((request_id, path)) = self.extension_format_request.clone() {
+                        if event.value.get("requestId").and_then(serde_json::Value::as_u64) == Some(request_id) {
+                            if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.path.as_ref() == Some(&path)) {
+                                let original = tab.content.clone();
+                                let mut edits = Vec::new();
+                                for edit in event.value.get("edits").and_then(serde_json::Value::as_array).into_iter().flatten() {
+                                    let Some(range) = edit.get("range") else { continue; };
+                                    let Some((start_line, start_character)) = range.get("start").and_then(json_position) else { continue; };
+                                    let Some((end_line, end_character)) = range.get("end").and_then(json_position) else { continue; };
+                                    let start = byte_index_at_utf16(&original, start_line, start_character);
+                                    let end = byte_index_at_utf16(&original, end_line, end_character);
+                                    let text = edit.get("newText").and_then(serde_json::Value::as_str).unwrap_or_default().to_string();
+                                    if start <= end && end <= original.len() { edits.push((start, end, text)); }
+                                }
+                                edits.sort_by(|a, b| b.0.cmp(&a.0));
+                                for (start, end, text) in edits { tab.content.replace_range(start..end, &text); }
+                            }
+                            self.extension_format_request = None;
+                        }
+                    }
                 }
                 "registerHoverProvider" => {
                     let id = event.value.get("id").and_then(serde_json::Value::as_u64).unwrap_or(0);

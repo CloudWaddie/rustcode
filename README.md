@@ -82,7 +82,7 @@ Development executables under Cargo's `target/` directory are not overwritten. S
 - Markdown preview with headings, wrapping, bullets, numbered lists, blockquotes, code blocks, horizontal rules, links, and inline formatting cleanup.
 - Persistent workbench zoom controls plus a searchable Keyboard Shortcuts editor and interactive Settings editor with persistent minimap, inlay-hint, line-number, auto-save, and format-on-save settings, plus an editable user `settings.json`.
 - Source-control sidebar with repository status, current-branch display, commit action, and editor gutter indicators for added/modified/deleted lines.
-- Bottom panel tabs and a PTY-backed terminal with ANSI/true-color rendering, shell interaction, control keys, cursor display, working-directory continuity, mouse-wheel scrollback, and resizable terminal geometry. `.vscode/tasks.json` build tasks run in the terminal with Ctrl+Shift+B or the Command Palette.
+- Bottom panel tabs and a PTY-backed terminal with ANSI/true-color rendering, shell interaction, control keys, cursor display, working-directory continuity, mouse-wheel scrollback, and resizable terminal geometry. `.vscode/tasks.json` task picker, build tasks, and test tasks run in the terminal with Ctrl+Shift+B or the Command Palette.
 - Run/debug support with gutter/F9 breakpoints, F5/Command Palette start actions, breakpoint list navigation, Cargo binary discovery, selectable `.vscode/launch.json` configurations with program/args support, and GDB terminal launch; stateful extensions-browser actions with notification toasts/center, chat composer, Copilot enrollment card, independent split editor groups, and Markdown preview side-by-side layout.
 
 ## Running

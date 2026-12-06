@@ -487,6 +487,7 @@ pub struct VSCodeClone {
     info_visible: bool,
     workspace_trusted: bool,
     trust_dialog_open: bool,
+    task_picker_open: bool,
     tabs: Vec<EditorTab>,
     active_tab: usize,
     open_menu: Option<&'static str>,
@@ -685,6 +686,7 @@ impl VSCodeClone {
             info_visible: true,
             workspace_trusted: false,
             trust_dialog_open: false,
+            task_picker_open: false,
             tabs: vec![EditorTab::welcome()],
             active_tab: 0,
             open_menu: None,
@@ -1567,6 +1569,7 @@ impl VSCodeClone {
         self.draw_folder_dialog(ui, rect);
         self.draw_trust_dialog(ui, rect);
         self.draw_language_menu(ui, rect);
+        self.draw_task_picker(ui, rect);
         self.draw_notifications(ui, rect);
         self.draw_notification_center(ui, rect);
     }
@@ -1936,6 +1939,36 @@ impl VSCodeClone {
             args.extend(program_args.iter().map(|arg| shlex_quote(arg)));
         }
         format!("cargo build && {}", args.join(" "))
+    }
+
+    fn task_configurations(&self) -> Vec<(String, String)> {
+        let Ok(text) = fs::read_to_string(self.workspace.join(".vscode/tasks.json")) else { return Vec::new(); };
+        let stripped = strip_jsonc(&text);
+        let Some(trailing_commas) = regex::Regex::new(r",\s*([}\]])").ok() else { return Vec::new(); };
+        let cleaned = trailing_commas.replace_all(&stripped, "$1");
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&cleaned) else { return Vec::new(); };
+        let Some(tasks) = value.get("tasks").and_then(serde_json::Value::as_array) else { return Vec::new(); };
+        let mut out = Vec::new();
+        for (index, task) in tasks.iter().enumerate() {
+            let Some(command) = task.get("command").and_then(serde_json::Value::as_str) else { continue; };
+            let mut parts = vec![workspace_substitute(command, &self.workspace)];
+            if let Some(args) = task.get("args").and_then(serde_json::Value::as_array) {
+                parts.extend(args.iter().filter_map(serde_json::Value::as_str).map(|arg| shlex_quote(&workspace_substitute(arg, &self.workspace))));
+            }
+            let label = task.get("label").and_then(serde_json::Value::as_str).unwrap_or("task").to_string();
+            out.push((if label.is_empty() { format!("Task {}", index + 1) } else { label }, parts.join(" ")));
+        }
+        out
+    }
+
+    fn run_task_command(&mut self, command: String) {
+        if !self.workspace_trusted {
+            self.notify("Trust this workspace to run tasks");
+            return;
+        }
+        self.panel_visible = true;
+        self.bottom_tab = 3;
+        self.terminal_write_line(&command);
     }
 
     fn task_command(&self, wanted_group: &str) -> Option<String> {
@@ -4963,6 +4996,35 @@ Log (Extension Host): No extension host running".to_string(),
         self.notifications.truncate(4);
     }
 
+    fn draw_task_picker(&mut self, ui: &mut Ui, root: Rect) {
+        if !self.task_picker_open { return; }
+        let tasks = self.task_configurations();
+        let width = 430.0;
+        let height = 42.0 + tasks.len().max(1) as f32 * 24.0;
+        let rect = Rect::from_min_size(Pos2::new(root.center().x - width / 2.0, root.top() + 8.0), Vec2::new(width, height));
+        let p = ui.painter().clone();
+        p.rect_filled(rect, CornerRadius::same(5), PANEL_ALT);
+        p.rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, BORDER), StrokeKind::Inside);
+        p.text(rect.left_top() + Vec2::new(14.0, 18.0), Align2::LEFT_CENTER, "Select the task to run", bold(11.5), FG);
+        let mut selected = None;
+        if tasks.is_empty() {
+            p.text(rect.left_top() + Vec2::new(14.0, 48.0), Align2::LEFT_CENTER, "No tasks configured in .vscode/tasks.json", font(11.0), FG_DIM);
+        }
+        for (index, (label, command)) in tasks.iter().take(10).enumerate() {
+            let row = Rect::from_min_size(Pos2::new(rect.left() + 4.0, rect.top() + 32.0 + index as f32 * 24.0), Vec2::new(width - 8.0, 23.0));
+            let response = Self::hover_response(ui, row, &format!("task-picker-{index}"));
+            Self::paint_hover(ui, &response, row, 3, 0x14);
+            p.text(row.left_center() + Vec2::new(12.0, 0.0), Align2::LEFT_CENTER, label, font(11.5), FG);
+            p.text(row.right_center() + Vec2::new(-12.0, 0.0), Align2::RIGHT_CENTER, command.chars().take(28).collect::<String>(), font(9.5), FG_DIM);
+            if response.clicked() { selected = Some(command.clone()); }
+        }
+        if let Some(command) = selected {
+            self.run_task_command(command);
+            self.task_picker_open = false;
+        }
+        if ui.input(|i| i.key_pressed(Key::Escape)) { self.task_picker_open = false; }
+    }
+
     fn draw_language_menu(&mut self, ui: &mut Ui, root: Rect) {
         if !self.language_menu_open { return; }
         let languages = ["Plain Text", "Markdown", "Rust", "Python", "JavaScript", "TypeScript", "JSON", "TOML"];
@@ -5267,6 +5329,7 @@ Log (Extension Host): No extension host running".to_string(),
                 ("View: Focus Run and Debug", "run"),
                 ("Run: Start Debugging", "start-debugging"),
                 ("Run: Run Without Debugging", "run-without-debugging"),
+                ("Tasks: Run Task...", "run-task"),
                 ("Tasks: Run Build Task", "build-task"),
                 ("Tasks: Run Test Task", "test-task"),
                 ("View: Focus Extensions", "extensions"),
@@ -5446,6 +5509,7 @@ Log (Extension Host): No extension host running".to_string(),
                 "run" => { self.activity = Activity::Run; self.sidebar_visible = true; }
                 "start-debugging" => self.start_debugging(),
                 "run-without-debugging" => self.run_without_debugging(),
+                "run-task" => self.task_picker_open = true,
                 "build-task" => self.run_build_task(),
                 "test-task" => self.run_test_task(),
                 "extensions" => { self.activity = Activity::Extensions; self.sidebar_visible = true; }

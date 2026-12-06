@@ -619,6 +619,7 @@ pub struct VSCodeClone {
     search_query: String,
     extensions_query: String,
     extension_installed: HashMap<String, bool>,
+    custom_settings: HashMap<String, bool>,
     recent_workspaces: Vec<PathBuf>,
     search_case_sensitive: bool,
     search_whole_word: bool,
@@ -712,6 +713,7 @@ pub struct VSCodeClone {
     right_editor_scroll_target: Option<f32>,
     logo_texture: Option<egui::TextureHandle>,
     settings_query: String,
+    settings_scroll: f32,
     keybinding_query: String,
     minimap_enabled: bool,
     inlay_hints_enabled: bool,
@@ -863,6 +865,7 @@ impl VSCodeClone {
             search_query: String::new(),
             extensions_query: String::new(),
             extension_installed: HashMap::from([("rust-lang.rust-analyzer".to_string(), true)]),
+            custom_settings: HashMap::new(),
             recent_workspaces: Vec::new(),
             search_case_sensitive: false,
             search_whole_word: false,
@@ -958,6 +961,7 @@ impl VSCodeClone {
             right_editor_scroll_target: None,
             logo_texture: None,
             settings_query: String::new(),
+            settings_scroll: 0.0,
             keybinding_query: String::new(),
             minimap_enabled: true,
             inlay_hints_enabled: false,
@@ -1072,6 +1076,11 @@ impl VSCodeClone {
                 if let Some(enabled) = enabled.as_bool() { self.extension_installed.insert(id.clone(), enabled); }
             }
         }
+        if let Some(custom) = value.get("rustCode.customSettings").and_then(serde_json::Value::as_object) {
+            for (id, enabled) in custom {
+                if let Some(enabled) = enabled.as_bool() { self.custom_settings.insert(id.clone(), enabled); }
+            }
+        }
     }
 
     fn save_user_settings(&self) {
@@ -1090,6 +1099,7 @@ impl VSCodeClone {
         root.insert("workbench.colorTheme".into(), serde_json::json!("2026 Dark"));
         root.insert("window.zoomLevel".into(), serde_json::json!(self.zoom_level));
         root.insert("extensions.installed".into(), serde_json::json!(self.extension_installed));
+        root.insert("rustCode.customSettings".into(), serde_json::json!(self.custom_settings));
         root.insert("workbench.recentWorkspaces".into(), serde_json::json!(self.recent_workspaces.iter().map(|path| path.to_string_lossy()).collect::<Vec<_>>()));
         if let Ok(text) = serde_json::to_string_pretty(&serde_json::Value::Object(root)) { let _ = fs::write(file, text); }
     }
@@ -3931,14 +3941,17 @@ impl VSCodeClone {
         ui.scope_builder(UiBuilder::new().max_rect(search.shrink2(Vec2::new(9.0, 4.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
             ui.add(egui::TextEdit::singleline(&mut self.settings_query).frame(Frame::NONE).margin(Margin::ZERO).font(font(12.0)).text_color(FG).hint_text("Search settings").desired_width(search.width()));
         });
+        if ui.input(|i| i.pointer.hover_pos().is_some_and(|pos| rect.contains(pos))) {
+            self.settings_scroll = (self.settings_scroll - ui.input(|i| i.smooth_scroll_delta.y)).max(0.0);
+        }
         let content_x = rect.left() + 230.0;
-        let mut y = rect.top() + 103.0;
+        let mut y = rect.top() + 103.0 - self.settings_scroll;
         p.text(Pos2::new(x, y), Align2::LEFT_CENTER, "Commonly Used", bold(12.5), FG);
         p.text(Pos2::new(x, y + 29.0), Align2::LEFT_CENTER, "Editor", bold(11.5), FG_DIM);
         p.text(Pos2::new(x, y + 57.0), Align2::LEFT_CENTER, "Files", bold(11.5), FG_DIM);
         p.text(Pos2::new(x, y + 85.0), Align2::LEFT_CENTER, "Workbench", bold(11.5), FG_DIM);
         let query = self.settings_query.to_lowercase();
-        let rows: [(&str, &str, &str); 8] = [
+        let rows: &[(&str, &str, &str)] = &[
             ("editor.minimap.enabled", "Editor: Minimap Enabled", "Controls whether the minimap is shown."),
             ("editor.formatOnSave", "Editor: Format On Save", "Format Rust files automatically when saved."),
             ("editor.renderWhitespace", "Editor: Render Whitespace", "Render spaces and tabs as visible glyphs."),
@@ -3947,8 +3960,27 @@ impl VSCodeClone {
             ("editor.lineNumbers", "Editor: Line Numbers", "Controls the display of line numbers."),
             ("files.autoSave", "Files: Auto Save", "Save dirty editors automatically."),
             ("workbench.colorTheme", "Workbench: Color Theme", "Specifies the color theme used in the workbench."),
+            ("editor.smoothScrolling", "Editor: Smooth Scrolling", "Controls whether the editor scrolls with an animation."),
+            ("editor.stickyScroll.enabled", "Editor: Sticky Scroll Enabled", "Shows the nested scopes at the top of the editor."),
+            ("editor.bracketPairColorization.enabled", "Editor: Bracket Pair Colorization", "Colorize matching brackets in the editor text."),
+            ("editor.guides.bracketPairs", "Editor: Guides: Bracket Pairs", "Render guides for bracket pairs."),
+            ("editor.suggest.showWords", "Editor: Suggest: Show Words", "Include words from the document in suggestions."),
+            ("editor.quickSuggestions", "Editor: Quick Suggestions", "Show suggestions automatically while typing."),
+            ("editor.hover.enabled", "Editor: Hover Enabled", "Show documentation and type information on hover."),
+            ("editor.parameterHints.enabled", "Editor: Parameter Hints Enabled", "Show signature help while typing function arguments."),
+            ("editor.folding", "Editor: Folding", "Controls whether code folding is enabled."),
+            ("editor.occurrencesHighlight", "Editor: Occurrences Highlight", "Highlight occurrences of the selected symbol."),
+            ("editor.selectionHighlight", "Editor: Selection Highlight", "Highlight other occurrences of selected text."),
+            ("editor.links", "Editor: Links", "Detect clickable links in editor text."),
+            ("files.trimTrailingWhitespace", "Files: Trim Trailing Whitespace", "Remove trailing whitespace when saving files."),
+            ("files.insertFinalNewline", "Files: Insert Final Newline", "Insert a final newline when saving files."),
+            ("workbench.tree.renderIndentGuides", "Workbench: Tree Indent Guides", "Render indentation guides in tree views."),
+            ("workbench.statusBar.visible", "Workbench: Status Bar Visible", "Controls visibility of the status bar."),
+            ("terminal.integrated.cursorBlinking", "Terminal: Cursor Blinking", "Controls whether the terminal cursor blinks."),
+            ("git.autofetch", "Git: Autofetch", "Periodically fetch from remotes."),
+            ("git.confirmSync", "Git: Confirm Sync", "Ask before synchronizing Git branches."),
         ];
-        for (id, label, description) in rows {
+        for &(id, label, description) in rows {
             if !query.is_empty() && !label.to_lowercase().contains(&query) && !id.contains(&query) { continue; }
             let row = Rect::from_min_size(Pos2::new(content_x, y), Vec2::new(rect.right() - content_x - 48.0, 55.0));
             let response = Self::hover_response(ui, row, &format!("setting-{id}"));
@@ -3969,7 +4001,8 @@ impl VSCodeClone {
                     "editor.renderWhitespace" => self.render_whitespace,
                     "editor.wordWrap" => self.word_wrap,
                     "editor.inlayHints.enabled" => self.inlay_hints_enabled,
-                    _ => self.auto_save,
+                    "files.autoSave" => self.auto_save,
+                    _ => *self.custom_settings.get(id).unwrap_or(&true),
                 };
                 let check_rect = Rect::from_center_size(Pos2::new(row.right() - 24.0, row.top() + 27.0), Vec2::new(17.0, 17.0));
                 p.rect_filled(check_rect, CornerRadius::same(3), if checked { ACCENT } else { BG });
@@ -3983,7 +4016,8 @@ impl VSCodeClone {
                         "editor.renderWhitespace" => self.render_whitespace = !self.render_whitespace,
                         "editor.wordWrap" => self.word_wrap = !self.word_wrap,
                         "editor.inlayHints.enabled" => self.inlay_hints_enabled = !self.inlay_hints_enabled,
-                        _ => self.auto_save = !self.auto_save,
+                        "files.autoSave" => self.auto_save = !self.auto_save,
+                        _ => { let enabled = !*self.custom_settings.get(id).unwrap_or(&true); self.custom_settings.insert(id.to_string(), enabled); }
                     }
                     self.save_user_settings();
                 }

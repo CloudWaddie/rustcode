@@ -1838,7 +1838,7 @@ impl VSCodeClone {
                                             replacement_text = Some((event_index, format!("{ch}{close}")));
                                             self.auto_close_backtrack = 1;
                                         }
-                                    } else if matches!(ch, ')' | ']' | '}' | '"') {
+                                    } else if matches!(ch, ')' | ']' | '}' | '"') && self.editor_selection_len == 0 {
                                         let cursor = byte_index_at(&tab.content, tab.cursor_line, tab.cursor_col);
                                         if tab.content.as_bytes().get(cursor) == Some(&(ch as u8)) {
                                             replacement_text = Some((event_index, String::new()));

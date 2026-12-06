@@ -753,6 +753,7 @@ pub struct VSCodeClone {
     terminal_size: (u16, u16),
     terminal_scrollback: usize,
     terminal_selection: Option<((usize, usize), (usize, usize))>,
+    terminal_menu: Option<Pos2>,
     terminal_sessions: Vec<Option<StoredTerminal>>,
     terminal_explicitly_closed: bool,
     terminal_split: bool,
@@ -1014,6 +1015,7 @@ impl VSCodeClone {
             terminal_size: (24, 100),
             terminal_scrollback: 0,
             terminal_selection: None,
+            terminal_menu: None,
             terminal_sessions: Vec::new(),
             terminal_explicitly_closed: false,
             terminal_split: false,
@@ -6088,6 +6090,10 @@ impl VSCodeClone {
             }
         }
         if response.clicked() { self.terminal_focused = true; }
+        if response.secondary_clicked() {
+            self.terminal_focused = true;
+            self.terminal_menu = ui.input(|i| i.pointer.interact_pos());
+        }
         if response.hovered() {
             let delta = ui.input(|i| i.smooth_scroll_delta.y);
             if delta != 0.0 {
@@ -6161,6 +6167,55 @@ impl VSCodeClone {
             }
         }
         if !bytes.is_empty() { self.terminal_write_bytes(&bytes); }
+    }
+
+    fn draw_terminal_menu(&mut self, ui: &mut Ui, body: Rect) {
+        let Some(pos) = self.terminal_menu else { return; };
+        let entries = [("Copy", "copy"), ("Paste", "paste"), ("Clear", "clear"), ("Split Terminal", "split"), ("Kill Terminal", "kill")];
+        let width = 170.0;
+        let height = entries.len() as f32 * 24.0 + 9.0;
+        let menu = Rect::from_min_size(Pos2::new(pos.x.min(body.right() - width - 4.0), pos.y.min(body.bottom() - height - 4.0)), Vec2::new(width, height));
+        let p = ui.painter().clone();
+        p.rect_filled(menu, CornerRadius::same(4), PANEL_ALT);
+        p.rect_stroke(menu, CornerRadius::same(4), Stroke::new(1.0, BORDER), StrokeKind::Inside);
+        let mut action = None;
+        for (index, (label, id)) in entries.iter().enumerate() {
+            let row = Rect::from_min_size(Pos2::new(menu.left() + 3.0, menu.top() + 4.0 + index as f32 * 24.0), Vec2::new(menu.width() - 6.0, 23.0));
+            let response = Self::hover_response(ui, row, &format!("terminal-menu-{id}"));
+            Self::paint_hover(ui, &response, row, 3, 0x16);
+            p.text(row.left_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER, *label, font(11.0), FG);
+            if response.clicked() { action = Some(*id); }
+        }
+        if let Some(action) = action {
+            match action {
+                "copy" => {
+                    if let Some(text) = self.terminal_selected_text().filter(|text| !text.is_empty()) { ui.ctx().copy_text(text); }
+                }
+                "paste" => {
+                    if let Ok(mut clipboard) = arboard::Clipboard::new() {
+                        if let Ok(text) = clipboard.get_text() { self.terminal_write_bytes(text.as_bytes()); }
+                    }
+                }
+                "clear" => {
+                    if let Ok(mut parser) = self.terminal_parser.lock() { parser.process(b"\x1b[2J\x1b[H"); }
+                    self.terminal_write_bytes(b"\x0c");
+                }
+                "split" => {
+                    if self.terminal_sessions.iter().filter(|stored| stored.is_some()).count() == 0 && self.terminal_sessions.len() <= 1 {
+                        self.create_terminal();
+                        self.terminal_split = true;
+                    } else { self.terminal_split = !self.terminal_split; }
+                }
+                "kill" => self.kill_active_terminal(),
+                _ => {}
+            }
+            self.terminal_menu = None;
+        } else if ui.input(|i| i.key_pressed(Key::Escape)) { self.terminal_menu = None; }
+        else if ui.input(|i| i.pointer.any_click()) {
+            if let Some(pointer) = ui.input(|i| i.pointer.interact_pos()) {
+                if !menu.contains(pointer) { self.terminal_menu = None; }
+            }
+        }
     }
 
     fn draw_bottom_panel(&mut self, ui: &mut Ui, rect: Rect) {
@@ -6256,6 +6311,7 @@ impl VSCodeClone {
                 }
             }
             paint_terminal_surface(&p, &self.terminal_parser, active_terminal_body, self.terminal_focused, self.terminal_selection);
+            self.draw_terminal_menu(ui, terminal_body);
             if let (Some(other), Some(other_rect)) = (other_index, inactive_terminal_body) {
                 if let Some(stored) = self.terminal_sessions.get_mut(other).and_then(|stored| stored.as_mut()) {
                     let rows = ((other_rect.height() - 9.0) / row_h).floor().max(1.0) as u16;

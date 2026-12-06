@@ -7688,7 +7688,21 @@ impl VSCodeClone {
             let (icon, icon_color, icon_font) = if self.tabs[index].welcome { (icons::VSCODE, FG_DIM(), font(14.0)) } else { let (i, c) = file_icon(&self.tabs[index].title); (i, c, seti_font(18.0)) };
             p.text(Pos2::new(tr.left() + 16.0, tr.center().y), Align2::CENTER_CENTER, icon.to_string(), icon_font, icon_color);
             let title_font = if self.tabs[index].welcome { font(11.5) } else if self.tabs[index].preview { italic(13.5) } else { font(13.0) };
-            p.text(Pos2::new(tr.left() + 30.0, tr.center().y - 0.5), Align2::LEFT_CENTER, self.tabs[index].title.clone(), title_font, if active { FG() } else { FG_DIM() });
+            let tab_path = self.tabs[index].path.clone();
+            let tab_git_color = tab_path.as_ref().and_then(|path| {
+                let relative = path.strip_prefix(&self.workspace).unwrap_or(path).to_string_lossy().to_string();
+                self.git_status().lines().find_map(|line| {
+                    let path_text = line.get(3..).unwrap_or("").trim();
+                    if path_text != relative { return None; }
+                    let x_status = line.chars().next().unwrap_or(' ');
+                    let y_status = line.chars().nth(1).unwrap_or(' ');
+                    if x_status == '?' || y_status == '?' || x_status == 'A' { Some(Color32::from_rgb(0x72, 0xc8, 0x91)) }
+                    else if x_status == 'D' || y_status == 'D' { Some(Color32::from_rgb(0xf4, 0x87, 0x71)) }
+                    else { Some(Color32::from_rgb(0xe5, 0xba, 0x7d)) }
+                })
+            });
+            let tab_fg = tab_git_color.unwrap_or(if active { FG_BRIGHT() } else { FG_DIM() });
+            p.text(Pos2::new(tr.left() + 30.0, tr.center().y - 0.5), Align2::LEFT_CENTER, self.tabs[index].title.clone(), title_font, tab_fg);
             if self.tabs[index].pinned {
                 p.text(Pos2::new(tr.right() - 34.0, tr.center().y), Align2::CENTER_CENTER, icons::PINNED.to_string(), font(10.0), FG_DIM());
             }

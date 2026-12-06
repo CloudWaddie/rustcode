@@ -13297,13 +13297,27 @@ impl VSCodeClone {
             let response = Self::hover_response(ui, rr, &format!("palette-{i}"));
             if response.hovered() && !selected { Self::paint_hover(ui, &response, rr, 3, 0x10); }
             let mut text_x = 8.0;
+            let mut drew_file = false;
             if let Some(file_path) = action.strip_prefix("file:") {
-                let name = Path::new(file_path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                let path_buf = PathBuf::from(file_path);
+                let name = path_buf.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
                 let (icon, color) = file_icon(&name);
                 p.text(rr.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, icon.to_string(), seti_font(11.0), color);
                 text_x = 24.0;
+                let parent = path_buf.parent().map(|parent| parent.strip_prefix(&self.workspace).unwrap_or(parent).to_string_lossy().to_string()).unwrap_or_default();
+                p.text(rr.left_center() + Vec2::new(text_x, 0.0), Align2::LEFT_CENTER, name.clone(), font(12.5), FG);
+                let name_w = ui.fonts_mut(|f| f.layout_no_wrap(name, font(12.5), FG).size().x);
+                if !parent.is_empty() && parent != "." {
+                    p.text(rr.left_center() + Vec2::new(text_x + name_w + 7.0, 0.0), Align2::LEFT_CENTER, parent, font(11.0), FG_DIM);
+                }
+                if query.is_empty() && self.recent_files.iter().any(|recent| recent == &path_buf) {
+                    p.text(rr.right_center() + Vec2::new(-10.0, 0.0), Align2::RIGHT_CENTER, "recently opened", font(10.0), FG_DIM);
+                }
+                drew_file = true;
             }
-            p.text(rr.left_center() + Vec2::new(text_x, 0.0), Align2::LEFT_CENTER, label.clone(), font(12.5), FG);
+            if !drew_file {
+                p.text(rr.left_center() + Vec2::new(text_x, 0.0), Align2::LEFT_CENTER, label.clone(), font(12.5), FG);
+            }
             let keybinding = match label.as_str() {
                 "Add Cursor Above" => "Shift + Alt + UpArrow",
                 "Add Cursor Below" => "Shift + Alt + DownArrow",

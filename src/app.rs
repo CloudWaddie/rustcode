@@ -1455,6 +1455,7 @@ impl VSCodeClone {
         let mut outdent_line = false;
         let mut toggle_word_wrap = false;
         let mut navigate_history = 0isize;
+        let mut find_direction = 0isize;
         let mut copy_line: Option<i32> = None;
         let mut move_line: Option<i32> = None;
         let mut next_tab = false;
@@ -1548,6 +1549,7 @@ impl VSCodeClone {
                     }
                     if modifiers.ctrl && !modifiers.shift && *key == Key::F { self.find_visible = true; self.find_needs_focus = true; }
                     if modifiers.ctrl && *key == Key::H { self.find_visible = true; self.find_replace_open = true; self.find_needs_focus = true; }
+                    if *key == Key::F3 { find_direction = if modifiers.shift { -1 } else { 1 }; }
                     if modifiers.shift && *key == Key::F12 { find_references = true; }
                     else if *key == Key::F12 { go_definition = true; }
                     if *key == Key::F2 { rename_symbol = true; }
@@ -1628,6 +1630,7 @@ impl VSCodeClone {
         if indent_line { self.indent_active_line(true); }
         if outdent_line { self.indent_active_line(false); }
         if let Some(direction) = copy_line { self.copy_active_line(direction); }
+        if find_direction != 0 && self.find_visible { self.jump_to_find_match(find_direction); }
         if navigate_history != 0 { self.navigate_history(navigate_history); }
         if toggle_word_wrap { self.word_wrap = !self.word_wrap; self.save_user_settings(); }
         if let Some(direction) = move_line { self.move_active_line(direction); }
@@ -3920,10 +3923,15 @@ impl VSCodeClone {
         p.rect_filled(input, CornerRadius::same(2), BG);
         p.rect_stroke(input, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER), StrokeKind::Inside);
         let focus_find = self.find_needs_focus;
+        let mut keyboard_direction = 0isize;
         ui.scope_builder(UiBuilder::new().max_rect(input.shrink2(Vec2::new(6.0, 1.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
             let response = ui.add(egui::TextEdit::singleline(&mut self.find_query).frame(Frame::NONE).margin(Margin::ZERO).font(font(11.5)).text_color(FG).hint_text("Find"));
             if focus_find { response.request_focus(); }
+            if response.has_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                keyboard_direction = if ui.input(|i| i.modifiers.shift) { -1 } else { 1 };
+            }
         });
+        if keyboard_direction != 0 { self.jump_to_find_match(keyboard_direction); }
         self.find_needs_focus = false;
         if self.find_replace_open {
             let replace_input = Rect::from_min_size(widget.min + Vec2::new(7.0, 32.0), Vec2::new(205.0, 22.0));

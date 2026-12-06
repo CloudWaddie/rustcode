@@ -909,7 +909,7 @@ fn terminal_find_count(screen: &vt100::Screen, rows: u16, cols: u16, query: &str
 }
 
 fn paint_terminal_surface(p: &egui::Painter, char_w: f32, parser: &std::sync::Arc<std::sync::Mutex<vt100::Parser>>, rect: Rect, focused: bool, blinking: bool, selection: Option<((usize, usize), (usize, usize))>, find: Option<(&str, usize)>, commands: &[(u16, i32, String)]) {
-    let row_h = 16.0;
+    let row_h = 17.0;
     let rows = ((rect.height() - 9.0) / row_h).floor().max(1.0) as u16;
     let cols = ((rect.width() - 24.0) / char_w).floor().max(1.0) as u16;
     let origin = rect.left_top() + Vec2::new(12.0, 5.0);
@@ -11478,7 +11478,7 @@ impl VSCodeClone {
         let response = ui.interact(body, ui.id().with("terminal-input-area"), Sense::click_and_drag());
         let grid_pos = |pos: Pos2| {
             let col = ((pos.x - body.left() - 12.0) / ui.fonts_mut(|f| f.glyph_width(&editor_mono(), 'm'))).floor().max(0.0) as usize;
-            let row = ((pos.y - body.top() - 5.0) / 16.0).floor().max(0.0) as usize;
+            let row = ((pos.y - body.top() - 5.0) / 17.0).floor().max(0.0) as usize;
             (row, col)
         };
         let (mouse_mode, mouse_encoding) = self.terminal_parser.lock().ok().map(|parser| {
@@ -11883,7 +11883,7 @@ impl VSCodeClone {
                 (active_rect, Some(other_rect))
             } else { (terminal_body, None) };
             let char_w = ui.fonts_mut(|f| f.glyph_width(&editor_mono(), 'm'));
-            let row_h = 16.0;
+            let row_h = 17.0;
             let rows = ((active_terminal_body.height() - 9.0) / row_h).floor().max(1.0) as u16;
             let cols = ((active_terminal_body.width() - 24.0) / char_w).floor().max(1.0) as u16;
             self.resize_terminal(rows, cols);
@@ -11915,7 +11915,7 @@ impl VSCodeClone {
             }
             if ui.input(|i| i.modifiers.ctrl && i.pointer.primary_clicked()) {
                 if let Some(pos) = ui.input(|i| i.pointer.interact_pos()).filter(|pos| active_terminal_body.contains(*pos)) {
-                    let row = ((pos.y - active_terminal_body.top() - 5.0) / 16.0).floor().max(0.0) as u16;
+                    let row = ((pos.y - active_terminal_body.top() - 5.0) / 17.0).floor().max(0.0) as u16;
                     let col = ((pos.x - active_terminal_body.left() - 12.0) / 7.0).floor().max(0.0) as usize;
                     let cols = ((active_terminal_body.width() - 24.0) / 7.0).floor().max(1.0) as u16;
                     let line_text = self.terminal_parser.lock().ok().map(|parser| terminal_line_text(parser.screen(), row, cols)).unwrap_or_default();
@@ -11990,7 +11990,7 @@ impl VSCodeClone {
                     let total = parser.screen().scrollback();
                     parser.set_scrollback(saved);
                     if total > 0 {
-                        let rows = ((active_terminal_body.height() - 9.0) / 16.0).floor().max(1.0) as usize;
+                        let rows = ((active_terminal_body.height() - 9.0) / 17.0).floor().max(1.0) as usize;
                         let visible_frac = rows as f32 / (rows + total) as f32;
                         let track_h = active_terminal_body.height() - 4.0;
                         let thumb_h = (track_h * visible_frac).max(14.0);

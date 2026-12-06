@@ -3446,6 +3446,14 @@ impl VSCodeClone {
         if wheel != 0.0 && rect.contains(ui.input(|i| i.pointer.hover_pos().unwrap_or_default())) {
             self.editor_scroll = (self.editor_scroll - wheel).max(0.0);
         }
+        ui.input(|input| {
+            if input.key_pressed(Key::ArrowDown) { self.editor_scroll += lh; }
+            if input.key_pressed(Key::ArrowUp) { self.editor_scroll = (self.editor_scroll - lh).max(0.0); }
+            if input.key_pressed(Key::PageDown) { self.editor_scroll += lh * 20.0; }
+            if input.key_pressed(Key::PageUp) { self.editor_scroll = (self.editor_scroll - lh * 20.0).max(0.0); }
+            if input.key_pressed(Key::End) && input.modifiers.ctrl { self.editor_scroll = rows.len() as f32 * lh; }
+            if input.key_pressed(Key::Home) && input.modifiers.ctrl { self.editor_scroll = 0.0; }
+        });
         let mono_f = mono(12.5);
         let removed_bg = Color32::from_rgba_unmultiplied(0x8b, 0x34, 0x36, 45);
         let added_bg = Color32::from_rgba_unmultiplied(0x2e, 0x5a, 0x35, 45);

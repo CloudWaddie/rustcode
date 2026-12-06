@@ -526,6 +526,9 @@ pub struct VSCodeClone {
     replace_query: String,
     find_visible: bool,
     find_replace_open: bool,
+    find_case_sensitive: bool,
+    find_whole_word: bool,
+    find_regex: bool,
     find_query: String,
     find_needs_focus: bool,
     untitled_count: usize,
@@ -737,6 +740,9 @@ impl VSCodeClone {
             replace_query: String::new(),
             find_visible: false,
             find_replace_open: false,
+            find_case_sensitive: false,
+            find_whole_word: false,
+            find_regex: false,
             find_query: String::new(),
             find_needs_focus: false,
             untitled_count: 0,
@@ -3484,22 +3490,11 @@ impl VSCodeClone {
         }
 
         if self.find_visible && !self.find_query.is_empty() {
-            let needle = self.find_query.to_lowercase();
             let char_w = ui.fonts_mut(|f| f.glyph_width(&mono(14.0), 'm'));
-            if let Some(tab) = self.tabs.get(self.active_tab) {
-                for (line_index, line) in tab.content.lines().enumerate() {
-                    let lower = line.to_lowercase();
-                    let mut start = 0;
-                    while let Some(offset) = lower[start..].find(&needle) {
-                        let byte_index = start + offset;
-                        let column = line[..byte_index].chars().count();
-                        let len = self.find_query.chars().count().max(1);
-                        let x = rect.left() + gutter_w + column as f32 * char_w;
-                        let y = rect.top() + line_index as f32 * LINE_H - self.editor_scroll + 2.0;
-                        p.rect_filled(Rect::from_min_size(Pos2::new(x, y), Vec2::new(char_w * len as f32, LINE_H - 4.0)), CornerRadius::same(2), Color32::from_rgba_unmultiplied(0xb5, 0x63, 0x18, 105));
-                        start = byte_index + needle.len().max(1);
-                    }
-                }
+            for (line_index, column, len) in self.find_matches_detailed() {
+                let x = rect.left() + gutter_w + column as f32 * char_w;
+                let y = rect.top() + line_index as f32 * LINE_H - self.editor_scroll + 2.0;
+                p.rect_filled(Rect::from_min_size(Pos2::new(x, y), Vec2::new(char_w * len as f32, LINE_H - 4.0)), CornerRadius::same(2), Color32::from_rgba_unmultiplied(0xb5, 0x63, 0x18, 105));
             }
         }
 
@@ -3862,42 +3857,40 @@ impl VSCodeClone {
         }
     }
 
+    fn find_regex_object(&self) -> Option<regex::Regex> {
+        if self.find_query.is_empty() { return None; }
+        let mut pattern = if self.find_regex { self.find_query.clone() } else { regex::escape(&self.find_query) };
+        if self.find_whole_word { pattern = format!("\\b(?:{pattern})\\b"); }
+        if !self.find_case_sensitive { pattern = format!("(?i){pattern}"); }
+        regex::Regex::new(&pattern).ok()
+    }
+
+    fn find_matches_detailed(&self) -> Vec<(usize, usize, usize)> {
+        let mut out = Vec::new();
+        let Some(regex) = self.find_regex_object() else { return out; };
+        if let Some(tab) = self.tabs.get(self.active_tab) {
+            for (line_index, line) in tab.content.lines().enumerate() {
+                for found in regex.find_iter(line) {
+                    out.push((line_index, line[..found.start()].chars().count(), found.as_str().chars().count().max(1)));
+                }
+            }
+        }
+        out
+    }
+
     fn replace_find_match(&mut self, all: bool) {
-        if self.find_query.is_empty() { return; }
+        let Some(regex) = self.find_regex_object() else { return; };
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
             if all {
-                let needle = self.find_query.to_lowercase();
-                let mut out = String::new();
-                let mut rest = tab.content.as_str();
-                while let Some(pos) = rest.to_lowercase().find(&needle) {
-                    out.push_str(&rest[..pos]);
-                    out.push_str(&self.replace_query);
-                    rest = &rest[pos + self.find_query.len()..];
-                }
-                out.push_str(rest);
-                tab.content = out;
-            } else if let Some(pos) = tab.content.to_lowercase().find(&self.find_query.to_lowercase()) {
-                tab.content.replace_range(pos..pos + self.find_query.len(), &self.replace_query);
+                tab.content = regex.replace_all(&tab.content, self.replace_query.as_str()).to_string();
+            } else if let Some(found) = regex.find(&tab.content) {
+                tab.content.replace_range(found.range(), &self.replace_query);
             }
         }
     }
 
     fn find_matches(&self) -> Vec<(usize, usize)> {
-        let mut out = Vec::new();
-        if self.find_query.is_empty() { return out; }
-        let needle = self.find_query.to_lowercase();
-        if let Some(tab) = self.tabs.get(self.active_tab) {
-            for (line_index, line) in tab.content.lines().enumerate() {
-                let lower = line.to_lowercase();
-                let mut start = 0;
-                while let Some(offset) = lower[start..].find(&needle) {
-                    let byte_index = start + offset;
-                    out.push((line_index, line[..byte_index].chars().count()));
-                    start = byte_index + needle.len().max(1);
-                }
-            }
-        }
-        out
+        self.find_matches_detailed().into_iter().map(|(line, col, _)| (line, col)).collect()
     }
 
     fn jump_to_find_match(&mut self, direction: isize) {
@@ -3948,6 +3941,15 @@ impl VSCodeClone {
         if self.find_match_index >= matches { self.find_match_index = 0; }
         let label = if self.find_query.is_empty() { "No results".into() } else { format!("{} of {}", if matches > 0 { self.find_match_index + 1 } else { 0 }, matches) };
         p.text(Pos2::new(input.right() + 8.0, widget.center().y), Align2::LEFT_CENTER, label, font(10.5), FG_DIM);
+        for (i, icon) in [icons::CASE_SENSITIVE, icons::WHOLE_WORD, icons::REGEX].iter().enumerate() {
+            let center = Pos2::new(input.right() - 45.0 + i as f32 * 17.0, input.center().y);
+            let r = Rect::from_center_size(center, Vec2::splat(16.0));
+            let active = match i { 0 => self.find_case_sensitive, 1 => self.find_whole_word, _ => self.find_regex };
+            if Self::draw_icon_button_sized(ui, r, *icon, &format!("find-mode-{i}"), active, 9.5) {
+                match i { 0 => self.find_case_sensitive = !self.find_case_sensitive, 1 => self.find_whole_word = !self.find_whole_word, _ => self.find_regex = !self.find_regex }
+                self.find_match_index = 0;
+            }
+        }
         for (i, icon) in [icons::CHEVRON_UP, icons::CHEVRON_DOWN, icons::CLOSE].iter().enumerate() {
             let center = Pos2::new(widget.right() - 20.0 - (2 - i) as f32 * 25.0, widget.center().y);
             let r = Rect::from_center_size(center, Vec2::splat(22.0));

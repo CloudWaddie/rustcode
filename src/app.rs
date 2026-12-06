@@ -688,6 +688,7 @@ pub struct VSCodeClone {
     terminal_size: (u16, u16),
     terminal_scrollback: usize,
     terminal_sessions: Vec<Option<StoredTerminal>>,
+    terminal_explicitly_closed: bool,
     active_terminal: usize,
     status_save_flash: f32,
     new_file_name: String,
@@ -934,6 +935,7 @@ impl VSCodeClone {
             terminal_size: (24, 100),
             terminal_scrollback: 0,
             terminal_sessions: Vec::new(),
+            terminal_explicitly_closed: false,
             active_terminal: 0,
             status_save_flash: 0.0,
             new_file_name: String::new(),
@@ -2305,6 +2307,7 @@ impl VSCodeClone {
             self.panel_visible = !self.panel_visible;
             self.bottom_tab = 3;
             self.terminal_focused = self.panel_visible;
+            if self.panel_visible { self.terminal_explicitly_closed = false; }
         }
         if let Some(tab) = bottom_panel_tab { self.panel_visible = true; self.bottom_tab = tab; }
         if next_tab && !self.tabs.is_empty() { self.active_tab = (self.active_tab + 1) % self.tabs.len(); }
@@ -5509,6 +5512,7 @@ impl VSCodeClone {
     }
 
     fn create_terminal(&mut self) {
+        self.terminal_explicitly_closed = false;
         self.terminal_focused = true;
         self.store_active_terminal();
         self.clear_active_terminal_state();
@@ -5537,7 +5541,7 @@ impl VSCodeClone {
         }
         if self.terminal_sessions.is_empty() {
             self.active_terminal = 0;
-            self.ensure_terminal();
+            self.terminal_explicitly_closed = true;
             return;
         }
         self.active_terminal = self.active_terminal.min(self.terminal_sessions.len() - 1);
@@ -5548,6 +5552,7 @@ impl VSCodeClone {
     }
 
     fn ensure_terminal(&mut self) {
+        if self.terminal_explicitly_closed { return; }
         if let Some(child) = &mut self.terminal_child {
             if matches!(child.try_wait(), Ok(Some(_))) {
                 self.terminal_child = None;
@@ -5854,7 +5859,8 @@ impl VSCodeClone {
             let list = Rect::from_min_max(Pos2::new(body.right() - terminal_list_width, body.top()), body.max);
             p.rect_filled(list, CornerRadius::ZERO, PANEL_ALT);
             vline(&p, list, list.left() + 0.5, BORDER);
-            let count = self.terminal_sessions.len().max(self.active_terminal + 1).max(1);
+            let count = if self.terminal_explicitly_closed { 0 } else { self.terminal_sessions.len().max(self.active_terminal + 1).max(1) };
+            if count == 0 { p.text(list.left_top() + Vec2::new(14.0, 20.0), Align2::LEFT_CENTER, "No terminals", font(10.5), FG_DIM); }
             let mut switch_to = None;
             let mut kill_terminal = None;
             for index in 0..count {
@@ -5871,7 +5877,7 @@ impl VSCodeClone {
                 let shell_name = std::env::var("SHELL").ok().and_then(|shell| shell.rsplit('/').next().map(str::to_string)).unwrap_or_else(|| "bash".into());
                 p.text(row.left_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER, format!("{}: {shell_name}", index + 1), font(11.0), if index == self.active_terminal { FG } else { FG_DIM });
                 if response.clicked() { switch_to = Some(index); }
-                if index == self.active_terminal && count > 1 {
+                if index == self.active_terminal {
                     let kill = Rect::from_center_size(row.right_center() + Vec2::new(-13.0, 0.0), Vec2::splat(18.0));
                     let kill_response = Self::hover_response(ui, kill, &format!("terminal-kill-{index}"));
                     Self::paint_hover(ui, &kill_response, kill, 3, 0x18);

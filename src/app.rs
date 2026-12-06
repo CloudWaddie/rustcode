@@ -7400,7 +7400,28 @@ impl VSCodeClone {
                 let title_w = ui.fonts_mut(|f| f.layout_no_wrap(tab.title.clone(), font(12.5), FG_DIM()).size().x);
                 let chev_x = title_x + title_w + 9.0;
                 p.text(crumb_rect.left_center() + Vec2::new(chev_x, 0.0), Align2::CENTER_CENTER, icons::CHEVRON_RIGHT.to_string(), font(10.0), FG_DIM());
-                p.text(crumb_rect.left_center() + Vec2::new(chev_x + 14.0, 0.0), Align2::LEFT_CENTER, "abc", bold(8.0), FG_DIM());
+                let crumb_parts: Vec<String> = tab.path.as_ref().and_then(|path| self.lsp_symbols.get(path)).map(|symbols| {
+                    let mut chain: Vec<String> = Vec::new();
+                    for (line, name, _kind, depth) in symbols.iter() {
+                        if *line > tab.cursor_line { break; }
+                        while chain.len() > *depth { chain.pop(); }
+                        if chain.len() == *depth { chain.push(name.clone()); }
+                    }
+                    chain
+                }).unwrap_or_default();
+                if !crumb_parts.is_empty() {
+                    let parts: Vec<&str> = crumb_parts.iter().map(|s| s.as_str()).collect();
+                    let mut sym_x = chev_x + 14.0;
+                    for (part_index, part) in parts.iter().enumerate() {
+                        p.text(crumb_rect.left_center() + Vec2::new(sym_x, 0.0), Align2::LEFT_CENTER, *part, font(11.0), FG_DIM());
+                        let part_w = ui.fonts_mut(|f| f.layout_no_wrap((*part).to_string(), font(11.0), FG_DIM()).size().x);
+                        sym_x += part_w;
+                        if part_index + 1 < parts.len() {
+                            p.text(crumb_rect.left_center() + Vec2::new(sym_x + 6.0, 0.0), Align2::CENTER_CENTER, icons::CHEVRON_RIGHT.to_string(), font(9.0), FG_DIM());
+                            sym_x += 16.0;
+                        }
+                    }
+                }
                 let symbol_hit = Rect::from_min_size(Pos2::new(crumb_rect.left() + chev_x + 10.0, crumb_rect.top() + 4.0), Vec2::new(28.0, crumb_rect.height() - 8.0));
                 let symbol_response = Self::hover_response(ui, symbol_hit, "breadcrumb-kind");
                 Self::paint_hover(ui, &symbol_response, symbol_hit, 3, 0x10);

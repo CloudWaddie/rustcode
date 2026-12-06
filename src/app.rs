@@ -129,43 +129,87 @@ struct StoredTerminal {
     scrollback: usize,
 }
 
+fn seti_theme() -> &'static serde_json::Value {
+    static THEME: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
+    THEME.get_or_init(|| serde_json::from_str(include_str!("../assets/vs-seti-icon-theme.json")).unwrap_or(serde_json::Value::Null))
+}
+
+fn seti_icon(icon_key: &str) -> Option<(char, Color32)> {
+    let definition = seti_theme().get("iconDefinitions")?.get(icon_key)?;
+    let character = definition.get("fontCharacter").and_then(serde_json::Value::as_str)?;
+    let code = u32::from_str_radix(character.trim_start_matches('\\'), 16).ok()?;
+    let glyph = char::from_u32(code)?;
+    let color_text = definition.get("fontColor").and_then(serde_json::Value::as_str).unwrap_or("#d4d7d6");
+    let color = u32::from_str_radix(color_text.trim_start_matches('#'), 16).unwrap_or(0xd4d7d6);
+    Some((glyph, Color32::from_rgb(((color >> 16) & 0xff) as u8, ((color >> 8) & 0xff) as u8, (color & 0xff) as u8)))
+}
+
 fn file_icon(name: &str) -> (char, Color32) {
     let lower = name.to_lowercase();
-    let rgb = |r: u8, g: u8, b: u8| Color32::from_rgb(r, g, b);
-    let icon = |glyph: char, color: Color32| (glyph, color);
-    if lower.starts_with("readme") || lower.starts_with("license") { return icon(icons::SETI_INFO, rgb(0x51, 0x9a, 0xba)); }
-    if lower == "dockerfile" || lower.ends_with(".dockerfile") { return icon('\u{e025}', rgb(0x51, 0x9a, 0xba)); }
-    if lower == "makefile" || lower == "cmakelists.txt" { return icon('\u{e05f}', rgb(0xe3, 0x79, 0x33)); }
-    if lower.ends_with(".rs") { icon(icons::SETI_RUST, rgb(0x6d, 0x80, 0x86)) }
-    else if lower.ends_with(".md") || lower.ends_with(".markdown") { icon(icons::SETI_MARKDOWN, rgb(0x51, 0x9a, 0xba)) }
-    else if lower.ends_with(".json") || lower.ends_with(".jsonc") { icon(icons::SETI_JSON, rgb(0xcb, 0xcb, 0x41)) }
-    else if lower.ends_with(".toml") || lower.ends_with(".ini") || lower.ends_with(".conf") { icon('\u{e019}', rgb(0x6d, 0x80, 0x86)) }
-    else if lower.ends_with(".py") { icon(icons::SETI_PYTHON, rgb(0x51, 0x9a, 0xba)) }
-    else if lower.ends_with(".ts") || lower.ends_with(".tsx") { icon(icons::SETI_TYPESCRIPT, rgb(0x51, 0x9a, 0xba)) }
-    else if lower.ends_with(".js") || lower.ends_with(".jsx") || lower.ends_with(".mjs") || lower.ends_with(".cjs") { icon(icons::SETI_JAVASCRIPT, rgb(0xcb, 0xcb, 0x41)) }
-    else if lower.ends_with(".yml") || lower.ends_with(".yaml") { icon('\u{e0a7}', rgb(0xa0, 0x74, 0xc4)) }
-    else if lower.ends_with(".html") || lower.ends_with(".htm") { icon('\u{e048}', rgb(0xe3, 0x79, 0x33)) }
-    else if lower.ends_with(".css") { icon('\u{e01d}', rgb(0x51, 0x9a, 0xba)) }
-    else if lower.ends_with(".scss") || lower.ends_with(".sass") { icon('\u{e084}', rgb(0xf5, 0x53, 0x85)) }
-    else if lower.ends_with(".less") { icon('\u{e059}', rgb(0x51, 0x9a, 0xba)) }
-    else if lower.ends_with(".cpp") || lower.ends_with(".cc") || lower.ends_with(".cxx") || lower.ends_with(".hpp") { icon('\u{e01a}', rgb(0x51, 0x9a, 0xba)) }
-    else if lower.ends_with(".c") || lower.ends_with(".h") { icon('\u{e00c}', rgb(0x51, 0x9a, 0xba)) }
-    else if lower.ends_with(".sh") || lower.ends_with(".bash") || lower.ends_with(".zsh") { icon('\u{e089}', rgb(0x8d, 0xc1, 0x49)) }
-    else if lower.ends_with(".go") { icon('\u{e03a}', rgb(0x51, 0x9a, 0xba)) }
-    else if lower.ends_with(".java") { icon('\u{e050}', rgb(0xcc, 0x3e, 0x44)) }
-    else if lower.ends_with(".xml") || lower.ends_with(".svg") { icon('\u{e0a5}', rgb(0xe3, 0x79, 0x33)) }
-    else if lower.ends_with(".php") { icon('\u{e070}', rgb(0xa0, 0x74, 0xc4)) }
-    else if lower.ends_with(".rb") { icon('\u{e081}', rgb(0xcc, 0x3e, 0x44)) }
-    else if lower.ends_with(".cs") { icon('\u{e00b}', rgb(0x51, 0x9a, 0xba)) }
-    else if lower.ends_with(".swift") { icon('\u{e092}', rgb(0xe3, 0x79, 0x33)) }
-    else if lower.ends_with(".kt") || lower.ends_with(".kts") { icon('\u{e058}', rgb(0xe3, 0x79, 0x33)) }
-    else if lower.ends_with(".lua") { icon('\u{e05e}', rgb(0x51, 0x9a, 0xba)) }
-    else if lower.ends_with(".pl") || lower.ends_with(".pm") { icon('\u{e06e}', rgb(0x51, 0x9a, 0xba)) }
-    else if lower.ends_with(".r") { icon('\u{e001}', rgb(0x51, 0x9a, 0xba)) }
-    else if lower.ends_with(".vue") { icon('\u{e09d}', rgb(0x8d, 0xc1, 0x49)) }
-    else if lower.ends_with(".sql") { icon('\u{e022}', rgb(0xf5, 0x53, 0x85)) }
-    else if lower.ends_with(".png") || lower.ends_with(".jpg") || lower.ends_with(".jpeg") || lower.ends_with(".gif") || lower.ends_with(".bmp") || lower.ends_with(".ico") { icon('\u{e04c}', rgb(0xa0, 0x74, 0xc4)) }
-    else { icon(icons::SETI_FILE, rgb(0xd4, 0xd7, 0xd6)) }
+    let theme = seti_theme();
+    let mut icon_key = theme.get("fileNames").and_then(|names| names.get(&lower)).and_then(serde_json::Value::as_str);
+    if icon_key.is_none() {
+        let mut best_len = 0usize;
+        if let Some(entries) = theme.get("fileExtensions").and_then(serde_json::Value::as_object) {
+            for (extension, key) in entries {
+                if lower.len() > extension.len() + 1
+                    && lower.ends_with(extension)
+                    && lower.as_bytes().get(lower.len() - extension.len() - 1) == Some(&b'.')
+                    && extension.len() > best_len
+                {
+                    if let Some(key) = key.as_str() {
+                        best_len = extension.len();
+                        icon_key = Some(key);
+                    }
+                }
+            }
+        }
+    }
+    if icon_key.is_none() && lower.rsplit_once('.').is_some_and(|(_, extension)| matches!(extension, "toml" | "ini" | "conf" | "cfg" | "editorconfig")) {
+        icon_key = Some("_config");
+    }
+    if icon_key.is_none() {
+        let extension = lower.rsplit_once('.').map(|(_, extension)| extension).unwrap_or(lower.as_str());
+        let special_name = lower.as_str();
+        let language = if special_name == "dockerfile" || special_name.ends_with(".dockerfile") { Some("dockerfile") }
+            else if special_name == "makefile" || special_name == "gnumakefile" { Some("makefile") }
+            else {
+                Some(match extension {
+                    "rs" => "rust",
+                    "md" | "markdown" => "markdown",
+                    "json" => "json",
+                    "jsonc" => "jsonc",
+                    "py" | "pyi" => "python",
+                    "ts" | "mts" | "cts" => "typescript",
+                    "tsx" => "typescriptreact",
+                    "js" | "mjs" | "cjs" => "javascript",
+                    "jsx" => "javascriptreact",
+                    "yml" | "yaml" => "yaml",
+                    "html" | "htm" => "html",
+                    "css" => "css",
+                    "scss" => "scss",
+                    "less" => "less",
+                    "c" => "c",
+                    "cpp" | "cc" | "cxx" => "cpp",
+                    "sh" | "bash" | "zsh" => "shellscript",
+                    "go" => "go",
+                    "java" => "java",
+                    "xml" => "xml",
+                    "php" => "php",
+                    "rb" => "ruby",
+                    "cs" => "csharp",
+                    "swift" => "swift",
+                    "lua" => "lua",
+                    "pl" | "pm" => "perl",
+                    "sql" => "sql",
+                    _ => "",
+                })
+            };
+        if let Some(language) = language.filter(|language| !language.is_empty()) {
+            icon_key = theme.get("languageIds").and_then(|languages| languages.get(language)).and_then(serde_json::Value::as_str);
+        }
+    }
+    icon_key.and_then(seti_icon).or_else(|| seti_icon("_default")).unwrap_or((icons::SETI_FILE, Color32::from_rgb(0xd4, 0xd7, 0xd6)))
 }
 
 fn config_dir() -> Option<PathBuf> {

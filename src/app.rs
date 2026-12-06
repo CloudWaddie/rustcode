@@ -7088,15 +7088,15 @@ impl VSCodeClone {
             }
             for (extension, default_installed) in section_items {
                 let (name, id, description, download_url, installs, rating, verified, icon_url, publisher_display) = extension.clone();
-                total_height += 62.0;
-                let row = Rect::from_min_size(Pos2::new(rect.left() + 7.0, y), Vec2::new(rect.width() - 14.0, 58.0));
-                y += 62.0;
+                total_height += 56.0;
+                let row = Rect::from_min_size(Pos2::new(rect.left() + 7.0, y), Vec2::new(rect.width() - 14.0, 52.0));
+                y += 56.0;
                 if row.bottom() < rect.top() + 70.0 || row.top() > rect.bottom() { continue; }
                 let installed = *self.extension_installed.get(id.as_str()).unwrap_or(&default_installed);
                 if query_text.chars().count() < 2 && !query.is_empty() && !name.to_lowercase().contains(&query) && !id.to_lowercase().contains(&query) { continue; }
                 let response = Self::hover_response(ui, row, &format!("extension-{id}"));
                 Self::paint_hover(ui, &response, row, 4, 0x12);
-                let icon_rect = Rect::from_min_size(row.left_top() + Vec2::new(10.0, 7.0), Vec2::splat(34.0));
+                let icon_rect = Rect::from_min_size(row.left_top() + Vec2::new(10.0, 10.0), Vec2::splat(32.0));
                 let texture = self.extension_icon_textures.get(&id).cloned();
                 if texture.is_none() && !icon_url.is_empty() && !self.extension_icon_pending.contains_key(&id) {
                     if let Some(bytes) = self.extension_icon_bytes.get(&id).cloned() {
@@ -7138,20 +7138,25 @@ impl VSCodeClone {
                 let mut desc = description.clone();
                 while desc.len() > 3 && ui.fonts_mut(|fonts| fonts.layout_no_wrap(format!("{desc}..."), font(10.0), FG_DIM()).size().x) > desc_width_max { desc.pop(); }
                 if desc != description { desc = format!("{desc}..."); }
-                p.text(row.left_top() + Vec2::new(53.0, 27.0), Align2::LEFT_CENTER, desc, font(10.0), FG_DIM());
-                let mut meta = publisher_display.clone();
+                p.text(row.left_top() + Vec2::new(53.0, 25.0), Align2::LEFT_CENTER, desc, font(10.0), FG_DIM());
+                let mut stats = String::new();
                 if installs > 0.0 {
                     let formatted = if installs >= 1_000_000.0 { format!("{:.1}M", installs / 1_000_000.0) } else if installs >= 1_000.0 { format!("{:.0}K", installs / 1_000.0) } else { format!("{}", installs as u64) };
-                    meta = format!("{meta}  {formatted}");
+                    stats = formatted;
                 }
-                if rating > 0.0 { meta = format!("{meta}  \u{2605} {:.1}", rating); }
-                let _ = verified;
-                p.text(row.left_top() + Vec2::new(53.0, 43.0), Align2::LEFT_CENTER, meta, font(9.5), FG_DIM());
+                if rating > 0.0 {
+                    if stats.is_empty() { stats = format!("\u{2605} {:.1}", rating); } else { stats = format!("{stats}  \u{2605} {:.1}", rating); }
+                }
+                if !stats.is_empty() {
+                    p.text(Pos2::new(row.right() - 8.0, row.top() + 11.0), Align2::RIGHT_CENTER, stats, font(9.0), FG_DIM());
+                }
+                let publisher_label = if verified { format!("{} {}", icons::VERIFIED, publisher_display) } else { publisher_display.clone() };
+                p.text(row.left_top() + Vec2::new(53.0, 40.0), Align2::LEFT_CENTER, publisher_label, font(9.5), if verified { Color32::from_rgb(0x48, 0xa0, 0xc7) } else { FG_DIM() });
                 let safe_id: String = id.chars().map(|ch| if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_') { ch } else { '_' }).collect();
                 let extension_dir = config_dir().map(|path| path.join("extensions").join(&safe_id));
                 let can_uninstall = installed && extension_dir.as_ref().is_some_and(|path| path.exists());
                 let action = if installed { if can_uninstall { "Uninstall" } else { "Disable" } } else { "Install" };
-                let action_rect = Rect::from_min_size(Pos2::new(row.right() - 66.0, row.top() + 18.0), Vec2::new(55.0, 20.0));
+                let action_rect = Rect::from_min_size(Pos2::new(row.right() - 66.0, row.top() + 28.0), Vec2::new(55.0, 19.0));
                 let is_installing = self.extension_installing.contains(id.as_str());
                 let mut clicked_action = false;
                 if is_installing {
@@ -13969,6 +13974,12 @@ fn first_heading(text: &str) -> String {
 
 impl eframe::App for VSCodeClone {
     fn ui(&mut self, root_ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if self.extension_results.is_empty() && self.extension_search_rx.is_none() && self.extension_search_query != "@popular" {
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || { let _ = tx.send(marketplace_search("")); });
+            self.extension_search_rx = Some(rx);
+            self.extension_search_query = "@popular".into();
+        }
         {
             let workspace_name = self.workspace.file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default();
             let (tab_name, dirty) = self.tabs.get(self.active_tab).map(|tab| (tab.title.clone(), tab.content != tab.saved)).unwrap_or_default();

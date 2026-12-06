@@ -45,6 +45,7 @@ pub const SAVE: char = '\u{eb4b}';
 pub const REFRESH: char = '\u{eb37}';
 pub const FILTER: char = '\u{eaf1}';
 pub const MORE_ACTIONS: char = '\u{ea7c}';
+pub const VERIFIED: char = '\u{eb58}';
 pub const COLLAPSE_ALL: char = '\u{eac5}';
 pub const NEW_FILE: char = '\u{ea7f}';
 pub const NEW_FOLDER: char = '\u{ea80}';

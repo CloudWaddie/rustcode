@@ -978,6 +978,16 @@ impl VSCodeClone {
         }
     }
 
+    fn toggle_breakpoint(&mut self) {
+        if let Some(tab) = self.tabs.get(self.active_tab) {
+            if let Some(path) = tab.path.clone() {
+                let line = tab.cursor_line + 1;
+                let lines = self.breakpoints.entry(path).or_default();
+                if !lines.remove(&line) { lines.insert(line); }
+            }
+        }
+    }
+
     fn close_tab(&mut self, index: usize) {
         if index < self.tabs.len() {
             let dirty = !self.tabs[index].welcome && self.tabs[index].content != self.tabs[index].saved;
@@ -1295,15 +1305,7 @@ impl VSCodeClone {
             self.command_query = "@".into();
             self.command_selected = 0;
         }
-        if breakpoint_toggle {
-            if let Some(tab) = self.tabs.get(self.active_tab) {
-                if let Some(path) = tab.path.clone() {
-                    let line = tab.cursor_line + 1;
-                    let lines = self.breakpoints.entry(path).or_default();
-                    if !lines.remove(&line) { lines.insert(line); }
-                }
-            }
-        }
+        if breakpoint_toggle { self.toggle_breakpoint(); }
         if palette {
             self.command_palette = !self.command_palette;
             self.command_selected = 0;
@@ -4094,7 +4096,10 @@ Log (Extension Host): No extension host running".to_string(),
         let menus: &[(&str, &str)] = match menu {
             "File" => &[("New Text File", "Ctrl+N"), ("New File...", ""), ("Open File...", "Ctrl+O"), ("Open Folder...", "Ctrl+K Ctrl+O"), ("Save", "Ctrl+S"), ("Save As...", "Ctrl+Shift+S"), ("Save All", "Ctrl+K S"), ("Close Editor", "Ctrl+W")],
             "Edit" => &[("Undo", "Ctrl+Z"), ("Redo", "Ctrl+Y"), ("Cut", "Ctrl+X"), ("Copy", "Ctrl+C"), ("Paste", "Ctrl+V"), ("Find", "Ctrl+F")],
-            "View" => &[("Command Palette...", "Ctrl+Shift+P"), ("Explorer", "Ctrl+Shift+E"), ("Search", "Ctrl+Shift+F"), ("Toggle Side Bar", "Ctrl+B"), ("Toggle Panel", "Ctrl+J")],
+            "Selection" => &[("Select All", "Ctrl+A"), ("Copy Line Down", "Shift+Alt+DownArrow"), ("Copy Line Up", "Shift+Alt+UpArrow"), ("Move Line Down", "Alt+DownArrow"), ("Move Line Up", "Alt+UpArrow"), ("Toggle Line Comment", "Ctrl+/")],
+            "View" => &[("Command Palette...", "Ctrl+Shift+P"), ("Explorer", "Ctrl+Shift+E"), ("Search", "Ctrl+Shift+F"), ("Toggle Side Bar", "Ctrl+B"), ("Toggle Panel", "Ctrl+J"), ("Chat", "Ctrl+Alt+I")],
+            "Go" => &[("Go to File...", "Ctrl+P"), ("Go to Symbol in Editor...", "Ctrl+Shift+O"), ("Go to Symbol in Workspace...", "Ctrl+T"), ("Go to Definition", "F12"), ("Go to References", "Shift+F12")],
+            "Run" => &[("Start Debugging", "F5"), ("Run Without Debugging", "Ctrl+F5"), ("Run Build Task...", "Ctrl+Shift+B"), ("Toggle Breakpoint", "F9")],
             "gear" => &[("Settings", "Ctrl+,"), ("Extensions", "Ctrl+Shift+X"), ("Keyboard Shortcuts", "Ctrl+K Ctrl+S")],
             _ => &[("Command Palette...", "Ctrl+Shift+P"), ("Settings", ""), ("About", "")],
         };
@@ -4150,6 +4155,20 @@ Log (Extension Host): No extension host running".to_string(),
                 "New File..." => { self.creating_file = true; self.creating_folder = false; self.new_file_name.clear(); self.sidebar_visible = true; self.activity = Activity::Explorer; }
                 "Settings" => self.open_settings(),
                 "Keyboard Shortcuts" => self.open_keybindings(),
+                "Chat" => self.chat_visible = !self.chat_visible,
+                "Copy Line Down" => self.copy_active_line(1),
+                "Copy Line Up" => self.copy_active_line(-1),
+                "Move Line Down" => self.move_active_line(1),
+                "Move Line Up" => self.move_active_line(-1),
+                "Toggle Line Comment" => self.toggle_active_line_comment(),
+                "Go to File..." => { self.command_palette = true; self.command_query.clear(); self.command_selected = 0; }
+                "Go to Symbol in Editor..." => { self.command_palette = true; self.command_query = "@".into(); self.command_selected = 0; }
+                "Go to Symbol in Workspace..." => { self.command_palette = true; self.command_query = "#".into(); self.command_selected = 0; }
+                "Go to Definition" => self.go_to_definition(),
+                "Go to References" => self.find_references(),
+                "Start Debugging" | "Run Without Debugging" => self.start_debugging(),
+                "Run Build Task..." => self.run_build_task(),
+                "Toggle Breakpoint" => self.toggle_breakpoint(),
                 _ => {}
             }
             self.open_menu = None;

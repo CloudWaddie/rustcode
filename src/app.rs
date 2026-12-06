@@ -766,6 +766,7 @@ pub struct VSCodeClone {
     git_branch_cache: String,
     git_ahead: usize,
     git_behind: usize,
+    last_git_fetch: Option<std::time::Instant>,
     git_diff_cache: HashMap<PathBuf, Vec<(usize, char)>>,
     image_textures: HashMap<PathBuf, egui::TextureHandle>,
     workspace_tree_signature: Option<u64>,
@@ -1035,6 +1036,7 @@ impl VSCodeClone {
             git_branch_cache: String::new(),
             git_ahead: 0,
             git_behind: 0,
+            last_git_fetch: None,
             git_diff_cache: HashMap::new(),
             image_textures: HashMap::new(),
             workspace_tree_signature: None,
@@ -8576,6 +8578,13 @@ fn first_heading(text: &str) -> String {
 
 impl eframe::App for VSCodeClone {
     fn ui(&mut self, root_ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if self.custom_setting("git.autofetch", true) && self.last_git_fetch.map_or(true, |time| time.elapsed() > std::time::Duration::from_secs(300)) {
+            self.last_git_fetch = Some(std::time::Instant::now());
+            let workspace = self.workspace.clone();
+            std::thread::spawn(move || {
+                let _ = crate::quiet_command("git").args(["fetch", "--all", "--prune"]).current_dir(workspace).output();
+            });
+        }
         let ctx = root_ui.ctx().clone();
         let ctx = &ctx;
         ctx.set_zoom_factor(1.0 + self.zoom_level as f32 * 0.1);

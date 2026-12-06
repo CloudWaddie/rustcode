@@ -3928,7 +3928,10 @@ impl VSCodeClone {
                             let parameter = result.get("activeParameter").or_else(|| signature.get("activeParameter")).and_then(serde_json::Value::as_u64).unwrap_or(0) + 1;
                             let info = if docs.is_empty() { format!("parameter {parameter}") } else { format!("parameter {parameter} — {}", docs.lines().next().unwrap_or("")) };
                             self.lsp_signature_text = if label.is_empty() { None } else { Some((path, line, col, label, info)) };
-                        } else { self.lsp_signature_text = None; }
+                        } else {
+                            self.lsp_signature_text = None;
+                            self.lsp_signature_last = None;
+                        }
                     }
                     self.lsp_signature_request = None;
                 }

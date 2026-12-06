@@ -1493,6 +1493,7 @@ pub struct VSCodeClone {
     breadcrumb_file_menu: Option<Pos2>,
     language_menu_open: bool,
     encoding_menu_open: bool,
+    eol_menu_open: bool,
     indentation_menu_open: bool,
     explorer_clipboard: Option<(PathBuf, bool)>,
     folder_dialog_open: bool,
@@ -1889,6 +1890,7 @@ impl VSCodeClone {
             tab_menu: None,
             language_menu_open: false,
             encoding_menu_open: false,
+            eol_menu_open: false,
             indentation_menu_open: false,
             explorer_clipboard: None,
             folder_dialog_open: false,
@@ -3859,6 +3861,7 @@ impl VSCodeClone {
         self.draw_trust_dialog(ui, rect);
         self.draw_language_menu(ui, rect);
         self.draw_encoding_menu(ui, rect);
+        self.draw_eol_menu(ui, rect);
         self.draw_indentation_menu(ui, rect);
         self.draw_task_picker(ui, rect);
         self.draw_notifications(ui, rect);
@@ -9701,9 +9704,7 @@ impl VSCodeClone {
             let line_ending_response = Self::hover_response(ui, line_ending_rect, "status-line-ending");
             Self::paint_hover(ui, &line_ending_response, line_ending_rect, 3, 0x14);
             let crlf = self.tabs.get(self.active_tab).is_some_and(|tab| tab.crlf);
-            if line_ending_response.clicked() {
-                if let Some(tab) = self.tabs.get_mut(self.active_tab).filter(|tab| !tab.welcome && !tab.settings_ui && !tab.keybindings_ui) { tab.crlf = !tab.crlf; }
-            }
+            if line_ending_response.clicked() { self.eol_menu_open = true; }
             p.text(Pos2::new(base - 193.0, rect.center().y - 1.5), Align2::LEFT_CENTER, if crlf { "CRLF" } else { "LF" }, font(12.0), FG_DIM);
             p.text(Pos2::new(base - 162.0, rect.center().y - 1.5), Align2::LEFT_CENTER, "{}", font(12.0), FG_DIM);
             let lang_rect = Rect::from_min_size(Pos2::new(base - 145.0, rect.top() + 3.0), Vec2::new(78.0, rect.height() - 6.0));
@@ -10424,6 +10425,38 @@ impl VSCodeClone {
             self.task_picker_open = false;
         }
         if ui.input(|i| i.key_pressed(Key::Escape)) { self.task_picker_open = false; }
+    }
+
+    fn draw_eol_menu(&mut self, ui: &mut Ui, root: Rect) {
+        if !self.eol_menu_open { return; }
+        let entries = [("LF", false), ("CRLF", true)];
+        let width = 165.0;
+        let height = entries.len() as f32 * 24.0 + 34.0;
+        let rect = Rect::from_min_size(Pos2::new(root.right() - width - 190.0, root.bottom() - height - STATUS_H - 4.0), Vec2::new(width, height));
+        let p = ui.painter().clone();
+        p.rect_filled(rect, CornerRadius::same(4), PANEL_ALT);
+        p.rect_stroke(rect, CornerRadius::same(4), Stroke::new(1.0, BORDER), StrokeKind::Inside);
+        p.text(rect.left_top() + Vec2::new(12.0, 15.0), Align2::LEFT_CENTER, "Select End of Line Sequence", bold(10.5), FG_DIM);
+        let mut chosen = None;
+        for (index, (label, crlf)) in entries.iter().enumerate() {
+            let row = Rect::from_min_size(Pos2::new(rect.left() + 3.0, rect.top() + 28.0 + index as f32 * 24.0), Vec2::new(rect.width() - 6.0, 23.0));
+            let response = Self::hover_response(ui, row, &format!("eol-{label}"));
+            Self::paint_hover(ui, &response, row, 3, 0x16);
+            let active = self.tabs.get(self.active_tab).is_some_and(|tab| tab.crlf == *crlf);
+            if active { p.text(row.left_center() + Vec2::new(10.0, 0.0), Align2::CENTER_CENTER, icons::CHECK.to_string(), font(9.5), FG); }
+            p.text(row.left_center() + Vec2::new(24.0, 0.0), Align2::LEFT_CENTER, *label, font(11.0), if active { FG } else { FG_DIM });
+            if response.clicked() { chosen = Some(*crlf); }
+        }
+        if let Some(crlf) = chosen {
+            if let Some(tab) = self.tabs.get_mut(self.active_tab).filter(|tab| !tab.welcome && !tab.settings_ui && !tab.keybindings_ui) { tab.crlf = crlf; }
+            self.eol_menu_open = false;
+        }
+        if ui.input(|i| i.key_pressed(Key::Escape)) { self.eol_menu_open = false; }
+        if ui.input(|i| i.pointer.any_click()) {
+            if let Some(pointer) = ui.input(|i| i.pointer.interact_pos()) {
+                if !rect.contains(pointer) { self.eol_menu_open = false; }
+            }
+        }
     }
 
     fn draw_encoding_menu(&mut self, ui: &mut Ui, root: Rect) {

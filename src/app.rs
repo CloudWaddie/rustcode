@@ -639,6 +639,7 @@ pub struct VSCodeClone {
     completion_open: bool,
     completion_selected: usize,
     completion_explicit: bool,
+    select_all_pending: bool,
 }
 
 fn strip_jsonc(text: &str) -> String {
@@ -845,6 +846,7 @@ impl VSCodeClone {
             completion_open: false,
             completion_selected: 0,
             completion_explicit: false,
+            select_all_pending: false,
         };
         app.load_user_settings();
         if app.extension_installed.get("rust-lang.rust-analyzer") == Some(&false) {
@@ -3746,6 +3748,14 @@ impl VSCodeClone {
                         }
                     }
                 }
+                if self.select_all_pending {
+                    let len = tab.content.chars().count();
+                    let range = egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(len));
+                    let mut state = output.state.clone();
+                    state.cursor.set_char_range(Some(range));
+                    state.store(ui.ctx(), output.response.id);
+                    self.select_all_pending = false;
+                }
                 if let Some((start, end, item)) = completion_apply {
                     let additional_edits = self.lsp_completion_additional_edits.get(&item).cloned().unwrap_or_default();
                     let raw_item = self.lsp_completion_edits.get(&item).cloned().unwrap_or(item);
@@ -4794,6 +4804,7 @@ Log (Extension Host): No extension host running".to_string(),
                 "Move Line Down" => self.move_active_line(1),
                 "Move Line Up" => self.move_active_line(-1),
                 "Toggle Line Comment" => self.toggle_active_line_comment(),
+                "Select All" => self.select_all_pending = true,
                 "Go to File..." => { self.command_palette = true; self.command_query.clear(); self.command_selected = 0; }
                 "Go to Symbol in Editor..." => { self.command_palette = true; self.command_query = "@".into(); self.command_selected = 0; }
                 "Go to Symbol in Workspace..." => { self.command_palette = true; self.command_query = "#".into(); self.command_selected = 0; }

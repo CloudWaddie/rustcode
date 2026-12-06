@@ -1085,6 +1085,43 @@ struct ExtensionTreeNode {
     icon: String,
 }
 
+fn diff_rows(old_text: &str, new_text: &str) -> Vec<(Option<usize>, Option<usize>)> {
+    let old_lines: Vec<&str> = old_text.lines().collect();
+    let new_lines: Vec<&str> = new_text.lines().collect();
+    let (n, m) = (old_lines.len(), new_lines.len());
+    if n == 0 && m == 0 { return Vec::new(); }
+    if n * m > 6_000_000 {
+        let mut rows = Vec::new();
+        for i in 0..n.max(m) {
+            rows.push((if i < n { Some(i) } else { None }, if i < m { Some(i) } else { None }));
+        }
+        return rows;
+    }
+    let mut table = vec![vec![0u32; m + 1]; n + 1];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            table[i][j] = if old_lines[i] == new_lines[j] { table[i + 1][j + 1] + 1 } else { table[i + 1][j].max(table[i][j + 1]) };
+        }
+    }
+    let mut rows = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    while i < n && j < m {
+        if old_lines[i] == new_lines[j] {
+            rows.push((Some(i), Some(j)));
+            i += 1; j += 1;
+        } else if table[i + 1][j] >= table[i][j + 1] {
+            rows.push((Some(i), None));
+            i += 1;
+        } else {
+            rows.push((None, Some(j)));
+            j += 1;
+        }
+    }
+    while i < n { rows.push((Some(i), None)); i += 1; }
+    while j < m { rows.push((None, Some(j))); j += 1; }
+    rows
+}
+
 #[derive(Clone)]
 struct EditorTab {
     title: String,
@@ -1107,6 +1144,7 @@ struct EditorTab {
     extra_cursors: Vec<usize>,
     extra_selections: Vec<(usize, usize)>,
     image: Option<image::RgbaImage>,
+    diff_original: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1184,6 +1222,7 @@ impl EditorTab {
             extra_cursors: Vec::new(),
             extra_selections: Vec::new(),
             image: None,
+            diff_original: None,
         }
     }
 
@@ -1224,6 +1263,7 @@ impl EditorTab {
             extra_cursors: Vec::new(),
             extra_selections: Vec::new(),
             image: image_data,
+            diff_original: None,
         }
     }
 
@@ -1249,6 +1289,7 @@ impl EditorTab {
             extra_cursors: Vec::new(),
             extra_selections: Vec::new(),
             image: None,
+            diff_original: None,
         }
     }
 
@@ -1274,6 +1315,7 @@ impl EditorTab {
             extra_cursors: Vec::new(),
             extra_selections: Vec::new(),
             image: None,
+            diff_original: None,
         }
     }
 
@@ -1299,6 +1341,7 @@ impl EditorTab {
             extra_cursors: Vec::new(),
             extra_selections: Vec::new(),
             image: None,
+            diff_original: None,
         }
     }
 
@@ -3361,22 +3404,73 @@ impl VSCodeClone {
 
     fn open_working_tree_diff(&mut self, path: PathBuf) {
         let relative = path.strip_prefix(&self.workspace).unwrap_or(&path).to_string_lossy().to_string();
-        let output = crate::quiet_command("git").args(["diff", "--", &relative]).current_dir(&self.workspace).output();
-        let mut diff = output.ok().and_then(|output| String::from_utf8(output.stdout).ok()).unwrap_or_default();
-        if diff.trim().is_empty() {
-            diff = crate::quiet_command("git").args(["diff", "--cached", "--", &relative]).current_dir(&self.workspace).output()
-                .ok().and_then(|output| String::from_utf8(output.stdout).ok()).unwrap_or_default();
-        }
-        if diff.trim().is_empty() { diff = "No diff available.".into(); }
+        let original = crate::quiet_command("git").args(["show", &format!("HEAD:{relative}")]).current_dir(&self.workspace).output()
+            .ok().filter(|output| output.status.success()).and_then(|output| String::from_utf8(output.stdout).ok()).unwrap_or_default();
+        let current = fs::read_to_string(&path).unwrap_or_default();
         self.untitled_count += 1;
         let mut tab = EditorTab::untitled(self.untitled_count);
         tab.title = format!("{} (Working Tree)", path.file_name().unwrap_or_default().to_string_lossy());
-        tab.content = diff.clone();
-        tab.saved = diff;
-        tab.language_override = Some("Diff".into());
+        tab.content = current.clone();
+        tab.saved = current;
         tab.read_only = true;
+        tab.diff_original = Some(original);
         self.tabs.push(tab);
         self.active_tab = self.tabs.len() - 1;
+    }
+
+    fn draw_diff_editor(&mut self, ui: &mut Ui, rect: Rect) {
+        let p = ui.painter().clone();
+        p.rect_filled(rect, CornerRadius::ZERO, EDITOR_BG());
+        let Some(tab) = self.tabs.get(self.active_tab) else { return; };
+        let Some(original) = tab.diff_original.clone() else { return; };
+        let current = tab.content.clone();
+        let rows = diff_rows(&original, &current);
+        let old_lines: Vec<&str> = original.lines().collect();
+        let new_lines: Vec<&str> = current.lines().collect();
+        let lh = editor_line_height();
+        let half = rect.width() / 2.0;
+        let mid_x = rect.left() + half;
+        let first_row = (self.editor_scroll / lh).floor().max(0.0) as usize;
+        let scroll_rem = self.editor_scroll - first_row as f32 * lh;
+        let wheel = ui.input(|input| input.smooth_scroll_delta.y);
+        if wheel != 0.0 && rect.contains(ui.input(|i| i.pointer.hover_pos().unwrap_or_default())) {
+            self.editor_scroll = (self.editor_scroll - wheel).max(0.0);
+        }
+        let mono_f = mono(12.5);
+        let removed_bg = Color32::from_rgba_unmultiplied(0x8b, 0x34, 0x36, 45);
+        let added_bg = Color32::from_rgba_unmultiplied(0x2e, 0x5a, 0x35, 45);
+        let filler = Color32::from_rgb(0x18, 0x19, 0x1a);
+        let gutter_w = 52.0;
+        let body_top = rect.top();
+        for side in 0..2 {
+            let pane_left = if side == 0 { rect.left() } else { mid_x };
+            let pane = Rect::from_min_max(Pos2::new(pane_left, body_top), Pos2::new(pane_left + half, rect.bottom()));
+            let mut row_index = first_row;
+            let mut y = body_top - scroll_rem;
+            while y < rect.bottom() && row_index < rows.len() {
+                let (lo, ro) = rows[row_index];
+                let line_opt = if side == 0 { lo } else { ro };
+                let num_opt = if side == 0 { lo } else { ro };
+                let lines = if side == 0 { &old_lines } else { &new_lines };
+                if let Some(li) = num_opt {
+                    p.text(Pos2::new(pane.left() + gutter_w - 8.0, y + lh / 2.0), Align2::RIGHT_CENTER, format!("{}", li + 1), mono(11.0), FG_DIM());
+                }
+                if let Some(li) = line_opt {
+                    let changed = if side == 0 { rows[row_index].1.is_none() || rows[row_index].0.is_none() } else { rows[row_index].0.is_none() || rows[row_index].1.is_none() };
+                    if changed {
+                        let bg = if side == 0 { removed_bg } else { added_bg };
+                        p.rect_filled(Rect::from_min_size(Pos2::new(pane.left(), y), Vec2::new(pane.width(), lh)), CornerRadius::ZERO, bg);
+                    }
+                    let text = lines.get(li).copied().unwrap_or("");
+                    p.text(Pos2::new(pane.left() + gutter_w + 8.0, y + lh / 2.0), Align2::LEFT_CENTER, text, mono_f.clone(), EDITOR_FG());
+                } else {
+                    p.rect_filled(Rect::from_min_size(Pos2::new(pane.left(), y), Vec2::new(pane.width(), lh)), CornerRadius::ZERO, filler);
+                }
+                y += lh;
+                row_index += 1;
+            }
+        }
+        p.line_segment([Pos2::new(mid_x, rect.top()), Pos2::new(mid_x, rect.bottom())], Stroke::new(1.0, BORDER()));
     }
 
     fn move_tab(&mut self, from: usize, to: usize) {
@@ -7606,7 +7700,9 @@ impl VSCodeClone {
 
         let body_top = if settings_tab || keybindings_tab { crumb_rect.top() } else { crumb_rect.bottom() };
         let editor_body = Rect::from_min_max(Pos2::new(rect.left() + 5.0, body_top), Pos2::new(rect.right(), rect.bottom()));
-        if self.tabs.get(self.active_tab).is_some_and(|tab| tab.image.is_some()) {
+        if self.tabs.get(self.active_tab).is_some_and(|tab| tab.diff_original.is_some()) {
+            self.draw_diff_editor(ui, editor_body);
+        } else if self.tabs.get(self.active_tab).is_some_and(|tab| tab.image.is_some()) {
             self.draw_image_viewer(ui, editor_body);
         } else if self.tabs.is_empty() {
             let center = editor_body.center();

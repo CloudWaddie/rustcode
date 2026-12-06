@@ -8777,12 +8777,12 @@ impl VSCodeClone {
                         match key {
                             Key::A if modifiers.shift => self.terminal_select_all(),
                             Key::C => {
-                                if modifiers.shift {
-                                    let copied = self.terminal_selected_text().filter(|text| !text.is_empty()).or_else(|| {
-                                        self.terminal_parser.lock().ok().map(|parser| parser.screen().contents())
-                                    });
-                                    if let Some(text) = copied { ui.ctx().copy_text(text); }
-                                } else { bytes.push(3); }
+                                let selected = self.terminal_selected_text().filter(|text| !text.is_empty());
+                                if let Some(text) = selected {
+                                    ui.ctx().copy_text(text);
+                                } else if !modifiers.shift {
+                                    bytes.push(3);
+                                }
                             }
                             Key::D => bytes.push(4),
                             Key::L => bytes.extend_from_slice(b"\x0c"),

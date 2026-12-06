@@ -1737,6 +1737,7 @@ pub struct VSCodeClone {
     settings_auto_save_menu_open: bool,
     auto_save_delay: u64,
     editor_focused_before: bool,
+    window_focused_before: bool,
     format_on_save: bool,
     tab_size: usize,
     insert_spaces: bool,
@@ -2145,6 +2146,7 @@ impl VSCodeClone {
             settings_auto_save_menu_open: false,
             auto_save_delay: 1000,
             editor_focused_before: false,
+            window_focused_before: false,
             format_on_save: false,
             tab_size: 4,
             insert_spaces: true,
@@ -6722,7 +6724,7 @@ impl VSCodeClone {
                 p.text(mode_rect.right_center() + Vec2::new(-13.0, 0.0), Align2::CENTER_CENTER, icons::CHEVRON_DOWN.to_string(), font(10.0), FG_DIM);
                 if mode_response.clicked() { self.settings_auto_save_menu_open = !self.settings_auto_save_menu_open; }
                 if self.settings_auto_save_menu_open {
-                    let modes = ["off", "afterDelay", "onFocusChange"];
+                    let modes = ["off", "afterDelay", "onFocusChange", "onWindowChange"];
                     let menu = Rect::from_min_size(mode_rect.left_bottom() + Vec2::new(0.0, 3.0), Vec2::new(mode_rect.width(), modes.len() as f32 * 23.0 + 6.0));
                     p.rect_filled(menu, CornerRadius::same(3), PANEL_ALT);
                     p.rect_stroke(menu, CornerRadius::same(3), Stroke::new(1.0, BORDER), StrokeKind::Inside);
@@ -12321,8 +12323,10 @@ impl eframe::App for VSCodeClone {
             self.draw_root(ui, rect);
         });
         let focus_lost = self.editor_focused_before && !self.editor_focused;
+        let window_focused = ctx.input(|i| i.focused);
+        let window_focus_lost = self.window_focused_before && !window_focused;
         let delayed_save = self.auto_save_mode == "afterDelay" && self.last_edit_at.is_some_and(|at| at.elapsed() >= std::time::Duration::from_millis(self.auto_save_delay));
-        let focus_save = self.auto_save_mode == "onFocusChange" && focus_lost;
+        let focus_save = (self.auto_save_mode == "onFocusChange" && focus_lost) || (self.auto_save_mode == "onWindowChange" && window_focus_lost);
         if delayed_save || focus_save {
             for tab in &mut self.tabs {
                 if tab.dirty() {
@@ -12334,6 +12338,7 @@ impl eframe::App for VSCodeClone {
             if self.tabs.iter().all(|tab| !tab.dirty()) { self.last_edit_at = None; }
         }
         self.editor_focused_before = self.editor_focused;
+        self.window_focused_before = window_focused;
         if focus_right { self.swap_editor_groups(); }
         self.sync_split_editor_documents();
         if self.last_file_watch.elapsed() > std::time::Duration::from_millis(1500) {

@@ -2686,6 +2686,21 @@ impl VSCodeClone {
                     }
                 }
             }
+            let viewport_y = minimap.top() + (self.editor_scroll / LINE_H) * 2.0;
+            let viewport_h = (rect.height() / LINE_H) * 2.0;
+            p.rect_filled(Rect::from_min_size(Pos2::new(minimap.left(), viewport_y), Vec2::new(minimap.width(), viewport_h)), CornerRadius::ZERO, Color32::from_white_alpha(8));
+            p.rect_stroke(Rect::from_min_size(Pos2::new(minimap.left(), viewport_y), Vec2::new(minimap.width(), viewport_h)), CornerRadius::ZERO, Stroke::new(1.0, Color32::from_white_alpha(15)), StrokeKind::Inside);
+            if let Some(path) = tab.path.as_ref() {
+                if let Some(diagnostics) = self.lsp_diagnostics.get(path) {
+                    for (line, _, _, _, _, severity) in diagnostics {
+                        let y = minimap.top() + *line as f32 * 2.0;
+                        if y > minimap.top() && y < minimap.bottom() {
+                            let color = if *severity == 1 { Color32::from_rgb(0xe5, 0x14, 0x28) } else { Color32::from_rgb(0xe5, 0xba, 0x7d) };
+                            p.rect_filled(Rect::from_min_size(Pos2::new(minimap.right() - 5.0, y), Vec2::new(4.0, 2.0)), CornerRadius::ZERO, color);
+                        }
+                    }
+                }
+            }
             }
         }
         if show_editor_chrome {

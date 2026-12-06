@@ -3756,6 +3756,51 @@ impl VSCodeClone {
                     tab.cursor_col = before.rsplit('\n').next().map(|s| s.chars().count()).unwrap_or(0);
                 }
                 if !tab.welcome && !tab.settings_ui && !tab.keybindings_ui {
+                    let chars: Vec<char> = tab.content.chars().collect();
+                    let line_start: usize = tab.content.lines().take(tab.cursor_line).map(|line| line.chars().count() + 1).sum();
+                    let cursor_index = line_start + tab.cursor_col;
+                    let bracket_index = [cursor_index, cursor_index.saturating_sub(1)].into_iter().find(|index| chars.get(*index).is_some_and(|ch| matches!(ch, '(' | ')' | '[' | ']' | '{' | '}')));
+                    if let Some(start_index) = bracket_index {
+                        let start_ch = chars[start_index];
+                        let forward = matches!(start_ch, '(' | '[' | '{');
+                        let (open, close) = match start_ch { '(' | ')' => ('(', ')'), '[' | ']' => ('[', ']'), _ => ('{', '}') };
+                        let mut depth = 0isize;
+                        let mut matched = None;
+                        if forward {
+                            for index in start_index..chars.len() {
+                                if chars[index] == open { depth += 1; }
+                                if chars[index] == close { depth -= 1; }
+                                if depth == 0 { matched = Some(index); break; }
+                            }
+                        } else {
+                            for index in (0..=start_index).rev() {
+                                if chars[index] == close { depth += 1; }
+                                if chars[index] == open { depth -= 1; }
+                                if depth == 0 { matched = Some(index); break; }
+                            }
+                        }
+                        let positions_of = |target: usize| {
+                            let mut offset = 0usize;
+                            for (line, text) in tab.content.lines().enumerate() {
+                                let len = text.chars().count() + 1;
+                                if target < offset + len { return Some((line, target - offset)); }
+                                offset += len;
+                            }
+                            None
+                        };
+                        let char_w = ui.fonts_mut(|f| f.glyph_width(&mono(14.0), 'm'));
+                        for target in [start_index, matched.unwrap_or(start_index)] {
+                            if let Some((line, col)) = positions_of(target) {
+                                let x = rect.left() + gutter_w + col as f32 * char_w;
+                                let y = rect.top() + line as f32 * LINE_H - self.editor_scroll + 2.0;
+                                if y > rect.top() && y < rect.bottom() {
+                                    p.rect_stroke(Rect::from_min_size(Pos2::new(x, y), Vec2::new(char_w, LINE_H - 4.0)), CornerRadius::same(2), Stroke::new(1.0, Color32::from_rgb(0x7d, 0x7d, 0x7d)), StrokeKind::Inside);
+                                }
+                            }
+                        }
+                    }
+                }
+                if !tab.welcome && !tab.settings_ui && !tab.keybindings_ui {
                     let colors = [
                         Color32::from_rgb(0xff, 0xd7, 0x00),
                         Color32::from_rgb(0xda, 0x70, 0xd6),

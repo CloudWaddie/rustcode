@@ -12055,9 +12055,15 @@ impl VSCodeClone {
                     self.terminal_sessions.get(index).and_then(|stored| stored.as_ref()).map(|stored| stored.shell.clone()).unwrap_or_else(default_terminal_shell)
                 };
                 let shell_name = terminal_shell_name(&shell);
+                let title = if index == self.active_terminal {
+                    self.terminal_parser.lock().ok().map(|parser| parser.screen().title().to_string())
+                } else {
+                    self.terminal_sessions.get(index).and_then(|stored| stored.as_ref()).and_then(|stored| stored.parser.lock().ok().map(|parser| parser.screen().title().to_string()))
+                }.unwrap_or_default();
+                let label = if title.trim().is_empty() { shell_name } else { title };
                 let row_fg = if index == self.active_terminal { FG() } else { FG_DIM() };
                 p.text(row.left_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER, icons::TERMINAL.to_string(), font(11.0), row_fg);
-                p.text(row.left_center() + Vec2::new(28.0, 0.0), Align2::LEFT_CENTER, shell_name, font(11.0), row_fg);
+                p.text(row.left_center() + Vec2::new(28.0, 0.0), Align2::LEFT_CENTER, label.chars().take(24).collect::<String>(), font(11.0), row_fg);
                 if response.clicked() { switch_to = Some(index); }
                 let kill = Rect::from_center_size(row.right_center() + Vec2::new(-13.0, 0.0), Vec2::splat(18.0));
                 let kill_response = Self::hover_response(ui, kill, &format!("terminal-kill-{index}"));

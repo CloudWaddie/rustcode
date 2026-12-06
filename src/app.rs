@@ -149,20 +149,21 @@ fn parse_keybinding_key(text: &str) -> Option<(egui::Modifiers, Key)> {
     Some((modifiers, key))
 }
 
-fn user_keybinding_rules() -> Vec<(egui::Modifiers, Key, bool, String)> {
+fn user_keybinding_rules() -> Vec<(egui::Modifiers, Key, bool, String, String)> {
     let Some(path) = keybinding_file() else { return Vec::new(); };
     let Ok(text) = fs::read_to_string(path) else { return Vec::new(); };
     let Ok(serde_json::Value::Array(entries)) = serde_json::from_str::<serde_json::Value>(&text) else { return Vec::new(); };
     entries.iter().filter_map(|entry| {
         let key_text = entry.get("key")?.as_str()?;
         let command = entry.get("command")?.as_str()?.to_string();
+        let when = entry.get("when").and_then(serde_json::Value::as_str).unwrap_or("").to_string();
         let mut parts = key_text.split_whitespace();
         let first = parts.next().unwrap_or(key_text);
         let second = parts.next();
         let chord = second.is_some() && first.eq_ignore_ascii_case("ctrl+k");
         let effective = if chord { second? } else { key_text };
         let (modifiers, key) = parse_keybinding_key(effective)?;
-        Some((modifiers, key, chord, command))
+        Some((modifiers, key, chord, command, when))
     }).collect()
 }
 
@@ -2548,7 +2549,22 @@ impl VSCodeClone {
         ctx.input(|input| {
             for event in &input.events {
                 if let egui::Event::Key { key, pressed: true, modifiers, .. } = event {
-                    if let Some((_, _, _, command)) = keybinding_rules.iter().find(|(rule_modifiers, rule_key, chord, _)| rule_key == key && (!chord || self.ctrl_k_at.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2))) && rule_modifiers.ctrl == modifiers.ctrl && rule_modifiers.shift == modifiers.shift && rule_modifiers.alt == modifiers.alt && rule_modifiers.command == modifiers.command) {
+                    if let Some((_, _, _, command, _)) = keybinding_rules.iter().find(|(rule_modifiers, rule_key, chord, _, when)| {
+                        let when_matches = when.is_empty() || when.split("&&").map(str::trim).all(|clause| {
+                            let (negated, name) = clause.strip_prefix('!').map(|name| (true, name.trim())).unwrap_or((false, clause));
+                            let value = match name {
+                                "editorTextFocus" | "editorFocus" => self.editor_focused,
+                                "terminalFocus" => self.terminal_focused,
+                                "inQuickOpen" => self.command_palette,
+                                "inCommandPalette" => self.command_palette,
+                                "sideBarVisible" => self.sidebar_visible,
+                                "panelVisible" => self.panel_visible,
+                                _ => true,
+                            };
+                            value != negated
+                        });
+                        rule_key == key && when_matches && (!chord || self.ctrl_k_at.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2))) && rule_modifiers.ctrl == modifiers.ctrl && rule_modifiers.shift == modifiers.shift && rule_modifiers.alt == modifiers.alt && rule_modifiers.command == modifiers.command
+                    }) {
                         if !command.starts_with('-') { custom_commands.push(command.clone()); }
                         self.ctrl_k_at = None;
                         continue;

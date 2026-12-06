@@ -518,6 +518,7 @@ pub struct VSCodeClone {
     git_branch_cache: String,
     git_diff_cache: HashMap<PathBuf, Vec<(usize, char)>>,
     breakpoints: HashMap<PathBuf, HashSet<usize>>,
+    launch_configuration_selected: usize,
     last_state_save: std::time::Instant,
     last_file_watch: std::time::Instant,
     ctrl_k_at: Option<std::time::Instant>,
@@ -715,6 +716,7 @@ impl VSCodeClone {
             git_branch_cache: String::new(),
             git_diff_cache: HashMap::new(),
             breakpoints: HashMap::new(),
+            launch_configuration_selected: 0,
             last_state_save: std::time::Instant::now(),
             last_file_watch: std::time::Instant::now(),
             ctrl_k_at: None,
@@ -903,6 +905,7 @@ impl VSCodeClone {
         self.chat_width = value.get("chatWidth").and_then(serde_json::Value::as_f64).unwrap_or(self.chat_width as f64) as f32;
         self.panel_height = value.get("panelHeight").and_then(serde_json::Value::as_f64).unwrap_or(self.panel_height as f64) as f32;
         self.workspace_trusted = value.get("workspaceTrusted").and_then(serde_json::Value::as_bool).unwrap_or(false);
+        self.launch_configuration_selected = value.get("launchConfigurationSelected").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
         self.activity = match value.get("activity").and_then(serde_json::Value::as_str).unwrap_or("explorer") {
             "search" => Activity::Search,
             "source-control" => Activity::SourceControl,
@@ -983,6 +986,7 @@ impl VSCodeClone {
             "activeFile": active_file,
             "welcomeVisible": self.tabs.iter().any(|tab| tab.welcome),
             "workspaceTrusted": self.workspace_trusted,
+            "launchConfigurationSelected": self.launch_configuration_selected,
             "breakpoints": breakpoints,
         });
         if let Ok(text) = serde_json::to_string_pretty(&value) { let _ = fs::write(file, text); }
@@ -1880,23 +1884,29 @@ impl VSCodeClone {
         }
     }
 
-    fn launch_configuration(&self) -> Option<(String, Vec<String>)> {
-        let text = fs::read_to_string(self.workspace.join(".vscode/launch.json")).ok()?;
+    fn launch_configurations(&self) -> Vec<(String, String, Vec<String>)> {
+        let Ok(text) = fs::read_to_string(self.workspace.join(".vscode/launch.json")) else { return Vec::new(); };
         let stripped = strip_jsonc(&text);
-        let trailing_commas = regex::Regex::new(r",\s*([}\]])").ok()?;
+        let Some(trailing_commas) = regex::Regex::new(r",\s*([}\]])").ok() else { return Vec::new(); };
         let cleaned = trailing_commas.replace_all(&stripped, "$1");
-        let value: serde_json::Value = serde_json::from_str(&cleaned).ok()?;
-        let configurations = value.get("configurations").and_then(serde_json::Value::as_array)?;
-        for configuration in configurations {
-            let program = configuration.get("program").or_else(|| configuration.get("runtimeExecutable")).and_then(serde_json::Value::as_str);
-            if let Some(program) = program {
-                let args = configuration.get("args").and_then(serde_json::Value::as_array)
-                    .map(|args| args.iter().filter_map(serde_json::Value::as_str).map(|arg| workspace_substitute(arg, &self.workspace)).collect())
-                    .unwrap_or_default();
-                return Some((workspace_substitute(program, &self.workspace), args));
-            }
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&cleaned) else { return Vec::new(); };
+        let Some(configurations) = value.get("configurations").and_then(serde_json::Value::as_array) else { return Vec::new(); };
+        let mut out = Vec::new();
+        for (index, configuration) in configurations.iter().enumerate() {
+            let Some(program) = configuration.get("program").or_else(|| configuration.get("runtimeExecutable")).and_then(serde_json::Value::as_str) else { continue; };
+            let args = configuration.get("args").and_then(serde_json::Value::as_array)
+                .map(|args| args.iter().filter_map(serde_json::Value::as_str).map(|arg| workspace_substitute(arg, &self.workspace)).collect())
+                .unwrap_or_default();
+            let name = configuration.get("name").and_then(serde_json::Value::as_str).unwrap_or("Debug").to_string();
+            out.push((if name.is_empty() { format!("Configuration {}", index + 1) } else { name }, workspace_substitute(program, &self.workspace), args));
         }
-        None
+        out
+    }
+
+    fn launch_configuration(&self) -> Option<(String, Vec<String>)> {
+        let configurations = self.launch_configurations();
+        configurations.get(self.launch_configuration_selected.min(configurations.len().saturating_sub(1)))
+            .map(|(_, program, args)| (program.clone(), args.clone()))
     }
 
     fn debug_target(&self) -> Option<String> {
@@ -2010,12 +2020,30 @@ impl VSCodeClone {
     fn draw_run_sidebar(&mut self, ui: &mut Ui, rect: Rect) {
         let p = ui.painter().clone();
         p.text(Pos2::new(rect.left() + 16.0, rect.top() + 16.0), Align2::LEFT_CENTER, "Run and Debug", bold(12.5), FG);
-        let button = Rect::from_min_size(Pos2::new(rect.left() + 16.0, rect.top() + 43.0), Vec2::new(rect.width() - 32.0, 28.0));
+        let configurations = self.launch_configurations();
+        if !configurations.is_empty() {
+            self.launch_configuration_selected = self.launch_configuration_selected.min(configurations.len() - 1);
+            let selector = Rect::from_min_size(Pos2::new(rect.left() + 16.0, rect.top() + 36.0), Vec2::new(rect.width() - 32.0, 23.0));
+            let response = Self::hover_response(ui, selector, "launch-configuration-selector");
+            p.rect_filled(selector, CornerRadius::same(2), BG);
+            p.rect_stroke(selector, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER), StrokeKind::Inside);
+            Self::paint_hover(ui, &response, selector, 2, 0x10);
+            let name = &configurations[self.launch_configuration_selected].0;
+            p.text(selector.left_center() + Vec2::new(9.0, 0.0), Align2::LEFT_CENTER, name, font(11.0), FG);
+            p.text(selector.right_center() + Vec2::new(-12.0, 0.0), Align2::CENTER_CENTER, icons::CHEVRON_DOWN.to_string(), font(10.0), FG_DIM);
+            if response.clicked() {
+                self.launch_configuration_selected = (self.launch_configuration_selected + 1) % configurations.len();
+                self.save_workspace_state();
+            }
+        }
+        let button_top = if configurations.is_empty() { rect.top() + 43.0 } else { rect.top() + 65.0 };
+        let button = Rect::from_min_size(Pos2::new(rect.left() + 16.0, button_top), Vec2::new(rect.width() - 32.0, 28.0));
         if Self::text_button(ui, button, "Run and Debug", "run-debug", true) {
             self.start_debugging();
         }
-        p.text(Pos2::new(rect.left() + 16.0, rect.top() + 91.0), Align2::LEFT_CENTER, "To customize Run and Debug,", font(11.0), FG_DIM);
-        p.text(Pos2::new(rect.left() + 16.0, rect.top() + 108.0), Align2::LEFT_CENTER, "create a launch.json file.", font(11.0), FG_DIM);
+        let help_top = if configurations.is_empty() { 91.0 } else { 111.0 };
+        p.text(Pos2::new(rect.left() + 16.0, rect.top() + help_top), Align2::LEFT_CENTER, "To customize Run and Debug,", font(11.0), FG_DIM);
+        p.text(Pos2::new(rect.left() + 16.0, rect.top() + help_top + 17.0), Align2::LEFT_CENTER, "create a launch.json file.", font(11.0), FG_DIM);
         let mut y = rect.top() + 145.0;
         for section in ["Variables", "Watch", "Call Stack", "Breakpoints"] {
             let expanded = section == "Breakpoints" && !self.breakpoints.is_empty();

@@ -6707,7 +6707,7 @@ impl VSCodeClone {
                 let primary_before_edit = self.previous_primary_cursor;
                 let scroll_output = scroll_area.show(ui, |ui| {
                         egui::TextEdit::multiline(&mut tab.content)
-                            .interactive(!tab.read_only && !self.command_palette)
+                            .interactive(!tab.read_only && !self.command_palette && !(self.terminal_focused && self.panel_visible && self.bottom_tab == 3))
                             .frame(Frame::NONE)
                             .margin(Margin::ZERO)
                             .font(mono(14.0))

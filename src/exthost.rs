@@ -207,7 +207,21 @@ const vscode = {
     },
     fs: {
       readFile(uri) { return Promise.resolve(fs.readFileSync(uri && uri.fsPath || uri)); },
-      writeFile(uri, bytes) { fs.writeFileSync(uri && uri.fsPath || uri, Buffer.from(bytes)); return Promise.resolve(); }
+      writeFile(uri, bytes) { fs.writeFileSync(uri && uri.fsPath || uri, Buffer.from(bytes)); return Promise.resolve(); },
+      stat(uri) {
+        return Promise.resolve().then(() => {
+          const stat = fs.statSync(uri && uri.fsPath || uri);
+          return { type: stat.isDirectory() ? 2 : stat.isFile() ? 1 : stat.isSymbolicLink() ? 64 : 0, ctime: stat.ctimeMs, mtime: stat.mtimeMs, size: stat.size };
+        });
+      },
+      readDirectory(uri) {
+        return Promise.resolve().then(() => fs.readdirSync(uri && uri.fsPath || uri, { withFileTypes: true }).map((entry) => [entry.name, entry.isDirectory() ? 2 : entry.isFile() ? 1 : entry.isSymbolicLink() ? 64 : 0]));
+      },
+      createDirectory(uri) { fs.mkdirSync(uri && uri.fsPath || uri, { recursive: true }); return Promise.resolve(); },
+      delete(uri, options) { fs.rmSync(uri && uri.fsPath || uri, { recursive: !!(options && options.recursive), force: true }); return Promise.resolve(); },
+      rename(source, target, options) { if (!(options && options.overwrite) && fs.existsSync(target && target.fsPath || target)) throw new Error('File exists'); fs.renameSync(source && source.fsPath || source, target && target.fsPath || target); return Promise.resolve(); },
+      copy(source, target, options) { if (!(options && options.overwrite) && fs.existsSync(target && target.fsPath || target)) throw new Error('File exists'); fs.cpSync(source && source.fsPath || source, target && target.fsPath || target, { recursive: true }); return Promise.resolve(); },
+      isWritableFileSystem() { return true; }
     },
     asRelativePath(file) { const value = typeof file === 'string' ? file : (file && file.fsPath || ''); return path.relative(workspaceRoot, value) || path.basename(value); },
     getWorkspaceFolder(uri) { const value = typeof uri === 'string' ? uri : (uri && uri.fsPath || ''); return value.startsWith(workspaceRoot) ? this.workspaceFolders[0] : undefined; },

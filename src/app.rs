@@ -6279,10 +6279,16 @@ impl VSCodeClone {
         }
         if !self.terminal_focused { return; }
         let events = ui.input(|i| i.events.clone());
+        let bracketed_paste = self.terminal_parser.lock().ok().is_some_and(|parser| parser.screen().bracketed_paste());
         let mut bytes = Vec::new();
         for event in events {
             match event {
-                egui::Event::Text(text) | egui::Event::Paste(text) => bytes.extend_from_slice(text.as_bytes()),
+                egui::Event::Text(text) => bytes.extend_from_slice(text.as_bytes()),
+                egui::Event::Paste(text) => {
+                    if bracketed_paste { bytes.extend_from_slice(b"[200~"); }
+                    bytes.extend_from_slice(text.as_bytes());
+                    if bracketed_paste { bytes.extend_from_slice(b"[201~"); }
+                }
                 egui::Event::Key { key, pressed: true, modifiers, .. } => {
                     if modifiers.ctrl {
                         if !modifiers.shift && key == Key::PageDown {
@@ -6308,7 +6314,11 @@ impl VSCodeClone {
                             Key::L => bytes.extend_from_slice(b"\x0c"),
                             Key::V => {
                                 if let Ok(mut clipboard) = arboard::Clipboard::new() {
-                                    if let Ok(text) = clipboard.get_text() { bytes.extend_from_slice(text.as_bytes()); }
+                                    if let Ok(text) = clipboard.get_text() {
+                                        if bracketed_paste { bytes.extend_from_slice(b"[200~"); }
+                                        bytes.extend_from_slice(text.as_bytes());
+                                        if bracketed_paste { bytes.extend_from_slice(b"[201~"); }
+                                    }
                                 }
                             }
                             _ => {}

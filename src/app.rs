@@ -6041,11 +6041,13 @@ impl VSCodeClone {
                         let end_byte = byte_at(self.editor_selection_end);
                         if start_byte < end_byte && end_byte <= tab.content.len() {
                             let needle = &tab.content[start_byte..end_byte];
-                            let found = tab.content[end_byte..].find(needle).map(|index| end_byte + index)
-                                .or_else(|| tab.content[..start_byte].find(needle));
+                            let len_chars = needle.chars().count();
+                            let used: Vec<usize> = tab.extra_selections.iter().map(|(start, _)| *start).chain(std::iter::once(self.editor_selection_start)).collect();
+                            let matches: Vec<usize> = tab.content.match_indices(needle).map(|(byte, _)| byte).collect();
+                            let found = matches.iter().copied().find(|byte| *byte > start_byte && !used.contains(&tab.content[..*byte].chars().count()))
+                                .or_else(|| matches.iter().copied().find(|byte| !used.contains(&tab.content[..*byte].chars().count())));
                             if let Some(found_byte) = found {
                                 let start_char = tab.content[..found_byte].chars().count();
-                                let len_chars = needle.chars().count();
                                 if start_char != self.editor_selection_start {
                                     let current = (self.editor_selection_start, self.editor_selection_end);
                                     if !tab.extra_selections.contains(&current) { tab.extra_selections.push(current); }

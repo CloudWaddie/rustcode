@@ -101,6 +101,7 @@ fn install_extension_vsix(id: &str, url: &str) -> Result<(), String> {
 
 static EDITOR_FONT_SIZE_BITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(14.0f32.to_bits());
 static EDITOR_LINE_HEIGHT_BITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(19.0f32.to_bits());
+static EDITOR_FONT_FAMILY: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
 
 fn editor_font_size() -> f32 {
     f32::from_bits(EDITOR_FONT_SIZE_BITS.load(std::sync::atomic::Ordering::Relaxed))
@@ -115,12 +116,81 @@ fn set_editor_typography(font_size: f32, line_height: f32) {
     EDITOR_LINE_HEIGHT_BITS.store(line_height.clamp(8.0, 120.0).to_bits(), std::sync::atomic::Ordering::Relaxed);
 }
 
+fn configured_editor_font_family() -> Option<String> {
+    EDITOR_FONT_FAMILY.read().ok().and_then(|family| family.clone())
+}
+
+fn set_editor_font_family(family: Option<String>) {
+    if let Ok(mut slot) = EDITOR_FONT_FAMILY.write() { *slot = family; }
+}
+
 fn editor_mono() -> FontId {
-    mono(editor_font_size())
+    if let Some(family) = configured_editor_font_family() {
+        FontId::new(editor_font_size(), FontFamily::Name(family.into()))
+    } else {
+        mono(editor_font_size())
+    }
 }
 
 fn editor_mono_bold() -> FontId {
-    mono_bold(editor_font_size())
+    if let Some(family) = configured_editor_font_family() {
+        FontId::new(editor_font_size(), FontFamily::Name(format!("{family} Bold").into()))
+    } else {
+        mono_bold(editor_font_size())
+    }
+}
+
+fn first_editor_font_family(setting: &str) -> Option<String> {
+    let first = setting.split(',').next()?.trim().trim_matches('\'').trim_matches('"');
+    if first.is_empty() || matches!(first.to_ascii_lowercase().as_str(), "monospace" | "mono" | "system-ui" | "sans-serif") { None } else { Some(first.to_string()) }
+}
+
+fn resolve_editor_font_file(family: &str, bold: bool) -> Option<Vec<u8>> {
+    #[cfg(not(windows))]
+    {
+        let query = if bold { format!("{family}:style=Bold") } else { family.to_string() };
+        let output = crate::quiet_command("fc-match").arg("-f").arg("%{file}").arg(query).output().ok()?;
+        if !output.status.success() { return None; }
+        let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if path.is_empty() { None } else { fs::read(path).ok() }
+    }
+    #[cfg(windows)]
+    {
+        let normalized = family.to_ascii_lowercase();
+        let (regular, bold_name) = if normalized.contains("consolas") { ("consola.ttf", "consolab.ttf") }
+            else if normalized.contains("cascadia") { ("CascadiaMono.ttf", "CascadiaMono.ttf") }
+            else if normalized.contains("courier") { ("cour.ttf", "courbd.ttf") }
+            else if normalized.contains("lucida") { ("lucon.ttf", "lucon.ttf") }
+            else { ("consola.ttf", "consolab.ttf") };
+        fs::read(format!(r"C:\Windows\Fonts\{}", if bold { bold_name } else { regular })).ok()
+    }
+}
+
+fn install_editor_font_family(ctx: &egui::Context, family: &str) -> bool {
+    use egui::{FontData, FontInsert, FontPriority, InsertFontFamily};
+    let regular_family = FontFamily::Name(family.into());
+    let bold_family = FontFamily::Name(format!("{family} Bold").into());
+    let mut inserted = false;
+    if let Some(bytes) = resolve_editor_font_file(family, false) {
+        ctx.add_font(FontInsert::new(&format!("{family} Regular"), FontData::from_owned(bytes), vec![
+            InsertFontFamily { family: regular_family.clone(), priority: FontPriority::Highest },
+            InsertFontFamily { family: bold_family.clone(), priority: FontPriority::Lowest },
+        ]));
+        inserted = true;
+    }
+    if let Some(bytes) = resolve_editor_font_file(family, true) {
+        ctx.add_font(FontInsert::new(&format!("{family} Bold"), FontData::from_owned(bytes), vec![
+            InsertFontFamily { family: bold_family.clone(), priority: FontPriority::Highest },
+        ]));
+        inserted = true;
+    }
+    for (name, bytes) in [(format!("editor-codicon-fallback-{family}"), &include_bytes!("../assets/codicon.ttf")[..]), (format!("editor-seti-fallback-{family}"), &include_bytes!("../assets/seti.ttf")[..])] {
+        ctx.add_font(FontInsert::new(&name, FontData::from_static(bytes), vec![
+            InsertFontFamily { family: regular_family.clone(), priority: FontPriority::Lowest },
+            InsertFontFamily { family: bold_family.clone(), priority: FontPriority::Lowest },
+        ]));
+    }
+    inserted
 }
 
 fn font(size: f32) -> FontId {
@@ -1452,6 +1522,8 @@ pub struct VSCodeClone {
     custom_settings: HashMap<String, bool>,
     editor_font_size: f32,
     editor_line_height: f32,
+    editor_font_family: String,
+    editor_fonts_installed_for: Option<String>,
     recent_workspaces: Vec<PathBuf>,
     search_case_sensitive: bool,
     search_whole_word: bool,
@@ -1855,6 +1927,8 @@ impl VSCodeClone {
             custom_settings: HashMap::new(),
             editor_font_size: 14.0,
             editor_line_height: 19.0,
+            editor_font_family: "'Droid Sans Mono', 'monospace', monospace".to_string(),
+            editor_fonts_installed_for: None,
             recent_workspaces: Vec::new(),
             search_case_sensitive: false,
             search_whole_word: false,
@@ -2151,6 +2225,8 @@ impl VSCodeClone {
         self.zoom_level = value.get("window.zoomLevel").and_then(serde_json::Value::as_i64).unwrap_or(self.zoom_level as i64) as i32;
         self.editor_font_size = value.get("editor.fontSize").and_then(serde_json::Value::as_f64).map(|size| size as f32).unwrap_or(self.editor_font_size).clamp(6.0, 72.0);
         self.editor_line_height = value.get("editor.lineHeight").and_then(serde_json::Value::as_f64).map(|height| if height == 0.0 { 19.0 } else { height as f32 }).unwrap_or(self.editor_line_height).clamp(8.0, 120.0);
+        self.editor_font_family = value.get("editor.fontFamily").and_then(serde_json::Value::as_str).unwrap_or(&self.editor_font_family).to_string();
+        set_editor_font_family(first_editor_font_family(&self.editor_font_family));
         set_editor_typography(self.editor_font_size, self.editor_line_height);
         if let Some(recent) = value.get("workbench.recentWorkspaces").and_then(serde_json::Value::as_array) {
             self.recent_workspaces = recent.iter().filter_map(serde_json::Value::as_str).map(PathBuf::from).collect();
@@ -2183,6 +2259,7 @@ impl VSCodeClone {
         root.insert("editor.wordWrap".into(), serde_json::json!(if self.word_wrap { "on" } else { "off" }));
         root.insert("editor.fontSize".into(), serde_json::json!(self.editor_font_size));
         root.insert("editor.lineHeight".into(), serde_json::json!(self.editor_line_height));
+        root.insert("editor.fontFamily".into(), serde_json::json!(self.editor_font_family));
         root.insert("workbench.colorTheme".into(), serde_json::json!("2026 Dark"));
         root.insert("window.zoomLevel".into(), serde_json::json!(self.zoom_level));
         root.insert("extensions.installed".into(), serde_json::json!(self.extension_installed));
@@ -12118,6 +12195,12 @@ impl eframe::App for VSCodeClone {
         let ctx = root_ui.ctx().clone();
         let ctx = &ctx;
         ctx.set_zoom_factor(1.0 + self.zoom_level as f32 * 0.1);
+        if self.editor_fonts_installed_for.as_deref() != Some(self.editor_font_family.as_str()) {
+            if let Some(family) = first_editor_font_family(&self.editor_font_family) {
+                install_editor_font_family(ctx, &family);
+            }
+            self.editor_fonts_installed_for = Some(self.editor_font_family.clone());
+        }
         if let Some(rx) = &self.folder_picker_rx {
             if let Ok(path) = rx.try_recv() {
                 let path = PathBuf::from(path);

@@ -636,7 +636,13 @@ fn terminal_line_text(screen: &vt100::Screen, row: u16, cols: u16) -> String {
     out
 }
 
-fn paint_terminal_surface(p: &egui::Painter, parser: &std::sync::Arc<std::sync::Mutex<vt100::Parser>>, rect: Rect, focused: bool, blinking: bool, selection: Option<((usize, usize), (usize, usize))>) {
+fn terminal_find_count(screen: &vt100::Screen, rows: u16, cols: u16, query: &str) -> usize {
+    if query.is_empty() { return 0; }
+    let needle = query.to_lowercase();
+    (0..rows).map(|row| terminal_line_text(screen, row, cols).to_lowercase().match_indices(&needle).count()).sum()
+}
+
+fn paint_terminal_surface(p: &egui::Painter, parser: &std::sync::Arc<std::sync::Mutex<vt100::Parser>>, rect: Rect, focused: bool, blinking: bool, selection: Option<((usize, usize), (usize, usize))>, find: Option<(&str, usize)>) {
     let char_w = 7.0;
     let row_h = 16.0;
     let rows = ((rect.height() - 9.0) / row_h).floor().max(1.0) as u16;
@@ -644,7 +650,23 @@ fn paint_terminal_surface(p: &egui::Painter, parser: &std::sync::Arc<std::sync::
     let origin = rect.left_top() + Vec2::new(12.0, 5.0);
     if let Ok(parser) = parser.lock() {
         let screen = parser.screen();
+        let mut find_ordinal = 0usize;
         for row in 0..rows {
+            let find_spans: Vec<(usize, usize, bool)> = find.and_then(|(query, active_match)| {
+                if query.is_empty() { return None; }
+                let line = terminal_line_text(screen, row, cols);
+                let haystack = line.to_lowercase();
+                let needle = query.to_lowercase();
+                let mut spans = Vec::new();
+                for (byte_index, _) in haystack.match_indices(&needle) {
+                    let start = line[..byte_index].chars().count();
+                    let end = start + query.chars().count();
+                    let active = find_ordinal == active_match;
+                    find_ordinal += 1;
+                    spans.push((start, end, active));
+                }
+                Some(spans)
+            }).unwrap_or_default();
             for col in 0..cols {
                 let Some(cell) = screen.cell(row, col) else { continue; };
                 if cell.is_wide_continuation() { continue; }
@@ -660,6 +682,9 @@ fn paint_terminal_surface(p: &egui::Painter, parser: &std::sync::Arc<std::sync::
                     let col = col as usize;
                     let selected = (row > start_row || (row == start_row && col >= start_col)) && (row < end_row || (row == end_row && col <= end_col));
                     if selected { p.rect_filled(cell_rect, CornerRadius::ZERO, Color32::from_rgba_unmultiplied(0x39, 0x94, 0xbc, 72)); }
+                }
+                if let Some((_, _, active)) = find_spans.iter().find(|(start, end, _)| col as usize >= *start && (col as usize) < *end) {
+                    p.rect_filled(cell_rect, CornerRadius::ZERO, if *active { Color32::from_rgba_unmultiplied(0xd7, 0xba, 0x55, 105) } else { Color32::from_rgba_unmultiplied(0x8a, 0x76, 0x28, 72) });
                 }
                 let contents = cell.contents();
                 if !contents.trim().is_empty() {
@@ -1375,6 +1400,10 @@ pub struct VSCodeClone {
     terminal_scrollback: usize,
     terminal_selection: Option<((usize, usize), (usize, usize))>,
     terminal_menu: Option<Pos2>,
+    terminal_find_visible: bool,
+    terminal_find_query: String,
+    terminal_find_focus: bool,
+    terminal_find_match: usize,
     terminal_mouse_left_down: bool,
     terminal_mouse_right_down: bool,
     terminal_mouse_last_cell: Option<(usize, usize)>,
@@ -1694,6 +1723,10 @@ impl VSCodeClone {
             terminal_scrollback: 0,
             terminal_selection: None,
             terminal_menu: None,
+            terminal_find_visible: false,
+            terminal_find_query: String::new(),
+            terminal_find_focus: false,
+            terminal_find_match: 0,
             terminal_mouse_left_down: false,
             terminal_mouse_right_down: false,
             terminal_mouse_last_cell: None,
@@ -3239,9 +3272,14 @@ impl VSCodeClone {
                         };
                     }
                     if modifiers.ctrl && !modifiers.shift && *key == Key::F {
-                        self.find_visible = true;
-                        self.find_needs_focus = true;
-                        if let Some(text) = self.selected_editor_text() { self.find_query = text; self.find_match_index = 0; }
+                        if self.terminal_focused && self.panel_visible && self.bottom_tab == 3 {
+                            self.terminal_find_visible = true;
+                            self.terminal_find_focus = true;
+                        } else {
+                            self.find_visible = true;
+                            self.find_needs_focus = true;
+                            if let Some(text) = self.selected_editor_text() { self.find_query = text; self.find_match_index = 0; }
+                        }
                     }
                     if modifiers.ctrl && !modifiers.shift && *key == Key::H { self.find_visible = true; self.find_replace_open = true; self.find_needs_focus = true; }
                     if *key == Key::F3 { find_direction = if modifiers.shift { -1 } else { 1 }; }
@@ -8503,7 +8541,7 @@ impl VSCodeClone {
                 if !body.contains(pos) { self.terminal_focused = false; }
             }
         }
-        if !self.terminal_focused { return; }
+        if !self.terminal_focused || self.terminal_find_visible { return; }
         let events = ui.input(|i| i.events.clone());
         let (bracketed_paste, application_cursor) = self.terminal_parser.lock().ok().map(|parser| (parser.screen().bracketed_paste(), parser.screen().application_cursor())).unwrap_or((false, false));
         let mut bytes = Vec::new();
@@ -8785,7 +8823,48 @@ impl VSCodeClone {
                 }
             }
             let cursor_blinking = self.custom_setting("terminal.integrated.cursorBlinking", true);
-            paint_terminal_surface(&p, &self.terminal_parser, active_terminal_body, self.terminal_focused, cursor_blinking, self.terminal_selection);
+            paint_terminal_surface(&p, &self.terminal_parser, active_terminal_body, self.terminal_focused, cursor_blinking, self.terminal_selection, self.terminal_find_visible.then_some((self.terminal_find_query.as_str(), self.terminal_find_match)));
+            if self.terminal_find_visible {
+                let find_rect = Rect::from_min_size(Pos2::new(active_terminal_body.right() - 310.0, active_terminal_body.top() + 4.0), Vec2::new(300.0, 29.0));
+                p.rect_filled(find_rect, CornerRadius::same(4), PANEL_ALT);
+                p.rect_stroke(find_rect, CornerRadius::same(4), Stroke::new(1.0, ACCENT), StrokeKind::Inside);
+                let input = Rect::from_min_size(Pos2::new(find_rect.left() + 7.0, find_rect.top() + 4.0), Vec2::new(150.0, 21.0));
+                let edit = egui::TextEdit::singleline(&mut self.terminal_find_query)
+                    .frame(Frame::NONE)
+                    .margin(Margin::ZERO)
+                    .font(mono(10.5))
+                    .text_color(FG)
+                    .hint_text("Find")
+                    .desired_width(input.width());
+                let output = ui.scope_builder(UiBuilder::new().max_rect(input).layout(Layout::left_to_right(Align::Center)), |ui| ui.add(edit)).inner;
+                if self.terminal_find_focus {
+                    ui.memory_mut(|memory| memory.request_focus(output.id));
+                    self.terminal_find_focus = false;
+                }
+                let match_count = if let Ok(parser) = self.terminal_parser.lock() {
+                    terminal_find_count(parser.screen(), rows, cols, &self.terminal_find_query)
+                } else { 0 };
+                if match_count == 0 { self.terminal_find_match = 0; }
+                else if self.terminal_find_match >= match_count { self.terminal_find_match %= match_count; }
+                let label = if self.terminal_find_query.is_empty() { String::new() } else if match_count == 0 { "No results".to_string() } else { format!("{} of {}", self.terminal_find_match + 1, match_count) };
+                p.text(Pos2::new(find_rect.left() + 164.0, find_rect.center().y), Align2::LEFT_CENTER, label, font(9.5), FG_DIM);
+                let previous = Rect::from_center_size(Pos2::new(find_rect.right() - 78.0, find_rect.center().y), Vec2::splat(22.0));
+                let next = Rect::from_center_size(Pos2::new(find_rect.right() - 52.0, find_rect.center().y), Vec2::splat(22.0));
+                let close = Rect::from_center_size(Pos2::new(find_rect.right() - 21.0, find_rect.center().y), Vec2::splat(22.0));
+                let mut direction = 0isize;
+                if Self::draw_icon_button(ui, previous, icons::CHEVRON_UP, "terminal-find-previous", false) { direction = -1; }
+                if Self::draw_icon_button(ui, next, icons::CHEVRON_DOWN, "terminal-find-next", false) { direction = 1; }
+                if ui.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::F3)) {
+                    direction = if ui.input(|i| i.modifiers.shift) { -1 } else { 1 };
+                }
+                if direction != 0 && match_count > 0 {
+                    self.terminal_find_match = (self.terminal_find_match + match_count + if direction < 0 { match_count - 1 } else { 1 }) % match_count;
+                }
+                if Self::draw_icon_button(ui, close, icons::CLOSE, "terminal-find-close", false) || ui.input(|i| i.key_pressed(Key::Escape)) {
+                    self.terminal_find_visible = false;
+                }
+                ui.ctx().request_repaint();
+            }
             self.draw_terminal_menu(ui, terminal_body);
             if let (Some(other), Some(other_rect)) = (other_index, inactive_terminal_body) {
                 if let Some(stored) = self.terminal_sessions.get_mut(other).and_then(|stored| stored.as_mut()) {
@@ -8798,7 +8877,7 @@ impl VSCodeClone {
                             let _ = master.resize(portable_pty::PtySize { rows, cols, pixel_width: 0, pixel_height: 0 });
                         }
                     }
-                    paint_terminal_surface(&p, &stored.parser, other_rect, false, cursor_blinking, None);
+                    paint_terminal_surface(&p, &stored.parser, other_rect, false, cursor_blinking, None, None);
                 }
             }
             let list = Rect::from_min_max(Pos2::new(body.right() - terminal_list_width, body.top()), body.max);

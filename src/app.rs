@@ -7777,6 +7777,7 @@ fn highlight_job_with_tokens(text: &str, extension: &str, tokens: &[(usize, usiz
         halign: Align::LEFT,
         ..Default::default()
     };
+    let base_job = highlight_job(text, extension);
     let mut points = vec![0, text.len()];
     for (start, end, _) in tokens {
         points.push((*start).min(text.len()));
@@ -7788,11 +7789,15 @@ fn highlight_job_with_tokens(text: &str, extension: &str, tokens: &[(usize, usiz
         let (start, end) = (pair[0], pair[1]);
         if start >= end { continue; }
         let token_index = tokens.partition_point(|(_, token_end, _)| *token_end <= start);
-        let color = tokens.get(token_index)
+        let semantic_color = tokens.get(token_index)
             .filter(|(token_start, token_end, _)| start >= *token_start && end <= *token_end)
-            .map(|(_, _, color)| *color)
+            .map(|(_, _, color)| *color);
+        let middle = start + (end - start) / 2;
+        let fallback_color = base_job.sections.iter()
+            .find(|section| middle >= section.byte_range.start.0 && middle < section.byte_range.end.0)
+            .map(|section| section.format.color)
             .unwrap_or(EDITOR_FG);
-        push_section(&mut job, start, end, color);
+        push_section(&mut job, start, end, semantic_color.unwrap_or(fallback_color));
     }
     job
 }

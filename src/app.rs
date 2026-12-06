@@ -1379,10 +1379,10 @@ impl VSCodeClone {
 
     fn open_working_tree_diff(&mut self, path: PathBuf) {
         let relative = path.strip_prefix(&self.workspace).unwrap_or(&path).to_string_lossy().to_string();
-        let output = std::process::Command::new("git").args(["diff", "--", &relative]).current_dir(&self.workspace).output();
+        let output = crate::quiet_command("git").args(["diff", "--", &relative]).current_dir(&self.workspace).output();
         let mut diff = output.ok().and_then(|output| String::from_utf8(output.stdout).ok()).unwrap_or_default();
         if diff.trim().is_empty() {
-            diff = std::process::Command::new("git").args(["diff", "--cached", "--", &relative]).current_dir(&self.workspace).output()
+            diff = crate::quiet_command("git").args(["diff", "--cached", "--", &relative]).current_dir(&self.workspace).output()
                 .ok().and_then(|output| String::from_utf8(output.stdout).ok()).unwrap_or_default();
         }
         if diff.trim().is_empty() { diff = "No diff available.".into(); }
@@ -2596,7 +2596,7 @@ impl VSCodeClone {
         let learn_response = Self::hover_response(ui, learn_rect, "trust-learn-more");
         Self::paint_hover(ui, &learn_response, learn_rect, 2, 0x10);
         if learn_response.clicked() {
-            let _ = std::process::Command::new("xdg-open").arg("https://code.visualstudio.com/docs/editor/workspace-trust").spawn();
+            let _ = crate::quiet_command("xdg-open").arg("https://code.visualstudio.com/docs/editor/workspace-trust").spawn();
         }
         p.text(rect.left_center() + Vec2::new(591.0, -1.5), Align2::LEFT_CENTER, "Manage", font(12.0), FG_BRIGHT);
         p.text(rect.left_center() + Vec2::new(657.0, -1.5), Align2::LEFT_CENTER, "Learn More", font(12.0), FG_BRIGHT);
@@ -3291,7 +3291,7 @@ impl VSCodeClone {
 
     fn git_status(&mut self) -> String {
         if self.git_status_dirty {
-            let output = std::process::Command::new("git")
+            let output = crate::quiet_command("git")
                 .arg("-C")
                 .arg(&self.workspace)
                 .args(["status", "--short"])
@@ -3300,7 +3300,7 @@ impl VSCodeClone {
                 Ok(output) if output.status.success() => String::from_utf8_lossy(&output.stdout).to_string(),
                 _ => String::new(),
             };
-            self.git_branch_cache = std::process::Command::new("git")
+            self.git_branch_cache = crate::quiet_command("git")
                 .arg("-C").arg(&self.workspace)
                 .args(["branch", "--show-current"])
                 .output()
@@ -3309,7 +3309,7 @@ impl VSCodeClone {
                 .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
                 .unwrap_or_default();
             self.git_diff_cache.clear();
-            if let Ok(diff_output) = std::process::Command::new("git")
+            if let Ok(diff_output) = crate::quiet_command("git")
                 .arg("-C").arg(&self.workspace)
                 .args(["diff", "--unified=0", "--"])
                 .output()
@@ -3351,7 +3351,7 @@ impl VSCodeClone {
                 let workspace = self.workspace.clone();
                 let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
                 std::thread::spawn(move || {
-                    let _ = std::process::Command::new("git").args(args).current_dir(workspace).output();
+                    let _ = crate::quiet_command("git").args(args).current_dir(workspace).output();
                 });
                 self.notify(format!("Git {label} started"));
             }
@@ -3370,7 +3370,7 @@ impl VSCodeClone {
         p.text(branch_button.right_center() + Vec2::new(-9.0, 0.0), Align2::CENTER_CENTER, icons::CHEVRON_DOWN.to_string(), font(9.0), FG_DIM);
         if branch_response.clicked() { self.branch_menu_open = !self.branch_menu_open; }
         if self.branch_menu_open {
-            if let Ok(output) = std::process::Command::new("git").args(["branch", "--format=%(refname:short)"]).current_dir(&self.workspace).output() {
+            if let Ok(output) = crate::quiet_command("git").args(["branch", "--format=%(refname:short)"]).current_dir(&self.workspace).output() {
                 let branches = String::from_utf8_lossy(&output.stdout).lines().map(str::to_string).collect::<Vec<_>>();
                 let menu = Rect::from_min_size(branch_button.left_bottom() + Vec2::new(0.0, 2.0), Vec2::new(branch_button.width(), branches.len().min(7) as f32 * 22.0 + 8.0));
                 p.rect_filled(menu, CornerRadius::same(3), PANEL_ALT);
@@ -3381,7 +3381,7 @@ impl VSCodeClone {
                     Self::paint_hover(ui, &response, row, 2, 0x12);
                     p.text(row.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, branch, font(10.5), FG);
                     if response.clicked() {
-                        let _ = std::process::Command::new("git").args(["checkout", branch]).current_dir(&self.workspace).output();
+                        let _ = crate::quiet_command("git").args(["checkout", branch]).current_dir(&self.workspace).output();
                         self.branch_menu_open = false;
                         self.git_status_dirty = true;
                         self.notify(format!("Switched to branch {branch}"));
@@ -3404,7 +3404,7 @@ impl VSCodeClone {
             } else {
                 format!("git add -A && git commit -m {}", shlex_quote(&message))
             };
-            let _ = std::process::Command::new("sh").arg("-c").arg(script).current_dir(&self.workspace).output();
+            let _ = crate::quiet_command("sh").arg("-c").arg(script).current_dir(&self.workspace).output();
             self.git_commit_message.clear();
             self.git_status_dirty = true;
         }
@@ -3430,7 +3430,7 @@ impl VSCodeClone {
             p.text(stage_rect.center(), Align2::CENTER_CENTER, if unstaged { "+" } else { "-" }, font(12.0), FG_DIM);
             if stage_response.clicked() {
                 let operation = if unstaged && !staged || (unstaged && x_status == '?') { "add" } else if staged { "reset" } else { "add" };
-                let _ = std::process::Command::new("git").arg(operation).arg("--").arg(path_text).current_dir(&self.workspace).output();
+                let _ = crate::quiet_command("git").arg(operation).arg("--").arg(path_text).current_dir(&self.workspace).output();
                 self.git_status_dirty = true;
             } else if response.clicked() {
                 let path = self.workspace.join(path_text);
@@ -6077,7 +6077,7 @@ impl VSCodeClone {
                 Self::paint_hover(ui, &response, update_rect, 3, 0x14);
                 if response.clicked() && update.restart_required {
                     if let Ok(exe) = std::env::current_exe() {
-                        if std::process::Command::new(exe).arg(&self.workspace).spawn().is_ok() {
+                        if crate::quiet_command(exe).arg(&self.workspace).spawn().is_ok() {
                             ui.ctx().send_viewport_cmd(ViewportCommand::Close);
                         }
                     }
@@ -6571,11 +6571,11 @@ impl VSCodeClone {
 
     fn open_save_as_picker(&mut self) {
         #[cfg(target_os = "linux")]
-        if std::process::Command::new("kdialog").arg("--version").output().is_ok() {
+        if crate::quiet_command("kdialog").arg("--version").output().is_ok() {
             let (tx, rx) = std::sync::mpsc::channel();
             let start = self.workspace.clone();
             std::thread::spawn(move || {
-                if let Ok(output) = std::process::Command::new("kdialog")
+                if let Ok(output) = crate::quiet_command("kdialog")
                     .arg("--getsavefilename")
                     .arg(start)
                     .output()
@@ -6592,11 +6592,11 @@ impl VSCodeClone {
 
     fn open_file_picker(&mut self) {
         #[cfg(target_os = "linux")]
-        if std::process::Command::new("kdialog").arg("--version").output().is_ok() {
+        if crate::quiet_command("kdialog").arg("--version").output().is_ok() {
             let (tx, rx) = std::sync::mpsc::channel();
             let start = self.workspace.clone();
             std::thread::spawn(move || {
-                if let Ok(output) = std::process::Command::new("kdialog")
+                if let Ok(output) = crate::quiet_command("kdialog")
                     .arg("--getopenfilename")
                     .arg(start)
                     .output()
@@ -6617,11 +6617,11 @@ impl VSCodeClone {
 
     fn open_folder_picker(&mut self) {
         #[cfg(target_os = "linux")]
-        if std::process::Command::new("kdialog").arg("--version").output().is_ok() {
+        if crate::quiet_command("kdialog").arg("--version").output().is_ok() {
             let (tx, rx) = std::sync::mpsc::channel();
             let start = self.workspace.clone();
             std::thread::spawn(move || {
-                if let Ok(output) = std::process::Command::new("kdialog")
+                if let Ok(output) = crate::quiet_command("kdialog")
                     .arg("--getexistingdirectory")
                     .arg(start)
                     .output()
@@ -6886,7 +6886,7 @@ impl VSCodeClone {
         }
         let is_rust = extension == "rs";
         if !is_rust { return; }
-        let Ok(mut child) = std::process::Command::new("rustfmt")
+        let Ok(mut child) = crate::quiet_command("rustfmt")
             .arg("--emit").arg("stdout")
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())

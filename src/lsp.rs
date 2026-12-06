@@ -26,7 +26,7 @@ fn file_uri(path: &Path) -> String {
 impl LspClient {
     pub fn spawn(workspace: &Path) -> Result<Self, String> {
         let spawn_server = |workspace: &Path| {
-            Command::new("rust-analyzer")
+            crate::quiet_command("rust-analyzer")
                 .current_dir(workspace)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
@@ -36,7 +36,7 @@ impl LspClient {
         let mut child = match spawn_server(workspace) {
             Ok(child) => child,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                let _ = Command::new("rustup").args(["component", "add", "rust-analyzer"]).output();
+                let _ = crate::quiet_command("rustup").args(["component", "add", "rust-analyzer"]).output();
                 spawn_server(workspace).map_err(|error| format!("failed to start rust-analyzer: {error}"))?
             }
             Err(error) => return Err(format!("failed to start rust-analyzer: {error}")),
@@ -268,7 +268,7 @@ mod tests {
 
     #[test]
     fn rust_analyzer_completion_hover_and_definition_respond() {
-        if std::process::Command::new("rust-analyzer").arg("--version").output().is_err() { return; }
+        if crate::quiet_command("rust-analyzer").arg("--version").output().is_err() { return; }
         let root = std::env::temp_dir().join(format!("rust-code-lsp-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("src")).unwrap();

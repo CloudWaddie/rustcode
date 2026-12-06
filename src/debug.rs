@@ -76,6 +76,9 @@ impl GdbMiClient {
     pub fn step(&mut self) -> u64 { self.command("-exec-step") }
     pub fn finish(&mut self) -> u64 { self.command("-exec-finish") }
     pub fn interrupt(&mut self) -> u64 { self.command("-exec-interrupt") }
+    pub fn run_until(&mut self, file: &str, line: usize) -> u64 {
+        self.command(&format!("-exec-until \"{}:{}\"", mi_escape(file), line))
+    }
     pub fn stack_frames(&mut self) -> u64 { self.command("-stack-list-frames") }
     pub fn variables(&mut self) -> u64 { self.command("-stack-list-variables --all-values") }
     pub fn evaluate(&mut self, expression: &str) -> u64 { self.command(&format!("-data-evaluate-expression {}", expression)) }

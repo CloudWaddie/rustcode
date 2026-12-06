@@ -3305,6 +3305,7 @@ impl VSCodeClone {
         let mut breakpoint_toggle = false;
         let mut debug_action = 0u8;
         let mut start_debug = false;
+        let mut run_to_cursor = false;
         let mut run_without_debug = false;
         let mut build_task = false;
         let mut workspace_symbols = false;
@@ -3507,7 +3508,8 @@ impl VSCodeClone {
                     else if modifiers.ctrl && *key == Key::F12 { go_implementation = true; }
                     else if *key == Key::F12 { go_definition = true; }
                     if *key == Key::F2 { rename_symbol = true; }
-                    if *key == Key::F10 && self.debug_active { debug_action = 1; }
+                    if modifiers.ctrl && *key == Key::F10 { run_to_cursor = true; }
+                    else if *key == Key::F10 && self.debug_active { debug_action = 1; }
                     if *key == Key::F11 && !modifiers.shift && self.debug_active { debug_action = 2; }
                     else if *key == Key::F11 && !modifiers.shift { fullscreen = true; }
                     if modifiers.shift && *key == Key::F11 && self.debug_active { debug_action = 3; }
@@ -3686,6 +3688,7 @@ impl VSCodeClone {
             else if !self.debug_active { self.start_debugging(); }
         }
         if run_without_debug { self.run_without_debugging(); }
+        if run_to_cursor { self.run_to_cursor(); }
         if build_task { self.run_build_task(); }
         if reopen_closed {
             if let Some(path) = self.closed_files.pop().filter(|path| path.is_file()) { self.open_file(path); }
@@ -4616,6 +4619,18 @@ impl VSCodeClone {
         self.debug_hover_requests.clear();
         self.debug_hover_values.clear();
         self.watch_values.clear();
+    }
+
+    fn run_to_cursor(&mut self) {
+        let Some(tab) = self.tabs.get(self.active_tab) else { return; };
+        let Some(path) = tab.path.clone() else { self.notify("Run to Cursor requires a saved file"); return; };
+        let line = tab.cursor_line + 1;
+        if let Some(client) = &mut self.debug_client {
+            client.run_until(&path.to_string_lossy(), line);
+            self.debug_stopped = false;
+        } else {
+            self.notify("Start debugging before using Run to Cursor");
+        }
     }
 
     fn debug_control(&mut self, action: &str) {
@@ -9776,7 +9791,7 @@ impl VSCodeClone {
             "Selection" => &[("Select All", "Ctrl+A"), ("Copy Line Down", "Shift+Alt+DownArrow"), ("Copy Line Up", "Shift+Alt+UpArrow"), ("Move Line Down", "Alt+DownArrow"), ("Move Line Up", "Alt+UpArrow"), ("Toggle Line Comment", "Ctrl+/"), ("Expand Selection", "Shift+Alt+RightArrow"), ("Shrink Selection", "Shift+Alt+LeftArrow"), ("Add Cursor Above", "Ctrl+Alt+UpArrow"), ("Add Cursor Below", "Ctrl+Alt+DownArrow"), ("Select All Occurrences", "Ctrl+Shift+L")],
             "View" => &[("Command Palette...", "Ctrl+Shift+P"), ("Explorer", "Ctrl+Shift+E"), ("Search", "Ctrl+Shift+F"), ("Terminal", "Ctrl+`"), ("Toggle Side Bar", "Ctrl+B"), ("Toggle Panel", "Ctrl+J"), ("Chat", "Ctrl+Alt+I"), ("Word Wrap", "Alt+Z"), ("Minimap", ""), ("Split Editor", "Ctrl+\\"), ("Zoom In", "Ctrl+="), ("Zoom Out", "Ctrl+-"), ("Reset Zoom", "Ctrl+Shift+0"), ("Toggle Full Screen", "F11")],
             "Go" => &[("Back", "Alt+LeftArrow"), ("Forward", "Alt+RightArrow"), ("Go to File...", "Ctrl+P"), ("Go to Symbol in Editor...", "Ctrl+Shift+O"), ("Go to Symbol in Workspace...", "Ctrl+T"), ("Go to Definition", "F12"), ("Go to References", "Shift+F12")],
-            "Run" => &[("Start Debugging", "F5"), ("Run Without Debugging", "Ctrl+F5"), ("Step Over", "F10"), ("Step Into", "F11"), ("Step Out", "Shift+F11"), ("Restart", "Ctrl+Shift+F5"), ("Stop Debugging", "Shift+F5"), ("Run Build Task...", "Ctrl+Shift+B"), ("Toggle Breakpoint", "F9")],
+            "Run" => &[("Start Debugging", "F5"), ("Run Without Debugging", "Ctrl+F5"), ("Step Over", "F10"), ("Step Into", "F11"), ("Step Out", "Shift+F11"), ("Restart", "Ctrl+Shift+F5"), ("Run to Cursor", "Ctrl+F10"), ("Stop Debugging", "Shift+F5"), ("Run Build Task...", "Ctrl+Shift+B"), ("Toggle Breakpoint", "F9")],
             "gear" => &[("Settings", "Ctrl+,"), ("Extensions", "Ctrl+Shift+X"), ("Keyboard Shortcuts", "Ctrl+K Ctrl+S")],
             "..." => &[("New Terminal", "Ctrl+Shift+`"), ("Run Build Task...", "Ctrl+Shift+B"), ("Welcome", ""), ("Keyboard Shortcuts", "Ctrl+K Ctrl+S"), ("About", "")],
             _ => &[("Command Palette...", "Ctrl+Shift+P"), ("Settings", ""), ("About", "")],
@@ -9896,6 +9911,7 @@ impl VSCodeClone {
                 "Step Into" => self.debug_control("step"),
                 "Step Out" => self.debug_control("finish"),
                 "Restart" => self.debug_control("restart"),
+                "Run to Cursor" => self.run_to_cursor(),
                 "Stop Debugging" => self.debug_control("quit"),
                 "Toggle Breakpoint" => self.toggle_breakpoint(),
                 _ => {}

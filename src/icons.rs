@@ -22,6 +22,7 @@ pub const ERROR: char = '\u{ea87}';
 pub const WARNING: char = '\u{ea6c}';
 pub const CIRCLE_SLASH: char = '\u{eabd}';
 pub const SYNC: char = '\u{ea77}';
+pub const CLOUD_UPLOAD: char = '\u{eac3}';
 pub const CHECK: char = '\u{eab2}';
 pub const LAYOUT: char = '\u{ebeb}';
 pub const LAYOUT_SIDEBAR_LEFT: char = '\u{ebf3}';

@@ -926,6 +926,7 @@ pub struct VSCodeClone {
     git_status_cache: String,
     git_branch_cache: String,
     git_ahead: usize,
+    git_has_upstream: bool,
     git_behind: usize,
     last_git_fetch: Option<std::time::Instant>,
     git_diff_cache: HashMap<PathBuf, Vec<(usize, char)>>,
@@ -1200,6 +1201,7 @@ impl VSCodeClone {
             git_status_cache: String::new(),
             git_branch_cache: String::new(),
             git_ahead: 0,
+            git_has_upstream: false,
             git_behind: 0,
             last_git_fetch: None,
             git_diff_cache: HashMap::new(),
@@ -3788,6 +3790,11 @@ impl VSCodeClone {
                 .filter(|output| output.status.success())
                 .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
                 .unwrap_or_default();
+            self.git_has_upstream = crate::quiet_command("git")
+                .arg("-C").arg(&self.workspace)
+                .args(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"])
+                .output()
+                .is_ok_and(|output| output.status.success());
             let counts = crate::quiet_command("git")
                 .arg("-C").arg(&self.workspace)
                 .args(["rev-list", "--left-right", "--count", "@{upstream}...HEAD"])
@@ -7226,13 +7233,19 @@ impl VSCodeClone {
             if branch_response.clicked() { self.activity = Activity::SourceControl; self.sidebar_visible = true; }
             p.text(rect.left_center() + Vec2::new(status_x, 0.0), Align2::LEFT_CENTER, format!("{} {}", icons::SOURCE_CONTROL, branch), font(11.5), FG_DIM);
             status_x += 30.0 + branch.len() as f32 * 6.5;
-            if self.git_ahead > 0 || self.git_behind > 0 {
-                let sync_text = format!("{}↓{} ↑{}", icons::SYNC, self.git_behind, self.git_ahead);
+            if self.git_ahead > 0 || self.git_behind > 0 || !self.git_has_upstream {
+                let sync_text = if self.git_has_upstream { format!("{}↓{} ↑{}", icons::SYNC, self.git_behind, self.git_ahead) } else { format!("{} Publish", icons::CLOUD_UPLOAD) };
                 let sync_rect = Rect::from_min_size(Pos2::new(rect.left() + status_x - 2.0, rect.top() + 3.0), Vec2::new(62.0, rect.height() - 6.0));
                 let sync_response = Self::hover_response(ui, sync_rect, "status-git-sync");
                 Self::paint_hover(ui, &sync_response, sync_rect, 3, 0x14);
                 if sync_response.clicked() {
-                    if self.custom_setting("git.confirmSync", true) {
+                    if !self.git_has_upstream {
+                        let workspace = self.workspace.clone();
+                        std::thread::spawn(move || {
+                            let _ = crate::quiet_command("git").args(["push", "-u", "origin", "HEAD"]).current_dir(workspace).output();
+                        });
+                        self.notify("Publishing branch");
+                    } else if self.custom_setting("git.confirmSync", true) {
                         self.confirm_git_sync = true;
                     } else {
                         self.start_git_sync();

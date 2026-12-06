@@ -106,4 +106,13 @@ pub const SYMBOL_PROPERTY: char = '\u{eb65}';
 pub const SYMBOL_STRUCT: char = '\u{ea91}';
 pub const SYMBOL_SNIPPET: char = '\u{eb66}';
 
+pub const DEBUG_CONTINUE: char = '\u{eacf}';
+pub const DEBUG_PAUSE: char = '\u{ead1}';
+pub const DEBUG_RESTART: char = '\u{ead2}';
+pub const DEBUG_STEP_INTO: char = '\u{ead4}';
+pub const DEBUG_STEP_OUT: char = '\u{ead5}';
+pub const DEBUG_STEP_OVER: char = '\u{ead6}';
+pub const DEBUG_STOP: char = '\u{ead7}';
+pub const DEBUG_STACKFRAME_ACTIVE: char = '\u{eb89}';
+
 pub const DISCARD: char = '\u{eae2}';

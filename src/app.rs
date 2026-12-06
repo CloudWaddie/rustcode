@@ -1,4 +1,5 @@
 use crate::icons;
+use crate::debug::{self, GdbMiClient};
 use crate::lsp::LspClient;
 use crate::theme::*;
 use crate::updater;
@@ -1291,6 +1292,16 @@ pub struct VSCodeClone {
     terminal_parser: std::sync::Arc<std::sync::Mutex<vt100::Parser>>,
     terminal_focused: bool,
     debug_active: bool,
+    debug_client: Option<GdbMiClient>,
+    debug_start_rx: Option<std::sync::mpsc::Receiver<(Result<GdbMiClient, String>, Vec<String>)>>,
+    debug_stopped: bool,
+    debug_location: Option<(PathBuf, usize)>,
+    debug_function: String,
+    debug_frames: Vec<(usize, String, Option<PathBuf>, usize)>,
+    debug_variables: Vec<(String, String)>,
+    debug_stack_request: Option<u64>,
+    debug_variables_request: Option<u64>,
+    debug_eval_requests: HashMap<u64, String>,
     terminal_size: (u16, u16),
     terminal_scrollback: usize,
     terminal_selection: Option<((usize, usize), (usize, usize))>,
@@ -1593,6 +1604,16 @@ impl VSCodeClone {
             terminal_parser: std::sync::Arc::new(std::sync::Mutex::new(vt100::Parser::new(24, 100, 1000))),
             terminal_focused: false,
             debug_active: false,
+            debug_client: None,
+            debug_start_rx: None,
+            debug_stopped: false,
+            debug_location: None,
+            debug_function: String::new(),
+            debug_frames: Vec::new(),
+            debug_variables: Vec::new(),
+            debug_stack_request: None,
+            debug_variables_request: None,
+            debug_eval_requests: HashMap::new(),
             terminal_size: (24, 100),
             terminal_scrollback: 0,
             terminal_selection: None,
@@ -2126,12 +2147,22 @@ impl VSCodeClone {
         }
     }
 
+    fn set_breakpoint_state(&mut self, path: PathBuf, line: usize) {
+        let lines = self.breakpoints.entry(path.clone()).or_default();
+        let enabled = !lines.remove(&line);
+        if enabled { lines.insert(line); }
+        if lines.is_empty() { self.breakpoints.remove(&path); }
+        if let Some(client) = &mut self.debug_client {
+            let file = path.to_string_lossy().to_string();
+            if enabled { client.insert_breakpoint(&file, line); } else { client.clear_breakpoint(&file, line); }
+        }
+    }
+
     fn toggle_breakpoint(&mut self) {
         if let Some(tab) = self.tabs.get(self.active_tab) {
             if let Some(path) = tab.path.clone() {
                 let line = tab.cursor_line + 1;
-                let lines = self.breakpoints.entry(path).or_default();
-                if !lines.remove(&line) { lines.insert(line); }
+                self.set_breakpoint_state(path, line);
             }
         }
     }
@@ -3331,11 +3362,11 @@ impl VSCodeClone {
             self.command_selected = 0;
         }
         match debug_action {
-            1 if self.debug_active => self.terminal_write_line("next"),
-            2 if self.debug_active => self.terminal_write_line("step"),
-            3 if self.debug_active => self.terminal_write_line("finish"),
-            4 if self.debug_active => self.terminal_write_line("run"),
-            5 if self.debug_active => { self.terminal_write_line("quit"); self.debug_active = false; }
+            1 if self.debug_active => self.debug_control("next"),
+            2 if self.debug_active => self.debug_control("step"),
+            3 if self.debug_active => self.debug_control("finish"),
+            4 if self.debug_active => self.debug_control("restart"),
+            5 if self.debug_active => self.debug_control("quit"),
             _ => {}
         }
         if breakpoint_toggle { self.toggle_breakpoint(); }
@@ -3523,7 +3554,8 @@ impl VSCodeClone {
 
     fn draw_debug_toolbar(&mut self, ui: &mut Ui, content: Rect) {
         if !self.debug_active { return; }
-        let items = [("▶", "continue", "continue"), ("↷", "step-over", "next"), ("↓", "step-into", "step"), ("↑", "step-out", "finish"), ("⟳", "restart", "run"), ("■", "stop", "quit")];
+        let first = if self.debug_stopped { (icons::DEBUG_CONTINUE, "continue", "continue") } else { (icons::DEBUG_PAUSE, "pause", "pause") };
+        let items = [first, (icons::DEBUG_STEP_OVER, "step-over", "next"), (icons::DEBUG_STEP_INTO, "step-into", "step"), (icons::DEBUG_STEP_OUT, "step-out", "finish"), (icons::DEBUG_RESTART, "restart", "restart"), (icons::DEBUG_STOP, "stop", "quit")];
         let width = items.len() as f32 * 31.0 + 8.0;
         let rect = Rect::from_min_size(Pos2::new(content.center().x - width / 2.0, content.top() + 7.0), Vec2::new(width, 29.0));
         let p = ui.painter().clone();
@@ -3535,13 +3567,10 @@ impl VSCodeClone {
             let response = Self::hover_response(ui, button, &format!("debug-{salt}"));
             Self::paint_hover(ui, &response, button, 4, 0x18);
             let color = if *salt == "stop" { Color32::from_rgb(0xf4, 0x87, 0x71) } else { FG };
-            p.text(button.center(), Align2::CENTER_CENTER, icon.to_string(), font(12.5), color);
+            p.text(button.center(), Align2::CENTER_CENTER, icon.to_string(), font(13.5), color);
             if response.clicked() { command = Some(*gdb_command); }
         }
-        if let Some(command) = command {
-            self.terminal_write_line(command);
-            if command == "quit" { self.debug_active = false; }
-        }
+        if let Some(command) = command { self.debug_control(command); }
     }
 
     fn draw_titlebar(&mut self, ui: &mut Ui, rect: Rect) {
@@ -4061,14 +4090,215 @@ impl VSCodeClone {
             self.notify("Trust this workspace to start debugging");
             return;
         }
+        if self.debug_client.is_some() || self.debug_start_rx.is_some() {
+            self.notify("A debug session is already active");
+            return;
+        }
+        let launch = self.launch_configuration();
+        let program_text = launch.as_ref().map(|(program, _, _, _)| program.clone()).or_else(|| self.debug_target());
+        let Some(program_text) = program_text else {
+            self.notify("Nothing to debug: create a launch configuration or Cargo binary target");
+            return;
+        };
+        let cwd = launch.as_ref().map(|(_, _, _, cwd)| PathBuf::from(cwd)).filter(|path| path.is_absolute()).unwrap_or_else(|| self.workspace.clone());
+        let args = launch.as_ref().map(|(_, args, _, _)| args.clone()).unwrap_or_default();
+        let pre_launch = launch.as_ref().map(|(_, _, task, _)| task.clone()).unwrap_or_default();
+        let program_path = {
+            let path = PathBuf::from(program_text);
+            if path.is_absolute() { path } else { cwd.join(path) }
+        };
+        let breakpoints = self.breakpoints.iter()
+            .flat_map(|(path, lines)| lines.iter().map(move |line| (path.to_string_lossy().to_string(), *line)))
+            .collect::<Vec<_>>();
+        let workspace = self.workspace.clone();
+        let cargo_workspace = workspace.join("Cargo.toml").exists() && launch.is_none();
+        let task_command = if pre_launch.is_empty() { None } else {
+            self.task_configurations().into_iter().find(|(label, _)| *label == pre_launch).map(|(_, command)| command)
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut logs = Vec::new();
+            let build = task_command.or_else(|| cargo_workspace.then(|| "cargo build".to_string()));
+            if let Some(build) = build {
+                logs.push(format!("$ {build}"));
+                #[cfg(windows)]
+                let mut command = crate::quiet_command("cmd");
+                #[cfg(windows)]
+                command.args(["/C", &build]);
+                #[cfg(not(windows))]
+                let mut command = crate::quiet_command("sh");
+                #[cfg(not(windows))]
+                command.args(["-c", &build]);
+                match command.current_dir(&cwd).output() {
+                    Ok(output) => {
+                        logs.extend(String::from_utf8_lossy(&output.stdout).lines().take(40).map(str::to_string));
+                        logs.extend(String::from_utf8_lossy(&output.stderr).lines().take(40).map(str::to_string));
+                        if !output.status.success() {
+                            let _ = tx.send((Err("build failed; debug session not started".into()), logs));
+                            return;
+                        }
+                    }
+                    Err(error) => {
+                        let _ = tx.send((Err(format!("build could not be started: {error}")), logs));
+                        return;
+                    }
+                }
+            }
+            if !program_path.is_file() {
+                let _ = tx.send((Err(format!("debug target not found: {}", program_path.display())), logs));
+                return;
+            }
+            let result = GdbMiClient::spawn(&program_path, &args, &cwd, &breakpoints);
+            let _ = tx.send((result, logs));
+        });
+        self.debug_start_rx = Some(rx);
         self.panel_visible = true;
-        self.bottom_tab = 3;
-        let can_debug = self.workspace.join("Cargo.toml").exists() || self.launch_configuration().is_some();
-        let command = if can_debug { self.debug_command() } else { "echo Nothing to run".to_string() };
-        self.terminal_write_line(&command);
-        if can_debug {
-            self.debug_active = true;
-            self.notify("Debug session started");
+        self.bottom_tab = 2;
+        self.output_log.push("Starting debugger...".into());
+    }
+
+    fn stop_debugging(&mut self) {
+        if let Some(client) = &mut self.debug_client { client.exit(); }
+        self.debug_client = None;
+        self.debug_active = false;
+        self.debug_stopped = false;
+        self.debug_location = None;
+        self.debug_function.clear();
+        self.debug_frames.clear();
+        self.debug_variables.clear();
+        self.debug_stack_request = None;
+        self.debug_variables_request = None;
+        self.debug_eval_requests.clear();
+    }
+
+    fn debug_control(&mut self, action: &str) {
+        match action {
+            "continue" => {
+                if let Some(client) = &mut self.debug_client { client.continue_execution(); }
+                self.debug_stopped = false;
+            }
+            "next" => {
+                if let Some(client) = &mut self.debug_client { client.next(); }
+                self.debug_stopped = false;
+            }
+            "step" => {
+                if let Some(client) = &mut self.debug_client { client.step(); }
+                self.debug_stopped = false;
+            }
+            "finish" => {
+                if let Some(client) = &mut self.debug_client { client.finish(); }
+                self.debug_stopped = false;
+            }
+            "pause" => {
+                if let Some(client) = &mut self.debug_client { client.interrupt(); }
+            }
+            "restart" => {
+                self.stop_debugging();
+                self.start_debugging();
+            }
+            "quit" => {
+                self.output_log.push("Debug session ended.".into());
+                self.stop_debugging();
+            }
+            _ => {}
+        }
+    }
+
+    fn open_debug_location(&mut self, path: PathBuf, line: usize) {
+        if path.is_file() {
+            self.open_file(path);
+            if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                tab.cursor_line = line.saturating_sub(1);
+                tab.cursor_col = 0;
+            }
+            self.editor_scroll_target = Some((line.saturating_sub(1) as f32 * LINE_H - 95.0).max(0.0));
+        }
+    }
+
+    fn poll_debug(&mut self) {
+        if let Some(rx) = &self.debug_start_rx {
+            if let Ok((result, logs)) = rx.try_recv() {
+                self.output_log.extend(logs);
+                match result {
+                    Ok(client) => {
+                        self.debug_client = Some(client);
+                        self.debug_active = true;
+                        self.debug_stopped = false;
+                        self.notify("Debug session started");
+                        self.output_log.push("Debug session started.".into());
+                    }
+                    Err(error) => {
+                        self.output_log.push(error.clone());
+                        self.notify(error);
+                    }
+                }
+                self.debug_start_rx = None;
+            }
+        }
+        let mut lines = Vec::new();
+        let mut exited = false;
+        if let Some(client) = &mut self.debug_client {
+            while let Some(line) = client.try_recv() {
+                lines.push(line);
+                if lines.len() >= 160 { break; }
+            }
+            exited = !client.is_running();
+        }
+        for line in lines {
+            if let Some(text) = debug::console_text(&line) {
+                for output_line in text.lines().take(8) {
+                    let output_line = output_line.trim_end();
+                    if !output_line.is_empty() && !output_line.starts_with("GNU gdb") && !output_line.starts_with("Reading symbols") {
+                        self.output_log.push(output_line.to_string());
+                    }
+                }
+            }
+            if let Some((file, line_number, function, reason)) = debug::stopped_location(&line) {
+                if reason.starts_with("exited") {
+                    self.output_log.push("Debuggee exited.".into());
+                    self.stop_debugging();
+                    continue;
+                }
+                self.debug_stopped = true;
+                self.debug_function = function;
+                if let Some(file) = file {
+                    let path = PathBuf::from(file);
+                    self.debug_location = Some((path.clone(), line_number));
+                    if line_number > 0 { self.open_debug_location(path, line_number); }
+                }
+                if let Some(client) = &mut self.debug_client {
+                    self.debug_stack_request = Some(client.stack_frames());
+                    self.debug_variables_request = Some(client.variables());
+                }
+            }
+            let (token, record) = debug::token_and_class(&line);
+            if let Some(token) = token {
+                if Some(token) == self.debug_stack_request && record.starts_with("^done") {
+                    self.debug_frames = debug::parse_frames(record)
+                        .into_iter()
+                        .map(|(level, function, file, line)| (level, function, file.map(PathBuf::from), line))
+                        .collect();
+                    self.debug_stack_request = None;
+                }
+                if Some(token) == self.debug_variables_request && record.starts_with("^done") {
+                    self.debug_variables = debug::parse_variables(record);
+                    self.debug_variables_request = None;
+                }
+                if let Some(expression) = self.debug_eval_requests.get(&token).cloned() {
+                    if record.starts_with("^done") {
+                        let value = debug::result_value(record, "value").unwrap_or_else(|| "<no value>".into());
+                        self.output_log.push(value);
+                    } else if record.starts_with("^error") {
+                        let message = debug::result_value(record, "msg").unwrap_or_else(|| "evaluation failed".into());
+                        self.output_log.push(format!("{expression}: {message}"));
+                    }
+                    self.debug_eval_requests.remove(&token);
+                }
+            }
+        }
+        if exited && self.debug_client.is_some() {
+            self.output_log.push("Debugger exited.".into());
+            self.stop_debugging();
         }
     }
 
@@ -4101,7 +4331,8 @@ impl VSCodeClone {
         p.text(Pos2::new(rect.left() + 16.0, rect.top() + help_top + 17.0), Align2::LEFT_CENTER, "create a launch.json file.", font(11.0), FG_DIM);
         let mut y = rect.top() + 145.0;
         for section in ["Variables", "Watch", "Call Stack", "Breakpoints"] {
-            let expanded = section == "Breakpoints" && !self.breakpoints.is_empty();
+            let expanded = (section == "Breakpoints" && !self.breakpoints.is_empty())
+                || (self.debug_active && matches!(section, "Variables" | "Watch" | "Call Stack"));
             hline(&p, rect, y - 10.0, BORDER);
             p.text(Pos2::new(rect.left() + 17.0, y), Align2::CENTER_CENTER, if expanded { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT }.to_string(), font(10.5), FG_DIM);
             p.text(Pos2::new(rect.left() + 34.0, y), Align2::LEFT_CENTER, section, font(11.5), FG_DIM);
@@ -4110,34 +4341,74 @@ impl VSCodeClone {
             }
             y += 27.0;
             if expanded {
-                let mut entries = Vec::new();
-                for (path, lines) in &self.breakpoints {
-                    for line in lines { entries.push((path.clone(), *line)); }
-                }
-                entries.sort();
-                let mut remove_breakpoint = None;
-                for (path, line) in entries.into_iter().take(8) {
-                    let row = Rect::from_min_size(Pos2::new(rect.left() + 10.0, y - 10.0), Vec2::new(rect.width() - 20.0, 21.0));
-                    let response = Self::hover_response(ui, row, &format!("breakpoint-{path:?}-{line}"));
-                    Self::paint_hover(ui, &response, row, 3, 0x12);
-                    p.circle_filled(row.left_center() + Vec2::new(15.0, 0.0), 4.0, Color32::from_rgb(0xe5, 0x14, 0x28));
-                    p.text(row.left_center() + Vec2::new(28.0, 0.0), Align2::LEFT_CENTER, format!("{}:{line}", path.file_name().unwrap_or_default().to_string_lossy()), font(11.0), FG);
-                    let remove = Rect::from_center_size(row.right_center() + Vec2::new(-12.0, 0.0), Vec2::splat(17.0));
-                    let remove_response = Self::hover_response(ui, remove, &format!("remove-breakpoint-{path:?}-{line}"));
-                    Self::paint_hover(ui, &remove_response, remove, 3, 0x18);
-                    p.text(remove.center(), Align2::CENTER_CENTER, icons::CLOSE.to_string(), font(9.5), FG_DIM);
-                    if remove_response.clicked() { remove_breakpoint = Some((path.clone(), line)); }
-                    else if response.clicked() {
-                        self.open_file(path.clone());
-                        if let Some(tab) = self.tabs.get_mut(self.active_tab) { tab.cursor_line = line.saturating_sub(1); tab.cursor_col = 0; }
-                        self.editor_scroll_target = Some((line.saturating_sub(1) as f32 * LINE_H - 95.0).max(0.0));
+                match section {
+                    "Variables" => {
+                        if self.debug_variables.is_empty() {
+                            p.text(Pos2::new(rect.left() + 34.0, y + 1.0), Align2::LEFT_CENTER, if self.debug_stopped { "No variables in scope" } else { "Variables are available when paused" }, font(10.5), FG_DIM);
+                            y += 21.0;
+                        } else {
+                            for (name, value) in self.debug_variables.iter().take(10) {
+                                p.text(Pos2::new(rect.left() + 34.0, y + 1.0), Align2::LEFT_CENTER, name, font(11.0), FG);
+                                p.text(Pos2::new(rect.right() - 18.0, y + 1.0), Align2::RIGHT_CENTER, value.chars().take(22).collect::<String>(), mono(10.5), FG_DIM);
+                                y += 20.0;
+                            }
+                        }
                     }
-                    y += 21.0;
-                }
-                if let Some((path, line)) = remove_breakpoint {
-                    if let Some(lines) = self.breakpoints.get_mut(&path) {
-                        lines.remove(&line);
-                        if lines.is_empty() { self.breakpoints.remove(&path); }
+                    "Watch" => {
+                        p.text(Pos2::new(rect.left() + 34.0, y + 1.0), Align2::LEFT_CENTER, "Use the Debug Console to evaluate expressions", font(10.5), FG_DIM);
+                        y += 21.0;
+                    }
+                    "Call Stack" => {
+                        if self.debug_frames.is_empty() {
+                            p.text(Pos2::new(rect.left() + 34.0, y + 1.0), Align2::LEFT_CENTER, if self.debug_stopped { "Call stack unavailable" } else { "Call stack is available when paused" }, font(10.5), FG_DIM);
+                            y += 21.0;
+                        } else {
+                            let mut open_frame = None;
+                            for (level, function, file, line) in self.debug_frames.iter().take(8) {
+                                let row = Rect::from_min_size(Pos2::new(rect.left() + 10.0, y - 9.0), Vec2::new(rect.width() - 20.0, 20.0));
+                                let response = Self::hover_response(ui, row, &format!("debug-frame-{level}"));
+                                Self::paint_hover(ui, &response, row, 3, 0x12);
+                                p.text(row.left_center() + Vec2::new(24.0, 0.0), Align2::LEFT_CENTER, function.chars().take(24).collect::<String>(), font(11.0), if *level == 0 { FG } else { FG_DIM });
+                                if let Some(file) = file {
+                                    p.text(row.right_center() + Vec2::new(-8.0, 0.0), Align2::RIGHT_CENTER, format!("{}:{line}", file.file_name().unwrap_or_default().to_string_lossy()), font(9.5), FG_DIM);
+                                }
+                                if response.clicked() { open_frame = file.clone().map(|path| (path, *line)); }
+                                y += 20.0;
+                            }
+                            if let Some((path, line)) = open_frame { self.open_debug_location(path, line); }
+                        }
+                    }
+                    _ => {
+                        let mut entries = Vec::new();
+                        for (path, lines) in &self.breakpoints {
+                            for line in lines { entries.push((path.clone(), *line)); }
+                        }
+                        entries.sort();
+                        let mut remove_breakpoint = None;
+                        for (path, line) in entries.into_iter().take(8) {
+                            let row = Rect::from_min_size(Pos2::new(rect.left() + 10.0, y - 10.0), Vec2::new(rect.width() - 20.0, 21.0));
+                            let response = Self::hover_response(ui, row, &format!("breakpoint-{path:?}-{line}"));
+                            Self::paint_hover(ui, &response, row, 3, 0x12);
+                            p.circle_filled(row.left_center() + Vec2::new(15.0, 0.0), 4.0, Color32::from_rgb(0xe5, 0x14, 0x28));
+                            p.text(row.left_center() + Vec2::new(28.0, 0.0), Align2::LEFT_CENTER, format!("{}:{line}", path.file_name().unwrap_or_default().to_string_lossy()), font(11.0), FG);
+                            let remove = Rect::from_center_size(row.right_center() + Vec2::new(-12.0, 0.0), Vec2::splat(17.0));
+                            let remove_response = Self::hover_response(ui, remove, &format!("remove-breakpoint-{path:?}-{line}"));
+                            Self::paint_hover(ui, &remove_response, remove, 3, 0x18);
+                            p.text(remove.center(), Align2::CENTER_CENTER, icons::CLOSE.to_string(), font(9.5), FG_DIM);
+                            if remove_response.clicked() { remove_breakpoint = Some((path.clone(), line)); }
+                            else if response.clicked() {
+                                self.open_file(path.clone());
+                                if let Some(tab) = self.tabs.get_mut(self.active_tab) { tab.cursor_line = line.saturating_sub(1); tab.cursor_col = 0; }
+                                self.editor_scroll_target = Some((line.saturating_sub(1) as f32 * LINE_H - 95.0).max(0.0));
+                            }
+                            y += 21.0;
+                        }
+                        if let Some((path, line)) = remove_breakpoint {
+                            if let Some(lines) = self.breakpoints.get_mut(&path) {
+                                lines.remove(&line);
+                                if lines.is_empty() { self.breakpoints.remove(&path); }
+                            }
+                        }
                     }
                 }
             }
@@ -5882,6 +6153,11 @@ impl VSCodeClone {
         let selection_highlight = if self.custom_setting("editor.selectionHighlight", true) { self.selected_editor_text().filter(|text| !text.contains('\n') && !text.trim().is_empty()) } else { None };
         let find_ranges = if self.find_visible && !self.find_query.is_empty() { self.find_matches_detailed() } else { Vec::new() };
         let active_file = self.tabs.get(self.active_tab).and_then(|tab| tab.path.clone());
+        let debug_line = if self.debug_active && self.debug_stopped {
+            self.debug_location.as_ref().and_then(|(path, line)| {
+                (active_file.as_ref() == Some(path) && *line > 0).then_some(line - 1)
+            })
+        } else { None };
         let clicked_editor_link = if self.custom_setting("editor.links", true) && ui.input(|i| i.modifiers.ctrl && i.pointer.primary_clicked()) {
             ui.input(|i| i.pointer.interact_pos()).and_then(|pos| {
                 if !text_rect.contains(pos) { return None; }
@@ -5917,6 +6193,10 @@ impl VSCodeClone {
                     _ => Color32::from_rgb(0x9d, 0x3b, 0x36),
                 };
                 p.rect_filled(Rect::from_min_size(Pos2::new(rect.left() + 2.0, y - LINE_H * 0.5), Vec2::new(2.0, LINE_H)), CornerRadius::ZERO, color);
+            }
+            if Some(line) == debug_line {
+                p.rect_filled(Rect::from_min_size(Pos2::new(rect.left() + 24.0, y - LINE_H * 0.5), Vec2::new(rect.width() - 24.0, LINE_H)), CornerRadius::ZERO, Color32::from_rgba_unmultiplied(0xd7, 0xba, 0x55, 24));
+                p.text(Pos2::new(rect.left() + 32.0, y), Align2::CENTER_CENTER, icons::DEBUG_STACKFRAME_ACTIVE.to_string(), font(10.5), Color32::from_rgb(0xd7, 0xba, 0x55));
             }
             if active && self.custom_setting("editor.renderLineHighlight", true) {
                 p.rect_filled(Rect::from_min_size(Pos2::new(rect.left() + 52.0, y - LINE_H * 0.5), Vec2::new(rect.width() - 52.0, LINE_H)), CornerRadius::ZERO, Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 5));
@@ -6069,8 +6349,7 @@ impl VSCodeClone {
             self.select_line_pending = true;
         }
         if let (Some(path), Some(line)) = (active_file, toggle_breakpoint) {
-            let lines = self.breakpoints.entry(path).or_default();
-            if !lines.remove(&line) { lines.insert(line); }
+            self.set_breakpoint_state(path, line);
         }
 
         let mut show_code_actions = false;
@@ -8424,8 +8703,10 @@ impl VSCodeClone {
                 if submit && !self.debug_console_input.trim().is_empty() {
                     let expression = self.debug_console_input.trim().to_string();
                     self.output_log.push(format!("> {expression}"));
-                    if self.debug_active { self.terminal_write_line(&format!("print {expression}")); }
-                    else { self.output_log.push("No active debug session.".into()); }
+                    if let Some(client) = &mut self.debug_client {
+                        let token = client.evaluate(&expression);
+                        self.debug_eval_requests.insert(token, expression);
+                    } else { self.output_log.push("No active debug session.".into()); }
                     self.debug_console_input.clear();
                 }
             }
@@ -8574,7 +8855,7 @@ impl VSCodeClone {
 
     fn draw_statusbar(&mut self, ui: &mut Ui, rect: Rect) {
         let p = ui.painter().clone();
-        p.rect_filled(rect, CornerRadius::ZERO, BG);
+        p.rect_filled(rect, CornerRadius::ZERO, if self.debug_active { Color32::from_rgb(0x9f, 0x5f, 0x28) } else { BG });
         p.text(rect.left_center() + Vec2::new(15.0, 0.0), Align2::CENTER_CENTER, icons::REMOTE.to_string(), font(12.0), FG);
         if !self.workspace_trusted {
             let pill = Rect::from_min_size(Pos2::new(rect.left() + 36.0, rect.top() + 4.0), Vec2::new(128.0, 24.0));
@@ -8795,7 +9076,7 @@ impl VSCodeClone {
                 "Step Into" => self.terminal_write_line("step"),
                 "Step Out" => self.terminal_write_line("finish"),
                 "Restart" => self.terminal_write_line("run"),
-                "Stop Debugging" => { self.terminal_write_line("quit"); self.debug_active = false; }
+                "Stop Debugging" => self.debug_control("quit"),
                 "Toggle Breakpoint" => self.toggle_breakpoint(),
                 _ => {}
             }
@@ -10516,6 +10797,7 @@ impl eframe::App for VSCodeClone {
         self.handle_keys(ctx);
         self.poll_terminal();
         self.poll_lsp();
+        self.poll_debug();
         self.status_save_flash = (self.status_save_flash - ctx.input(|i| i.stable_dt)).max(0.0);
         egui::CentralPanel::default().frame(Frame::NONE).show(root_ui, |ui| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;

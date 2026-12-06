@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 
 mod app;
+mod debug;
 mod icons;
 mod lsp;
 mod theme;

@@ -8561,6 +8561,10 @@ impl VSCodeClone {
                 ("Terminal: Restart", "terminal-restart"),
                 ("Terminal: Split Terminal", "terminal-split"),
                 ("Git: Open Changes", "git-open-changes"),
+                ("Git: Stage All Changes", "git-stage-all"),
+                ("Git: Unstage All Changes", "git-unstage-all"),
+                ("Git: Stash", "git-stash"),
+                ("Git: Pop Stash", "git-pop-stash"),
                 ("Markdown: Open Preview", "markdown-preview"),
                 ("Find", "find"),
                 ("Go to File...", "quick-open"),
@@ -8800,6 +8804,10 @@ impl VSCodeClone {
                 "git-open-changes" => {
                     if let Some(path) = self.tabs.get(self.active_tab).and_then(|tab| tab.path.clone()) { self.open_working_tree_diff(path); }
                 }
+                "git-stage-all" => { let _ = crate::quiet_command("git").args(["add", "-A"]).current_dir(&self.workspace).output(); self.git_status_dirty = true; }
+                "git-unstage-all" => { let _ = crate::quiet_command("git").arg("reset").current_dir(&self.workspace).output(); self.git_status_dirty = true; }
+                "git-stash" => { let _ = crate::quiet_command("git").args(["stash", "push", "-u"]).current_dir(&self.workspace).output(); self.git_status_dirty = true; self.notify("Stashed changes"); }
+                "git-pop-stash" => { let _ = crate::quiet_command("git").args(["stash", "pop"]).current_dir(&self.workspace).output(); self.git_status_dirty = true; self.notify("Popped stash"); }
                 "markdown-preview" => self.preview_visible = !self.preview_visible,
                 "find" => { self.find_visible = true; self.find_needs_focus = true; }
                 "welcome" => {

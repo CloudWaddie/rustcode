@@ -818,6 +818,21 @@ impl EditorTab {
 }
 
 
+fn detect_indentation(content: &str, fallback_size: usize) -> (usize, bool) {
+    let mut tab_lines = 0usize;
+    let mut widths = [0usize; 9];
+    for line in content.lines().filter(|line| !line.trim().is_empty()) {
+        if line.starts_with('\t') { tab_lines += 1; continue; }
+        let spaces = line.chars().take_while(|ch| *ch == ' ').count();
+        if spaces > 0 { widths[spaces.min(8)] += 1; }
+    }
+    let space_lines: usize = widths.iter().sum();
+    if tab_lines > space_lines / 2 && tab_lines > 0 { return (fallback_size, false); }
+    let two = widths[2] + widths[6];
+    let four = widths[4] + widths[8];
+    if two > four && two > 0 { (2, true) } else if four > 0 { (4, true) } else { (fallback_size, true) }
+}
+
 fn encoded_line_endings(content: &str, crlf: bool) -> String {
     if crlf { content.replace('\n', "\r\n") } else { content.to_string() }
 }
@@ -2023,6 +2038,11 @@ impl VSCodeClone {
         }
         self.tabs.push(EditorTab::file(path));
         self.active_tab = self.tabs.len() - 1;
+        if self.custom_setting("editor.detectIndentation", true) {
+            let (size, spaces) = detect_indentation(&self.tabs[self.active_tab].content, self.tab_size);
+            self.tab_size = size;
+            self.insert_spaces = spaces;
+        }
         self.editor_scroll = 0.0;
     }
 
@@ -5238,6 +5258,7 @@ impl VSCodeClone {
             ("editor.parameterHints.enabled", "Editor: Parameter Hints Enabled", "Show signature help while typing function arguments."),
             ("editor.folding", "Editor: Folding", "Controls whether code folding is enabled."),
             ("editor.occurrencesHighlight", "Editor: Occurrences Highlight", "Highlight occurrences of the selected symbol."),
+            ("editor.detectIndentation", "Editor: Detect Indentation", "Detect indentation style when opening files."),
             ("editor.selectionHighlight", "Editor: Selection Highlight", "Highlight other occurrences of selected text."),
             ("editor.links", "Editor: Links", "Detect clickable links in editor text."),
             ("editor.colorDecorators", "Editor: Color Decorators", "Show inline color previews for hex colors."),

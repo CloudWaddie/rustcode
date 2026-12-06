@@ -1810,6 +1810,10 @@ impl VSCodeClone {
     }
 
     fn run_build_task(&mut self) {
+        if !self.workspace_trusted {
+            self.notify("Trust this workspace to run build tasks");
+            return;
+        }
         self.panel_visible = true;
         self.bottom_tab = 3;
         let command = self.task_command("build")
@@ -1819,6 +1823,10 @@ impl VSCodeClone {
     }
 
     fn start_debugging(&mut self) {
+        if !self.workspace_trusted {
+            self.notify("Trust this workspace to start debugging");
+            return;
+        }
         self.panel_visible = true;
         self.bottom_tab = 3;
         let command = if self.workspace.join("Cargo.toml").exists() { self.debug_command() } else { "echo Nothing to run".to_string() };

@@ -6217,6 +6217,8 @@ impl VSCodeClone {
         p.rect_filled(rect, CornerRadius::same(5), PANEL_ALT);
         p.rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, BORDER), StrokeKind::Inside);
         p.text(rect.left_top() + Vec2::new(18.0, 24.0), Align2::LEFT_CENTER, "Rename", bold(12.5), FG);
+        let enter_pressed = ui.input(|i| i.key_pressed(Key::Enter));
+        let escape_pressed = ui.input(|i| i.key_pressed(Key::Escape));
         let input = Rect::from_min_size(Pos2::new(rect.left() + 18.0, rect.top() + 42.0), Vec2::new(rect.width() - 36.0, 26.0));
         p.rect_stroke(input, CornerRadius::same(2), Stroke::new(1.0, ACCENT), StrokeKind::Inside);
         ui.scope_builder(UiBuilder::new().max_rect(input.shrink2(Vec2::new(7.0, 3.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
@@ -6224,7 +6226,7 @@ impl VSCodeClone {
             out.request_focus();
         });
         let rename_rect = Rect::from_min_size(Pos2::new(rect.right() - 92.0, rect.bottom() - 38.0), Vec2::new(74.0, 26.0));
-        let confirmed = Self::text_button(ui, rename_rect, "Rename", "rename-confirm", true) || ui.input(|i| i.key_pressed(Key::Enter));
+        let confirmed = Self::text_button(ui, rename_rect, "Rename", "rename-confirm", true) || enter_pressed;
         if confirmed && !self.rename_name.trim().is_empty() {
             let target = path.parent().unwrap_or(&self.workspace).join(self.rename_name.trim());
             if fs::rename(&path, &target).is_ok() {
@@ -6238,7 +6240,7 @@ impl VSCodeClone {
             }
             self.renaming_path = None;
         }
-        if ui.input(|i| i.key_pressed(Key::Escape)) { self.renaming_path = None; }
+        if escape_pressed { self.renaming_path = None; }
     }
 
     fn open_save_as_picker(&mut self) {

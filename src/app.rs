@@ -720,6 +720,8 @@ pub struct VSCodeClone {
     bottom_tab: usize,
     git_status_cache: String,
     git_branch_cache: String,
+    git_ahead: usize,
+    git_behind: usize,
     git_diff_cache: HashMap<PathBuf, Vec<(usize, char)>>,
     image_textures: HashMap<PathBuf, egui::TextureHandle>,
     workspace_tree_signature: Option<u64>,
@@ -978,6 +980,8 @@ impl VSCodeClone {
             bottom_tab: 3,
             git_status_cache: String::new(),
             git_branch_cache: String::new(),
+            git_ahead: 0,
+            git_behind: 0,
             git_diff_cache: HashMap::new(),
             image_textures: HashMap::new(),
             workspace_tree_signature: None,
@@ -3422,6 +3426,17 @@ impl VSCodeClone {
                 .filter(|output| output.status.success())
                 .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
                 .unwrap_or_default();
+            let counts = crate::quiet_command("git")
+                .arg("-C").arg(&self.workspace)
+                .args(["rev-list", "--left-right", "--count", "@{upstream}...HEAD"])
+                .output()
+                .ok()
+                .filter(|output| output.status.success())
+                .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
+                .unwrap_or_default();
+            let mut parts = counts.split_whitespace();
+            self.git_behind = parts.next().and_then(|value| value.parse().ok()).unwrap_or(0);
+            self.git_ahead = parts.next().and_then(|value| value.parse().ok()).unwrap_or(0);
             self.git_diff_cache.clear();
             if let Ok(diff_output) = crate::quiet_command("git")
                 .arg("-C").arg(&self.workspace)
@@ -6415,6 +6430,22 @@ impl VSCodeClone {
             if branch_response.clicked() { self.activity = Activity::SourceControl; self.sidebar_visible = true; }
             p.text(rect.left_center() + Vec2::new(status_x, 0.0), Align2::LEFT_CENTER, format!("{} {}", icons::SOURCE_CONTROL, branch), font(11.5), FG_DIM);
             status_x += 30.0 + branch.len() as f32 * 6.5;
+            if self.git_ahead > 0 || self.git_behind > 0 {
+                let sync_text = format!("{}↓{} ↑{}", icons::SYNC, self.git_behind, self.git_ahead);
+                let sync_rect = Rect::from_min_size(Pos2::new(rect.left() + status_x - 2.0, rect.top() + 3.0), Vec2::new(62.0, rect.height() - 6.0));
+                let sync_response = Self::hover_response(ui, sync_rect, "status-git-sync");
+                Self::paint_hover(ui, &sync_response, sync_rect, 3, 0x14);
+                if sync_response.clicked() {
+                    let workspace = self.workspace.clone();
+                    std::thread::spawn(move || {
+                        let _ = crate::quiet_command("git").args(["pull", "--ff-only"]).current_dir(&workspace).output();
+                        let _ = crate::quiet_command("git").arg("push").current_dir(&workspace).output();
+                    });
+                    self.notify("Git sync started");
+                }
+                p.text(rect.left_center() + Vec2::new(status_x, 0.0), Align2::LEFT_CENTER, sync_text, font(10.5), FG_DIM);
+                status_x += 66.0;
+            }
         }
         let problems_rect = Rect::from_min_size(Pos2::new(rect.left() + status_x - 5.0, rect.top() + 3.0), Vec2::new(72.0, rect.height() - 6.0));
         let problems_response = Self::hover_response(ui, problems_rect, "status-problems");

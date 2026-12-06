@@ -15561,6 +15561,7 @@ fn semantic_token_color(kind: &str) -> Color32 {
         "selfKeyword" | "selfType" => SYN_KEYWORD(),
         "parameter" => Color32::from_rgb(0xff, 0xa7, 0x57),
         "variable" => SYN_VARIABLE(),
+        "punctuation" | "operator" => Color32::from_rgb(0xd4, 0xd4, 0xd4),
         _ => EDITOR_FG(),
     }
 }

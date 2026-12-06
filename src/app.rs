@@ -186,6 +186,26 @@ fn keybinding_file() -> Option<PathBuf> {
 }
 
 
+fn lsp_publish_diagnostics(message: &serde_json::Value) -> Option<(PathBuf, Vec<(usize, usize, usize, usize, String, u64)>)> {
+    if message.get("method").and_then(serde_json::Value::as_str) != Some("textDocument/publishDiagnostics") { return None; }
+    let params = message.get("params")?;
+    let path = params.get("uri").and_then(serde_json::Value::as_str).and_then(path_from_file_uri)?;
+    let mut diagnostics = Vec::new();
+    for diagnostic in params.get("diagnostics").and_then(serde_json::Value::as_array).into_iter().flatten() {
+        let Some(range) = diagnostic.get("range") else { continue; };
+        let start = range.get("start").cloned().unwrap_or_default();
+        let end = range.get("end").cloned().unwrap_or_default();
+        let line = start.get("line").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
+        let col = start.get("character").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
+        let end_line = end.get("line").and_then(serde_json::Value::as_u64).unwrap_or(line as u64) as usize;
+        let end_col = end.get("character").and_then(serde_json::Value::as_u64).unwrap_or((col + 1) as u64) as usize;
+        let text = diagnostic.get("message").and_then(serde_json::Value::as_str).unwrap_or("diagnostic").to_string();
+        let severity = diagnostic.get("severity").and_then(serde_json::Value::as_u64).unwrap_or(2);
+        diagnostics.push((line, col, end_line, end_col, text, severity));
+    }
+    Some((path, diagnostics))
+}
+
 fn path_lsp_language(path: &Path) -> Option<&'static str> {
     let lower = path.file_name()?.to_string_lossy().to_ascii_lowercase();
     if lower.ends_with(".rs") { return Some("rust"); }
@@ -1375,6 +1395,8 @@ pub struct VSCodeClone {
     lsp: Option<LspClient>,
     lsp_language: Option<String>,
     lsp_suspended: HashMap<String, LspClient>,
+    lsp_suspended_messages: HashMap<String, Vec<serde_json::Value>>,
+    lsp_pending_messages: Vec<serde_json::Value>,
     lsp_failed_languages: HashSet<String>,
     lsp_startup: Option<std::sync::mpsc::Receiver<Result<LspClient, String>>>,
     lsp_startup_language: Option<String>,
@@ -1694,6 +1716,8 @@ impl VSCodeClone {
             lsp: None,
             lsp_language: None,
             lsp_suspended: HashMap::new(),
+            lsp_suspended_messages: HashMap::new(),
+            lsp_pending_messages: Vec::new(),
             lsp_failed_languages: HashSet::new(),
             lsp_startup: Some(lsp_rx),
             lsp_startup_language: Some("rust".into()),
@@ -7531,6 +7555,7 @@ impl VSCodeClone {
         self.lsp_startup_language = None;
         self.clear_lsp_session_state();
         if let Some(client) = self.lsp_suspended.remove(language) {
+            self.lsp_pending_messages = self.lsp_suspended_messages.remove(language).unwrap_or_default();
             self.lsp = Some(client);
             self.lsp_language = Some(language.to_string());
             return;
@@ -7553,47 +7578,76 @@ impl VSCodeClone {
                 let startup_language = self.lsp_startup_language.take();
                 match result {
                     Ok(client) => {
-                        self.lsp = Some(client);
-                        self.lsp_language = startup_language;
+                        let desired_language = self.tabs.get(self.active_tab)
+                            .and_then(|tab| tab.path.as_ref())
+                            .and_then(|path| path_lsp_language(path));
+                        if startup_language.as_deref() == desired_language {
+                            if let Some(previous) = self.lsp.take() {
+                                if let Some(previous_language) = self.lsp_language.take() {
+                                    self.lsp_suspended.insert(previous_language, previous);
+                                }
+                            }
+                            self.lsp = Some(client);
+                            self.lsp_language = startup_language;
+                        } else if let Some(language) = startup_language {
+                            self.lsp_suspended.insert(language, client);
+                        }
                     }
                     Err(_) => {
                         if let Some(language) = startup_language { self.lsp_failed_languages.insert(language); }
-                        self.lsp = None;
-                        self.lsp_language = None;
                     }
                 }
                 self.lsp_startup = None;
             }
         }
-        if self.lsp.is_none() { return; }
-        let documents: Vec<(PathBuf, String)> = self.tabs.iter()
-            .filter(|tab| tab.path.as_ref().and_then(|path| path_lsp_language(path)) == self.lsp_language.as_deref())
-            .filter_map(|tab| tab.path.clone().map(|path| (path, tab.content.clone())))
-            .collect();
         use std::hash::{Hash, Hasher};
-        for (path, text) in documents {
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            text.hash(&mut hasher);
-            let hash = hasher.finish();
-            let entry = self.lsp_versions.entry(path.clone()).or_insert((0, 0));
-            if let Some(lsp) = &mut self.lsp {
+        let all_documents: Vec<(String, PathBuf, String)> = self.tabs.iter()
+            .filter_map(|tab| {
+                let path = tab.path.clone()?;
+                let language = path_lsp_language(&path)?.to_string();
+                Some((language, path, tab.content.clone()))
+            })
+            .collect();
+        let sync_documents = |lsp: &mut LspClient, versions: &mut HashMap<PathBuf, (u64, u64)>, language: &str, documents: &[(String, PathBuf, String)]| {
+            for (_, path, text) in documents.iter().filter(|(document_language, _, _)| document_language == language) {
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                text.hash(&mut hasher);
+                let hash = hasher.finish();
+                let entry = versions.entry(path.clone()).or_insert((0, 0));
                 if entry.0 == 0 {
                     entry.0 = 1;
                     entry.1 = hash;
-                    lsp.did_open(&path, &text);
+                    lsp.did_open(path, text);
                 } else if entry.1 != hash {
                     entry.0 += 1;
                     entry.1 = hash;
-                    lsp.did_change(&path, &text, entry.0);
+                    lsp.did_change(path, text, entry.0);
                 }
             }
+        };
+        if let Some(language) = self.lsp_language.clone() {
+            if let Some(lsp) = &mut self.lsp { sync_documents(lsp, &mut self.lsp_versions, &language, &all_documents); }
+        }
+        for (language, lsp) in self.lsp_suspended.iter_mut() {
+            sync_documents(lsp, &mut self.lsp_versions, language, &all_documents);
         }
         if self.lsp_definition_request.as_ref().is_some_and(|(_, started)| started.elapsed() > std::time::Duration::from_millis(1200)) {
             self.lsp_definition_request = None;
             self.fallback_go_to_definition();
         }
+        for (language, client) in self.lsp_suspended.iter_mut() {
+            for message in client.poll() {
+                if let Some((path, diagnostics)) = lsp_publish_diagnostics(&message) {
+                    self.lsp_diagnostics.insert(path, diagnostics);
+                } else {
+                    self.lsp_suspended_messages.entry(language.clone()).or_default().push(message);
+                }
+            }
+        }
+        if self.lsp.is_none() { return; }
         let token_types = self.lsp.as_ref().map(|lsp| lsp.token_types.clone()).unwrap_or_default();
-        let messages = self.lsp.as_mut().map(|lsp| lsp.poll()).unwrap_or_default();
+        let mut messages = std::mem::take(&mut self.lsp_pending_messages);
+        messages.extend(self.lsp.as_mut().map(|lsp| lsp.poll()).unwrap_or_default());
         for message in messages {
             if std::env::var_os("RUST_CODE_LSP_LOG").is_some() {
                 eprintln!("lsp message: {}", serde_json::to_string(&message).unwrap_or_default().chars().take(500).collect::<String>());
@@ -7605,25 +7659,8 @@ impl VSCodeClone {
                 }
                 continue;
             }
-            if message.get("method").and_then(serde_json::Value::as_str) == Some("textDocument/publishDiagnostics") {
-                if let Some(params) = message.get("params") {
-                    if let Some(path) = params.get("uri").and_then(serde_json::Value::as_str).and_then(path_from_file_uri) {
-                        let mut diagnostics = Vec::new();
-                        for diagnostic in params.get("diagnostics").and_then(serde_json::Value::as_array).into_iter().flatten() {
-                            let Some(range) = diagnostic.get("range") else { continue; };
-                            let start = range.get("start").cloned().unwrap_or_default();
-                            let end = range.get("end").cloned().unwrap_or_default();
-                            let line = start.get("line").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
-                            let col = start.get("character").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
-                            let end_line = end.get("line").and_then(serde_json::Value::as_u64).unwrap_or(line as u64) as usize;
-                            let end_col = end.get("character").and_then(serde_json::Value::as_u64).unwrap_or((col + 1) as u64) as usize;
-                            let message = diagnostic.get("message").and_then(serde_json::Value::as_str).unwrap_or("diagnostic").to_string();
-                            let severity = diagnostic.get("severity").and_then(serde_json::Value::as_u64).unwrap_or(2);
-                            diagnostics.push((line, col, end_line, end_col, message, severity));
-                        }
-                        self.lsp_diagnostics.insert(path, diagnostics);
-                    }
-                }
+            if let Some((path, diagnostics)) = lsp_publish_diagnostics(&message) {
+                self.lsp_diagnostics.insert(path, diagnostics);
             }
             let id = message.get("id").and_then(serde_json::Value::as_u64);
             if message.get("method").is_some() {

@@ -1220,6 +1220,26 @@ fn byte_index_at(text: &str, line: usize, col: usize) -> usize {
     text.len()
 }
 
+fn byte_index_at_utf16(text: &str, line: usize, character: usize) -> usize {
+    let mut byte = 0;
+    for (index, content) in text.split('\n').enumerate() {
+        if index == line {
+            let mut units = 0;
+            for (offset, ch) in content.char_indices() {
+                if units >= character { return byte + offset; }
+                units += ch.len_utf16();
+            }
+            return byte + content.len();
+        }
+        byte += content.len() + 1;
+    }
+    text.len()
+}
+
+fn json_position(value: &serde_json::Value) -> Option<(usize, usize)> {
+    Some((value.get("line")?.as_u64()? as usize, value.get("character")?.as_u64()? as usize))
+}
+
 fn completion_prefix(text: &str, byte_index: usize) -> (usize, String) {
     let before = &text[..byte_index.min(text.len())];
     let mut start = before.len();
@@ -2630,6 +2650,39 @@ impl VSCodeClone {
         self.editor_scroll_target = Some((line as f32 * editor_line_height() - 95.0).max(0.0));
         self.navigating_history = false;
         self.navigation_index = target_index;
+    }
+
+    fn apply_extension_edit(&mut self, extension: &str, value: &serde_json::Value) {
+        let id = value.get("id").and_then(serde_json::Value::as_u64).unwrap_or(0);
+        let mut success = false;
+        if let Some(tab) = self.tabs.get_mut(self.active_tab).filter(|tab| !tab.read_only && !tab.welcome && !tab.settings_ui && !tab.keybindings_ui) {
+            let original = tab.content.clone();
+            let mut edits = Vec::new();
+            for operation in value.get("operations").and_then(serde_json::Value::as_array).into_iter().flatten() {
+                let replacement = operation.get("value").and_then(serde_json::Value::as_str).unwrap_or("").to_string();
+                let range = if operation.get("kind").and_then(serde_json::Value::as_str) == Some("insert") {
+                    operation.get("position").and_then(json_position).map(|(line, character)| {
+                        let byte = byte_index_at_utf16(&original, line, character);
+                        (byte, byte)
+                    })
+                } else {
+                    operation.get("range").and_then(|range| {
+                        let (start_line, start_character) = json_position(range.get("start")?)?;
+                        let (end_line, end_character) = json_position(range.get("end")?)?;
+                        Some((byte_index_at_utf16(&original, start_line, start_character), byte_index_at_utf16(&original, end_line, end_character)))
+                    })
+                };
+                if let Some((start, end)) = range.filter(|(start, end)| start <= end && *end <= original.len()) {
+                    edits.push((start, end, replacement));
+                }
+            }
+            edits.sort_by(|a, b| b.0.cmp(&a.0));
+            for (start, end, replacement) in edits {
+                tab.content.replace_range(start..end, &replacement);
+            }
+            success = true;
+        }
+        self.extension_host.send_to(extension, &serde_json::json!({"type":"editResult","id":id,"success":success}));
     }
 
     fn sync_extension_editor_state(&mut self) {
@@ -12424,6 +12477,7 @@ impl eframe::App for VSCodeClone {
                     let message = event.value.get("message").and_then(serde_json::Value::as_str).unwrap_or_default();
                     self.terminal_write_bytes(message.as_bytes());
                 }
+                "editActive" => self.apply_extension_edit(&event.extension, &event.value),
                 "saveActive" => self.save_active(),
                 "openFile" => {
                     let file = event.value.get("file").and_then(serde_json::Value::as_str).unwrap_or_default();

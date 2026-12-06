@@ -32,6 +32,8 @@ class Uri {
   toString() { return this.scheme === 'file' ? 'file://' + this.fsPath : this.scheme + '://' + this.fsPath; }
 }
 let activeEditor;
+let nextEditId = 1;
+const pendingEdits = new Map();
 const registeredCommands = new Map();
 const pendingCommands = [];
 function runCommand(command, args) {
@@ -57,6 +59,25 @@ function outputChannel(name) {
     append(value) { send({ type: 'output', name, message: String(value) }); },
     clear() {}, dispose() {}, hide() {}, show() {}
   };
+}
+function positionValue(position) {
+  if (typeof position === 'number') return { line: 0, character: position };
+  return { line: Math.max(0, position && position.line || 0), character: Math.max(0, position && position.character || 0) };
+}
+function rangeValue(range) {
+  if (!range) return null;
+  return { start: positionValue(range.start), end: positionValue(range.end) };
+}
+function applyEditOperations(callback) {
+  const operations = [];
+  const builder = {
+    insert(position, value) { operations.push({ kind: 'insert', position: positionValue(position), value: String(value) }); },
+    replace(range, value) { operations.push({ kind: 'replace', range: rangeValue(range), value: String(value) }); },
+    delete(range) { operations.push({ kind: 'delete', range: rangeValue(range) }); },
+    setEndOfLine() {}
+  };
+  try { callback(builder); } catch (error) { send({ type: 'error', message: String(error && error.stack || error) }); }
+  return operations;
 }
 const vscode = {
   version: '1.96.0',
@@ -153,8 +174,18 @@ pendingLines.on('line', (line) => {
     activeEditor = {
       document,
       selection: { anchor: new vscode.Position(line, character), active: new vscode.Position(line, character), start: new vscode.Position(line, character), end: new vscode.Position(line, character), isEmpty: true },
-      edit(callback) { send({ type: 'editActiveUnsupported' }); return Promise.resolve(false); }
+      edit(callback) {
+        const id = nextEditId++;
+        const operations = applyEditOperations(callback);
+        send({ type: 'editActive', id, operations });
+        return new Promise((resolve) => pendingEdits.set(id, resolve));
+      }
     };
+  }
+  if (message.type === 'editResult') {
+    const resolve = pendingEdits.get(message.id);
+    pendingEdits.delete(message.id);
+    if (resolve) resolve(Boolean(message.success));
   }
   if (message.type === 'shutdown') process.exit(0);
 });
@@ -280,6 +311,12 @@ impl ExtensionHostManager {
         if let Some(mut host) = self.hosts.remove(id) {
             let _ = writeln!(host.stdin, "{}", serde_json::json!({"type":"shutdown"}));
             let _ = host.child.kill();
+        }
+    }
+
+    pub fn send_to(&mut self, id: &str, value: &Value) {
+        if let Some(host) = self.hosts.get_mut(id) {
+            let _ = writeln!(host.stdin, "{}", value.to_string());
         }
     }
 

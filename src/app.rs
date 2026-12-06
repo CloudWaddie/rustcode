@@ -4511,6 +4511,7 @@ impl VSCodeClone {
                             let enter = ui.input(|i| i.key_pressed(Key::Enter));
                             ui.scope_builder(UiBuilder::new().max_rect(input_rect), |ui| {
                                 let response = ui.add(egui::TextEdit::singleline(&mut self.watch_input).frame(Frame::NONE).margin(Margin::ZERO).font(mono(10.5)).text_color(FG).hint_text("Expression to watch"));
+                                ui.memory_mut(|memory| memory.request_focus(response.id));
                                 if response.lost_focus() && enter { submit = true; }
                             });
                             if ui.input(|i| i.key_pressed(Key::Escape)) { self.watch_input_open = false; self.watch_input.clear(); }
@@ -4577,7 +4578,8 @@ impl VSCodeClone {
                             p.rect_filled(input_rect, CornerRadius::same(2), BG);
                             let enter = ui.input(|i| i.key_pressed(Key::Enter));
                             ui.scope_builder(UiBuilder::new().max_rect(input_rect), |ui| {
-                                ui.add(egui::TextEdit::singleline(&mut self.function_breakpoint_input).frame(Frame::NONE).margin(Margin::ZERO).font(mono(10.5)).text_color(FG).hint_text("Function name"));
+                                let response = ui.add(egui::TextEdit::singleline(&mut self.function_breakpoint_input).frame(Frame::NONE).margin(Margin::ZERO).font(mono(10.5)).text_color(FG).hint_text("Function name"));
+                                ui.memory_mut(|memory| memory.request_focus(response.id));
                             });
                             if ui.input(|i| i.key_pressed(Key::Escape)) {
                                 self.function_breakpoint_input_open = false;

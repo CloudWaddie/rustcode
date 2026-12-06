@@ -168,13 +168,14 @@ def cleanup_capture_state(slug):
     if not slug.startswith("git-"):
         return
     subprocess.run(["git", "merge", "--abort"], cwd=SAMPLE_REPO, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    subprocess.run(["git", "reset", "--hard", "origin/master"], cwd=SAMPLE_REPO, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    # Keep the remote one commit ahead only while capturing pull/merge states.
+    # Restore the shared remote first so origin/master is back at its base commit.
     if slug in {"git-pull-available", "git-merge-conflict"}:
         remote_tmp = Path("/tmp/gallery-remote-work")
         subprocess.run(["git", "reset", "--hard", "HEAD~1"], cwd=remote_tmp, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         subprocess.run(["git", "push", "--force"], cwd=remote_tmp, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        git("fetch", "origin")
+        git("fetch", "origin", "--prune")
+        subprocess.run(["git", "reset", "--hard", "71f03e7"], cwd=remote_tmp, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    subprocess.run(["git", "reset", "--hard", "origin/master"], cwd=SAMPLE_REPO, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     time.sleep(0.5)
 
 

@@ -1719,6 +1719,7 @@ pub struct VSCodeClone {
     command_query: String,
     command_selected: usize,
     search_query: String,
+    search_replace_open: bool,
     extensions_query: String,
     extension_installed: HashMap<String, bool>,
     extension_results: Vec<MarketplaceExtension>,
@@ -2179,6 +2180,7 @@ impl VSCodeClone {
             command_query: String::new(),
             command_selected: 0,
             search_query: String::new(),
+            search_replace_open: false,
             extensions_query: String::new(),
             extension_installed: HashMap::from([("rust-lang.rust-analyzer".to_string(), true)]),
             extension_results: Vec::new(),
@@ -6723,7 +6725,13 @@ impl VSCodeClone {
                 match i { 0 => self.search_case_sensitive = !self.search_case_sensitive, 1 => self.search_whole_word = !self.search_whole_word, _ => self.search_regex = !self.search_regex }
             }
         }
+        let chev = Rect::from_min_size(Pos2::new(rect.left() + 2.0, input.top() + 3.0), Vec2::splat(15.0));
+        let chev_open = self.search_replace_open;
+        if Self::draw_icon_button_sized(ui, chev, if chev_open { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT }, "search-replace-toggle", false, 10.0) {
+            self.search_replace_open = !self.search_replace_open;
+        }
         let replace_input = Rect::from_min_size(Pos2::new(input.left(), input.bottom() + 4.0), Vec2::new(input.width() - 76.0, 25.0));
+        if self.search_replace_open {
         p.rect_filled(replace_input, CornerRadius::same(2), BG);
         p.rect_stroke(replace_input, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER), StrokeKind::Inside);
         ui.scope_builder(UiBuilder::new().max_rect(replace_input.shrink2(Vec2::new(6.0, 2.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
@@ -6743,7 +6751,8 @@ impl VSCodeClone {
                 ui.add(egui::TextEdit::singleline(target).frame(Frame::NONE).margin(Margin::ZERO).font(font(10.5)).text_color(FG).hint_text(*label));
             });
         }
-        let mut result_y = replace_input.bottom() + 68.0;
+        }
+        let mut result_y = if self.search_replace_open { replace_input.bottom() + 68.0 } else { input.bottom() + 12.0 };
         if !self.search_query.is_empty() {
             let results = self.reference_results.clone().unwrap_or_else(|| self.search_files());
             p.text(Pos2::new(rect.left() + 16.0, result_y), Align2::LEFT_CENTER, format!("{} results in {} files", results.len(), results.iter().map(|r| r.0.clone()).collect::<HashSet<_>>().len()), font(11.0), FG_DIM);

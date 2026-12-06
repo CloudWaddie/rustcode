@@ -1422,7 +1422,7 @@ impl VSCodeClone {
                 self.tabs.remove(index);
             }
         }
-        if self.tabs.is_empty() { self.tabs.push(EditorTab::welcome()); self.active_tab = 0; }
+        if self.tabs.is_empty() { self.active_tab = 0; }
         else if let Some((path, title)) = active_key {
             self.active_tab = self.tabs.iter().position(|tab| tab.path == path && tab.title == title).unwrap_or(0);
         }
@@ -1433,7 +1433,7 @@ impl VSCodeClone {
 
     fn close_all_editors(&mut self) {
         self.tabs.retain(|tab| tab.pinned || (!tab.welcome && tab.content != tab.saved));
-        if self.tabs.is_empty() { self.tabs.push(EditorTab::welcome()); }
+        if self.tabs.is_empty() { self.active_tab = 0; }
         self.active_tab = self.active_tab.min(self.tabs.len() - 1);
         if let Some(dirty) = self.tabs.iter().position(|tab| !tab.welcome && !tab.settings_ui && !tab.keybindings_ui && tab.content != tab.saved) {
             self.confirm_close = Some(dirty);
@@ -1454,7 +1454,6 @@ impl VSCodeClone {
             if let Some(path) = self.tabs[index].path.clone() { self.closed_files.push(path); self.closed_files.truncate(30); }
             self.tabs.remove(index);
             if self.tabs.is_empty() {
-                self.tabs.push(EditorTab::welcome());
                 self.active_tab = 0;
             } else if self.active_tab >= self.tabs.len() {
                 self.active_tab = self.tabs.len() - 1;
@@ -3730,7 +3729,11 @@ impl VSCodeClone {
         let editor_body = Rect::from_min_max(Pos2::new(rect.left() + 5.0, body_top), Pos2::new(rect.right(), rect.bottom()));
         if self.tabs.get(self.active_tab).is_some_and(|tab| tab.image.is_some()) {
             self.draw_image_viewer(ui, editor_body);
-        } else if self.tabs.get(self.active_tab).map(|t| t.welcome).unwrap_or(true) {
+        } else if self.tabs.is_empty() {
+            let center = editor_body.center();
+            p.text(center + Vec2::new(0.0, -32.0), Align2::CENTER_CENTER, icons::VSCODE.to_string(), font(58.0), Color32::from_white_alpha(10));
+            p.text(center + Vec2::new(0.0, 34.0), Align2::CENTER_CENTER, "Drop a file here or press Ctrl+P to open a file", font(12.0), Color32::from_white_alpha(38));
+        } else if self.tabs.get(self.active_tab).map(|t| t.welcome).unwrap_or(false) {
             self.draw_welcome(ui, editor_body);
         } else if settings_tab {
             self.draw_settings_editor(ui, editor_body);

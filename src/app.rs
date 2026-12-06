@@ -9539,10 +9539,8 @@ impl VSCodeClone {
                     let row = ((pos.y - active_terminal_body.top() - 5.0) / 16.0).floor().max(0.0) as u16;
                     let col = ((pos.x - active_terminal_body.left() - 12.0) / 7.0).floor().max(0.0) as usize;
                     let cols = ((active_terminal_body.width() - 24.0) / 7.0).floor().max(1.0) as u16;
-                    let url = self.terminal_parser.lock().ok().and_then(|parser| {
-                        let line = terminal_line_text(parser.screen(), row, cols);
-                        url_spans(&line).into_iter().find(|(start, end, _)| col >= *start && col < *end).map(|(_, _, url)| url)
-                    });
+                    let line_text = self.terminal_parser.lock().ok().map(|parser| terminal_line_text(parser.screen(), row, cols)).unwrap_or_default();
+                    let url = url_spans(&line_text).into_iter().find(|(start, end, _)| col >= *start && col < *end).map(|(_, _, url)| url);
                     if let Some(url) = url {
                         #[cfg(windows)]
                         let _ = crate::quiet_command("cmd").args(["/C", "start", "", &url]).spawn();
@@ -9550,6 +9548,35 @@ impl VSCodeClone {
                         let _ = crate::quiet_command("open").arg(&url).spawn();
                         #[cfg(all(unix, not(target_os = "macos")))]
                         let _ = crate::quiet_command("xdg-open").arg(&url).spawn();
+                    } else {
+                        let mut file_target = None;
+                        let chars: Vec<char> = line_text.chars().collect();
+                        if col < chars.len().max(1) {
+                            let mut start = col.min(chars.len().saturating_sub(1));
+                            let mut end = start;
+                            while start > 0 && !chars[start - 1].is_whitespace() { start -= 1; }
+                            while end < chars.len() && !chars[end].is_whitespace() { end += 1; }
+                            let token: String = chars[start..end].iter().collect();
+                            let token = token.trim_matches(|ch| matches!(ch, '"' | '\'' | '(' | ')' | '[' | ']' | ',' | ';'));
+                            let mut parts = token.split(':');
+                            let file_part = parts.next().unwrap_or("");
+                            let line_number = parts.next().and_then(|part| part.parse::<usize>().ok());
+                            if !file_part.is_empty() && (file_part.contains('/') || file_part.contains('.')) {
+                                let path = PathBuf::from(file_part);
+                                let path = if path.is_absolute() { path } else if self.terminal_cwd.join(&path).exists() { self.terminal_cwd.join(&path) } else { self.workspace.join(&path) };
+                                if path.is_file() { file_target = Some((path, line_number)); }
+                            }
+                        }
+                        if let Some((path, line_number)) = file_target {
+                            self.open_file(path);
+                            if let Some(line_number) = line_number {
+                                if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                                    tab.cursor_line = line_number.saturating_sub(1);
+                                    tab.cursor_col = 0;
+                                }
+                                self.editor_scroll_target = Some((line_number.saturating_sub(1) as f32 * LINE_H - 95.0).max(0.0));
+                            }
+                        }
                     }
                 }
             }

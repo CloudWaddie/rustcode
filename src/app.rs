@@ -9323,7 +9323,7 @@ impl VSCodeClone {
 
     fn draw_language_menu(&mut self, ui: &mut Ui, root: Rect) {
         if !self.language_menu_open { return; }
-        let languages = ["Plain Text", "Markdown", "Rust", "Python", "JavaScript", "TypeScript", "JSON", "TOML"];
+        let languages = ["Plain Text", "Markdown", "Rust", "Python", "JavaScript", "TypeScript", "HTML", "CSS", "JSON", "TOML"];
         if self.language_menu_selected == 0 {
             if let Some(tab) = self.tabs.get(self.active_tab) {
                 let current = Self::language_for(tab);

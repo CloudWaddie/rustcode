@@ -6245,6 +6245,28 @@ impl VSCodeClone {
                 }
             }
         }
+        if !mouse_reporting && (response.double_clicked() || response.triple_clicked()) {
+            if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
+                let (row, col) = grid_pos(pos);
+                let cols = ((body.width() - 24.0) / 7.0).floor().max(1.0) as u16;
+                if row <= u16::MAX as usize {
+                    if let Ok(parser) = self.terminal_parser.lock() {
+                        let line = terminal_line_text(parser.screen(), row as u16, cols);
+                        let chars: Vec<char> = line.chars().collect();
+                        if response.triple_clicked() {
+                            self.terminal_selection = Some(((row, 0), (row, chars.len().saturating_sub(1))));
+                        } else if col < chars.len() {
+                            let word_char = |ch: char| ch.is_alphanumeric() || matches!(ch, '_' | '-' | '.' | '/' | '\\');
+                            let mut start = col;
+                            let mut end = col;
+                            while start > 0 && chars.get(start - 1).is_some_and(|ch| word_char(*ch)) { start -= 1; }
+                            while end + 1 < chars.len() && chars.get(end + 1).is_some_and(|ch| word_char(*ch)) { end += 1; }
+                            if chars.get(col).is_some_and(|ch| word_char(*ch)) { self.terminal_selection = Some(((row, start), (row, end))); }
+                        }
+                    }
+                }
+            }
+        }
         if !mouse_reporting && response.drag_started() {
             if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
                 let pos = grid_pos(pos);

@@ -44,6 +44,7 @@ const formattingProviders = new Map();
 let nextStatusBarItemId = 1;
 const activeEditorEmitter = new EventEmitter();
 const textDocumentEmitter = new EventEmitter();
+const saveDocumentEmitter = new EventEmitter();
 const watchers = new Set();
 const pendingClipboardReads = new Map();
 const pendingEdits = new Map();
@@ -154,6 +155,7 @@ const vscode = {
     workspaceFolders: [{ uri: Uri.file(workspaceRoot), name: path.basename(workspaceRoot), index: 0 }],
     rootPath: workspaceRoot,
     onDidChangeTextDocument: textDocumentEmitter.event,
+    onDidSaveTextDocument: saveDocumentEmitter.event,
     getConfiguration(section) {
       const prefix = section ? section + '.' : '';
       return {
@@ -345,6 +347,11 @@ pendingLines.on('line', (line) => {
         send({ type: 'formattingResult', requestId: message.requestId, edits });
       }).catch(() => send({ type: 'formattingResult', requestId: message.requestId, edits: [] }));
     }
+  }
+  if (message.type === 'documentSaved') {
+    const text = message.text || '';
+    const document = { fileName: message.file || '', uri: Uri.file(message.file || ''), languageId: message.language || 'plaintext', getText() { return text; } };
+    saveDocumentEmitter.fire(document);
   }
   if (message.type === 'fileSystemEvent') {
     const uri = Uri.file(message.file || '');

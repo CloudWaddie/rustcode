@@ -3388,14 +3388,19 @@ impl VSCodeClone {
 
 
     fn save_all(&mut self) {
+        let mut saved_documents = Vec::new();
         for tab in &mut self.tabs {
             if !tab.welcome && tab.content != tab.saved {
                 if let Some(path) = &tab.path {
                     if fs::write(path, encode_file_text(&tab.content, tab.crlf, tab.encoding)).is_ok() {
                         tab.saved = tab.content.clone();
+                        saved_documents.push((path.clone(), tab.content.clone(), path_lsp_language(path).unwrap_or("plaintext")));
                     }
                 }
             }
+        }
+        for (path, text, language) in saved_documents {
+            self.extension_host.broadcast(&serde_json::json!({"type":"documentSaved","file":path.to_string_lossy(),"text":text,"language":language}));
         }
         self.status_save_flash = 1.0;
     }
@@ -3439,6 +3444,10 @@ impl VSCodeClone {
                     tab.modified_time = fs::metadata(&path).and_then(|metadata| metadata.modified()).ok();
                     self.status_save_flash = 1.0;
                     settings_changed = settings_file.as_ref().is_some_and(|settings| settings == &path);
+                    let language = path_lsp_language(&path).unwrap_or("plaintext");
+                    let text = tab.content.clone();
+                    let file = path.to_string_lossy().to_string();
+                    self.extension_host.broadcast(&serde_json::json!({"type":"documentSaved","file":file,"text":text,"language":language}));
                     self.refresh_files();
                 }
             }

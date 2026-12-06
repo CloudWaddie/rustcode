@@ -3010,7 +3010,9 @@ impl VSCodeClone {
         self.refresh_files();
         for tab in &mut self.tabs {
             if let Some(path) = &tab.path {
-                if let Ok(text) = fs::read_to_string(path) {
+                if tab.content != tab.saved {
+                    tab.content = re.replace_all(&tab.content, replacement.as_str()).to_string();
+                } else if let Ok(text) = fs::read_to_string(path) {
                     tab.content = text.clone();
                     tab.saved = text;
                 }

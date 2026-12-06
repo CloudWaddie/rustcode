@@ -2058,6 +2058,28 @@ impl VSCodeClone {
         if let Some(tab) = self.tabs.get_mut(self.active_tab) { tab.folded_lines.clear(); }
     }
 
+    fn convert_indentation(&mut self, to_spaces: bool) {
+        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            let trailing_newline = tab.content.ends_with('\n');
+            let converted: Vec<String> = tab.content.lines().map(|line| {
+                let indent_len = line.chars().take_while(|ch| matches!(ch, ' ' | '\t')).count();
+                let indent: String = line.chars().take(indent_len).collect();
+                let rest: String = line.chars().skip(indent_len).collect();
+                let converted_indent = if to_spaces {
+                    indent.chars().flat_map(|ch| if ch == '\t' { vec![' '; self.tab_size] } else { vec![ch] }).collect()
+                } else {
+                    let spaces = indent.chars().count();
+                    format!("{}{}", "\t".repeat(spaces / self.tab_size), " ".repeat(spaces % self.tab_size))
+                };
+                format!("{converted_indent}{rest}")
+            }).collect();
+            tab.content = converted.join("\n");
+            if trailing_newline && !tab.content.is_empty() { tab.content.push('\n'); }
+            self.insert_spaces = to_spaces;
+            self.save_user_settings();
+        }
+    }
+
     fn trim_trailing_whitespace(&mut self) {
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
             tab.content = tab.content.lines().map(|line| line.trim_end()).collect::<Vec<_>>().join("\n");
@@ -2842,6 +2864,8 @@ impl VSCodeClone {
                 "editor.action.commentLine" => toggle_comment = true,
                 "editor.action.blockComment" => block_comment = true,
                 "editor.action.indentLines" => indent_line = true,
+                "editor.action.indentationToSpaces" => self.convert_indentation(true),
+                "editor.action.indentationToTabs" => self.convert_indentation(false),
                 "editor.action.outdentLines" => outdent_line = true,
                 "editor.action.deleteLines" => delete_line = true,
                 "editor.action.copyLinesDownAction" => copy_line = Some(1),
@@ -4873,6 +4897,8 @@ impl VSCodeClone {
             ("editor.action.undoCursor".to_string(), "Undo Cursor".to_string(), "Ctrl+U".to_string()),
             ("editor.action.moveLinesDownAction".to_string(), "Move Line Down".to_string(), "Alt+Down".to_string()),
             ("editor.action.moveLinesUpAction".to_string(), "Move Line Up".to_string(), "Alt+Up".to_string()),
+            ("editor.action.indentationToSpaces".to_string(), "Convert Indentation to Spaces".to_string(), "".to_string()),
+            ("editor.action.indentationToTabs".to_string(), "Convert Indentation to Tabs".to_string(), "".to_string()),
             ("workbench.action.quickOpen".to_string(), "Go to File...".to_string(), "Ctrl+P".to_string()),
             ("workbench.action.showCommands".to_string(), "Show All Commands".to_string(), "Ctrl+Shift+P".to_string()),
             ("editor.action.startFindAction".to_string(), "Find".to_string(), "Ctrl+F".to_string()),
@@ -9088,6 +9114,8 @@ impl VSCodeClone {
                 ("View: Focus Extensions", "extensions"),
                 ("Format Document", "format-document"),
                 ("Edit: Trim Trailing Whitespace", "trim-whitespace"),
+                ("Convert Indentation to Spaces", "indentation-spaces"),
+                ("Convert Indentation to Tabs", "indentation-tabs"),
                 ("File: Reopen Closed Editor", "reopen-closed"),
                 ("View: Toggle Word Wrap", "word-wrap"),
                 ("View: Toggle Minimap", "minimap"),
@@ -9347,6 +9375,8 @@ impl VSCodeClone {
                 "language-mode" => self.language_menu_open = true,
                 "format-document" => self.format_active_document(),
                 "trim-whitespace" => self.trim_trailing_whitespace(),
+                "indentation-spaces" => self.convert_indentation(true),
+                "indentation-tabs" => self.convert_indentation(false),
                 "reopen-closed" => {
                     if let Some(path) = self.closed_files.pop().filter(|path| path.is_file()) { self.open_file(path); }
                 }

@@ -6665,6 +6665,8 @@ impl VSCodeClone {
         let entries = [
             ("Go to Definition", "definition", "F12"),
             ("Find All References", "references", "Shift+F12"),
+            ("Go to Implementation", "implementation", "Ctrl+F12"),
+            ("Go to Type Definition", "type-definition", ""),
             ("Rename Symbol", "rename", "F2"),
             ("Code Action", "code-action", "Ctrl+."),
             ("Format Document", "format", "Shift+Alt+F"),
@@ -6696,6 +6698,8 @@ impl VSCodeClone {
             match action {
                 "definition" => self.go_to_definition(),
                 "references" => self.find_references(),
+                "implementation" => self.go_to_implementation(),
+                "type-definition" => self.go_to_type_definition(),
                 "rename" => self.open_symbol_rename(),
                 "code-action" => self.request_code_actions(),
                 "format" => self.format_active_document(),

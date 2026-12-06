@@ -4545,7 +4545,8 @@ impl VSCodeClone {
                         let Some(command) = entry.get("command").and_then(|value| value.as_str()) else { continue; };
                         let Some(key) = entry.get("key").and_then(|value| value.as_str()) else { continue; };
                         if command.starts_with('-') { continue; }
-                        rows.insert(0, (command.to_string(), "User keybinding".to_string(), key.to_string()));
+                        let label = rows.iter().find(|(id, _, _)| id == command).map(|(_, label, _)| label.clone()).unwrap_or_else(|| "User keybinding".to_string());
+                        rows.insert(0, (command.to_string(), label, key.to_string()));
                     }
                 }
             }

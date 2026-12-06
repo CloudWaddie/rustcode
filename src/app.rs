@@ -3508,6 +3508,9 @@ impl VSCodeClone {
                 };
                 p.rect_filled(Rect::from_min_size(Pos2::new(rect.left() + 2.0, y - LINE_H * 0.5), Vec2::new(2.0, LINE_H)), CornerRadius::ZERO, color);
             }
+            if active {
+                p.rect_filled(Rect::from_min_size(Pos2::new(rect.left() + 52.0, y - LINE_H * 0.5), Vec2::new(rect.width() - 52.0, LINE_H)), CornerRadius::ZERO, Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 5));
+            }
             if self.line_numbers_enabled {
                 p.text(Pos2::new(rect.left() + 46.0, y + 1.0), Align2::RIGHT_CENTER, (line + 1).to_string(), mono(12.0), if active { EDITOR_FG } else { Color32::from_rgb(0x85, 0x88, 0x89) });
             }

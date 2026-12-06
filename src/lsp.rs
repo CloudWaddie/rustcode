@@ -80,6 +80,7 @@ impl LspClient {
                     "synchronization": {"didOpen": true, "didChange": 1},
                     "completion": {"completionItem": {"snippetSupport": false, "documentationFormat": ["plaintext", "markdown"], "resolveSupport": {"properties": ["documentation", "detail", "additionalTextEdits"]}}},
                     "hover": {"contentFormat": ["plaintext", "markdown"]},
+                    "documentHighlight": {},
                     "documentSymbol": {"hierarchicalDocumentSymbolSupport": true},
                     "inlayHint": {},
                     "publishDiagnostics": {},
@@ -174,6 +175,13 @@ impl LspClient {
 
     pub fn document_symbols(&mut self, path: &Path) -> Option<u64> {
         self.request("textDocument/documentSymbol", json!({"textDocument": {"uri": file_uri(path)}})).ok()
+    }
+
+    pub fn document_highlight(&mut self, path: &Path, line: usize, character: usize) -> Option<u64> {
+        self.request("textDocument/documentHighlight", json!({
+            "textDocument": {"uri": file_uri(path)},
+            "position": {"line": line, "character": character}
+        })).ok()
     }
 
     pub fn semantic_tokens(&mut self, path: &Path) -> Option<u64> {
@@ -349,6 +357,16 @@ mod tests {
             }
         }
         assert!(references_ready, "expected declaration and use references");
+
+        let mut highlights_ready = false;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline && !highlights_ready {
+            let highlights_id = client.document_highlight(&file, 4, 30).unwrap();
+            if let Some(highlights) = wait_response(&mut client, highlights_id, 2) {
+                highlights_ready = highlights.get("result").and_then(Value::as_array).is_some_and(|items| items.len() >= 2);
+            }
+        }
+        assert!(highlights_ready, "expected document highlights");
 
         let mut tokens_ready = false;
         let deadline = Instant::now() + Duration::from_secs(10);

@@ -1246,6 +1246,9 @@ pub struct VSCodeClone {
     lsp_semantic_requested: HashMap<PathBuf, u64>,
     lsp_semantic_tokens: HashMap<PathBuf, Vec<(usize, usize, usize, String)>>,
     lsp_folding_ranges: HashMap<PathBuf, Vec<(usize, usize)>>,
+    lsp_document_highlights: HashMap<PathBuf, Vec<(usize, usize, usize)>>,
+    lsp_document_highlight_request: Option<(u64, PathBuf, usize, usize)>,
+    lsp_document_highlight_last: Option<(PathBuf, usize, usize, u64)>,
     lsp_folding_request: Option<(u64, PathBuf, u64)>,
     lsp_folding_requested: HashMap<PathBuf, u64>,
     lsp_symbols_request: Option<(u64, PathBuf, u64)>,
@@ -1535,6 +1538,9 @@ impl VSCodeClone {
             lsp_semantic_requested: HashMap::new(),
             lsp_semantic_tokens: HashMap::new(),
             lsp_folding_ranges: HashMap::new(),
+            lsp_document_highlights: HashMap::new(),
+            lsp_document_highlight_request: None,
+            lsp_document_highlight_last: None,
             lsp_folding_request: None,
             lsp_folding_requested: HashMap::new(),
             lsp_symbols_request: None,
@@ -5456,6 +5462,7 @@ impl VSCodeClone {
         let text_rect = Rect::from_min_max(Pos2::new(rect.left() + gutter_w, rect.top()), rect.max);
         let line_count = self.tabs.get(self.active_tab).map(|t| editor_line_count(&t.content)).unwrap_or(1);
         let cursor_line = self.tabs.get(self.active_tab).map(|t| t.cursor_line).unwrap_or(0);
+        let cursor_col = self.tabs.get(self.active_tab).map(|t| t.cursor_col).unwrap_or(0);
         let overlay_folding_enabled = self.custom_setting("editor.folding", true);
         let active_lsp_folds = self.tabs.get(self.active_tab)
             .and_then(|tab| tab.path.as_ref())
@@ -5503,6 +5510,18 @@ impl VSCodeClone {
                 if let Some(lsp) = &mut self.lsp {
                     if let Some(id) = lsp.folding_ranges(&path) {
                         self.lsp_folding_request = Some((id, path.clone(), hash));
+                    }
+                }
+            }
+        }
+        if let Some(path) = inlay_path.clone() {
+            let hash = self.lsp_versions.get(&path).map(|(_, hash)| *hash).unwrap_or(0);
+            let key = (path.clone(), cursor_line, cursor_col, hash);
+            if hash != 0 && self.lsp_document_highlight_request.is_none() && self.lsp_document_highlight_last.as_ref() != Some(&key) {
+                if let Some(lsp) = &mut self.lsp {
+                    if let Some(id) = lsp.document_highlight(&path, cursor_line, cursor_col) {
+                        self.lsp_document_highlight_request = Some((id, path, cursor_line, cursor_col));
+                        self.lsp_document_highlight_last = Some(key);
                     }
                 }
             }
@@ -5630,7 +5649,18 @@ impl VSCodeClone {
                         p.rect_filled(occurrence_rect, CornerRadius::same(2), Color32::from_rgba_unmultiplied(0x52, 0x5a, 0x66, 46));
                     }
                 }
-                if cursor_word.len() > 1 && self.custom_setting("editor.occurrencesHighlight", true) {
+                let semantic_occurrences = active_file.as_ref()
+                    .and_then(|path| self.lsp_document_highlights.get(path))
+                    .map(|ranges| ranges.iter().filter(|(range_line, _, _)| *range_line == line).copied().collect::<Vec<_>>())
+                    .unwrap_or_default();
+                if !semantic_occurrences.is_empty() && self.custom_setting("editor.occurrencesHighlight", true) {
+                    for (_, col, len) in semantic_occurrences {
+                        let x = rect.left() + gutter_w + col as f32 * indent_char_w;
+                        let occurrence_rect = Rect::from_min_size(Pos2::new(x, y - LINE_H * 0.5 + 2.0), Vec2::new(len as f32 * indent_char_w, LINE_H - 4.0));
+                        p.rect_filled(occurrence_rect, CornerRadius::same(2), Color32::from_rgba_unmultiplied(0x62, 0x62, 0x62, 48));
+                        p.rect_stroke(occurrence_rect, CornerRadius::same(2), Stroke::new(1.0, Color32::from_rgba_unmultiplied(0x82, 0x82, 0x82, 54)), StrokeKind::Inside);
+                    }
+                } else if cursor_word.len() > 1 && self.custom_setting("editor.occurrencesHighlight", true) {
                     for (byte_index, _) in text.match_indices(&cursor_word) {
                         let before = text[..byte_index].chars().last();
                         let after = text[byte_index + cursor_word.len()..].chars().next();
@@ -6927,6 +6957,23 @@ impl VSCodeClone {
                     self.lsp_semantic_tokens.insert(path.clone(), tokens);
                     self.lsp_semantic_requested.insert(path, hash);
                     self.lsp_semantic_request = None;
+                }
+            }
+            if let Some((request_id, path, _, _)) = self.lsp_document_highlight_request.clone() {
+                if id == Some(request_id) {
+                    let mut highlights = Vec::new();
+                    for highlight in message.get("result").and_then(serde_json::Value::as_array).into_iter().flatten() {
+                        let Some(range) = highlight.get("range") else { continue; };
+                        let start = range.get("start").cloned().unwrap_or_default();
+                        let end = range.get("end").cloned().unwrap_or_default();
+                        let line = start.get("line").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
+                        let col = start.get("character").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
+                        let end_col = end.get("character").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
+                        let end_line = end.get("line").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
+                        if end_line == line && end_col > col { highlights.push((line, col, end_col - col)); }
+                    }
+                    self.lsp_document_highlights.insert(path, highlights);
+                    self.lsp_document_highlight_request = None;
                 }
             }
             if let Some((request_id, path, hash)) = self.lsp_folding_request.clone() {

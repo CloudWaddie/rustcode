@@ -13008,7 +13008,7 @@ impl VSCodeClone {
             filtered.sort_by_key(|(label, _)| fuzzy_score(&lowered_query, label).unwrap_or(usize::MAX));
         }
         if self.command_selected >= filtered.len() { self.command_selected = filtered.len().saturating_sub(1); }
-        let height = 34.0 + filtered.len().min(11) as f32 * 22.0 + 8.0;
+        let height = 34.0 + filtered.len().min(15) as f32 * 20.0 + 8.0;
         let rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(width, height));
         let p = ui.painter().clone();
         p.rect_filled(rect, CornerRadius::same(5), PANEL_ALT);
@@ -13020,8 +13020,8 @@ impl VSCodeClone {
         });
         p.rect_stroke(input_rect, CornerRadius::same(2), Stroke::new(1.0, ACCENT), StrokeKind::Inside);
         let mut run = None;
-        for (i, (label, action)) in filtered.iter().take(11).enumerate() {
-            let rr = Rect::from_min_size(Pos2::new(rect.left() + 2.0, rect.top() + 34.0 + i as f32 * 22.0), Vec2::new(rect.width() - 4.0, 22.0));
+        for (i, (label, action)) in filtered.iter().take(15).enumerate() {
+            let rr = Rect::from_min_size(Pos2::new(rect.left() + 2.0, rect.top() + 34.0 + i as f32 * 20.0), Vec2::new(rect.width() - 4.0, 20.0));
             let selected = i == self.command_selected;
             if selected { p.rect_filled(rr, CornerRadius::ZERO, BUTTON); }
             let response = Self::hover_response(ui, rr, &format!("palette-{i}"));

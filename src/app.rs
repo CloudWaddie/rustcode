@@ -1864,6 +1864,19 @@ impl VSCodeClone {
         tab.cursor_col = tab.content[..cursor].rsplit('\n').next().map(|text| text.chars().count()).unwrap_or(0);
     }
 
+    fn fold_all_regions(&mut self) {
+        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            let lines: Vec<&str> = tab.content.lines().collect();
+            for line in 0..lines.len() {
+                if fold_region_end(&lines, line).is_some() { tab.folded_lines.insert(line); }
+            }
+        }
+    }
+
+    fn unfold_all_regions(&mut self) {
+        if let Some(tab) = self.tabs.get_mut(self.active_tab) { tab.folded_lines.clear(); }
+    }
+
     fn trim_trailing_whitespace(&mut self) {
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
             tab.content = tab.content.lines().map(|line| line.trim_end()).collect::<Vec<_>>().join("\n");
@@ -2615,6 +2628,8 @@ impl VSCodeClone {
                 "editor.action.smartSelect.shrink" => shrink_selection = true,
                 "editor.action.fold" => fold_region = true,
                 "editor.action.unfold" => unfold_region = true,
+                "editor.action.foldAll" => self.fold_all_regions(),
+                "editor.action.unfoldAll" => self.unfold_all_regions(),
                 "workbench.action.toggleZenMode" => self.toggle_zen_mode(),
                 "workbench.action.tasks.build" => build_task = true,
                 "workbench.action.debug.start" => start_debug = true,
@@ -8534,6 +8549,8 @@ impl VSCodeClone {
                 ("View: Toggle Word Wrap", "word-wrap"),
                 ("View: Toggle Minimap", "minimap"),
                 ("Selection: Select Line", "select-line"),
+                ("Fold All", "fold-all"),
+                ("Unfold All", "unfold-all"),
                 ("View: Toggle Status Bar Visibility", "toggle-statusbar"),
                 ("View: Zoom In", "zoom-in"),
                 ("View: Zoom Out", "zoom-out"),
@@ -8793,6 +8810,8 @@ impl VSCodeClone {
                 "word-wrap" => { self.word_wrap = !self.word_wrap; self.save_user_settings(); }
                 "minimap" => { self.minimap_enabled = !self.minimap_enabled; self.save_user_settings(); }
                 "select-line" => self.select_line_pending = true,
+                "fold-all" => self.fold_all_regions(),
+                "unfold-all" => self.unfold_all_regions(),
                 "toggle-zen" => self.toggle_zen_mode(),
                 "toggle-centered" => self.toggle_centered_layout(),
                 "go-definition" => self.go_to_definition(),

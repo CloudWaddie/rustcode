@@ -2158,6 +2158,7 @@ pub struct VSCodeClone {
     reference_results: Option<Vec<(PathBuf, usize, String)>>,
     search_collapsed: HashSet<PathBuf>,
     rename_symbol_open: bool,
+    editor_cursor_pos: Option<Pos2>,
     rename_symbol_name: String,
     rename_symbol_origin: Option<(PathBuf, usize, usize)>,
     rename_symbol_original: String,
@@ -2639,6 +2640,7 @@ impl VSCodeClone {
             reference_results: None,
             search_collapsed: HashSet::new(),
             rename_symbol_open: false,
+            editor_cursor_pos: None,
             rename_symbol_name: String::new(),
             rename_symbol_origin: None,
             rename_symbol_original: String::new(),
@@ -9159,6 +9161,8 @@ impl VSCodeClone {
         {
             let char_w = ui.fonts_mut(|f| f.glyph_width(&editor_mono(), 'm'));
             let cursor_line = self.tabs.get(self.active_tab).map(|tab| tab.cursor_line).unwrap_or(0);
+            let cursor_col_chars = self.tabs.get(self.active_tab).map(|tab| tab.cursor_col).unwrap_or(0);
+            self.editor_cursor_pos = Some(Pos2::new(text_left + cursor_col_chars as f32 * char_w, rect.top() + cursor_visual_line as f32 * editor_line_height() - self.editor_scroll));
             let diagnostic_lines: HashSet<usize> = self.active_diagnostics().iter().map(|diagnostic| diagnostic.0).collect();
             if diagnostic_lines.contains(&cursor_line) {
                 let y = rect.top() + cursor_visual_line as f32 * editor_line_height() - self.editor_scroll + editor_line_height() * 0.5;
@@ -12499,15 +12503,17 @@ impl VSCodeClone {
 
     fn draw_symbol_rename(&mut self, ui: &mut Ui, root: Rect) {
         if !self.rename_symbol_open { return; }
-        let width = 360.0;
-        let rect = Rect::from_min_size(Pos2::new(root.center().x - width / 2.0, root.top() + 118.0), Vec2::new(width, 64.0));
+        let _ = root;
+        let name_len = self.rename_symbol_name.chars().count().max(8) as f32;
+        let width = (name_len * 7.8 + 34.0).clamp(120.0, 420.0);
+        let anchor = self.editor_cursor_pos.unwrap_or(Pos2::new(root.center().x, root.top() + 150.0));
+        let x = (anchor.x - 6.0).min(root.right() - width - 20.0).max(root.left() + 10.0);
+        let y = anchor.y + 21.0;
+        let rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(width, 27.0));
         let p = ui.painter().clone();
-        p.rect_filled(rect, CornerRadius::same(5), Color32::from_rgb(0x25, 0x26, 0x27));
-        p.rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
-        p.text(rect.left_top() + Vec2::new(12.0, 16.0), Align2::LEFT_CENTER, "Rename Symbol", bold(11.5), FG());
-        let input = Rect::from_min_size(rect.left_top() + Vec2::new(11.0, 30.0), Vec2::new(width - 22.0, 24.0));
-        p.rect_filled(input, CornerRadius::same(2), BG());
-        p.rect_stroke(input, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER()), StrokeKind::Inside);
+        p.rect_filled(rect, CornerRadius::same(3), Color32::from_rgb(0x25, 0x26, 0x27));
+        p.rect_stroke(rect, CornerRadius::same(3), Stroke::new(1.0, ACCENT()), StrokeKind::Inside);
+        let input = Rect::from_min_size(rect.left_top() + Vec2::new(4.0, 2.0), Vec2::new(width - 8.0, 23.0));
         let confirmed = ui.input(|i| i.key_pressed(Key::Enter));
         let cancelled = ui.input(|i| i.key_pressed(Key::Escape));
         ui.scope_builder(UiBuilder::new().max_rect(input.shrink2(Vec2::new(7.0, 2.0))).layout(Layout::left_to_right(Align::Center)), |ui| {

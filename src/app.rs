@@ -1116,6 +1116,10 @@ impl VSCodeClone {
                         tab.cursor_line = file.get("line").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
                         tab.cursor_col = file.get("col").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
                         tab.language_override = file.get("language").and_then(serde_json::Value::as_str).map(str::to_string);
+                        if let Some(content) = file.get("unsavedContent").and_then(serde_json::Value::as_str) {
+                            tab.content = content.replace("\r\n", "\n");
+                            tab.saved = fs::read_to_string(tab.path.as_ref().unwrap()).unwrap_or_default().replace("\r\n", "\n");
+                        }
                     }
                     opened = true;
                 }
@@ -1146,6 +1150,7 @@ impl VSCodeClone {
             "line": tab.cursor_line,
             "col": tab.cursor_col,
             "language": tab.language_override,
+            "unsavedContent": tab.dirty().then_some(tab.content.as_str()),
         }))).collect();
         let activity = match self.activity {
             Activity::Explorer => "explorer",

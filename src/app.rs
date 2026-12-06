@@ -6880,6 +6880,9 @@ impl VSCodeClone {
                 ("Preferences: Open Keyboard Shortcuts", "keybindings"),
                 ("Change Language Mode", "language-mode"),
                 ("Terminal: Create New Terminal", "terminal"),
+                ("Terminal: Focus Next Terminal", "terminal-next"),
+                ("Terminal: Focus Previous Terminal", "terminal-previous"),
+                ("Terminal: Kill the Active Terminal Instance", "terminal-kill"),
                 ("Markdown: Open Preview", "markdown-preview"),
                 ("Find", "find"),
                 ("Go to File...", "quick-open"),
@@ -7051,7 +7054,18 @@ impl VSCodeClone {
                 "close-all" => self.close_all_editors(),
                 "close-others" => self.close_other_tabs(),
                 "close-right" => self.close_tabs_to_right(),
-                "terminal" => { self.panel_visible = true; self.bottom_tab = 3; self.restart_terminal(); }
+                "terminal" => { self.panel_visible = true; self.bottom_tab = 3; self.create_terminal(); }
+                "terminal-next" => {
+                    self.panel_visible = true; self.bottom_tab = 3;
+                    let count = self.terminal_sessions.len().max(self.active_terminal + 1);
+                    if count > 1 { self.switch_terminal((self.active_terminal + 1) % count); }
+                }
+                "terminal-previous" => {
+                    self.panel_visible = true; self.bottom_tab = 3;
+                    let count = self.terminal_sessions.len().max(self.active_terminal + 1);
+                    if count > 1 { self.switch_terminal((self.active_terminal + count - 1) % count); }
+                }
+                "terminal-kill" => { self.kill_active_terminal(); }
                 "explorer" => { self.activity = Activity::Explorer; self.sidebar_visible = true; }
                 "search" => { self.activity = Activity::Search; self.sidebar_visible = true; }
                 "source-control" => { self.activity = Activity::SourceControl; self.sidebar_visible = true; }

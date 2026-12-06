@@ -2549,6 +2549,7 @@ impl VSCodeClone {
         ctx.input(|input| {
             for event in &input.events {
                 if let egui::Event::Key { key, pressed: true, modifiers, .. } = event {
+                    if self.keybinding_edit.is_some() { continue; }
                     if let Some((_, _, _, command, _)) = keybinding_rules.iter().find(|(rule_modifiers, rule_key, chord, _, when)| {
                         let when_matches = when.is_empty() || when.split("&&").map(str::trim).all(|clause| {
                             let (negated, name) = clause.strip_prefix('!').map(|name| (true, name.trim())).unwrap_or((false, clause));

@@ -15,6 +15,7 @@ const Module = require('module');
 const readline = require('readline');
 const extensionRoot = process.argv[2];
 const workspaceRoot = process.argv[3] || process.cwd();
+const settingsFile = process.argv[4] || '';
 const prefix = '__RUST_CODE_EXTENSION_HOST__';
 function send(value) {
   try { process.stdout.write(prefix + JSON.stringify(value) + '\n'); } catch (_) {}
@@ -79,6 +80,8 @@ function applyEditOperations(callback) {
   try { callback(builder); } catch (error) { send({ type: 'error', message: String(error && error.stack || error) }); }
   return operations;
 }
+let userSettings = {};
+try { userSettings = JSON.parse(fs.readFileSync(settingsFile, 'utf8')); } catch (_) {}
 const vscode = {
   version: '1.96.0',
   EventEmitter,
@@ -116,7 +119,15 @@ const vscode = {
   workspace: {
     workspaceFolders: [{ uri: Uri.file(workspaceRoot), name: path.basename(workspaceRoot), index: 0 }],
     rootPath: workspaceRoot,
-    getConfiguration(section) { return { section, get(_key, fallback) { return fallback; }, has() { return false; }, update() { return Promise.resolve(); } }; },
+    getConfiguration(section) {
+      const prefix = section ? section + '.' : '';
+      return {
+        section,
+        get(key, fallback) { const full = key && key.includes('.') ? key : prefix + key; return Object.prototype.hasOwnProperty.call(userSettings, full) ? userSettings[full] : fallback; },
+        has(key) { const full = key && key.includes('.') ? key : prefix + key; return Object.prototype.hasOwnProperty.call(userSettings, full); },
+        update(key, value) { const full = key && key.includes('.') ? key : prefix + key; userSettings[full] = value; try { fs.writeFileSync(settingsFile, JSON.stringify(userSettings, null, 2) + '\n'); } catch (_) {} send({ type: 'configurationChanged' }); return Promise.resolve(); }
+      };
+    },
     openTextDocument(file) {
       const filename = typeof file === 'string' ? file : (file && file.fsPath || '');
       return Promise.resolve().then(() => ({ fileName: filename, uri: Uri.file(filename), getText() { try { return fs.readFileSync(filename, 'utf8'); } catch (_) { return ''; } }, save() { return Promise.resolve(true); } }));
@@ -273,7 +284,7 @@ impl ExtensionHostManager {
         if fs::write(&script, HOST_SCRIPT).is_err() { return false; }
         let extension_dir = info.root.join("extension");
         let mut command = crate::quiet_command("node");
-        command.arg(script).arg(&extension_dir).arg(self.workspace.as_deref().unwrap_or_else(|| extension_dir.as_path()))
+        command.arg(script).arg(&extension_dir).arg(self.workspace.as_deref().unwrap_or_else(|| extension_dir.as_path())).arg(self.root.parent().unwrap_or(self.root.as_path()).join("settings.json"))
             .current_dir(&extension_dir)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

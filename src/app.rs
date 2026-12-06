@@ -8725,6 +8725,19 @@ impl VSCodeClone {
         let gutter_w = 75.0;
         let text_left = rect.left() + gutter_w - 5.0;
         let text_rect = Rect::from_min_max(Pos2::new(text_left, rect.top()), rect.max);
+        if ui.input(|i| i.modifiers.alt && !i.modifiers.ctrl && i.pointer.primary_clicked()) {
+            if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
+                if text_rect.contains(pos) {
+                    if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                        let primary_index = char_index_at_line_col(&tab.content, tab.cursor_line, tab.cursor_col);
+                        if !tab.extra_cursors.contains(&primary_index) {
+                            tab.extra_cursors.push(primary_index);
+                        }
+                    }
+                }
+            }
+        }
+
         let line_count = self.tabs.get(self.active_tab).map(|t| editor_line_count(&t.content)).unwrap_or(1);
         let cursor_line = self.tabs.get(self.active_tab).map(|t| t.cursor_line).unwrap_or(0);
         let cursor_col = self.tabs.get(self.active_tab).map(|t| t.cursor_col).unwrap_or(0);

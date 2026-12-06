@@ -6669,20 +6669,20 @@ impl VSCodeClone {
             let path_text = line.get(3..).unwrap_or(line).trim();
             if path_text.is_empty() { continue; }
             let row = Rect::from_min_size(Pos2::new(rect.left() + 8.0, y), Vec2::new(rect.width() - 16.0, 21.0));
-            let response = Self::hover_response(ui, row, &format!("git-{line}"));
+            let response = Self::hover_response(ui, row, &format!("git-{staged_section}-{line}"));
             Self::paint_hover(ui, &response, row, 3, 0x12);
             let status_color = if line.starts_with(" M") || line.starts_with("M") { Color32::from_rgb(0xd7,0xba,0x7d) } else { Color32::from_rgb(0x7d,0xb5,0x88) };
             p.text(row.left_center() + Vec2::new(12.0, 0.0), Align2::LEFT_CENTER, path_text.to_string(), font(11.0), FG);
             p.text(row.right_center() + Vec2::new(-10.0, 0.0), Align2::RIGHT_CENTER, line.chars().take(2).collect::<String>().trim().to_string(), font(10.0), status_color);
             let discard_rect = Rect::from_center_size(row.right_center() + Vec2::new(-52.0, 0.0), Vec2::splat(17.0));
-            let discard_response = Self::hover_response(ui, discard_rect, &format!("git-discard-{line}"));
+            let discard_response = Self::hover_response(ui, discard_rect, &format!("git-discard-{staged_section}-{line}"));
             Self::paint_hover(ui, &discard_response, discard_rect, 3, 0x18);
             p.text(discard_rect.center(), Align2::CENTER_CENTER, icons::DISCARD.to_string(), font(10.5), FG_DIM);
             if discard_response.clicked() {
                 self.confirm_discard = Some(self.workspace.join(path_text));
             }
             let stage_rect = Rect::from_center_size(row.right_center() + Vec2::new(-32.0, 0.0), Vec2::splat(17.0));
-            let stage_response = Self::hover_response(ui, stage_rect, &format!("git-stage-{line}"));
+            let stage_response = Self::hover_response(ui, stage_rect, &format!("git-stage-{staged_section}-{line}"));
             Self::paint_hover(ui, &stage_response, stage_rect, 3, 0x18);
             p.text(stage_rect.center(), Align2::CENTER_CENTER, if *staged_section { "-" } else { "+" }, font(12.0), FG_DIM);
             if stage_response.clicked() {

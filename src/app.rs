@@ -7703,7 +7703,19 @@ impl VSCodeClone {
                     else { Some(Color32::from_rgb(0xe5, 0xba, 0x7d)) }
                 })
             });
-            let tab_fg = tab_git_color.unwrap_or(if active { FG_BRIGHT() } else { FG_DIM() });
+            let tab_problem_color = tab_path.as_ref().and_then(|path| {
+                let mut worst: u64 = 0;
+                for source in [&self.lsp_diagnostics, &self.extension_diagnostics] {
+                    if let Some(diagnostics) = source.get(path.as_path()) {
+                        for (_, _, _, _, _, severity) in diagnostics {
+                            if *severity == 1 { return Some(Color32::from_rgb(0xf4, 0x87, 0x71)); }
+                            if *severity == 2 { worst = 2; }
+                        }
+                    }
+                }
+                if worst == 2 { Some(Color32::from_rgb(0xe5, 0xba, 0x7d)) } else { None }
+            });
+            let tab_fg = tab_problem_color.or(tab_git_color).unwrap_or(if active { FG_BRIGHT() } else { FG_DIM() });
             p.text(Pos2::new(tr.left() + 30.0, tr.center().y - 0.5), Align2::LEFT_CENTER, self.tabs[index].title.clone(), title_font, tab_fg);
             if self.tabs[index].pinned {
                 p.text(Pos2::new(tr.right() - 34.0, tr.center().y), Align2::CENTER_CENTER, icons::PINNED.to_string(), font(10.0), FG_DIM());

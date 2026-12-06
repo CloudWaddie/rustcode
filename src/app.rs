@@ -1318,6 +1318,51 @@ fn encode_file_text(content: &str, crlf: bool, encoding: FileEncoding) -> Vec<u8
     }
 }
 
+fn conflict_blocks(content: &str) -> Vec<(usize, usize, usize)> {
+    let mut blocks = Vec::new();
+    let mut start = None;
+    let mut sep = None;
+    for (index, line) in content.lines().enumerate() {
+        if line.starts_with("<<<<<<<") {
+            start = Some(index);
+            sep = None;
+        } else if line.starts_with("=======") && start.is_some() && sep.is_none() {
+            sep = Some(index);
+        } else if line.starts_with(">>>>>>>") {
+            if let (Some(start_line), Some(sep_line)) = (start, sep) {
+                blocks.push((start_line, sep_line, index));
+            }
+            start = None;
+            sep = None;
+        }
+    }
+    blocks
+}
+
+fn resolve_conflict(content: &str, block: (usize, usize, usize), mode: &str) -> String {
+    let (start, sep, end) = block;
+    let lines: Vec<&str> = content.lines().collect();
+    let mut out: Vec<&str> = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        if index == start {
+            match mode {
+                "current" => out.extend(lines[start + 1..sep].iter().copied()),
+                "incoming" => out.extend(lines[sep + 1..end].iter().copied()),
+                "both" => {
+                    out.extend(lines[start + 1..sep].iter().copied());
+                    out.extend(lines[sep + 1..end].iter().copied());
+                }
+                _ => {}
+            }
+        }
+        if index >= start && index <= end { continue; }
+        out.push(line);
+    }
+    let mut result = out.join("\n");
+    if content.ends_with('\n') { result.push('\n'); }
+    result
+}
+
 fn editor_line_count(content: &str) -> usize {
     content.lines().count().max(1) + usize::from(content.ends_with('\n') && !content.is_empty())
 }
@@ -9309,6 +9354,38 @@ impl VSCodeClone {
             self.pending_go_definition = false;
             self.go_to_definition();
         }
+        let conflict_resolution = self.tabs.get(self.active_tab).and_then(|tab| {
+            let blocks = conflict_blocks(&tab.content);
+            if blocks.is_empty() { return None; }
+            let block = blocks.iter().copied().find(|(start, _, end)| tab.cursor_line >= *start && tab.cursor_line <= *end).unwrap_or(blocks[0]);
+            Some((blocks.len(), block))
+        });
+        if let Some((count, block)) = conflict_resolution {
+            let bar_w = 385.0;
+            let bar_h = 24.0;
+            let bar_rect = Rect::from_min_size(Pos2::new(rect.right() - bar_w - 18.0, rect.top() + 6.0), Vec2::new(bar_w, bar_h));
+            p.rect_filled(bar_rect, CornerRadius::same(4), Color32::from_rgb(0x25, 0x26, 0x27));
+            p.rect_stroke(bar_rect, CornerRadius::same(4), Stroke::new(1.0, BORDER), egui::StrokeKind::Inside);
+            let mut mode = None;
+            ui.scope_builder(egui::UiBuilder::new().max_rect(bar_rect), |ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.add_space(6.0);
+                    ui.label(egui::RichText::new(format!("{count} conflict{}", if count == 1 { "" } else { "s" })).size(11.0).color(FG_DIM));
+                    ui.add_space(4.0);
+                    for (label, value) in [("Accept Current", "current"), ("Accept Incoming", "incoming"), ("Accept Both", "both")] {
+                        let response = ui.add(egui::Button::new(egui::RichText::new(label).size(11.0).color(ACCENT)).fill(Color32::TRANSPARENT).stroke(Stroke::NONE));
+                        if response.clicked() { mode = Some(value); }
+                        if response.hovered() { ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand); }
+                    }
+                });
+            });
+            if let Some(mode) = mode {
+                if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                    tab.content = resolve_conflict(&tab.content.clone(), block, mode);
+                    self.extension_editor_state = None;
+                }
+            }
+        }
     }
 
     fn find_regex_object(&self) -> Option<regex::Regex> {
@@ -14497,7 +14574,7 @@ fn markdown_inline_spans(content: &str) -> Vec<(usize, usize, bool, bool, bool)>
 
 #[cfg(test)]
 mod markdown_style_tests {
-    use super::markdown_inline_spans;
+    use super::{conflict_blocks, markdown_inline_spans, resolve_conflict};
 
     #[test]
     fn parses_inline_markdown_styles() {
@@ -14513,4 +14590,14 @@ mod markdown_style_tests {
         let spans = markdown_inline_spans(text);
         assert!(spans.iter().any(|(a, b, bold, italic, _)| *bold && *italic && &text[*a..*b] == "*italic*"));
     }
+    #[test]
+    fn conflict_blocks_parsed_and_resolved() {
+        let text = "a\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> branch\nz\n";
+        let blocks = conflict_blocks(text);
+        assert_eq!(blocks, vec![(1, 3, 5)]);
+        assert_eq!(resolve_conflict(text, blocks[0], "current"), "a\nours\nz\n");
+        assert_eq!(resolve_conflict(text, blocks[0], "incoming"), "a\ntheirs\nz\n");
+        assert_eq!(resolve_conflict(text, blocks[0], "both"), "a\nours\ntheirs\nz\n");
+    }
 }
+

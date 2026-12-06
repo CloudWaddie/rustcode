@@ -445,6 +445,7 @@ pub struct VSCodeClone {
     open_menu: Option<&'static str>,
     command_palette: bool,
     confirm_close: Option<usize>,
+    notifications: Vec<(String, std::time::Instant)>,
     command_query: String,
     command_selected: usize,
     search_query: String,
@@ -628,6 +629,7 @@ impl VSCodeClone {
             open_menu: None,
             command_palette: false,
             confirm_close: None,
+            notifications: Vec::new(),
             command_query: String::new(),
             command_selected: 0,
             search_query: String::new(),
@@ -1401,6 +1403,7 @@ impl VSCodeClone {
         self.draw_code_actions(ui, rect);
         self.draw_editor_menu(ui, rect);
         self.draw_folder_dialog(ui, rect);
+        self.draw_notifications(ui, rect);
     }
 
     fn draw_titlebar(&mut self, ui: &mut Ui, rect: Rect) {
@@ -2343,6 +2346,7 @@ impl VSCodeClone {
             if Self::text_button(ui, action_rect, action, &format!("extension-action-{id}"), !installed) {
                 let now_installed = !installed;
                 self.extension_installed.insert(id.to_string(), now_installed);
+                self.notify(format!("{} {}", name, if now_installed { "installed" } else { "disabled" }));
                 self.save_user_settings();
                 if id == "rust-lang.rust-analyzer" {
                     if now_installed && self.lsp.is_none() && self.lsp_startup.is_none() {
@@ -4420,6 +4424,32 @@ Log (Extension Host): No extension host running".to_string(),
         }
         self.folder_dialog_open = true;
         self.folder_path_input = self.workspace.to_string_lossy().to_string();
+    }
+
+    fn notify(&mut self, message: impl Into<String>) {
+        self.notifications.push((message.into(), std::time::Instant::now()));
+        self.notifications.truncate(4);
+    }
+
+    fn draw_notifications(&mut self, ui: &mut Ui, root: Rect) {
+        self.notifications.retain(|(_, at)| at.elapsed() < std::time::Duration::from_secs(5));
+        let p = ui.painter().clone();
+        let mut close_index = None;
+        for (index, (message, _)) in self.notifications.iter().enumerate() {
+            let width = 285.0;
+            let height = 48.0;
+            let rect = Rect::from_min_size(Pos2::new(root.right() - width - 18.0, root.bottom() - 42.0 - (index + 1) as f32 * 56.0), Vec2::new(width, height));
+            p.rect_filled(rect, CornerRadius::same(5), PANEL_ALT);
+            p.rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, BORDER), StrokeKind::Inside);
+            p.text(rect.left_center() + Vec2::new(14.0, -9.0), Align2::LEFT_CENTER, message.chars().take(48).collect::<String>(), font(11.0), FG);
+            p.text(rect.left_center() + Vec2::new(14.0, 10.0), Align2::LEFT_CENTER, "rust-code", font(9.5), FG_DIM);
+            let close = Rect::from_center_size(rect.right_center() + Vec2::new(-15.0, -11.0), Vec2::splat(18.0));
+            let response = Self::hover_response(ui, close, &format!("notification-close-{index}"));
+            Self::paint_hover(ui, &response, close, 3, 0x18);
+            p.text(close.center(), Align2::CENTER_CENTER, icons::CLOSE.to_string(), font(10.0), FG_DIM);
+            if response.clicked() { close_index = Some(index); }
+        }
+        if let Some(index) = close_index { self.notifications.remove(index); }
     }
 
     fn draw_folder_dialog(&mut self, ui: &mut Ui, root: Rect) {

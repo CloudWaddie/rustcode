@@ -128,7 +128,7 @@ def capture_active(path):
         wid = out.stdout.strip()
     if wid:
         subprocess.run(["wmctrl", "-i", "-a", wid], env={**os.environ, "DISPLAY": DISPLAY}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        time.sleep(0.7)
+        time.sleep(1.5)
         subprocess.run(["timeout", "6s", "import", "-display", DISPLAY, "-window", wid, str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 

@@ -2964,6 +2964,8 @@ impl VSCodeClone {
             .cloned()
             .unwrap_or_default();
         let line_scroll_remainder = self.editor_scroll - first_line as f32 * LINE_H;
+        let indent_char_w = ui.fonts_mut(|f| f.glyph_width(&mono(14.0), 'm'));
+        let editor_lines: Vec<&str> = self.tabs.get(self.active_tab).map(|tab| tab.content.lines().collect()).unwrap_or_default();
         let active_file = self.tabs.get(self.active_tab).and_then(|tab| tab.path.clone());
         let mut toggle_breakpoint = None;
         for visual_line in 0..((rect.height() / LINE_H) as usize + 2) {
@@ -2988,6 +2990,13 @@ impl VSCodeClone {
             }
             if self.line_numbers_enabled {
                 p.text(Pos2::new(rect.left() + 46.0, y + 1.0), Align2::RIGHT_CENTER, (line + 1).to_string(), mono(12.0), if active { EDITOR_FG } else { Color32::from_rgb(0x85, 0x88, 0x89) });
+            }
+            if let Some(text) = editor_lines.get(line) {
+                let spaces = text.chars().take_while(|ch| *ch == ' ').count();
+                for indent in (4..=spaces).step_by(4) {
+                    let x = rect.left() + gutter_w + indent as f32 * indent_char_w;
+                    p.line_segment([Pos2::new(x, y - LINE_H * 0.5 + 2.0), Pos2::new(x, y + LINE_H * 0.5 - 2.0)], Stroke::new(1.0, Color32::from_rgb(0x2a, 0x2b, 0x2c)));
+                }
             }
         }
 

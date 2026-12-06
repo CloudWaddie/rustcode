@@ -6906,6 +6906,14 @@ impl VSCodeClone {
             let gutter_hit = Rect::from_min_size(Pos2::new(rect.left(), y - LINE_H * 0.5), Vec2::new(24.0, LINE_H));
             let gutter_response = ui.interact(gutter_hit, ui.id().with(("breakpoint", line)), Sense::click());
             if gutter_response.clicked() && active_file.is_some() { toggle_breakpoint = Some(line + 1); }
+            if gutter_response.secondary_clicked() {
+                if let Some(path) = active_file.clone() {
+                    if self.breakpoints.get(&path).is_some_and(|lines| lines.contains(&(line + 1))) {
+                        self.breakpoint_condition_input = self.breakpoint_conditions.get(&path).and_then(|conditions| conditions.get(&(line + 1))).cloned().unwrap_or_default();
+                        self.breakpoint_condition_edit = Some((path, line + 1));
+                    }
+                }
+            }
             let number_hit = Rect::from_min_size(Pos2::new(rect.left() + 24.0, y - LINE_H * 0.5), Vec2::new(28.0, LINE_H));
             if ui.interact(number_hit, ui.id().with(("line-number", line)), Sense::click()).clicked() { line_number_select = Some(line); }
             if active_file.as_ref().and_then(|path| self.breakpoints.get(path)).is_some_and(|lines| lines.contains(&(line + 1))) {

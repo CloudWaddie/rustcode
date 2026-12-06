@@ -1395,6 +1395,8 @@ pub struct VSCodeClone {
     debug_variables_request: Option<u64>,
     debug_eval_requests: HashMap<u64, String>,
     debug_watch_requests: HashMap<u64, String>,
+    debug_hover_requests: HashMap<u64, String>,
+    debug_hover_values: HashMap<String, String>,
     watch_expressions: Vec<String>,
     watch_values: HashMap<String, String>,
     watch_input_open: bool,
@@ -1721,6 +1723,8 @@ impl VSCodeClone {
             debug_variables_request: None,
             debug_eval_requests: HashMap::new(),
             debug_watch_requests: HashMap::new(),
+            debug_hover_requests: HashMap::new(),
+            debug_hover_values: HashMap::new(),
             watch_expressions: Vec::new(),
             watch_values: HashMap::new(),
             watch_input_open: false,
@@ -4302,6 +4306,8 @@ impl VSCodeClone {
         self.debug_variables_request = None;
         self.debug_eval_requests.clear();
         self.debug_watch_requests.clear();
+        self.debug_hover_requests.clear();
+        self.debug_hover_values.clear();
         self.watch_values.clear();
     }
 
@@ -4335,6 +4341,9 @@ impl VSCodeClone {
                 self.stop_debugging();
             }
             _ => {}
+        }
+        if action != "pause" {
+            self.debug_hover_values.clear();
         }
     }
 
@@ -4431,6 +4440,16 @@ impl VSCodeClone {
                         self.watch_values.insert(expression, format!("error: {message}"));
                     }
                     self.debug_watch_requests.remove(&token);
+                }
+                if let Some(expression) = self.debug_hover_requests.get(&token).cloned() {
+                    if record.starts_with("^done") {
+                        let value = debug::result_value(record, "value").unwrap_or_else(|| "<no value>".into());
+                        self.debug_hover_values.insert(expression, value);
+                    } else if record.starts_with("^error") {
+                        let message = debug::result_value(record, "msg").unwrap_or_else(|| "evaluation failed".into());
+                        self.debug_hover_values.insert(expression, format!("error: {message}"));
+                    }
+                    self.debug_hover_requests.remove(&token);
                 }
                 if let Some(expression) = self.debug_eval_requests.get(&token).cloned() {
                     if record.starts_with("^done") {
@@ -7120,6 +7139,16 @@ impl VSCodeClone {
                         let hover_col = ((hover_pos.x - rect.left() - gutter_w) / char_w).floor().max(0.0) as usize;
                         if let Some((word_start, _, word)) = word_span_at(&tab.content, hover_line, hover_col) {
                             let mut hover_lines = None;
+                            if self.debug_active && self.debug_stopped {
+                                if let Some(value) = self.debug_hover_values.get(&word) {
+                                    hover_lines = Some(vec![format!("{word}: {value}")]);
+                                } else if !self.debug_hover_requests.values().any(|expression| expression == &word) {
+                                    if let Some(client) = &mut self.debug_client {
+                                        let token = client.evaluate(&word);
+                                        self.debug_hover_requests.insert(token, word.clone());
+                                    }
+                                }
+                            }
                             if tab.path.as_ref().and_then(|path| path_lsp_language(path)).is_some() {
                                 if let Some(path) = tab.path.clone() {
                                     let key = (path, hover_line, word_start + 1);

@@ -7120,6 +7120,9 @@ impl VSCodeClone {
         } else if !query.starts_with(':') {
             let mut paths = Vec::new();
             if query.is_empty() {
+                for path in self.recent_workspaces.iter().filter(|path| path.is_dir() && **path != self.workspace).take(5) {
+                    entries.push((format!("{}  —  recent folder", path.file_name().unwrap_or_default().to_string_lossy()), format!("workspace:{}", path.display())));
+                }
                 for path in &self.recent_files {
                     if path.starts_with(&self.workspace) && path.is_file() && !paths.contains(path) { paths.push(path.clone()); }
                 }
@@ -7204,6 +7207,8 @@ impl VSCodeClone {
                     }
                     self.editor_scroll_target = Some((line as f32 * LINE_H - 95.0).max(0.0));
                 }
+            } else if let Some(path) = action.strip_prefix("workspace:") {
+                self.pending_workspace = Some(PathBuf::from(path));
             } else if let Some(path) = action.strip_prefix("file:") {
                 self.open_file(PathBuf::from(path));
             } else {

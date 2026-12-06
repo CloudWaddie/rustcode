@@ -91,7 +91,11 @@ fn config_dir() -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
     { return std::env::var_os("HOME").map(PathBuf::from).map(|path| path.join("Library/Application Support/rust-code")); }
     #[cfg(all(unix, not(target_os = "macos")))]
-    { return std::env::var_os("HOME").map(PathBuf::from).map(|path| path.join(".config/rust-code")); }
+    {
+        return std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(PathBuf::from).map(|path| path.join(".config")))
+            .map(|path| path.join("rust-code"));
+    }
 }
 
 fn keybinding_file() -> Option<PathBuf> {

@@ -5304,7 +5304,11 @@ impl VSCodeClone {
                             }
                             Key::D => bytes.push(4),
                             Key::L => bytes.extend_from_slice(b"\x0c"),
-                            Key::V => {},
+                            Key::V => {
+                                if let Ok(mut clipboard) = arboard::Clipboard::new() {
+                                    if let Ok(text) = clipboard.get_text() { bytes.extend_from_slice(text.as_bytes()); }
+                                }
+                            }
                             _ => {}
                         }
                     } else {

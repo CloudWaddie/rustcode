@@ -2671,6 +2671,8 @@ impl VSCodeClone {
                 "editor.action.foldAll" => self.fold_all_regions(),
                 "editor.action.unfoldAll" => self.unfold_all_regions(),
                 "workbench.action.toggleZenMode" => self.toggle_zen_mode(),
+                "workbench.action.toggleCenteredLayout" => self.toggle_centered_layout(),
+                "workbench.action.toggleFullScreen" => ctx.send_viewport_cmd(ViewportCommand::Fullscreen(!ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)))),
                 "workbench.action.tasks.build" => build_task = true,
                 "workbench.action.debug.start" => start_debug = true,
                 "workbench.action.debug.run" => run_without_debug = true,

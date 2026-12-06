@@ -214,6 +214,47 @@ fn folded_hidden_lines(lines: &[&str], folded: &HashSet<usize>) -> HashSet<usize
     hidden
 }
 
+fn line_col_at_char(text: &str, target: usize) -> (usize, usize) {
+    let mut index = 0usize;
+    for (line, text) in text.lines().enumerate() {
+        let len = text.chars().count();
+        if target <= index + len { return (line, target.saturating_sub(index)); }
+        index += len + 1;
+    }
+    let line = text.lines().count().saturating_sub(1);
+    (line, text.lines().last().map(|line| line.chars().count()).unwrap_or(0))
+}
+
+fn char_index_at_line_col(text: &str, target_line: usize, target_col: usize) -> usize {
+    let mut index = 0usize;
+    for (line, text) in text.lines().enumerate() {
+        let len = text.chars().count();
+        if line == target_line { return index + target_col.min(len); }
+        index += len + 1;
+    }
+    index
+}
+
+fn char_diff_range(old: &str, new: &str) -> (usize, usize, usize) {
+    let old_chars: Vec<char> = old.chars().collect();
+    let new_chars: Vec<char> = new.chars().collect();
+    let mut start = 0usize;
+    while start < old_chars.len() && start < new_chars.len() && old_chars[start] == new_chars[start] { start += 1; }
+    let mut old_end = old_chars.len();
+    let mut new_end = new_chars.len();
+    while old_end > start && new_end > start && old_chars[old_end - 1] == new_chars[new_end - 1] {
+        old_end -= 1;
+        new_end -= 1;
+    }
+    (start, old_end, new_end)
+}
+
+fn replace_char_range(text: &str, start: usize, end: usize, replacement: &str) -> String {
+    let byte_at = |chars: usize| text.char_indices().nth(chars).map(|(index, _)| index).unwrap_or(text.len());
+    let (start, end) = (byte_at(start.min(text.chars().count())), byte_at(end.min(text.chars().count())));
+    format!("{}{}{}", &text[..start], replacement, &text[end..])
+}
+
 fn visual_line_index(line: usize, hidden: &HashSet<usize>) -> Option<usize> {
     if hidden.contains(&line) { return None; }
     Some(line.saturating_sub(hidden.iter().filter(|hidden_line| **hidden_line < line).count()))
@@ -458,6 +499,8 @@ struct EditorTab {
     cursor_line: usize,
     cursor_col: usize,
     folded_lines: HashSet<usize>,
+    extra_cursors: Vec<usize>,
+    extra_selections: Vec<(usize, usize)>,
     image: Option<image::RgbaImage>,
 }
 
@@ -479,6 +522,8 @@ impl EditorTab {
             cursor_line: 0,
             cursor_col: 0,
             folded_lines: HashSet::new(),
+            extra_cursors: Vec::new(),
+            extra_selections: Vec::new(),
             image: None,
         }
     }
@@ -506,6 +551,8 @@ impl EditorTab {
             cursor_line: 0,
             cursor_col: 0,
             folded_lines: HashSet::new(),
+            extra_cursors: Vec::new(),
+            extra_selections: Vec::new(),
             image: image_data,
         }
     }
@@ -527,6 +574,8 @@ impl EditorTab {
             cursor_line: 0,
             cursor_col: 0,
             folded_lines: HashSet::new(),
+            extra_cursors: Vec::new(),
+            extra_selections: Vec::new(),
             image: None,
         }
     }
@@ -548,6 +597,8 @@ impl EditorTab {
             cursor_line: 0,
             cursor_col: 0,
             folded_lines: HashSet::new(),
+            extra_cursors: Vec::new(),
+            extra_selections: Vec::new(),
             image: None,
         }
     }
@@ -569,6 +620,8 @@ impl EditorTab {
             cursor_line: 0,
             cursor_col: 0,
             folded_lines: HashSet::new(),
+            extra_cursors: Vec::new(),
+            extra_selections: Vec::new(),
             image: None,
         }
     }
@@ -934,6 +987,7 @@ pub struct VSCodeClone {
     editor_selection_len: usize,
     editor_selection_start: usize,
     editor_selection_end: usize,
+    previous_primary_cursor: usize,
     editor_focused: bool,
     auto_close_backtrack: usize,
     overtype_forward: usize,
@@ -1093,6 +1147,7 @@ pub struct VSCodeClone {
     completion_explicit: bool,
     select_all_pending: bool,
     select_word_pending: bool,
+    select_all_occurrences_pending: bool,
     select_next_occurrence_pending: bool,
     smart_home_pending: bool,
     smart_home_target: usize,
@@ -1209,6 +1264,7 @@ impl VSCodeClone {
             editor_selection_len: 0,
             editor_selection_start: 0,
             editor_selection_end: 0,
+            previous_primary_cursor: 0,
             editor_focused: false,
             auto_close_backtrack: 0,
             overtype_forward: 0,
@@ -1370,6 +1426,7 @@ impl VSCodeClone {
             completion_explicit: false,
             select_all_pending: false,
             select_word_pending: false,
+            select_all_occurrences_pending: false,
             select_next_occurrence_pending: false,
             smart_home_pending: false,
             smart_home_target: 0,
@@ -2436,6 +2493,8 @@ impl VSCodeClone {
         let mut build_task = false;
         let mut workspace_symbols = false;
         let mut select_word = false;
+        let mut add_cursor_direction = 0isize;
+        let mut select_all_occurrences = false;
         let mut select_line = false;
         let mut expand_selection = false;
         let mut shrink_selection = false;
@@ -2552,7 +2611,8 @@ impl VSCodeClone {
                     if modifiers.ctrl && !modifiers.shift && *key == Key::D {
                         if self.editor_selection_len > 0 { self.select_next_occurrence_pending = true; } else { select_word = true; }
                     }
-                    if modifiers.ctrl && !modifiers.shift && *key == Key::L { select_line = true; }
+                    if modifiers.ctrl && modifiers.shift && *key == Key::L { select_all_occurrences = true; }
+                    else if modifiers.ctrl && !modifiers.shift && *key == Key::L { select_line = true; }
                     if modifiers.ctrl && modifiers.shift && *key == Key::M { bottom_panel_tab = Some(0); }
                     if modifiers.ctrl && modifiers.shift && *key == Key::U { bottom_panel_tab = Some(1); }
                     if modifiers.ctrl && modifiers.shift && *key == Key::Y { bottom_panel_tab = Some(2); }
@@ -2565,8 +2625,10 @@ impl VSCodeClone {
                     else if modifiers.ctrl && !modifiers.shift && *key == Key::CloseBracket { indent_line = true; }
                     if modifiers.ctrl && modifiers.shift && *key == Key::OpenBracket { fold_region = true; }
                     else if modifiers.ctrl && !modifiers.shift && *key == Key::OpenBracket { outdent_line = true; }
-                    if modifiers.alt && modifiers.shift && *key == Key::ArrowDown { copy_line = Some(1); }
-                    if modifiers.alt && modifiers.shift && *key == Key::ArrowUp { copy_line = Some(-1); }
+                    if modifiers.ctrl && modifiers.alt && *key == Key::ArrowDown { add_cursor_direction = 1; }
+                    else if modifiers.ctrl && modifiers.alt && *key == Key::ArrowUp { add_cursor_direction = -1; }
+                    else if modifiers.alt && modifiers.shift && *key == Key::ArrowDown { copy_line = Some(1); }
+                    else if modifiers.alt && modifiers.shift && *key == Key::ArrowUp { copy_line = Some(-1); }
                     if modifiers.alt && modifiers.shift && *key == Key::A { block_comment = true; }
                     if modifiers.alt && !modifiers.shift && *key == Key::Z { toggle_word_wrap = true; }
                     if modifiers.alt && !modifiers.shift && *key == Key::ArrowLeft { navigate_history = -1; }
@@ -2713,6 +2775,20 @@ impl VSCodeClone {
                 _ => self.notify(format!("Unsupported keybinding command: {command}")),
             }
         }
+        if add_cursor_direction != 0 {
+            if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                let target_line = tab.cursor_line.saturating_add_signed(add_cursor_direction);
+                if target_line < editor_line_count(&tab.content) {
+                    let index = char_index_at_line_col(&tab.content, target_line, tab.cursor_col);
+                    if index != char_index_at_line_col(&tab.content, tab.cursor_line, tab.cursor_col) && !tab.extra_cursors.contains(&index) {
+                        tab.extra_cursors.push(index);
+                        tab.extra_cursors.sort_unstable();
+                        tab.extra_cursors.dedup();
+                    }
+                }
+            }
+        }
+        if select_all_occurrences { self.select_all_occurrences_pending = true; }
         if save { self.save_active(); }
         if go_definition { self.go_to_definition(); }
         if go_implementation { self.go_to_implementation(); }
@@ -5464,6 +5540,8 @@ impl VSCodeClone {
                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                     .auto_shrink([false, false]);
                 if let Some(offset) = scroll_target { scroll_area = scroll_area.vertical_scroll_offset(offset); }
+                let content_before_edit = tab.content.clone();
+                let primary_before_edit = self.previous_primary_cursor;
                 let scroll_output = scroll_area.show(ui, |ui| {
                         egui::TextEdit::multiline(&mut tab.content)
                             .interactive(!tab.read_only && !self.command_palette)
@@ -5482,6 +5560,10 @@ impl VSCodeClone {
                 if output.response.clicked() && ui.input(|i| i.modifiers.ctrl) && clicked_editor_link.is_none() { self.pending_go_definition = true; }
                 if output.response.secondary_clicked() {
                     self.editor_menu = ui.input(|i| i.pointer.interact_pos());
+                }
+                if output.response.clicked() && !ui.input(|i| i.modifiers.ctrl || i.modifiers.alt) {
+                    tab.extra_cursors.clear();
+                    tab.extra_selections.clear();
                 }
                 if let Some(cursor) = output.cursor_range {
                     if output.response.changed() && !self.snippet_tabstops.is_empty() && self.snippet_tabstop_index < self.snippet_tabstops.len() {
@@ -5510,6 +5592,93 @@ impl VSCodeClone {
                     let before = tab.content.chars().take(ccursor.index.0).collect::<String>();
                     tab.cursor_line = before.matches('\n').count();
                     tab.cursor_col = before.rsplit('\n').next().map(|s| s.chars().count()).unwrap_or(0);
+                    let primary_after_edit = ccursor.index.0;
+                    if output.response.changed() && (!tab.extra_cursors.is_empty() || !tab.extra_selections.is_empty()) {
+                        let (diff_start, old_end, new_end) = char_diff_range(&content_before_edit, &tab.content);
+                        let inserted: String = tab.content.chars().skip(diff_start).take(new_end.saturating_sub(diff_start)).collect();
+                        let removed_len = old_end.saturating_sub(diff_start);
+                        let primary_delta = new_end as isize - old_end as isize;
+                        let backward_delete = inserted.is_empty() && primary_before_edit >= old_end;
+                        let mut targets: Vec<(usize, usize, bool)> = Vec::new();
+                        targets.extend(tab.extra_selections.iter().map(|(start, end)| (*start, *end, true)));
+                        targets.extend(tab.extra_cursors.iter().map(|position| (*position, *position, false)));
+                        targets.sort_by_key(|(start, _, _)| usize::MAX.saturating_sub(*start));
+                        let mut rewritten = tab.content.clone();
+                        let mut next_selections = Vec::new();
+                        let mut next_cursors = Vec::new();
+                        let mut primary_shift = 0isize;
+                        for (mut start, mut end, had_selection) in targets {
+                            let adjust = |position: usize| {
+                                if position >= old_end { position.saturating_add_signed(primary_delta) } else { position }
+                            };
+                            start = adjust(start);
+                            end = adjust(end);
+                            let (edit_start, edit_end) = if had_selection || !inserted.is_empty() {
+                                (start, end)
+                            } else if backward_delete {
+                                (start.saturating_sub(removed_len), start)
+                            } else {
+                                (start, start.saturating_add(removed_len))
+                            };
+                            let before_len = rewritten.chars().count();
+                            rewritten = replace_char_range(&rewritten, edit_start.min(before_len), edit_end.min(before_len), &inserted);
+                            let delta = inserted.chars().count() as isize - edit_end.saturating_sub(edit_start) as isize;
+                            if edit_start < primary_after_edit { primary_shift += delta; }
+                            let cursor_position = edit_start + inserted.chars().count();
+                            if had_selection {
+                                next_selections.push((edit_start, cursor_position));
+                            } else {
+                                next_cursors.push(cursor_position);
+                            }
+                        }
+                        tab.content = rewritten;
+                        tab.extra_selections = next_selections;
+                        tab.extra_cursors = next_cursors;
+                        if primary_shift != 0 {
+                            let shifted = primary_after_edit.saturating_add_signed(primary_shift);
+                            let mut state = output.state.clone();
+                            state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(shifted))));
+                            state.store(ui.ctx(), output.response.id);
+                        }
+                    } else if !output.response.changed() && primary_after_edit != self.previous_primary_cursor {
+                        let delta = primary_after_edit as isize - self.previous_primary_cursor as isize;
+                        for position in &mut tab.extra_cursors { *position = position.saturating_add_signed(delta); }
+                        for (start, end) in &mut tab.extra_selections {
+                            *start = start.saturating_add_signed(delta);
+                            *end = end.saturating_add_signed(delta);
+                        }
+                    }
+                    self.previous_primary_cursor = primary_after_edit;
+                }
+                if !tab.extra_cursors.is_empty() || !tab.extra_selections.is_empty() {
+                    let char_w = ui.fonts_mut(|f| f.glyph_width(&mono(14.0), 'm'));
+                    let paint_cursor = |position: usize| {
+                        let (line, col) = line_col_at_char(&tab.content, position);
+                        if let Some(visual) = visual_line_index(line, &hidden_editor_lines) {
+                            let x = rect.left() + gutter_w + col as f32 * char_w;
+                            let y = rect.top() + visual as f32 * LINE_H - self.editor_scroll;
+                            if y >= rect.top() - LINE_H && y <= rect.bottom() {
+                                p.line_segment([Pos2::new(x, y + 2.0), Pos2::new(x, y + LINE_H - 2.0)], Stroke::new(1.2, EDITOR_FG));
+                            }
+                        }
+                    };
+                    for position in &tab.extra_cursors { paint_cursor(*position); }
+                    for (start, end) in tab.extra_selections.clone() {
+                        let (start_line, start_col) = line_col_at_char(&tab.content, start);
+                        let (end_line, end_col) = line_col_at_char(&tab.content, end);
+                        for line in start_line..=end_line.max(start_line) {
+                            let line_len = tab.content.lines().nth(line).map(|line| line.chars().count()).unwrap_or(0);
+                            let from = if line == start_line { start_col } else { 0 };
+                            let to = if line == end_line { end_col } else { line_len };
+                            if to <= from { continue; }
+                            if let Some(visual) = visual_line_index(line, &hidden_editor_lines) {
+                                let x = rect.left() + gutter_w + from as f32 * char_w;
+                                let y = rect.top() + visual as f32 * LINE_H - self.editor_scroll + 2.0;
+                                p.rect_filled(Rect::from_min_size(Pos2::new(x, y), Vec2::new((to - from) as f32 * char_w, LINE_H - 4.0)), CornerRadius::ZERO, Color32::from_rgba_unmultiplied(0x39, 0x94, 0xbc, 58));
+                            }
+                        }
+                        paint_cursor(end);
+                    }
                 }
                 if !tab.welcome && !tab.settings_ui && !tab.keybindings_ui {
                     let chars: Vec<char> = tab.content.chars().collect();
@@ -5773,13 +5942,42 @@ impl VSCodeClone {
                             if let Some(found_byte) = found {
                                 let start_char = tab.content[..found_byte].chars().count();
                                 let len_chars = needle.chars().count();
+                                if start_char != self.editor_selection_start {
+                                    let current = (self.editor_selection_start, self.editor_selection_end);
+                                    if !tab.extra_selections.contains(&current) { tab.extra_selections.push(current); }
+                                }
                                 let mut state = output.state.clone();
                                 state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(start_char), egui::text::CCursor::new(start_char + len_chars))));
                                 state.store(ui.ctx(), output.response.id);
+                                self.previous_primary_cursor = start_char + len_chars;
                             }
                         }
                     }
                     self.select_next_occurrence_pending = false;
+                }
+                if self.select_all_occurrences_pending {
+                    if self.editor_selection_len > 0 {
+                        let byte_at = |chars: usize| tab.content.char_indices().nth(chars).map(|(index, _)| index).unwrap_or(tab.content.len());
+                        let start_byte = byte_at(self.editor_selection_start);
+                        let end_byte = byte_at(self.editor_selection_end);
+                        if start_byte < end_byte && end_byte <= tab.content.len() {
+                            let needle = tab.content[start_byte..end_byte].to_string();
+                            let mut ranges = Vec::new();
+                            for (byte, _) in tab.content.match_indices(&needle) {
+                                let start = tab.content[..byte].chars().count();
+                                ranges.push((start, start + needle.chars().count()));
+                            }
+                            if ranges.len() > 1 {
+                                let primary = ranges.pop().unwrap();
+                                tab.extra_selections = ranges;
+                                let mut state = output.state.clone();
+                                state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(primary.0), egui::text::CCursor::new(primary.1))));
+                                state.store(ui.ctx(), output.response.id);
+                                self.previous_primary_cursor = primary.1;
+                            }
+                        }
+                    }
+                    self.select_all_occurrences_pending = false;
                 }
                 if self.snippet_advance_pending {
                     if !self.snippet_tabstops.is_empty() {

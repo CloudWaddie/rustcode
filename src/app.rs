@@ -970,7 +970,7 @@ impl VSCodeClone {
             settings_scroll: 0.0,
             keybinding_query: String::new(),
             minimap_enabled: true,
-            inlay_hints_enabled: false,
+            inlay_hints_enabled: true,
             line_numbers_enabled: true,
             auto_save: false,
             format_on_save: false,

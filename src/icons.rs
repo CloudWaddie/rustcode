@@ -1,7 +1,7 @@
 pub const FILES: char = '\u{eaf0}';
 pub const SEARCH: char = '\u{ea6d}';
 pub const SOURCE_CONTROL: char = '\u{ea68}';
-pub const RUN: char = '\u{eb2c}';
+pub const RUN: char = '\u{eb91}';
 pub const EXTENSIONS: char = '\u{eae6}';
 pub const ACCOUNT: char = '\u{eb99}';
 pub const SETTINGS_GEAR: char = '\u{eb51}';

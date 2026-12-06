@@ -1864,6 +1864,7 @@ pub struct VSCodeClone {
     popup_open_frame: u64,
     command_palette: bool,
     confirm_close: Option<usize>,
+    editor_context_menu: Option<Pos2>,
     confirm_replace_all: bool,
     confirm_discard: Option<PathBuf>,
     confirm_git_sync: bool,
@@ -2338,6 +2339,7 @@ impl VSCodeClone {
             popup_open_frame: 0,
             command_palette: false,
             confirm_close: None,
+            editor_context_menu: None,
             confirm_replace_all: false,
             confirm_discard: None,
             confirm_git_sync: false,
@@ -4999,6 +5001,7 @@ impl VSCodeClone {
         self.draw_menu_overlay(ui, rect);
         self.draw_command_palette(ui, rect);
         self.draw_ctrl_tab_switcher(ui, rect);
+        self.draw_editor_context_menu(ui, rect);
         self.draw_confirm_close(ui, rect);
         self.draw_confirm_replace_all(ui, rect);
         self.draw_confirm_discard(ui, rect);
@@ -8685,6 +8688,11 @@ impl VSCodeClone {
 
     fn draw_code_editor(&mut self, ui: &mut Ui, rect: Rect) {
         let mut p = ui.painter().clone();
+        if ui.input(|i| i.pointer.secondary_pressed()) {
+            if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
+                if rect.contains(pos) { self.editor_context_menu = Some(pos); }
+            }
+        }
         p.set_clip_rect(rect.intersect(ui.clip_rect()));
         p.rect_filled(rect, CornerRadius::ZERO, EDITOR_BG());
         let gutter_w = 75.0;
@@ -13009,7 +13017,7 @@ impl VSCodeClone {
             ("UTF-16 LE", FileEncoding::Utf16Le),
             ("UTF-16 BE", FileEncoding::Utf16Be),
         ];
-        let width = 230.0;
+        let width = 258.0;
         let height = entries.len() as f32 * 48.0 + 60.0;
         let rect = Rect::from_min_size(Pos2::new(root.right() - width - 105.0, root.bottom() - height - STATUS_H - 4.0), Vec2::new(width, height));
         let p = ui.painter().clone();
@@ -13471,6 +13479,67 @@ impl VSCodeClone {
         if Self::text_button(ui, replace, "Replace All", "confirm-replace-all", true) || (self.confirm_replace_all && ui.input(|i| i.key_pressed(Key::Enter))) {
             self.replace_all_files();
             self.confirm_replace_all = false;
+        }
+    }
+
+    fn draw_editor_context_menu(&mut self, ui: &mut Ui, root: Rect) {
+        let Some(pos) = self.editor_context_menu else { return; };
+        let items: [(&str, &str); 8] = [
+            ("Go to Definition", "definition"),
+            ("Go to References", "references"),
+            ("Peek Definition", "peek"),
+            ("Rename Symbol", "rename"),
+            ("Format Document", "format"),
+            ("-", ""),
+            ("Go to Symbol in Editor...", "symbol"),
+            ("Command Palette...", "palette"),
+        ];
+        let width = 258.0;
+        let row_h = 24.0;
+        let height = items.len() as f32 * row_h + 10.0;
+        let x = pos.x.min(root.right() - width - 6.0);
+        let y = pos.y.min(root.bottom() - height - 6.0);
+        let menu = Rect::from_min_size(Pos2::new(x, y), Vec2::new(width, height));
+        let p = ui.painter().clone();
+        p.rect_filled(menu, CornerRadius::same(5), PANEL_ALT());
+        p.rect_stroke(menu, CornerRadius::same(5), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
+        let keys: [(&str, &str); 8] = [
+            ("F12", ""), ("Shift+F12", ""), ("Alt+F12", ""), ("F2", ""), ("Shift+Alt+F", ""), ("", ""), ("Ctrl+Shift+O", ""), ("Ctrl+Shift+P", ""),
+        ];
+        let mut action: Option<&str> = None;
+        let mut my = menu.top() + 5.0;
+        for (index, (label, id)) in items.iter().enumerate() {
+            if *label == "-" {
+                let line_y = my + row_h / 2.0;
+                p.line_segment([Pos2::new(menu.left() + 10.0, line_y), Pos2::new(menu.right() - 10.0, line_y)], Stroke::new(1.0, BORDER()));
+                my += row_h;
+                continue;
+            }
+            let row = Rect::from_min_size(Pos2::new(menu.left() + 4.0, my), Vec2::new(width - 8.0, row_h));
+            let response = Self::hover_response(ui, row, &format!("editor-ctx-{id}"));
+            if response.hovered() { p.rect_filled(row, CornerRadius::same(3), BUTTON()); }
+            p.text(row.left_center() + Vec2::new(12.0, 0.0), Align2::LEFT_CENTER, *label, font(11.5), FG());
+            if !keys[index].0.is_empty() {
+                p.text(row.right_center() + Vec2::new(-10.0, 0.0), Align2::RIGHT_CENTER, keys[index].0, font(10.5), FG_DIM());
+            }
+            if response.clicked() { action = Some(id); }
+            my += row_h;
+        }
+        if ui.input(|i| i.key_pressed(Key::Escape)) || (ui.input(|i| i.pointer.primary_pressed()) && ui.input(|i| i.pointer.interact_pos()).is_some_and(|click| !menu.contains(click))) {
+            self.editor_context_menu = None;
+        }
+        if let Some(id) = action {
+            self.editor_context_menu = None;
+            match id {
+                "definition" => self.go_to_definition(),
+                "references" => self.find_references(),
+                "peek" => self.peek_definition_at_cursor(),
+                "rename" => self.open_symbol_rename(),
+                "format" => self.format_active_document(),
+                "symbol" => { self.command_palette = true; self.command_query = "@".into(); self.command_selected = 0; }
+                "palette" => { self.command_palette = true; self.command_query = ">".into(); self.command_selected = 0; }
+                _ => {}
+            }
         }
     }
 

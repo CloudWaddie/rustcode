@@ -4289,7 +4289,7 @@ impl VSCodeClone {
                     if *key == Key::I && modifiers.ctrl && self.ctrl_k_at.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2)) {
                         keyboard_hover = true;
                     }
-                    if *key == Key::M && modifiers.ctrl && !modifiers.shift && self.ctrl_k_at.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2)) {
+                    if *key == Key::M && !modifiers.shift && self.ctrl_k_at.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2)) {
                         self.language_menu_open = true;
                         self.ctrl_k_at = None;
                     }

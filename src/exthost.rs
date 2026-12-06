@@ -357,7 +357,11 @@ pendingLines.on('line', (line) => {
     };
     activeEditor = {
       document,
-      selection: { anchor: new vscode.Position(line, character), active: new vscode.Position(line, character), start: new vscode.Position(line, character), end: new vscode.Position(line, character), isEmpty: true },
+      selection: (() => {
+        const start = new vscode.Position(message.selectionStartLine ?? line, message.selectionStartCharacter ?? character);
+        const end = new vscode.Position(message.selectionEndLine ?? line, message.selectionEndCharacter ?? character);
+        return { anchor: start, active: end, start, end, isEmpty: message.selectionEmpty !== false };
+      })(),
       edit(callback) {
         const id = nextEditId++;
         const operations = applyEditOperations(callback);

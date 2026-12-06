@@ -705,6 +705,17 @@ fn folded_hidden_lines(lines: &[&str], folded: &HashSet<usize>) -> HashSet<usize
     hidden
 }
 
+fn line_utf16_col_at_char(text: &str, target: usize) -> (usize, usize) {
+    let mut line = 0usize;
+    let mut col = 0usize;
+    for (index, ch) in text.chars().enumerate() {
+        if index >= target { break; }
+        if ch == '\n' { line += 1; col = 0; }
+        else { col += ch.len_utf16(); }
+    }
+    (line, col)
+}
+
 fn line_col_at_char(text: &str, target: usize) -> (usize, usize) {
     let mut index = 0usize;
     for (line, text) in text.lines().enumerate() {
@@ -2858,16 +2869,28 @@ impl VSCodeClone {
         tab.content.hash(&mut hasher);
         tab.cursor_line.hash(&mut hasher);
         tab.cursor_col.hash(&mut hasher);
+        self.editor_selection_start.hash(&mut hasher);
+        self.editor_selection_end.hash(&mut hasher);
+        self.editor_selection_len.hash(&mut hasher);
         let hash = hasher.finish();
         if self.extension_editor_state.as_ref() == Some(&(path.clone(), hash)) { return; }
         self.extension_editor_state = Some((path.clone(), hash));
         let language = path_lsp_language(&path).unwrap_or("plaintext");
+        let selection_start = self.editor_selection_start.min(self.editor_selection_end);
+        let selection_end = self.editor_selection_start.max(self.editor_selection_end);
+        let (selection_start_line, selection_start_character) = line_utf16_col_at_char(&tab.content, selection_start);
+        let (selection_end_line, selection_end_character) = line_utf16_col_at_char(&tab.content, selection_end);
         self.extension_host.broadcast(&serde_json::json!({
             "type": "activeEditor",
             "file": path.to_string_lossy(),
             "text": tab.content,
             "line": tab.cursor_line,
             "character": tab.cursor_col,
+            "selectionStartLine": selection_start_line,
+            "selectionStartCharacter": selection_start_character,
+            "selectionEndLine": selection_end_line,
+            "selectionEndCharacter": selection_end_character,
+            "selectionEmpty": self.editor_selection_len == 0,
             "language": language
         }));
     }

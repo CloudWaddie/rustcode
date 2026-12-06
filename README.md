@@ -56,7 +56,7 @@ Startup measurements are single-sample informal measurements on this machine. Th
 
 ## Releases and auto-update
 
-Every push to `main` runs the GitHub Actions release workflow in `.github/workflows/release.yml`. The workflow increments the patch version from the newest public `vX.Y.Z` tag, builds a release binary on both `ubuntu-latest` and `windows-latest`, publishes a GitHub Release, and attaches:
+Every push to `main` runs the GitHub Actions release workflow in `.github/workflows/release.yml`. The workflow derives a unique monotonic patch version from the newest public `vX.Y.Z` tag and the workflow run number, builds a release binary on both `ubuntu-latest` and `windows-latest`, publishes a GitHub Release, and attaches:
 
 - `rust-code-linux-x86_64`
 - `rust-code-windows-x86_64.exe`

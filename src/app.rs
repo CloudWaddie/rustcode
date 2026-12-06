@@ -494,6 +494,7 @@ pub struct VSCodeClone {
     pending_workspace: Option<PathBuf>,
     folder_picker_rx: Option<std::sync::mpsc::Receiver<String>>,
     file_picker_rx: Option<std::sync::mpsc::Receiver<String>>,
+    save_as_rx: Option<std::sync::mpsc::Receiver<String>>,
     renaming_path: Option<PathBuf>,
     rename_name: String,
     outline_expanded: bool,
@@ -675,6 +676,7 @@ impl VSCodeClone {
             pending_workspace: None,
             folder_picker_rx: None,
             file_picker_rx: None,
+            save_as_rx: None,
             renaming_path: None,
             rename_name: String::new(),
             outline_expanded: false,
@@ -1136,6 +1138,7 @@ impl VSCodeClone {
         }
         let mut save = false;
         let mut save_all = false;
+        let mut save_as = false;
         let mut keybindings = false;
         let mut chord_k = false;
         let mut palette = false;
@@ -1175,6 +1178,8 @@ impl VSCodeClone {
                     if modifiers.ctrl && *key == Key::K && !modifiers.shift { chord_k = true; }
                     if *key == Key::S && self.ctrl_k_at.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2)) {
                         if modifiers.ctrl { keybindings = true; } else { save_all = true; }
+                    } else if modifiers.ctrl && modifiers.shift && *key == Key::S {
+                        save_as = true;
                     } else if modifiers.ctrl && *key == Key::S {
                         save = true;
                     }
@@ -1267,6 +1272,7 @@ impl VSCodeClone {
         if chord_k { self.ctrl_k_at = Some(std::time::Instant::now()); }
         if keybindings { self.open_keybindings(); self.ctrl_k_at = None; }
         if save_all { self.save_all(); self.ctrl_k_at = None; }
+        if save_as { self.open_save_as_picker(); }
         if sidebar { self.sidebar_visible = !self.sidebar_visible; }
         if panel { self.panel_visible = !self.panel_visible; }
         if close { let ix = self.active_tab; self.close_tab(ix); }
@@ -3994,7 +4000,7 @@ Log (Extension Host): No extension host running".to_string(),
     fn draw_menu_overlay(&mut self, ui: &mut Ui, root: Rect) {
         let Some(menu) = self.open_menu else { return; };
         let menus: &[(&str, &str)] = match menu {
-            "File" => &[("New Text File", "Ctrl+N"), ("New File...", ""), ("Open File...", "Ctrl+O"), ("Open Folder...", "Ctrl+K Ctrl+O"), ("Save", "Ctrl+S"), ("Save All", "Ctrl+K S"), ("Close Editor", "Ctrl+W")],
+            "File" => &[("New Text File", "Ctrl+N"), ("New File...", ""), ("Open File...", "Ctrl+O"), ("Open Folder...", "Ctrl+K Ctrl+O"), ("Save", "Ctrl+S"), ("Save As...", "Ctrl+Shift+S"), ("Save All", "Ctrl+K S"), ("Close Editor", "Ctrl+W")],
             "Edit" => &[("Undo", "Ctrl+Z"), ("Redo", "Ctrl+Y"), ("Cut", "Ctrl+X"), ("Copy", "Ctrl+C"), ("Paste", "Ctrl+V"), ("Find", "Ctrl+F")],
             "View" => &[("Command Palette...", "Ctrl+Shift+P"), ("Explorer", "Ctrl+Shift+E"), ("Search", "Ctrl+Shift+F"), ("Toggle Side Bar", "Ctrl+B"), ("Toggle Panel", "Ctrl+J")],
             "gear" => &[("Settings", "Ctrl+,"), ("Extensions", "Ctrl+Shift+X"), ("Keyboard Shortcuts", "Ctrl+K Ctrl+S")],
@@ -4034,6 +4040,7 @@ Log (Extension Host): No extension host running".to_string(),
             match action.as_str() {
                 "Save" => self.save_active(),
                 "Save All" => self.save_all(),
+                "Save As..." => self.open_save_as_picker(),
                 "Command Palette..." => { self.command_palette = true; self.command_query = ">".into(); self.command_selected = 0; }
                 "Toggle Side Bar" => self.sidebar_visible = !self.sidebar_visible,
                 "Explorer" => { self.activity = Activity::Explorer; self.sidebar_visible = true; }
@@ -4279,6 +4286,27 @@ Log (Extension Host): No extension host running".to_string(),
         if ui.input(|i| i.key_pressed(Key::Escape)) { self.renaming_path = None; }
     }
 
+    fn open_save_as_picker(&mut self) {
+        #[cfg(target_os = "linux")]
+        if std::process::Command::new("kdialog").arg("--version").output().is_ok() {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let start = self.workspace.clone();
+            std::thread::spawn(move || {
+                if let Ok(output) = std::process::Command::new("kdialog")
+                    .arg("--getsavefilename")
+                    .arg(start)
+                    .output()
+                {
+                    if output.status.success() {
+                        let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                        if !path.is_empty() { let _ = tx.send(path); }
+                    }
+                }
+            });
+            self.save_as_rx = Some(rx);
+        }
+    }
+
     fn open_file_picker(&mut self) {
         #[cfg(target_os = "linux")]
         if std::process::Command::new("kdialog").arg("--version").output().is_ok() {
@@ -4514,6 +4542,7 @@ Log (Extension Host): No extension host running".to_string(),
                 ("Move Line Up", "move-line-up"),
                 ("File: Save", "save"),
                 ("File: Save All", "save-all"),
+                ("File: Save As...", "save-as"),
                 ("File: New File", "new"),
                 ("File: Open File...", "open-file"),
                 ("File: Open Folder...", "open-folder"),
@@ -4680,6 +4709,7 @@ Log (Extension Host): No extension host running".to_string(),
             match action.as_str() {
                 "save" => self.save_active(),
                 "save-all" => self.save_all(),
+                "save-as" => self.open_save_as_picker(),
                 "toggle-comment" => self.toggle_active_line_comment(),
                 "delete-line" => self.delete_active_line(),
                 "copy-line-down" => self.copy_active_line(1),
@@ -4812,6 +4842,21 @@ impl eframe::App for VSCodeClone {
             if let Ok(path) = rx.try_recv() {
                 self.open_file(PathBuf::from(path));
                 self.file_picker_rx = None;
+            }
+        }
+        if let Some(rx) = &self.save_as_rx {
+            if let Ok(path) = rx.try_recv() {
+                let path = PathBuf::from(path);
+                if let Some(tab) = self.tabs.get_mut(self.active_tab).filter(|tab| !tab.welcome && !tab.settings_ui && !tab.keybindings_ui) {
+                    if fs::write(&path, &tab.content).is_ok() {
+                        tab.saved = tab.content.clone();
+                        tab.title = path.file_name().unwrap_or_default().to_string_lossy().to_string();
+                        tab.modified_time = fs::metadata(&path).and_then(|metadata| metadata.modified()).ok();
+                        tab.path = Some(path);
+                        self.refresh_files();
+                    }
+                }
+                self.save_as_rx = None;
             }
         }
         if let Some(path) = self.pending_workspace.take() {

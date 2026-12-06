@@ -70,7 +70,7 @@ function outputChannel(name) {
     name,
     appendLine(value) { send({ type: 'output', name, message: String(value) }); },
     append(value) { send({ type: 'output', name, message: String(value) }); },
-    clear() {}, dispose() {}, hide() {}, show() {}
+    clear() {}, dispose() {}, hide() {}, show() { send({ type: 'outputChannelShow', name }); }
   };
 }
 function positionValue(position) {

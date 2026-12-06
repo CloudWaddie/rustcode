@@ -12735,6 +12735,10 @@ impl eframe::App for VSCodeClone {
                     let message = event.value.get("message").and_then(serde_json::Value::as_str).unwrap_or_default();
                     self.output_log.push(format!("[{name}] {message}"));
                 }
+                "outputChannelShow" => {
+                    self.panel_visible = true;
+                    self.bottom_tab = 1;
+                }
                 "terminal" => {
                     self.panel_visible = true;
                     self.bottom_tab = 3;

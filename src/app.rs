@@ -605,6 +605,7 @@ pub struct VSCodeClone {
     activity: Activity,
     sidebar_visible: bool,
     zen_mode: bool,
+    centered_layout: bool,
     chat_visible: bool,
     panel_visible: bool,
     info_visible: bool,
@@ -860,6 +861,7 @@ impl VSCodeClone {
             activity: Activity::Explorer,
             sidebar_visible: true,
             zen_mode: false,
+            centered_layout: false,
             chat_visible: true,
             panel_visible: false,
             info_visible: true,
@@ -2646,6 +2648,10 @@ impl VSCodeClone {
         self.zen_mode = !self.zen_mode;
     }
 
+    fn toggle_centered_layout(&mut self) {
+        self.centered_layout = !self.centered_layout;
+    }
+
     fn draw_workbench(&mut self, ui: &mut Ui, rect: Rect) {
         let mut x = rect.left();
         if !self.zen_mode {
@@ -2711,7 +2717,14 @@ impl VSCodeClone {
                 self.panel_height = (self.panel_height - response.drag_delta().y).clamp(110.0, 420.0);
             }
         }
-        let editor_rect = Rect::from_min_max(Pos2::new(x, rect.top()), Pos2::new(editor_right, rect.bottom() - bottom_panel_h));
+        let mut editor_rect = Rect::from_min_max(Pos2::new(x, rect.top()), Pos2::new(editor_right, rect.bottom() - bottom_panel_h));
+        if self.centered_layout && editor_rect.width() > 1010.0 {
+            let content_width = 980.0;
+            let left = editor_rect.center().x - content_width * 0.5;
+            editor_rect = Rect::from_min_max(Pos2::new(left, editor_rect.top()), Pos2::new(left + content_width, editor_rect.bottom()));
+            ui.painter().line_segment([editor_rect.left_top(), editor_rect.left_bottom()], Stroke::new(1.0, BORDER));
+            ui.painter().line_segment([editor_rect.right_top(), editor_rect.right_bottom()], Stroke::new(1.0, BORDER));
+        }
         if self.editor_split {
             let left = Rect::from_min_max(editor_rect.min, Pos2::new(editor_rect.left() + editor_rect.width() * 0.5, editor_rect.bottom()));
             let right = Rect::from_min_max(Pos2::new(left.right(), editor_rect.top()), editor_rect.max);
@@ -7390,6 +7403,7 @@ impl VSCodeClone {
                 ("View: Toggle Minimap", "minimap"),
                 ("Selection: Select Line", "select-line"),
                 ("View: Toggle Zen Mode", "toggle-zen"),
+                ("View: Toggle Centered Layout", "toggle-centered"),
                 ("Go to Definition", "go-definition"),
                 ("Go to Implementation", "go-implementation"),
                 ("Go to Type Definition", "go-type-definition"),
@@ -7616,6 +7630,7 @@ impl VSCodeClone {
                 "minimap" => { self.minimap_enabled = !self.minimap_enabled; self.save_user_settings(); }
                 "select-line" => self.select_line_pending = true,
                 "toggle-zen" => self.toggle_zen_mode(),
+                "toggle-centered" => self.toggle_centered_layout(),
                 "go-definition" => self.go_to_definition(),
                 "go-implementation" => self.go_to_implementation(),
                 "go-type-definition" => self.go_to_type_definition(),

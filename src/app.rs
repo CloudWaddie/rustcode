@@ -3684,6 +3684,36 @@ impl VSCodeClone {
                     tab.cursor_line = before.matches('\n').count();
                     tab.cursor_col = before.rsplit('\n').next().map(|s| s.chars().count()).unwrap_or(0);
                 }
+                if !tab.welcome && !tab.settings_ui && !tab.keybindings_ui {
+                    let colors = [
+                        Color32::from_rgb(0xff, 0xd7, 0x00),
+                        Color32::from_rgb(0xda, 0x70, 0xd6),
+                        Color32::from_rgb(0x17, 0x9f, 0xff),
+                    ];
+                    let mut stack: Vec<char> = Vec::new();
+                    let char_w = ui.fonts_mut(|f| f.glyph_width(&mono(14.0), 'm'));
+                    let first_visible = first_line;
+                    let last_visible = (first_line + (rect.height() / LINE_H) as usize + 3).min(tab.content.lines().count());
+                    for (line, text) in tab.content.lines().enumerate() {
+                        for (col, ch) in text.chars().enumerate() {
+                            let depth = match ch {
+                                '(' | '[' | '{' => { let depth = stack.len(); stack.push(ch); Some(depth) }
+                                ')' | ']' | '}' => {
+                                    let expected = match ch { ')' => '(', ']' => '[', _ => '{' };
+                                    if stack.last() == Some(&expected) { stack.pop(); Some(stack.len()) } else { Some(0) }
+                                }
+                                _ => None,
+                            };
+                            if let Some(depth) = depth {
+                                if line >= first_visible && line < last_visible {
+                                    let x = rect.left() + gutter_w + col as f32 * char_w;
+                                    let y = rect.top() + line as f32 * LINE_H - self.editor_scroll + LINE_H * 0.5;
+                                    p.text(Pos2::new(x, y), Align2::LEFT_CENTER, ch.to_string(), mono(14.0), colors[depth % colors.len()]);
+                                }
+                            }
+                        }
+                    }
+                }
                 for (hint_line, hint_col, hint_text) in visible_inlay_hints.iter().take(if self.inlay_hints_enabled { 80 } else { 0 }) {
                     let char_w = ui.fonts_mut(|f| f.glyph_width(&mono(14.0), 'm'));
                     let x = rect.left() + gutter_w + *hint_col as f32 * char_w + 2.0;

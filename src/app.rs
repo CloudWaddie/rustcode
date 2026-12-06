@@ -2082,6 +2082,7 @@ pub struct VSCodeClone {
     lsp_completion_resolve_request: Option<(u64, String)>,
     lsp_completion_resolved: HashSet<String>,
     lsp_completion_docs: HashMap<String, String>,
+    lsp_completion_details: HashMap<String, String>,
     lsp_diagnostics: HashMap<PathBuf, Vec<(usize, usize, usize, usize, String, u64)>>,
     task_diagnostics: HashMap<PathBuf, Vec<(usize, usize, usize, usize, String, u64)>>,
     lsp_hover_request: Option<(u64, PathBuf, usize, usize)>,
@@ -2551,6 +2552,7 @@ impl VSCodeClone {
             lsp_completion_resolve_request: None,
             lsp_completion_resolved: HashSet::new(),
             lsp_completion_docs: HashMap::new(),
+            lsp_completion_details: HashMap::new(),
             lsp_diagnostics: HashMap::new(),
             task_diagnostics: HashMap::new(),
             lsp_hover_request: None,
@@ -8897,7 +8899,7 @@ impl VSCodeClone {
                 }
             }
             items.sort_by_key(|(label, _)| completion_rank(label, &prefix));
-            items.truncate(9);
+            items.truncate(12);
             if self.completion_open {
                 if let Some(path) = self.tabs.get(self.active_tab).and_then(|tab| tab.path.clone()).filter(|path| path_lsp_language(path).is_some()) {
                     let position = (path.clone(), cursor_line, cursor_col);
@@ -9532,7 +9534,9 @@ impl VSCodeClone {
                         };
                         p.text(row.left_center() + Vec2::new(12.0, 0.0), Align2::CENTER_CENTER, glyph.to_string(), font(13.0), color);
                         p.text(row.left_center() + Vec2::new(28.0, 0.0), Align2::LEFT_CENTER, item, mono(11.5), EDITOR_FG());
-                        p.text(row.right_center() + Vec2::new(-9.0, 0.0), Align2::RIGHT_CENTER, *kind, font(9.5), FG_DIM());
+                        let detail_text = self.lsp_completion_details.get(item).cloned().unwrap_or_default();
+                        let detail_text = if detail_text.len() > 30 { format!("{}…", detail_text.chars().take(29).collect::<String>()) } else { detail_text };
+                        p.text(row.right_center() + Vec2::new(-9.0, 0.0), Align2::RIGHT_CENTER, detail_text, font(9.5), FG_DIM());
                         if response.clicked() {
                             completion_apply = Some((*popup_prefix_start, *popup_cursor_byte, item.clone()));
                         }
@@ -10197,6 +10201,7 @@ impl VSCodeClone {
                         let detail = item.get("detail").and_then(serde_json::Value::as_str).unwrap_or("");
                         let text = if documentation.is_empty() { detail.to_string() } else if detail.is_empty() { documentation } else { format!("{detail}\n{documentation}") };
                         if !text.is_empty() { self.lsp_completion_docs.insert(label.clone(), text); }
+                        if !detail.is_empty() { self.lsp_completion_details.insert(label.clone(), detail.to_string()); }
                         if let Some(insert_text) = item.get("textEdit").and_then(|edit| edit.get("newText")).and_then(serde_json::Value::as_str).or_else(|| item.get("insertText").and_then(serde_json::Value::as_str)) {
                             self.lsp_completion_edits.insert(label.clone(), insert_text.to_string());
                         }
@@ -10261,6 +10266,9 @@ impl VSCodeClone {
                             .or_else(|| item.get("insertText").and_then(serde_json::Value::as_str))
                             .unwrap_or(label);
                         completion_items.insert(label.to_string(), item.clone());
+                        if let Some(detail) = item.get("detail").and_then(serde_json::Value::as_str) {
+                            self.lsp_completion_details.insert(label.to_string(), detail.to_string());
+                        }
                         edits.insert(label.to_string(), insert_text.to_string());
                         if let Some(edit) = item.get("textEdit") {
                             let range_value = edit.get("range").or_else(|| edit.get("insert"));

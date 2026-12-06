@@ -13754,7 +13754,10 @@ impl VSCodeClone {
     }
 
     fn draw_command_palette(&mut self, ui: &mut Ui, root: Rect) {
-        if !self.command_palette { return; }
+        let palette_t = ui.ctx().animate_bool(ui.id().with("command-palette-open"), self.command_palette);
+        if palette_t <= 0.01 { return; }
+        let slide_offset = (1.0 - palette_t) * -10.0;
+        let root = root.translate(Vec2::new(0.0, slide_offset));
         let enter_pressed = ui.input(|i| i.key_pressed(Key::Enter));
         let arrow_down_pressed = ui.input(|i| i.key_pressed(Key::ArrowDown));
         let arrow_up_pressed = ui.input(|i| i.key_pressed(Key::ArrowUp));

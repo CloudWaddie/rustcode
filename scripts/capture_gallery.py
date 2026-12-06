@@ -271,6 +271,8 @@ SCENARIOS = [
     ("settings-control", "Settings control states", [("key", "ctrl+comma"), ("sleep", 0.7), ("click", (690, 160)), ("sleep", 0.45)]),
     ("color-theme-picker", "Color theme picker", [("key", "ctrl+shift+p"), ("type", "color theme"), ("key", "Return"), ("sleep", 0.8)]),
         ("zen-mode", "Zen mode", open_file("sample.rs") + [("key", "ctrl+shift+p"), ("type", "Toggle Zen Mode"), ("sleep", 0.5), ("key", "Return"), ("sleep", 0.9)]),
+    ("about-dialog", "About modal dialog", [("key", "ctrl+shift+p"), ("type", "About"), ("sleep", 0.4), ("key", "Return"), ("sleep", 0.9)]),
+    ("save-confirm-dialog", "Unsaved changes confirm dialog", open_file("sample.rs") + [("click", (620, 210)), ("type", "// edit"), ("sleep", 0.3), ("key", "ctrl+w"), ("sleep", 0.9)]),
     ("debug-python", "Python debug stopped state", open_file("test.py") + [("click", (450, 200)), ("key", "F9"), ("sleep", 0.3), ("key", "F5"), ("sleep", 4.0)]),
     ("debug-stepped", "Python debug stepped into frame", open_file("test.py") + [("click", (450, 200)), ("key", "F9"), ("sleep", 0.3), ("key", "F5"), ("sleep", 3.0), ("key", "F10"), ("sleep", 1.2)]),
     ("debug-variables", "Debug variables and watch", open_file("test.py") + [("click", (450, 200)), ("key", "F9"), ("sleep", 0.3), ("key", "ctrl+shift+d"), ("key", "F5"), ("sleep", 3.5)]),

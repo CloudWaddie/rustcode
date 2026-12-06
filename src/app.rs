@@ -1331,6 +1331,57 @@ fn encode_file_text(content: &str, crlf: bool, encoding: FileEncoding) -> Vec<u8
     }
 }
 
+fn matching_bracket(content: &str, line: usize, col: usize) -> Option<(usize, usize, usize, usize)> {
+    let lines: Vec<&str> = content.lines().collect();
+    let text_at = |l: usize, c: usize| -> Option<char> { lines.get(l)?.chars().nth(c) };
+    let is_open = |c: char| matches!(c, '(' | '[' | '{');
+    let is_close = |c: char| matches!(c, ')' | ']' | '}');
+    let pair = |c: char| -> char { match c { '(' => ')', '[' => ']', '{' => '}', ')' => '(', ']' => '[', '}' => '{', _ => ' ' } };
+    let mut start: Option<(usize, usize, char, bool)> = None;
+    if let Some(ch) = text_at(line, col) {
+        if is_open(ch) || is_close(ch) { start = Some((line, col, ch, is_open(ch))); }
+    }
+    if start.is_none() && col > 0 {
+        if let Some(ch) = text_at(line, col - 1) {
+            if is_open(ch) || is_close(ch) { start = Some((line, col - 1, ch, is_open(ch))); }
+        }
+    }
+    let (sl, sc, ch, forward) = start?;
+    let target = pair(ch);
+    let mut depth = 0i32;
+    if forward {
+        for l in sl..lines.len() {
+            let chars: Vec<char> = lines[l].chars().collect();
+            let from = if l == sl { sc + 1 } else { 0 };
+            for c in from..chars.len() {
+                let cc = chars[c];
+                if cc == ch { depth += 1; }
+                if cc == target {
+                    if depth == 0 { return Some((sl, sc, l, c)); }
+                    depth -= 1;
+                }
+            }
+        }
+    } else {
+        let mut l = sl as isize;
+        while l >= 0 {
+            let chars: Vec<char> = lines[l as usize].chars().collect();
+            let mut c = (if l == sl as isize { sc as isize - 1 } else { chars.len() as isize - 1 });
+            while c >= 0 {
+                let cc = chars[c as usize];
+                if cc == ch { depth += 1; }
+                if cc == target {
+                    if depth == 0 { return Some((sl, sc, l as usize, c as usize)); }
+                    depth -= 1;
+                }
+                c -= 1;
+            }
+            l -= 1;
+        }
+    }
+    None
+}
+
 fn conflict_blocks(content: &str) -> Vec<(usize, usize, usize)> {
     let mut blocks = Vec::new();
     let mut start = None;
@@ -8308,6 +8359,9 @@ impl VSCodeClone {
         let line_scroll_remainder = self.editor_scroll - first_line as f32 * editor_line_height();
         let indent_char_w = ui.fonts_mut(|f| f.glyph_width(&editor_mono(), 'm'));
         let editor_lines: Vec<&str> = self.tabs.get(self.active_tab).map(|tab| tab.content.lines().collect()).unwrap_or_default();
+        let bracket_match = if self.custom_setting("editor.matchBrackets", true) {
+            self.tabs.get(self.active_tab).and_then(|tab| matching_bracket(&tab.content, tab.cursor_line, tab.cursor_col))
+        } else { None };
         let hidden_editor_lines = if overlay_folding_enabled { folded_hidden_lines(&editor_lines, &overlay_folds) } else { HashSet::new() };
         let visible_editor_lines: Vec<usize> = (0..line_count).filter(|line| !hidden_editor_lines.contains(line)).collect();
         let cursor_word = self.tabs.get(self.active_tab).map(|tab| word_at(&tab.content, tab.cursor_line, tab.cursor_col)).unwrap_or_default();
@@ -8429,6 +8483,16 @@ impl VSCodeClone {
                 }
             }
             if let Some(text) = editor_lines.get(line) {
+                if let Some((al, ac, bl, bc)) = bracket_match {
+                    for (bl_line, bl_col) in [(al, ac), (bl, bc)] {
+                        if bl_line == line {
+                            let bx = text_left + bl_col as f32 * indent_char_w;
+                            let brect = Rect::from_min_size(Pos2::new(bx, y - editor_line_height() * 0.5 + 2.5), Vec2::new(indent_char_w, editor_line_height() - 5.0));
+                            p.rect_filled(brect, CornerRadius::ZERO, Color32::from_rgba_unmultiplied(0x5a, 0x5d, 0x5e, 60));
+                            p.rect_stroke(brect, CornerRadius::ZERO, Stroke::new(1.0, Color32::from_rgb(0x5a, 0x5d, 0x5e)), StrokeKind::Inside);
+                        }
+                    }
+                }
                 for (match_index, (match_line, match_col, match_len)) in find_ranges.iter().enumerate() {
                     if *match_line == line {
                         let x = text_left + *match_col as f32 * indent_char_w;

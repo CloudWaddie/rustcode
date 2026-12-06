@@ -11869,7 +11869,8 @@ impl VSCodeClone {
         }
         let body = Rect::from_min_max(Pos2::new(rect.left(), rect.top() + 38.0), rect.max);
         if self.bottom_tab == 3 {
-            let terminal_list_width = 148.0_f32.min(body.width() * 0.28);
+            let terminal_count = self.terminal_sessions.len();
+            let terminal_list_width = if terminal_count <= 1 { 34.0 } else { 148.0_f32.min(body.width() * 0.28) };
             let terminal_body = Rect::from_min_max(body.min, Pos2::new(body.right() - terminal_list_width, body.bottom()));
             let other_index = if self.terminal_split {
                 (0..self.terminal_sessions.len()).find(|index| *index != self.active_terminal && self.terminal_sessions.get(*index).is_some_and(|stored| stored.is_some()))
@@ -12120,8 +12121,13 @@ impl VSCodeClone {
                 }.unwrap_or_default();
                 let label = if title.trim().is_empty() { shell_name } else { title };
                 let row_fg = if index == self.active_terminal { FG() } else { FG_DIM() };
-                p.text(row.left_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER, icons::TERMINAL.to_string(), font(11.0), row_fg);
-                p.text(row.left_center() + Vec2::new(28.0, 0.0), Align2::LEFT_CENTER, label.chars().take(24).collect::<String>(), font(11.0), row_fg);
+                let narrow_list = list.width() < 60.0;
+                if narrow_list {
+                    p.text(row.center(), Align2::CENTER_CENTER, icons::TERMINAL.to_string(), font(11.0), row_fg);
+                } else {
+                    p.text(row.left_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER, icons::TERMINAL.to_string(), font(11.0), row_fg);
+                    p.text(row.left_center() + Vec2::new(28.0, 0.0), Align2::LEFT_CENTER, label.chars().take(24).collect::<String>(), font(11.0), row_fg);
+                }
                 if response.clicked() { switch_to = Some(index); }
                 let kill = Rect::from_center_size(row.right_center() + Vec2::new(-13.0, 0.0), Vec2::splat(18.0));
                 let kill_response = Self::hover_response(ui, kill, &format!("terminal-kill-{index}"));

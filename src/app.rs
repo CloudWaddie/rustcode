@@ -583,6 +583,7 @@ pub struct VSCodeClone {
     lsp_last_completion: Option<(PathBuf, usize, usize)>,
     lsp_completions: Vec<(String, &'static str)>,
     lsp_completion_edits: HashMap<String, String>,
+    lsp_completion_additional_edits: HashMap<String, Vec<(usize, usize, usize, usize, String)>>,
     lsp_completion_docs: HashMap<String, String>,
     lsp_diagnostics: HashMap<PathBuf, Vec<(usize, usize, usize, usize, String, u64)>>,
     lsp_hover_request: Option<(u64, PathBuf, usize, usize)>,
@@ -782,6 +783,7 @@ impl VSCodeClone {
             lsp_last_completion: None,
             lsp_completions: Vec::new(),
             lsp_completion_edits: HashMap::new(),
+            lsp_completion_additional_edits: HashMap::new(),
             lsp_completion_docs: HashMap::new(),
             lsp_diagnostics: HashMap::new(),
             lsp_hover_request: None,
@@ -3627,11 +3629,23 @@ impl VSCodeClone {
                     }
                 }
                 if let Some((start, end, item)) = completion_apply {
+                    let additional_edits = self.lsp_completion_additional_edits.get(&item).cloned().unwrap_or_default();
                     let raw_item = self.lsp_completion_edits.get(&item).cloned().unwrap_or(item);
                     let (item, snippet_cursor) = expand_lsp_snippet(&raw_item);
                     if start <= end && end <= tab.content.len() {
                         tab.content.replace_range(start..end, &item);
-                        let new_byte = start + snippet_cursor.unwrap_or(item.len());
+                        let mut positioned_edits = additional_edits.into_iter().map(|(sl, sc, el, ec, text)| {
+                            (byte_index_at(&tab.content, sl, sc), byte_index_at(&tab.content, el, ec), text)
+                        }).collect::<Vec<_>>();
+                        positioned_edits.sort_by_key(|(start, _, _)| usize::MAX.saturating_sub(*start));
+                        let mut cursor_shift = 0isize;
+                        for (edit_start, edit_end, text) in positioned_edits {
+                            if edit_start <= edit_end && edit_end <= tab.content.len() {
+                                if edit_start <= start { cursor_shift += text.len() as isize - (edit_end - edit_start) as isize; }
+                                tab.content.replace_range(edit_start..edit_end, &text);
+                            }
+                        }
+                        let new_byte = (start + snippet_cursor.unwrap_or(item.len())).saturating_add_signed(cursor_shift).min(tab.content.len());
                         let new_char = tab.content[..new_byte].chars().count();
                         let before = &tab.content[..new_byte];
                         tab.cursor_line = before.matches('\n').count();
@@ -3862,6 +3876,7 @@ impl VSCodeClone {
                 if id == Some(request_id) {
                     let mut items = Vec::new();
                     let mut edits = HashMap::new();
+                    let mut additional_edits = HashMap::new();
                     let mut docs = HashMap::new();
                     let result = message.get("result").cloned().unwrap_or(serde_json::Value::Null);
                     let list = if result.is_array() { result.as_array().cloned().unwrap_or_default() } else { result.get("items").and_then(serde_json::Value::as_array).cloned().unwrap_or_default() };
@@ -3877,6 +3892,21 @@ impl VSCodeClone {
                             .or_else(|| item.get("insertText").and_then(serde_json::Value::as_str))
                             .unwrap_or(label);
                         edits.insert(label.to_string(), insert_text.to_string());
+                        let mut item_additional_edits = Vec::new();
+                        for edit in item.get("additionalTextEdits").and_then(serde_json::Value::as_array).into_iter().flatten() {
+                            let Some(range) = edit.get("range") else { continue; };
+                            let Some(new_text) = edit.get("newText").and_then(serde_json::Value::as_str) else { continue; };
+                            let start = range.get("start").cloned().unwrap_or_default();
+                            let end = range.get("end").cloned().unwrap_or_default();
+                            item_additional_edits.push((
+                                start.get("line").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize,
+                                start.get("character").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize,
+                                end.get("line").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize,
+                                end.get("character").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize,
+                                new_text.to_string(),
+                            ));
+                        }
+                        if !item_additional_edits.is_empty() { additional_edits.insert(label.to_string(), item_additional_edits); }
                         let documentation = item.get("documentation").cloned().unwrap_or(serde_json::Value::Null);
                         let documentation = plain_hover_text(&lsp_markup_text(&documentation));
                         let detail = item.get("detail").and_then(serde_json::Value::as_str).unwrap_or("");
@@ -3893,6 +3923,7 @@ impl VSCodeClone {
                     }
                     self.lsp_completions = items;
                     self.lsp_completion_edits = edits;
+                    self.lsp_completion_additional_edits = additional_edits;
                     self.lsp_completion_docs = docs;
                     self.lsp_completion_request = None;
                 }

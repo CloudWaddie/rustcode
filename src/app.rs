@@ -2287,10 +2287,14 @@ impl VSCodeClone {
             args.extend(program_args.iter().map(|arg| shlex_quote(arg)));
             pre_launch = task_name;
         }
-        let build = if pre_launch.is_empty() { "cargo build".to_string() } else {
-            self.task_configurations().into_iter().find(|(label, _)| *label == pre_launch).map(|(_, command)| command).unwrap_or_else(|| "cargo build".to_string())
+        let build = if pre_launch.is_empty() {
+            if self.workspace.join("Cargo.toml").exists() { "cargo build".to_string() } else { String::new() }
+        } else {
+            self.task_configurations().into_iter().find(|(label, _)| *label == pre_launch).map(|(_, command)| command).unwrap_or_else(|| {
+                if self.workspace.join("Cargo.toml").exists() { "cargo build".to_string() } else { String::new() }
+            })
         };
-        format!("{} && {}", build, args.join(" "))
+        if build.is_empty() { args.join(" ") } else { format!("{} && {}", build, args.join(" ")) }
     }
 
     fn task_configurations(&self) -> Vec<(String, String)> {

@@ -1976,6 +1976,7 @@ pub struct VSCodeClone {
     git_status_cache: String,
     git_branch_cache: String,
     git_ahead: usize,
+    git_merging: bool,
     git_incoming_commits: Vec<(String, String)>,
     git_outgoing_commits: Vec<(String, String)>,
     git_graph_cache: Vec<(String, String, String)>,
@@ -2449,6 +2450,7 @@ impl VSCodeClone {
             git_status_cache: String::new(),
             git_branch_cache: String::new(),
             git_ahead: 0,
+            git_merging: false,
             git_incoming_commits: Vec::new(),
             git_outgoing_commits: Vec::new(),
             git_graph_cache: Vec::new(),
@@ -6848,6 +6850,12 @@ impl VSCodeClone {
                 .filter(|output| output.status.success())
                 .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
                 .unwrap_or_default();
+            self.git_merging = self.workspace.join(".git/MERGE_HEAD").exists();
+            if self.git_merging && self.git_commit_message.trim().is_empty() {
+                if let Ok(msg) = fs::read_to_string(self.workspace.join(".git/MERGE_MSG")) {
+                    self.git_commit_message = msg.lines().next().unwrap_or("").to_string();
+                }
+            }
             self.git_has_upstream = crate::quiet_command("git")
                 .arg("-C").arg(&self.workspace)
                 .args(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"])
@@ -6974,7 +6982,7 @@ impl VSCodeClone {
         });
         let commit_rect = Rect::from_min_size(Pos2::new(input.left(), input.bottom() + 7.0), Vec2::new(input.width(), 24.0));
         let ctrl_enter_commit = ui.input(|i| i.events.iter().any(|event| matches!(event, egui::Event::Key { key: Key::Enter, pressed: true, modifiers, .. } if modifiers.ctrl && !modifiers.shift)));
-        if (Self::text_button(ui, commit_rect, "Commit", "git-commit", true) || ctrl_enter_commit) && !self.git_commit_message.trim().is_empty() {
+        if (Self::text_button(ui, commit_rect, if self.git_merging { "✓ Continue" } else { "Commit" }, "git-commit", true) || ctrl_enter_commit) && !self.git_commit_message.trim().is_empty() {
             let message = self.git_commit_message.trim().to_string();
             let has_staged = self.git_status_cache.lines().any(|line| line.chars().next().is_some_and(|status| status != ' ' && status != '?'));
             if !has_staged {

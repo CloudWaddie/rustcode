@@ -299,7 +299,7 @@ def main():
             continue
         # Close transient overlays before constructing the next state.
         for wid in (ref, clone):
-            perform(wid, [("key", "Escape"), ("key", "Escape"), ("key", "shift+F5"), ("keys", ("ctrl+k", "ctrl+w")), ("key", "ctrl+shift+e"), ("click", (96, 300))])
+            perform(wid, [("key", "Escape"), ("key", "Escape"), ("key", "shift+F5"), ("keys", ("ctrl+k", "ctrl+w")), ("sleep", 0.4), ("click", (784, 494)), ("key", "ctrl+shift+e"), ("click", (96, 300))])
             if panel_open(wid):
                 perform(wid, [("key", "ctrl+j")])
         ref_png = RAW / f"{slug}-reference.png"

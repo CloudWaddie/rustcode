@@ -8941,6 +8941,10 @@ fn first_heading(text: &str) -> String {
 
 impl eframe::App for VSCodeClone {
     fn ui(&mut self, root_ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let dropped_paths: Vec<PathBuf> = root_ui.ctx().input(|input| input.raw.dropped_files.iter().map(|file| file.path().to_path_buf()).collect());
+        for path in dropped_paths {
+            if path.is_file() { self.open_file(path); }
+        }
         if self.custom_setting("git.autofetch", true) && self.last_git_fetch.map_or(true, |time| time.elapsed() > std::time::Duration::from_secs(300)) {
             self.last_git_fetch = Some(std::time::Instant::now());
             let workspace = self.workspace.clone();

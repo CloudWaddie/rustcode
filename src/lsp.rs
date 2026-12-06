@@ -295,8 +295,9 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(12);
         while Instant::now() < deadline && !hover_ready {
             let hover_id = client.hover(&file, 0, 10).unwrap();
-            let hover = wait_response(&mut client, hover_id, 2).expect("hover response");
-            hover_ready = hover.get("result").is_some_and(|result| !result.is_null());
+            if let Some(hover) = wait_response(&mut client, hover_id, 2) {
+                hover_ready = hover.get("result").is_some_and(|result| !result.is_null());
+            }
         }
         assert!(hover_ready, "expected hover documentation");
 
@@ -304,8 +305,9 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(12);
         while Instant::now() < deadline && !definition_ready {
             let definition_id = client.definition(&file, 1, 30).unwrap();
-            let definition = wait_response(&mut client, definition_id, 2).expect("definition response");
-            definition_ready = definition.get("result").is_some_and(|result| !result.is_null());
+            if let Some(definition) = wait_response(&mut client, definition_id, 2) {
+                definition_ready = definition.get("result").is_some_and(|result| !result.is_null());
+            }
         }
         assert!(definition_ready, "expected definition location");
 

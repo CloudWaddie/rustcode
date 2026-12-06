@@ -1244,8 +1244,9 @@ impl VSCodeClone {
 
     fn toggle_active_line_comment(&mut self) {
         let Some(tab) = self.tabs.get(self.active_tab) else { return; };
-        let prefix = match tab.path.as_ref().and_then(|p| p.extension()).and_then(|e| e.to_str()) {
-            Some("py") | Some("sh") | Some("toml") | Some("yaml") | Some("yml") => "#",
+        let extension = Self::syntax_extension_for(tab);
+        let prefix = match extension.as_str() {
+            "py" | "sh" | "toml" | "yaml" | "yml" => "#",
             _ => "//",
         };
         self.replace_active_line(|line| {

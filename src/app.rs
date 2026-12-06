@@ -9585,7 +9585,13 @@ impl VSCodeClone {
             Self::paint_hover(ui, &indent_response, indent_rect, 3, 0x14);
             if indent_response.clicked() { self.indentation_menu_open = true; }
             p.text(Pos2::new(base - 318.0, rect.center().y - 1.5), Align2::LEFT_CENTER, if self.insert_spaces { format!("Spaces: {}", self.tab_size) } else { format!("Tab Size: {}", self.tab_size) }, font(12.0), FG_DIM);
-            p.text(Pos2::new(base - 244.0, rect.center().y - 1.5), Align2::LEFT_CENTER, "UTF-8", font(12.0), FG_DIM);
+            let encoding = self.tabs.get(self.active_tab).map(|tab| match tab.encoding {
+                FileEncoding::Utf8 => "UTF-8",
+                FileEncoding::Utf8Bom => "UTF-8 with BOM",
+                FileEncoding::Utf16Le => "UTF-16 LE",
+                FileEncoding::Utf16Be => "UTF-16 BE",
+            }).unwrap_or("UTF-8");
+            p.text(Pos2::new(base - 244.0, rect.center().y - 1.5), Align2::LEFT_CENTER, encoding, font(12.0), FG_DIM);
             let line_ending_rect = Rect::from_min_size(Pos2::new(base - 196.0, rect.top() + 3.0), Vec2::new(42.0, rect.height() - 6.0));
             let line_ending_response = Self::hover_response(ui, line_ending_rect, "status-line-ending");
             Self::paint_hover(ui, &line_ending_response, line_ending_rect, 3, 0x14);

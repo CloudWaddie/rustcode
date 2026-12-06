@@ -12412,7 +12412,7 @@ impl VSCodeClone {
                     }
                     if let Some((_, text)) = &self.git_blame_cache {
                         if !text.is_empty() {
-                            p.text(Pos2::new(base - 560.0, rect.center().y - 1.5), Align2::LEFT_CENTER, text.clone(), font(12.0), FG_DIM());
+                            p.text(Pos2::new(base - 406.0, rect.center().y - 1.5), Align2::RIGHT_CENTER, text.clone(), font(12.0), FG_DIM());
                         }
                     }
                 }

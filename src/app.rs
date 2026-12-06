@@ -675,6 +675,7 @@ pub struct VSCodeClone {
     rename_symbol_open: bool,
     rename_symbol_name: String,
     rename_symbol_origin: Option<(PathBuf, usize, usize)>,
+    rename_symbol_original: String,
     lsp_rename_request: Option<u64>,
     lsp_code_action_request: Option<u64>,
     lsp_code_actions: Vec<(String, serde_json::Value)>,
@@ -906,6 +907,7 @@ impl VSCodeClone {
             rename_symbol_open: false,
             rename_symbol_name: String::new(),
             rename_symbol_origin: None,
+            rename_symbol_original: String::new(),
             lsp_rename_request: None,
             lsp_code_action_request: None,
             lsp_code_actions: Vec::new(),
@@ -5568,9 +5570,9 @@ impl VSCodeClone {
 
     fn open_symbol_rename(&mut self) {
         let Some(tab) = self.tabs.get(self.active_tab) else { return; };
-        if !tab.path.as_ref().and_then(|path| path.extension()).is_some_and(|extension| extension == "rs") { return; }
         let word = word_at(&tab.content, tab.cursor_line, tab.cursor_col);
         if word.is_empty() { return; }
+        self.rename_symbol_original = word.clone();
         self.rename_symbol_name = word;
         self.rename_symbol_origin = tab.path.clone().map(|path| (path, tab.cursor_line, tab.cursor_col));
         self.rename_symbol_open = self.rename_symbol_origin.is_some();
@@ -5598,9 +5600,17 @@ impl VSCodeClone {
         if cancelled { self.rename_symbol_open = false; return; }
         if confirmed && !self.rename_symbol_name.trim().is_empty() {
             if let Some((path, line, col)) = self.rename_symbol_origin.clone() {
-                if let Some(lsp) = &mut self.lsp {
-                    if let Some(id) = lsp.rename(&path, line, col, self.rename_symbol_name.trim()) {
-                        self.lsp_rename_request = Some(id);
+                let is_rust = path.extension().is_some_and(|extension| extension == "rs");
+                if is_rust {
+                    if let Some(lsp) = &mut self.lsp {
+                        if let Some(id) = lsp.rename(&path, line, col, self.rename_symbol_name.trim()) {
+                            self.lsp_rename_request = Some(id);
+                        }
+                    }
+                } else if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.path.as_ref() == Some(&path)) {
+                    let pattern = format!(r"\b{}\b", regex::escape(&self.rename_symbol_original));
+                    if let Ok(re) = regex::Regex::new(&pattern) {
+                        tab.content = re.replace_all(&tab.content, self.rename_symbol_name.trim()).to_string();
                     }
                 }
             }

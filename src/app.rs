@@ -2829,15 +2829,21 @@ impl VSCodeClone {
         }
         if add_cursor_direction != 0 {
             if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-                let target_line = tab.cursor_line.saturating_add_signed(add_cursor_direction);
-                if target_line < editor_line_count(&tab.content) {
-                    let index = char_index_at_line_col(&tab.content, target_line, tab.cursor_col);
-                    if index != char_index_at_line_col(&tab.content, tab.cursor_line, tab.cursor_col) && !tab.extra_cursors.contains(&index) {
+                let mut sources = vec![(tab.cursor_line, tab.cursor_col)];
+                sources.extend(tab.extra_cursors.iter().map(|position| line_col_at_char(&tab.content, *position)));
+                sources.extend(tab.extra_selections.iter().map(|(_, end)| line_col_at_char(&tab.content, *end)));
+                let line_count = editor_line_count(&tab.content);
+                let primary_index = char_index_at_line_col(&tab.content, tab.cursor_line, tab.cursor_col);
+                for (line, col) in sources {
+                    let target_line = line.saturating_add_signed(add_cursor_direction);
+                    if target_line >= line_count { continue; }
+                    let index = char_index_at_line_col(&tab.content, target_line, col);
+                    if index != primary_index && !tab.extra_cursors.contains(&index) && !tab.extra_selections.iter().any(|(_, end)| *end == index) {
                         tab.extra_cursors.push(index);
-                        tab.extra_cursors.sort_unstable();
-                        tab.extra_cursors.dedup();
                     }
                 }
+                tab.extra_cursors.sort_unstable();
+                tab.extra_cursors.dedup();
             }
         }
         if select_all_occurrences { self.select_all_occurrences_pending = true; }

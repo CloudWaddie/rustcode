@@ -1475,6 +1475,7 @@ pub struct VSCodeClone {
     tab_menu: Option<(usize, Pos2)>,
     breadcrumb_file_menu: Option<Pos2>,
     language_menu_open: bool,
+    encoding_menu_open: bool,
     indentation_menu_open: bool,
     explorer_clipboard: Option<(PathBuf, bool)>,
     folder_dialog_open: bool,
@@ -1870,6 +1871,7 @@ impl VSCodeClone {
             color_picker: None,
             tab_menu: None,
             language_menu_open: false,
+            encoding_menu_open: false,
             indentation_menu_open: false,
             explorer_clipboard: None,
             folder_dialog_open: false,
@@ -3839,6 +3841,7 @@ impl VSCodeClone {
         self.draw_about_dialog(ui, rect);
         self.draw_trust_dialog(ui, rect);
         self.draw_language_menu(ui, rect);
+        self.draw_encoding_menu(ui, rect);
         self.draw_indentation_menu(ui, rect);
         self.draw_task_picker(ui, rect);
         self.draw_notifications(ui, rect);
@@ -9672,6 +9675,10 @@ impl VSCodeClone {
                 FileEncoding::Utf16Le => "UTF-16 LE",
                 FileEncoding::Utf16Be => "UTF-16 BE",
             }).unwrap_or("UTF-8");
+            let encoding_rect = Rect::from_min_size(Pos2::new(base - 247.0, rect.top() + 3.0), Vec2::new(58.0, rect.height() - 6.0));
+            let encoding_response = Self::hover_response(ui, encoding_rect, "status-encoding");
+            Self::paint_hover(ui, &encoding_response, encoding_rect, 3, 0x14);
+            if encoding_response.clicked() { self.encoding_menu_open = true; }
             p.text(Pos2::new(base - 244.0, rect.center().y - 1.5), Align2::LEFT_CENTER, encoding, font(12.0), FG_DIM);
             let line_ending_rect = Rect::from_min_size(Pos2::new(base - 196.0, rect.top() + 3.0), Vec2::new(42.0, rect.height() - 6.0));
             let line_ending_response = Self::hover_response(ui, line_ending_rect, "status-line-ending");
@@ -10400,6 +10407,45 @@ impl VSCodeClone {
             self.task_picker_open = false;
         }
         if ui.input(|i| i.key_pressed(Key::Escape)) { self.task_picker_open = false; }
+    }
+
+    fn draw_encoding_menu(&mut self, ui: &mut Ui, root: Rect) {
+        if !self.encoding_menu_open { return; }
+        let entries = [
+            ("UTF-8", FileEncoding::Utf8),
+            ("UTF-8 with BOM", FileEncoding::Utf8Bom),
+            ("UTF-16 LE", FileEncoding::Utf16Le),
+            ("UTF-16 BE", FileEncoding::Utf16Be),
+        ];
+        let width = 210.0;
+        let height = entries.len() as f32 * 24.0 + 34.0;
+        let rect = Rect::from_min_size(Pos2::new(root.right() - width - 105.0, root.bottom() - height - STATUS_H - 4.0), Vec2::new(width, height));
+        let p = ui.painter().clone();
+        p.rect_filled(rect, CornerRadius::same(4), PANEL_ALT);
+        p.rect_stroke(rect, CornerRadius::same(4), Stroke::new(1.0, BORDER), StrokeKind::Inside);
+        p.text(rect.left_top() + Vec2::new(12.0, 15.0), Align2::LEFT_CENTER, "Save with Encoding", bold(11.0), FG_DIM);
+        let mut chosen = None;
+        for (index, (label, encoding)) in entries.iter().enumerate() {
+            let row = Rect::from_min_size(Pos2::new(rect.left() + 3.0, rect.top() + 28.0 + index as f32 * 24.0), Vec2::new(rect.width() - 6.0, 23.0));
+            let response = Self::hover_response(ui, row, &format!("encoding-{label}"));
+            Self::paint_hover(ui, &response, row, 3, 0x16);
+            let active = self.tabs.get(self.active_tab).is_some_and(|tab| tab.encoding == *encoding);
+            if active { p.text(row.left_center() + Vec2::new(10.0, 0.0), Align2::CENTER_CENTER, icons::CHECK.to_string(), font(9.5), FG); }
+            p.text(row.left_center() + Vec2::new(24.0, 0.0), Align2::LEFT_CENTER, *label, font(11.0), if active { FG } else { FG_DIM });
+            if response.clicked() { chosen = Some(*encoding); }
+        }
+        if let Some(encoding) = chosen {
+            if let Some(tab) = self.tabs.get_mut(self.active_tab).filter(|tab| !tab.welcome && !tab.settings_ui && !tab.keybindings_ui) {
+                tab.encoding = encoding;
+            }
+            self.encoding_menu_open = false;
+        }
+        if ui.input(|i| i.key_pressed(Key::Escape)) { self.encoding_menu_open = false; }
+        if ui.input(|i| i.pointer.any_click()) {
+            if let Some(pointer) = ui.input(|i| i.pointer.interact_pos()) {
+                if !rect.contains(pointer) { self.encoding_menu_open = false; }
+            }
+        }
     }
 
     fn draw_language_menu(&mut self, ui: &mut Ui, root: Rect) {

@@ -1192,6 +1192,25 @@ impl VSCodeClone {
         });
     }
 
+    fn indent_active_line(&mut self, indent: bool) {
+        let Some(tab) = self.tabs.get_mut(self.active_tab) else { return; };
+        if tab.welcome || tab.settings_ui || tab.keybindings_ui { return; }
+        let Some((start, _, line)) = Self::active_line_range(&tab.content, tab.cursor_line) else { return; };
+        if indent {
+            tab.content.insert_str(start, &" ".repeat(self.tab_size));
+            tab.cursor_col += self.tab_size;
+        } else {
+            let removable = line.chars().take(self.tab_size).take_while(|ch| *ch == ' ').count();
+            if removable > 0 {
+                tab.content.replace_range(start..start + removable, "");
+                tab.cursor_col = tab.cursor_col.saturating_sub(removable);
+            } else if line.starts_with('\t') {
+                tab.content.replace_range(start..start + 1, "");
+                tab.cursor_col = tab.cursor_col.saturating_sub(1);
+            }
+        }
+    }
+
     fn delete_active_line(&mut self) {
         let Some(tab) = self.tabs.get_mut(self.active_tab) else { return; };
         if tab.welcome { return; }
@@ -1327,6 +1346,8 @@ impl VSCodeClone {
         let mut bottom_panel_tab = None;
         let mut toggle_comment = false;
         let mut delete_line = false;
+        let mut indent_line = false;
+        let mut outdent_line = false;
         let mut copy_line: Option<i32> = None;
         let mut move_line: Option<i32> = None;
         let mut next_tab = false;
@@ -1390,6 +1411,8 @@ impl VSCodeClone {
                     if modifiers.ctrl && modifiers.shift && *key == Key::Y { bottom_panel_tab = Some(2); }
                     if modifiers.ctrl && *key == Key::Slash { toggle_comment = true; }
                     if modifiers.ctrl && modifiers.shift && *key == Key::K { delete_line = true; }
+                    if modifiers.ctrl && !modifiers.shift && *key == Key::CloseBracket { indent_line = true; }
+                    if modifiers.ctrl && !modifiers.shift && *key == Key::OpenBracket { outdent_line = true; }
                     if modifiers.alt && modifiers.shift && *key == Key::ArrowDown { copy_line = Some(1); }
                     if modifiers.alt && modifiers.shift && *key == Key::ArrowUp { copy_line = Some(-1); }
                     if modifiers.alt && !modifiers.shift && *key == Key::ArrowDown { move_line = Some(1); }
@@ -1492,6 +1515,8 @@ impl VSCodeClone {
         if previous_tab && !self.tabs.is_empty() { self.active_tab = (self.active_tab + self.tabs.len() - 1) % self.tabs.len(); }
         if toggle_comment { self.toggle_active_line_comment(); }
         if delete_line { self.delete_active_line(); }
+        if indent_line { self.indent_active_line(true); }
+        if outdent_line { self.indent_active_line(false); }
         if let Some(direction) = copy_line { self.copy_active_line(direction); }
         if let Some(direction) = move_line { self.move_active_line(direction); }
         if settings { self.open_settings(); }
@@ -4878,6 +4903,8 @@ Log (Extension Host): No extension host running".to_string(),
                 "rename" => self.open_symbol_rename(),
                 "code-action" => self.request_code_actions(),
                 "format" => self.format_active_document(),
+                "indent" => self.indent_active_line(true),
+                "outdent" => self.indent_active_line(false),
                 "comment" => self.toggle_active_line_comment(),
                 "delete" => self.delete_active_line(),
                 _ => {}

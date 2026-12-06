@@ -1118,10 +1118,11 @@ impl VSCodeClone {
 
     fn state_file(&self) -> Option<PathBuf> {
         use std::hash::{Hash, Hasher};
-        let home = std::env::var_os("HOME")?;
+        let state_home = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state")))?;
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         self.workspace.to_string_lossy().hash(&mut hasher);
-        Some(PathBuf::from(home).join(".local/state/rust-code").join(format!("{}.json", hasher.finish())))
+        Some(state_home.join("rust-code").join(format!("{}.json", hasher.finish())))
     }
 
     fn load_workspace_state(&mut self) {

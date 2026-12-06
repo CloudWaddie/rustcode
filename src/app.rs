@@ -3266,6 +3266,15 @@ impl VSCodeClone {
 
     fn close_all_editors(&mut self) {
         self.tabs.retain(|tab| tab.pinned || (!tab.welcome && tab.content != tab.saved));
+        self.right_tabs.retain(|tab| tab.pinned || (!tab.welcome && tab.content != tab.saved));
+        if self.right_tabs.is_empty() || self.tabs.is_empty() {
+            if self.tabs.is_empty() && !self.right_tabs.is_empty() {
+                std::mem::swap(&mut self.tabs, &mut self.right_tabs);
+                self.active_tab = self.right_active_tab;
+            }
+            self.right_tabs.clear();
+            self.editor_split = false;
+        }
         if self.tabs.is_empty() { self.active_tab = 0; }
         else { self.active_tab = self.active_tab.min(self.tabs.len() - 1); }
         if let Some(dirty) = self.tabs.iter().position(|tab| !tab.welcome && !tab.settings_ui && !tab.keybindings_ui && tab.content != tab.saved) {

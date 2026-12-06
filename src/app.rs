@@ -6457,6 +6457,8 @@ impl VSCodeClone {
         p.rect_filled(rect, CornerRadius::same(5), PANEL_ALT);
         p.rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, BORDER), StrokeKind::Inside);
         p.text(rect.left_top() + Vec2::new(20.0, 26.0), Align2::LEFT_CENTER, "Open Folder", bold(12.5), FG);
+        let enter_pressed = ui.input(|i| i.key_pressed(Key::Enter));
+        let escape_pressed = ui.input(|i| i.key_pressed(Key::Escape));
         let input = Rect::from_min_size(Pos2::new(rect.left() + 20.0, rect.top() + 46.0), Vec2::new(rect.width() - 40.0, 27.0));
         p.rect_stroke(input, CornerRadius::same(2), Stroke::new(1.0, ACCENT), StrokeKind::Inside);
         ui.scope_builder(UiBuilder::new().max_rect(input.shrink2(Vec2::new(8.0, 3.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
@@ -6464,13 +6466,13 @@ impl VSCodeClone {
             ui.memory_mut(|memory| memory.request_focus(out.id));
         });
         let open_rect = Rect::from_min_size(Pos2::new(rect.right() - 98.0, rect.bottom() - 42.0), Vec2::new(78.0, 28.0));
-        let confirmed = Self::text_button(ui, open_rect, "Open", "open-folder-confirm", true) || ui.input(|i| i.key_pressed(Key::Enter));
+        let confirmed = Self::text_button(ui, open_rect, "Open", "open-folder-confirm", true) || enter_pressed;
         if confirmed {
             let path = PathBuf::from(self.folder_path_input.trim());
             if path.is_dir() { self.pending_workspace = Some(path); }
             self.folder_dialog_open = false;
         }
-        if ui.input(|i| i.key_pressed(Key::Escape)) { self.folder_dialog_open = false; }
+        if escape_pressed { self.folder_dialog_open = false; }
     }
 
     fn draw_confirm_replace_all(&mut self, ui: &mut Ui, root: Rect) {

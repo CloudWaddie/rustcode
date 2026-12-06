@@ -811,6 +811,9 @@ impl VSCodeClone {
             completion_explicit: false,
         };
         app.load_user_settings();
+        if app.extension_installed.get("rust-lang.rust-analyzer") == Some(&false) {
+            app.lsp_startup = None;
+        }
         app.remember_workspace();
         app.save_user_settings();
         app.load_workspace_state();

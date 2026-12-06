@@ -7720,13 +7720,13 @@ impl VSCodeClone {
         }
         let query = self.settings_query.to_lowercase();
         let rows: &[(&str, &str, &str)] = &[
-            ("editor.tabSize", "Editor: Tab Size", "The number of spaces a tab is equal to."),
             ("editor.fontSize", "Editor: Font Size", "Controls the font size in pixels."),
             ("editor.formatOnSave", "Editor: Format On Save", "Format a file on save. A formatter must be available, the file must not be saved after delay, and the editor must not be shutting down."),
             ("files.autoSave", "Files: Auto Save", "Controls auto save of editors that have unsaved changes."),
             ("editor.fontFamily", "Editor: Font Family", "Controls the font family."),
             ("editor.fontWeight", "Editor: Font Weight", "Controls the font weight. Accepts normal, bold, or numeric weights."),
             ("editor.lineHeight", "Editor: Line Height", "Controls the line height in pixels. Use 0 for the computed default."),
+            ("editor.tabSize", "Editor: Tab Size", "The number of spaces a tab is equal to."),
             ("editor.insertSpaces", "Editor: Insert Spaces", "Insert spaces when pressing Tab."),
             ("editor.minimap.enabled", "Editor: Minimap Enabled", "Controls whether the minimap is shown."),
             ("editor.renderWhitespace", "Editor: Render Whitespace", "Render spaces and tabs as visible glyphs."),

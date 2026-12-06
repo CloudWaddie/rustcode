@@ -9290,7 +9290,11 @@ impl VSCodeClone {
                     if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::ArrowUp)) {
                         self.completion_selected = (self.completion_selected + items.len() - 1) % items.len();
                     }
-                    if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter)) || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Tab)) {
+                    let enter_pressed = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter));
+                    if enter_pressed {
+                        ui.input_mut(|i| i.events.retain(|event| !matches!(event, egui::Event::Text(text) if text == "\n" || text == "\r")));
+                    }
+                    if enter_pressed || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Tab)) {
                         completion_apply = Some((prefix_start, cursor_byte, items[self.completion_selected].0.clone()));
                         self.completion_open = false;
                         self.completion_explicit = false;
@@ -14047,7 +14051,7 @@ impl VSCodeClone {
         if self.palette_open_time.is_none() { self.palette_open_time = Some(std::time::Instant::now()); }
         let elapsed = self.palette_open_time.map(|at| at.elapsed().as_secs_f32()).unwrap_or(1.0);
         let palette_t = (elapsed / 0.14).clamp(0.0, 1.0);
-        if palette_t < 1.0 { ui.ctx().request_repaint(); }
+        if palette_t < 1.0 { ui.ctx().request_repaint_after(std::time::Duration::from_millis(16)); }
         let slide_offset = (1.0 - palette_t) * -22.0;
         let root = root.translate(Vec2::new(0.0, slide_offset));
         let enter_pressed = ui.input(|i| i.key_pressed(Key::Enter));

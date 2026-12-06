@@ -2027,6 +2027,7 @@ pub struct VSCodeClone {
     branch_menu_open: bool,
     debug_console_input: String,
     git_status_dirty: bool,
+    git_blame_cache: Option<((PathBuf, usize), String)>,
     chat_input: String,
     chat_messages: Vec<(String, String)>,
     terminal_cwd: PathBuf,
@@ -2514,6 +2515,7 @@ impl VSCodeClone {
             branch_menu_open: false,
             debug_console_input: String::new(),
             git_status_dirty: true,
+            git_blame_cache: None,
             chat_input: String::new(),
             chat_messages: Vec::new(),
             terminal_cwd,
@@ -12363,6 +12365,42 @@ impl VSCodeClone {
             let position_response = Self::hover_response(ui, position_rect, "status-position");
             Self::paint_hover(ui, &position_response, position_rect, 3, 0x14);
             if position_response.clicked() { self.command_palette = true; self.command_query = ":".into(); self.command_selected = 0; }
+            if let Some(tab) = self.tabs.get(self.active_tab) {
+                if let Some(path) = tab.path.clone() {
+                    let cursor_line = tab.cursor_line;
+                    let key_matches = self.git_blame_cache.as_ref().map(|((p, l), _)| *p == path && *l == cursor_line).unwrap_or(false);
+                    if !key_matches {
+                        let blame = crate::quiet_command("git")
+                            .args(["blame", "-L", &format!("{},{}", cursor_line + 1, cursor_line + 1), "--porcelain", "--"])
+                            .arg(&path)
+                            .current_dir(&self.workspace)
+                            .output()
+                            .ok()
+                            .and_then(|output| {
+                                if !output.status.success() { return None; }
+                                let text = String::from_utf8_lossy(&output.stdout).to_string();
+                                let author = text.lines().find_map(|l| l.strip_prefix("author ")).unwrap_or("").to_string();
+                                let time = text.lines().find_map(|l| l.strip_prefix("author-time ")).and_then(|v| v.trim().parse::<i64>().ok()).unwrap_or(0);
+                                if author.is_empty() || time == 0 { return None; }
+                                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+                                let delta = (now - time).max(0);
+                                let rel = if delta < 3600 { format!("{} minutes ago", (delta / 60).max(1)) }
+                                    else if delta < 86400 { format!("{} hours ago", delta / 3600) }
+                                    else if delta < 86400 * 30 { format!("{} days ago", delta / 86400) }
+                                    else if delta < 86400 * 365 { format!("{} months ago", delta / 86400 / 30) }
+                                    else { format!("{} years ago", delta / 86400 / 365) };
+                                Some(format!("{author} ({rel})"))
+                            })
+                            .unwrap_or_default();
+                        self.git_blame_cache = Some(((path.clone(), cursor_line), blame));
+                    }
+                    if let Some((_, text)) = &self.git_blame_cache {
+                        if !text.is_empty() {
+                            p.text(Pos2::new(base - 560.0, rect.center().y - 1.5), Align2::LEFT_CENTER, text.clone(), font(12.0), FG_DIM());
+                        }
+                    }
+                }
+            }
             p.text(Pos2::new(base - 398.0, rect.center().y - 1.5), Align2::LEFT_CENTER, format!("Ln {}, Col {}{}", line, col, if self.editor_selection_len > 0 { format!(" ({} selected)", self.editor_selection_len) } else { String::new() }), font(12.0), FG_DIM());
             let indent_rect = Rect::from_min_size(Pos2::new(base - 322.0, rect.top() + 3.0), Vec2::new(72.0, rect.height() - 6.0));
             let indent_response = Self::hover_response(ui, indent_rect, "status-indentation");

@@ -65,6 +65,7 @@ impl LspClient {
                     "completion": {"completionItem": {"snippetSupport": false, "documentationFormat": ["plaintext", "markdown"], "resolveSupport": {"properties": ["documentation", "detail", "additionalTextEdits"]}}},
                     "hover": {"contentFormat": ["plaintext", "markdown"]},
                     "documentHighlight": {},
+                    "selectionRange": {},
                     "formatting": {},
                     "documentSymbol": {"hierarchicalDocumentSymbolSupport": true},
                     "inlayHint": {},
@@ -210,6 +211,13 @@ impl LspClient {
 
     pub fn workspace_symbols(&mut self, query: &str) -> Option<u64> {
         self.request("workspace/symbol", json!({"query": query})).ok()
+    }
+
+    pub fn selection_ranges(&mut self, path: &Path, line: usize, character: usize) -> Option<u64> {
+        self.request("textDocument/selectionRange", json!({
+            "textDocument": {"uri": file_uri(path)},
+            "positions": [{"line": line, "character": character}]
+        })).ok()
     }
 
     pub fn document_symbols(&mut self, path: &Path) -> Option<u64> {
@@ -413,6 +421,10 @@ mod tests {
             }
         }
         assert!(highlights_ready, "expected document highlights");
+
+        let selection_id = client.selection_ranges(&file, 4, 30).unwrap();
+        let selection = wait_response(&mut client, selection_id, 3).unwrap();
+        assert!(selection.get("result").and_then(Value::as_array).is_some_and(|items| !items.is_empty()), "expected selection ranges");
 
         let mut tokens_ready = false;
         let deadline = Instant::now() + Duration::from_secs(10);

@@ -1033,6 +1033,20 @@ fn flatten_document_symbols(values: &[serde_json::Value], depth: usize, out: &mu
     }
 }
 
+fn flatten_selection_ranges(value: &serde_json::Value, out: &mut Vec<(usize, usize, usize, usize)>) {
+    if let Some(range) = value.get("range") {
+        let start = range.get("start").cloned().unwrap_or_default();
+        let end = range.get("end").cloned().unwrap_or_default();
+        out.push((
+            start.get("line").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize,
+            start.get("character").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize,
+            end.get("line").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize,
+            end.get("character").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize,
+        ));
+    }
+    if let Some(parent) = value.get("parent") { flatten_selection_ranges(parent, out); }
+}
+
 fn plain_hover_text(markdown: &str) -> String {
     let mut lines = Vec::new();
     let mut in_fence = false;
@@ -1393,6 +1407,9 @@ pub struct VSCodeClone {
     select_line_pending: bool,
     expand_selection_pending: bool,
     shrink_selection_pending: bool,
+    lsp_selection_request: Option<(u64, PathBuf, bool)>,
+    lsp_selection_ranges: Vec<(usize, usize)>,
+    lsp_selection_apply: Option<bool>,
 }
 
 fn strip_jsonc(text: &str) -> String {
@@ -1690,6 +1707,9 @@ impl VSCodeClone {
             select_line_pending: false,
             expand_selection_pending: false,
             shrink_selection_pending: false,
+            lsp_selection_request: None,
+            lsp_selection_ranges: Vec::new(),
+            lsp_selection_apply: None,
         };
         app.load_user_settings();
         if app.extension_installed.get("rust-lang.rust-analyzer") == Some(&false) {
@@ -6616,7 +6636,47 @@ impl VSCodeClone {
                     }
                     self.snippet_advance_pending = false;
                 }
+                let mut waiting_for_selection_ranges = false;
                 if self.expand_selection_pending || self.shrink_selection_pending {
+                    if let Some(path) = tab.path.clone().filter(|path| path_lsp_language(path).is_some()) {
+                        if self.lsp_selection_request.as_ref().is_some_and(|(_, request_path, _)| *request_path == path) {
+                            waiting_for_selection_ranges = true;
+                        } else if self.lsp_selection_ranges.is_empty() {
+                            let expand = self.expand_selection_pending;
+                            if let Some(lsp) = &mut self.lsp {
+                                if let Some(id) = lsp.selection_ranges(&path, tab.cursor_line, tab.cursor_col) {
+                                    self.lsp_selection_request = Some((id, path, expand));
+                                    waiting_for_selection_ranges = true;
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(expand) = self.lsp_selection_apply.take() {
+                    if !self.lsp_selection_ranges.is_empty() {
+                        let current_start = self.editor_selection_start;
+                        let current_end = self.editor_selection_end;
+                        let current_len = current_end.saturating_sub(current_start);
+                        let selected = if expand {
+                            self.lsp_selection_ranges.iter().copied().find(|(start, end)| {
+                                end.saturating_sub(*start) > current_len && *start <= current_start && *end >= current_end
+                            }).or_else(|| self.lsp_selection_ranges.last().copied())
+                        } else {
+                            self.lsp_selection_ranges.iter().copied().rev().find(|(start, end)| {
+                                end.saturating_sub(*start) < current_len && *start >= current_start && *end <= current_end
+                            }).or_else(|| self.lsp_selection_ranges.first().copied())
+                        };
+                        if let Some((start, end)) = selected.filter(|(start, end)| end > start) {
+                            let mut state = output.state.clone();
+                            state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(start), egui::text::CCursor::new(end))));
+                            state.store(ui.ctx(), output.response.id);
+                            self.expand_selection_pending = false;
+                            self.shrink_selection_pending = false;
+                        }
+                        self.lsp_selection_ranges.clear();
+                    }
+                }
+                if (self.expand_selection_pending || self.shrink_selection_pending) && !waiting_for_selection_ranges {
                     let line_start: usize = tab.content.lines().take(tab.cursor_line).map(|line| line.chars().count() + 1).sum();
                     let line_len = tab.content.lines().nth(tab.cursor_line).map(|line| line.chars().count()).unwrap_or(0);
                     let total_len = tab.content.chars().count();
@@ -6915,6 +6975,9 @@ impl VSCodeClone {
         self.lsp_workspace_symbol_request = None;
         self.lsp_workspace_symbols.clear();
         self.pending_lsp_signature = None;
+        self.lsp_selection_request = None;
+        self.lsp_selection_ranges.clear();
+        self.lsp_selection_apply = None;
     }
 
     fn ensure_active_lsp_language(&mut self) {
@@ -7317,6 +7380,29 @@ impl VSCodeClone {
                     self.apply_rename_workspace_edit(&result);
                 }
                 self.lsp_rename_request = None;
+            }
+            if let Some((request_id, path, expand)) = self.lsp_selection_request.clone() {
+                if id == Some(request_id) {
+                    let mut positions = Vec::new();
+                    if let Some(first) = message.get("result").and_then(serde_json::Value::as_array).and_then(|items| items.first()) {
+                        flatten_selection_ranges(first, &mut positions);
+                    }
+                    let mut ranges = Vec::new();
+                    if let Some(tab) = self.tabs.iter().find(|tab| tab.path.as_ref() == Some(&path)) {
+                        for (start_line, start_col, end_line, end_col) in positions {
+                            let start_byte = byte_index_at(&tab.content, start_line, start_col);
+                            let end_byte = byte_index_at(&tab.content, end_line, end_col);
+                            if end_byte > start_byte {
+                                ranges.push((tab.content[..start_byte].chars().count(), tab.content[..end_byte].chars().count()));
+                            }
+                        }
+                    }
+                    ranges.sort_by_key(|(start, end)| end - start);
+                    ranges.dedup();
+                    self.lsp_selection_ranges = ranges;
+                    self.lsp_selection_apply = Some(expand);
+                    self.lsp_selection_request = None;
+                }
             }
             if let Some((request_id, path)) = self.lsp_format_request.clone() {
                 if id == Some(request_id) {

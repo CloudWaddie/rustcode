@@ -4533,6 +4533,15 @@ impl VSCodeClone {
             x += width + 12.0;
         }
         if let Some(tab) = clicked_tab { self.bottom_tab = tab; }
+        if self.bottom_tab == 3 {
+            let new_terminal = Rect::from_center_size(Pos2::new(rect.right() - 113.0, rect.top() + 19.0), Vec2::splat(24.0));
+            if Self::draw_icon_button(ui, new_terminal, icons::ADD, "terminal-new", false) { self.restart_terminal(); }
+            let clear_terminal = Rect::from_center_size(Pos2::new(rect.right() - 83.0, rect.top() + 19.0), Vec2::splat(24.0));
+            if Self::draw_icon_button(ui, clear_terminal, icons::CLEAR_ALL, "terminal-clear", false) {
+                if let Ok(mut parser) = self.terminal_parser.lock() { parser.process(b"\x1b[2J\x1b[H"); }
+                self.terminal_write_bytes(b"\x0c");
+            }
+        }
         let chevron_rect = Rect::from_center_size(Pos2::new(rect.right() - 53.0, rect.top() + 19.0), Vec2::splat(24.0));
         if Self::draw_icon_button(ui, chevron_rect, icons::CHEVRON_UP, "panel-maximize", false) {
             self.panel_height = if self.panel_height > 240.0 { 170.0 } else { 320.0 };

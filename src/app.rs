@@ -1501,6 +1501,20 @@ impl VSCodeClone {
         }
     }
 
+    fn copy_active_line_to_clipboard(&mut self, cut: bool) {
+        let Some(tab) = self.tabs.get_mut(self.active_tab) else { return; };
+        if tab.welcome || tab.settings_ui || tab.keybindings_ui || tab.read_only { return; }
+        let Some((start, end, _)) = Self::active_line_range(&tab.content, tab.cursor_line) else { return; };
+        if start >= end || end > tab.content.len() { return; }
+        let text = tab.content[start..end].to_string();
+        if let Ok(mut clipboard) = arboard::Clipboard::new() { let _ = clipboard.set_text(text); }
+        if cut {
+            tab.content.replace_range(start..end, "");
+            tab.cursor_line = tab.cursor_line.min(tab.content.lines().count().saturating_sub(1));
+            tab.cursor_col = 0;
+        }
+    }
+
     fn indent_selection_lines(&mut self, indent: bool) {
         let Some(tab) = self.tabs.get_mut(self.active_tab) else { return; };
         if tab.welcome || tab.settings_ui || tab.keybindings_ui || tab.read_only { return; }
@@ -1873,6 +1887,7 @@ impl VSCodeClone {
         let mut block_comment = false;
         let mut insert_line_below = false;
         let mut insert_line_above = false;
+        let mut copy_empty_selection: Option<bool> = None;
         let mut reopen_closed = false;
         let mut trim_whitespace = false;
         let mut markdown_preview = false;
@@ -1935,6 +1950,8 @@ impl VSCodeClone {
                     if modifiers.ctrl && *key == Key::B { sidebar = true; }
                     if modifiers.ctrl && *key == Key::J { panel = true; }
                     if modifiers.ctrl && !modifiers.shift && *key == Key::Backslash { split_editor = true; }
+                    if modifiers.ctrl && !modifiers.shift && *key == Key::C && self.editor_focused && !self.terminal_focused && self.editor_selection_len == 0 { copy_empty_selection = Some(false); }
+                    if modifiers.ctrl && !modifiers.shift && *key == Key::X && self.editor_focused && !self.terminal_focused && self.editor_selection_len == 0 { copy_empty_selection = Some(true); }
                     if modifiers.ctrl && modifiers.shift && *key == Key::W { ctx.send_viewport_cmd(ViewportCommand::Close); }
                     else if modifiers.ctrl && *key == Key::W { close = true; }
                     if modifiers.ctrl && modifiers.shift && *key == Key::F { find = true; self.search_focus = true; }
@@ -2088,6 +2105,7 @@ impl VSCodeClone {
         if delete_line { self.delete_active_line(); }
         if insert_line_below { self.insert_line_relative(true); }
         if insert_line_above { self.insert_line_relative(false); }
+        if let Some(cut) = copy_empty_selection { self.copy_active_line_to_clipboard(cut); }
         if indent_line { self.indent_active_line(true); }
         if outdent_line { self.indent_active_line(false); }
         if let Some(direction) = copy_line { self.copy_active_line(direction); }

@@ -62,15 +62,32 @@ fn install_fonts(ctx: &egui::Context) {
         if let Some(system_bold) = generic_system_font("system-ui", true) {
             fonts.font_data.insert("SystemUIBold".into(), Arc::new(FontData::from_owned(system_bold)));
         }
-        let mono = ["Ubuntu Mono", "Liberation Mono", "DejaVu Sans Mono"].iter()
-            .find(|family| exact_system_font(family, false).is_some())
-            .copied();
-        if let Some(family) = mono {
-            if let Some(regular) = exact_system_font(family, false) {
+        // Resolve "monospace" through fontconfig exactly like Chromium does for VS Code's
+        // `"Droid Sans Mono", monospace` editor stack, so the same physical font file is used.
+        let mono_path = fontconfig_match("monospace", "%{file}");
+        if let Some(path) = mono_path {
+            if let Ok(regular) = std::fs::read(&path) {
                 fonts.font_data.insert("SystemMono".into(), Arc::new(FontData::from_owned(regular)));
             }
-            if let Some(bold) = exact_system_font(family, true) {
-                fonts.font_data.insert("SystemMonoBold".into(), Arc::new(FontData::from_owned(bold)));
+            let family = fontconfig_match("monospace", "%{family}").unwrap_or_default();
+            let family = family.split(',').next().unwrap_or_default().trim().to_string();
+            if !family.is_empty() {
+                if let Some(bold) = exact_system_font(&family, true) {
+                    fonts.font_data.insert("SystemMonoBold".into(), Arc::new(FontData::from_owned(bold)));
+                }
+            }
+        }
+        if !fonts.font_data.contains_key("SystemMono") {
+            let mono = ["Ubuntu Mono", "Liberation Mono", "DejaVu Sans Mono"].iter()
+                .find(|family| exact_system_font(family, false).is_some())
+                .copied();
+            if let Some(family) = mono {
+                if let Some(regular) = exact_system_font(family, false) {
+                    fonts.font_data.insert("SystemMono".into(), Arc::new(FontData::from_owned(regular)));
+                }
+                if let Some(bold) = exact_system_font(family, true) {
+                    fonts.font_data.insert("SystemMonoBold".into(), Arc::new(FontData::from_owned(bold)));
+                }
             }
         }
     }

@@ -6945,6 +6945,9 @@ impl VSCodeClone {
             ui.add(egui::TextEdit::singleline(&mut self.extensions_query).frame(Frame::NONE).margin(Margin::ZERO).font(font(11.5)).text_color(FG).hint_text("Search Extensions in Marketplace").desired_width(input.width()));
         });
         p.rect_stroke(input, CornerRadius::same(3), Stroke::new(1.0, INPUT_BORDER), StrokeKind::Inside);
+        p.text(Pos2::new(input.right() - 14.0, input.center().y), Align2::CENTER_CENTER, icons::FILTER.to_string(), font(12.0), FG_DIM);
+        p.text(Pos2::new(rect.right() - 38.0, rect.top() + 18.0), Align2::CENTER_CENTER, icons::REFRESH.to_string(), font(13.0), FG);
+        p.text(Pos2::new(rect.right() - 18.0, rect.top() + 18.0), Align2::CENTER_CENTER, icons::MORE_ACTIONS.to_string(), font(13.0), FG);
         if let Some((installing_id, rx)) = &self.extension_install_rx {
             if let Ok(result) = rx.try_recv() {
                 let installing_id = installing_id.clone();

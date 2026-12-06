@@ -6034,7 +6034,7 @@ impl VSCodeClone {
     fn draw_menu_overlay(&mut self, ui: &mut Ui, root: Rect) {
         let Some(menu) = self.open_menu else { return; };
         let menus: &[(&str, &str)] = match menu {
-            "File" => &[("New Text File", "Ctrl+N"), ("New File...", ""), ("Open File...", "Ctrl+O"), ("Open Folder...", "Ctrl+K Ctrl+O"), ("Save", "Ctrl+S"), ("Save As...", "Ctrl+Shift+S"), ("Save All", "Ctrl+K S"), ("Close Editor", "Ctrl+W"), ("Reopen Closed Editor", "Ctrl+Shift+T"), ("Exit", "Alt+F4")],
+            "File" => &[("New Text File", "Ctrl+N"), ("New File...", ""), ("Open File...", "Ctrl+O"), ("Open Folder...", "Ctrl+K Ctrl+O"), ("Open Recent...", "Ctrl+R"), ("Save", "Ctrl+S"), ("Save As...", "Ctrl+Shift+S"), ("Save All", "Ctrl+K S"), ("Close Editor", "Ctrl+W"), ("Reopen Closed Editor", "Ctrl+Shift+T"), ("Exit", "Alt+F4")],
             "Edit" => &[("Undo", "Ctrl+Z"), ("Redo", "Ctrl+Y"), ("Cut", "Ctrl+X"), ("Copy", "Ctrl+C"), ("Paste", "Ctrl+V"), ("Find", "Ctrl+F")],
             "Selection" => &[("Select All", "Ctrl+A"), ("Copy Line Down", "Shift+Alt+DownArrow"), ("Copy Line Up", "Shift+Alt+UpArrow"), ("Move Line Down", "Alt+DownArrow"), ("Move Line Up", "Alt+UpArrow"), ("Toggle Line Comment", "Ctrl+/")],
             "View" => &[("Command Palette...", "Ctrl+Shift+P"), ("Explorer", "Ctrl+Shift+E"), ("Search", "Ctrl+Shift+F"), ("Terminal", "Ctrl+`"), ("Toggle Side Bar", "Ctrl+B"), ("Toggle Panel", "Ctrl+J"), ("Chat", "Ctrl+Alt+I"), ("Word Wrap", "Alt+Z"), ("Minimap", ""), ("Split Editor", "Ctrl+\\")],
@@ -6107,6 +6107,7 @@ impl VSCodeClone {
                 }
                 "Open File..." => self.open_file_picker(),
                 "Open Folder..." => self.open_folder_picker(),
+                "Open Recent..." => { self.command_palette = true; self.command_query.clear(); self.command_selected = 0; }
                 "New File..." => { self.creating_file = true; self.creating_folder = false; self.new_file_name.clear(); self.sidebar_visible = true; self.activity = Activity::Explorer; }
                 "Settings" => self.open_settings(),
                 "Keyboard Shortcuts" => self.open_keybindings(),

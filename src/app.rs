@@ -1407,6 +1407,7 @@ pub struct VSCodeClone {
     image_textures: HashMap<PathBuf, egui::TextureHandle>,
     workspace_tree_signature: Option<u64>,
     breakpoints: HashMap<PathBuf, HashSet<usize>>,
+    disabled_breakpoints: HashMap<PathBuf, HashSet<usize>>,
     function_breakpoints: Vec<String>,
     function_breakpoint_input_open: bool,
     function_breakpoint_input: String,
@@ -1799,6 +1800,7 @@ impl VSCodeClone {
             image_textures: HashMap::new(),
             workspace_tree_signature: None,
             breakpoints: HashMap::new(),
+            disabled_breakpoints: HashMap::new(),
             function_breakpoints: Vec::new(),
             function_breakpoint_input_open: false,
             function_breakpoint_input: String::new(),
@@ -2182,6 +2184,14 @@ impl VSCodeClone {
                 if !lines.is_empty() { self.breakpoints.insert(path, lines); }
             }
         }
+        if let Some(items) = value.get("disabledBreakpoints").and_then(serde_json::Value::as_array) {
+            for item in items {
+                let Some(path) = item.get("path").and_then(serde_json::Value::as_str).map(PathBuf::from) else { continue; };
+                let lines = item.get("lines").and_then(serde_json::Value::as_array).into_iter().flatten()
+                    .filter_map(serde_json::Value::as_u64).map(|line| line as usize).collect::<HashSet<_>>();
+                if !lines.is_empty() { self.disabled_breakpoints.insert(path, lines); }
+            }
+        }
     }
 
     fn save_workspace_state(&mut self) {
@@ -2202,11 +2212,13 @@ impl VSCodeClone {
             Activity::Run => "run",
             Activity::Extensions => "extensions",
         };
-        let breakpoints = self.breakpoints.iter().map(|(path, lines)| {
+        let serialize_breakpoints = |breakpoints: &HashMap<PathBuf, HashSet<usize>>| breakpoints.iter().map(|(path, lines)| {
             let mut lines: Vec<_> = lines.iter().copied().collect();
             lines.sort_unstable();
             serde_json::json!({"path": path.to_string_lossy(), "lines": lines})
         }).collect::<Vec<_>>();
+        let breakpoints = serialize_breakpoints(&self.breakpoints);
+        let disabled_breakpoints = serialize_breakpoints(&self.disabled_breakpoints);
         let active_file = self.tabs.get(self.active_tab)
             .and_then(|tab| tab.path.as_ref())
             .and_then(|active| files.iter().position(|file| file.get("path").and_then(serde_json::Value::as_str) == Some(active.to_string_lossy().as_ref())))
@@ -2238,6 +2250,7 @@ impl VSCodeClone {
             "workspaceTrusted": self.workspace_trusted,
             "launchConfigurationSelected": self.launch_configuration_selected,
             "breakpoints": breakpoints,
+            "disabledBreakpoints": disabled_breakpoints,
             "functionBreakpoints": self.function_breakpoints,
         });
         if let Ok(text) = serde_json::to_string_pretty(&value) { let _ = fs::write(file, text); }
@@ -2395,6 +2408,12 @@ impl VSCodeClone {
         let enabled = !lines.remove(&line);
         if enabled { lines.insert(line); }
         if lines.is_empty() { self.breakpoints.remove(&path); }
+        if !enabled {
+            if let Some(disabled) = self.disabled_breakpoints.get_mut(&path) {
+                disabled.remove(&line);
+                if disabled.is_empty() { self.disabled_breakpoints.remove(&path); }
+            }
+        }
         if let Some(client) = &mut self.debug_client {
             let file = path.to_string_lossy().to_string();
             if enabled { client.insert_breakpoint(&file, line); } else { client.clear_breakpoint(&file, line); }
@@ -4453,8 +4472,9 @@ impl VSCodeClone {
             let path = PathBuf::from(program_text);
             if path.is_absolute() { path } else { cwd.join(path) }
         };
+        let disabled_breakpoints = &self.disabled_breakpoints;
         let breakpoints = self.breakpoints.iter()
-            .flat_map(|(path, lines)| lines.iter().map(move |line| (path.to_string_lossy().to_string(), *line)))
+            .flat_map(|(path, lines)| lines.iter().filter(move |line| !disabled_breakpoints.get(path).is_some_and(|disabled| disabled.contains(*line))).map(move |line| (path.to_string_lossy().to_string(), *line)))
             .collect::<Vec<_>>();
         let function_breakpoints = self.function_breakpoints.clone();
         let workspace = self.workspace.clone();
@@ -4864,8 +4884,23 @@ impl VSCodeClone {
                             let row = Rect::from_min_size(Pos2::new(rect.left() + 10.0, y - 10.0), Vec2::new(rect.width() - 20.0, 21.0));
                             let response = Self::hover_response(ui, row, &format!("breakpoint-{path:?}-{line}"));
                             Self::paint_hover(ui, &response, row, 3, 0x12);
-                            p.circle_filled(row.left_center() + Vec2::new(15.0, 0.0), 4.0, Color32::from_rgb(0xe5, 0x14, 0x28));
-                            p.text(row.left_center() + Vec2::new(28.0, 0.0), Align2::LEFT_CENTER, format!("{}:{line}", path.file_name().unwrap_or_default().to_string_lossy()), font(11.0), FG);
+                            let disabled = self.disabled_breakpoints.get(&path).is_some_and(|lines| lines.contains(&line));
+                            let toggle_rect = Rect::from_center_size(row.left_center() + Vec2::new(15.0, 0.0), Vec2::splat(17.0));
+                            let toggle_response = Self::hover_response(ui, toggle_rect, &format!("toggle-breakpoint-{path:?}-{line}"));
+                            let color = if disabled { Color32::from_rgb(0x75, 0x76, 0x77) } else { Color32::from_rgb(0xe5, 0x14, 0x28) };
+                            if disabled { p.circle_stroke(toggle_rect.center(), 4.0, Stroke::new(1.2, color)); }
+                            else { p.circle_filled(toggle_rect.center(), 4.0, color); }
+                            if toggle_response.clicked() {
+                                let disabled_lines = self.disabled_breakpoints.entry(path.clone()).or_default();
+                                if disabled { disabled_lines.remove(&line); } else { disabled_lines.insert(line); }
+                                if disabled_lines.is_empty() { self.disabled_breakpoints.remove(&path); }
+                                if let Some(client) = &mut self.debug_client {
+                                    let file = path.to_string_lossy().to_string();
+                                    if disabled { client.insert_breakpoint(&file, line); } else { client.clear_breakpoint(&file, line); }
+                                }
+                                self.save_workspace_state();
+                            }
+                            p.text(row.left_center() + Vec2::new(28.0, 0.0), Align2::LEFT_CENTER, format!("{}:{line}", path.file_name().unwrap_or_default().to_string_lossy()), font(11.0), if disabled { FG_DIM } else { FG });
                             let remove = Rect::from_center_size(row.right_center() + Vec2::new(-12.0, 0.0), Vec2::splat(17.0));
                             let remove_response = Self::hover_response(ui, remove, &format!("remove-breakpoint-{path:?}-{line}"));
                             Self::paint_hover(ui, &remove_response, remove, 3, 0x18);
@@ -4882,6 +4917,10 @@ impl VSCodeClone {
                             if let Some(lines) = self.breakpoints.get_mut(&path) {
                                 lines.remove(&line);
                                 if lines.is_empty() { self.breakpoints.remove(&path); }
+                            }
+                            if let Some(disabled) = self.disabled_breakpoints.get_mut(&path) {
+                                disabled.remove(&line);
+                                if disabled.is_empty() { self.disabled_breakpoints.remove(&path); }
                             }
                         }
                     }

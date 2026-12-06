@@ -1849,6 +1849,7 @@ pub struct VSCodeClone {
     activity: Activity,
     sidebar_visible: bool,
     zen_mode: bool,
+    frame_counter: u64,
     zen_fullscreen_request: bool,
     centered_layout: bool,
     chat_visible: bool,
@@ -2331,6 +2332,7 @@ impl VSCodeClone {
             activity: Activity::Explorer,
             sidebar_visible: true,
             zen_mode: false,
+            frame_counter: 0,
             zen_fullscreen_request: false,
             centered_layout: false,
             chat_visible: true,
@@ -11435,7 +11437,7 @@ impl VSCodeClone {
                 }
             }
         }
-        if ui.input(|i| i.pointer.any_click()) {
+        if ui.input(|i| i.pointer.any_click()) && !self.popup_opening_this_frame(ui.ctx()) {
             if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
                 if !body.contains(pos) { self.terminal_focused = false; }
             }
@@ -11611,7 +11613,7 @@ impl VSCodeClone {
             }
             self.terminal_menu = None;
         } else if ui.input(|i| i.key_pressed(Key::Escape)) { self.terminal_menu = None; }
-        else if ui.input(|i| i.pointer.any_click()) {
+        else if ui.input(|i| i.pointer.any_click()) && !self.popup_opening_this_frame(ui.ctx()) {
             if let Some(pointer) = ui.input(|i| i.pointer.interact_pos()) {
                 if !menu.contains(pointer) { self.terminal_menu = None; }
             }
@@ -12334,7 +12336,7 @@ impl VSCodeClone {
             }
             self.open_menu = None;
         }
-        if ui.input(|i| i.pointer.any_click()) {
+        if ui.input(|i| i.pointer.any_click()) && !self.popup_opening_this_frame(ui.ctx()) {
             if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
                 if !rect.contains(pos) && !self.popup_opening_this_frame(ui.ctx()) { self.open_menu = None; }
             }
@@ -12795,7 +12797,7 @@ impl VSCodeClone {
             }
             self.color_picker = None;
         } else if ui.input(|i| i.key_pressed(Key::Escape)) { self.color_picker = None; }
-        else if ui.input(|i| i.pointer.any_click()) {
+        else if ui.input(|i| i.pointer.any_click()) && !self.popup_opening_this_frame(ui.ctx()) {
             if let Some(pointer) = ui.input(|i| i.pointer.interact_pos()) {
                 if !rect.contains(pointer) { self.color_picker = None; }
             }
@@ -12835,7 +12837,7 @@ impl VSCodeClone {
             self.breadcrumb_file_menu = None;
         }
         if ui.input(|i| i.key_pressed(Key::Escape)) { self.breadcrumb_file_menu = None; }
-        if ui.input(|i| i.pointer.any_click()) {
+        if ui.input(|i| i.pointer.any_click()) && !self.popup_opening_this_frame(ui.ctx()) {
             if let Some(pointer) = ui.input(|i| i.pointer.interact_pos()) {
                 if !rect.contains(pointer) { self.breadcrumb_file_menu = None; }
             }
@@ -12895,7 +12897,7 @@ impl VSCodeClone {
             row_y += 22.0;
         }
         if ui.input(|i| i.key_pressed(Key::Escape)) { self.editor_menu = None; }
-        if ui.input(|i| i.pointer.any_click()) {
+        if ui.input(|i| i.pointer.any_click()) && !self.popup_opening_this_frame(ui.ctx()) {
             if let Some(pointer) = ui.input(|i| i.pointer.interact_pos()) {
                 if !rect.contains(pointer) { self.editor_menu = None; }
             }
@@ -13108,7 +13110,7 @@ impl VSCodeClone {
             self.eol_menu_open = false;
         }
         if ui.input(|i| i.key_pressed(Key::Escape)) { self.eol_menu_open = false; }
-        if ui.input(|i| i.pointer.any_click()) {
+        if ui.input(|i| i.pointer.any_click()) && !self.popup_opening_this_frame(ui.ctx()) {
             if let Some(pointer) = ui.input(|i| i.pointer.interact_pos()) {
                 if !rect.contains(pointer) && !self.popup_opening_this_frame(ui.ctx()) { self.eol_menu_open = false; }
             }
@@ -13164,7 +13166,7 @@ impl VSCodeClone {
             self.encoding_menu_open = false;
         }
         if ui.input(|i| i.key_pressed(Key::Escape)) { self.encoding_menu_open = false; }
-        if ui.input(|i| i.pointer.any_click()) {
+        if ui.input(|i| i.pointer.any_click()) && !self.popup_opening_this_frame(ui.ctx()) {
             if let Some(pointer) = ui.input(|i| i.pointer.interact_pos()) {
                 if !rect.contains(pointer) && !self.popup_opening_this_frame(ui.ctx()) { self.encoding_menu_open = false; }
             }
@@ -13252,7 +13254,7 @@ impl VSCodeClone {
             self.language_menu_open = false;
         }
         if ui.input(|i| i.key_pressed(Key::Escape)) { self.language_menu_open = false; }
-        if ui.input(|i| i.pointer.any_click()) {
+        if ui.input(|i| i.pointer.any_click()) && !self.popup_opening_this_frame(ui.ctx()) {
             if let Some(pointer) = ui.input(|i| i.pointer.interact_pos()) {
                 if !rect.contains(pointer) { self.language_menu_open = false; }
             }
@@ -13303,7 +13305,7 @@ impl VSCodeClone {
             self.indentation_menu_open = false;
         }
         if ui.input(|i| i.key_pressed(Key::Escape)) { self.indentation_menu_open = false; }
-        if ui.input(|i| i.pointer.any_click()) {
+        if ui.input(|i| i.pointer.any_click()) && !self.popup_opening_this_frame(ui.ctx()) {
             if let Some(pointer) = ui.input(|i| i.pointer.interact_pos()) {
                 if !rect.contains(pointer) { self.indentation_menu_open = false; }
             }
@@ -13509,7 +13511,7 @@ impl VSCodeClone {
         if Self::draw_icon_button(ui, close, icons::CLOSE, "about-close", false) || ui.input(|i| i.key_pressed(Key::Escape) || i.key_pressed(Key::Enter)) {
             self.about_open = false;
         }
-        if ui.input(|i| i.pointer.any_click()) {
+        if ui.input(|i| i.pointer.any_click()) && !self.popup_opening_this_frame(ui.ctx()) {
             if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
                 if !rect.contains(pos) { self.about_open = false; }
             }
@@ -14808,7 +14810,11 @@ fn first_heading(text: &str) -> String {
 
 impl eframe::App for VSCodeClone {
     fn ui(&mut self, root_ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        root_ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
+        if std::env::var_os("RUST_CODE_FPS_LOG").is_some() {
+            let n = self.frame_counter + 1;
+            self.frame_counter = n;
+            if n % 60 == 0 { eprintln!("frame {n}"); }
+        }
         if self.zen_fullscreen_request {
             self.zen_fullscreen_request = false;
             let target = self.zen_mode;
@@ -15329,7 +15335,12 @@ impl eframe::App for VSCodeClone {
             self.save_workspace_state();
             self.last_state_save = std::time::Instant::now();
         }
-        ctx.request_repaint_after(std::time::Duration::from_millis(120));
+        let needs_fast_tick = self.debug_active
+            || !self.notifications.is_empty()
+            || !self.extension_notifications.is_empty()
+            || (self.panel_visible && self.bottom_tab == 3);
+        let tick_ms = if needs_fast_tick { 160 } else { 600 };
+        ctx.request_repaint_after(std::time::Duration::from_millis(tick_ms));
     }
 }
 

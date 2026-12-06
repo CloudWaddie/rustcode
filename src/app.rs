@@ -13322,7 +13322,9 @@ impl eframe::App for VSCodeClone {
                                 command: item.get("command").and_then(serde_json::Value::as_str).unwrap_or_default().to_string(),
                                 icon: item.get("icon").and_then(serde_json::Value::as_str).unwrap_or_default().to_string(),
                             };
+                            let collapsed_by_default = node.collapsible == 1;
                             self.extension_tree_nodes.insert((extension.clone(), view_id.clone(), id), node);
+                            if collapsed_by_default { self.extension_tree_collapsed_nodes.insert((extension.clone(), view_id.clone(), id)); }
                             child_ids.push(id);
                         }
                         self.extension_tree_children.insert((extension, view_id, parent), child_ids);

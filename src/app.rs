@@ -4913,10 +4913,17 @@ impl VSCodeClone {
                                 if let Some(file) = file {
                                     p.text(row.right_center() + Vec2::new(-8.0, 0.0), Align2::RIGHT_CENTER, format!("{}:{line}", file.file_name().unwrap_or_default().to_string_lossy()), font(9.5), FG_DIM);
                                 }
-                                if response.clicked() { open_frame = file.clone().map(|path| (path, *line)); }
+                                if response.clicked() { open_frame = file.clone().map(|path| (path, *line, *level)); }
                                 y += 20.0;
                             }
-                            if let Some((path, line)) = open_frame { self.open_debug_location(path, line); }
+                            if let Some((path, line, level)) = open_frame {
+                                if let Some(client) = &mut self.debug_client {
+                                    client.select_frame(level);
+                                    self.debug_stack_request = Some(client.stack_frames());
+                                    self.debug_variables_request = Some(client.variables());
+                                }
+                                self.open_debug_location(path, line);
+                            }
                         }
                     }
                     _ => {

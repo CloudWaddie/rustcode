@@ -3906,8 +3906,9 @@ impl VSCodeClone {
                         let result = message.get("result").cloned().unwrap_or(serde_json::Value::Null);
                         let contents = result.get("contents").cloned().unwrap_or(serde_json::Value::Null);
                         let text = plain_hover_text(&lsp_markup_text(&contents));
-                        self.lsp_hover_text = if text.is_empty() { None } else { Some((path, line, col, text)) };
-                        if text.is_empty() { self.lsp_hover_last = None; }
+                        let empty = text.is_empty();
+                        self.lsp_hover_text = if empty { None } else { Some((path, line, col, text)) };
+                        if empty { self.lsp_hover_last = None; }
                     }
                     self.lsp_hover_request = None;
                 }

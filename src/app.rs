@@ -3049,6 +3049,10 @@ impl VSCodeClone {
         self.draw_confirm_replace_all(ui, rect);
         self.draw_confirm_discard(ui, rect);
         self.draw_confirm_git_sync(ui, rect);
+        ui.ctx().animate_bool(ui.id().with("rename-dialog"), self.renaming_path.is_some());
+        ui.ctx().animate_bool(ui.id().with("folder-dialog"), self.folder_dialog_open);
+        ui.ctx().animate_bool(ui.id().with("about-dialog"), self.about_open);
+        ui.ctx().animate_bool(ui.id().with("trust-dialog"), self.trust_dialog_open);
         self.draw_rename_dialog(ui, rect);
         self.draw_symbol_rename(ui, rect);
         self.draw_code_actions(ui, rect);

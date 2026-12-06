@@ -14689,12 +14689,13 @@ fn semantic_token_color(kind: &str) -> Color32 {
         "keyword" | "controlFlow" => SYN_KEYWORD(),
         "string" | "charLiteral" => SYN_STRING(),
         "comment" => SYN_COMMENT(),
-        "struct" | "enum" | "type" | "typeAlias" | "builtinType" | "selfType" => Color32::from_rgb(0x4e, 0xc9, 0xb0),
+        "struct" | "enum" | "type" | "typeAlias" | "builtinType" | "selfType" | "namespace" | "module" => Color32::from_rgb(0x4e, 0xc9, 0xb0),
         "function" | "method" | "macro" | "attribute" => SYN_FUNCTION(),
         "number" => SYN_NUMBER(),
-        "enumMember" => Color32::from_rgb(0x4f, 0xc1, 0xff),
+        "enumMember" => Color32::from_rgb(0x79, 0xc0, 0xff),
         "property" => Color32::from_rgb(0x9c, 0xdc, 0xfe),
-        "variable" | "parameter" | "selfKeyword" => SYN_VARIABLE(),
+        "selfKeyword" => SYN_FUNCTION(),
+        "variable" | "parameter" => SYN_VARIABLE(),
         _ => EDITOR_FG(),
     }
 }

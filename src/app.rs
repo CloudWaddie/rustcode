@@ -4379,6 +4379,16 @@ impl VSCodeClone {
         let cursor_word = self.tabs.get(self.active_tab).map(|tab| word_at(&tab.content, tab.cursor_line, tab.cursor_col)).unwrap_or_default();
         let find_ranges = if self.find_visible && !self.find_query.is_empty() { self.find_matches_detailed() } else { Vec::new() };
         let active_file = self.tabs.get(self.active_tab).and_then(|tab| tab.path.clone());
+        let clicked_editor_link = if self.custom_setting("editor.links", true) && ui.input(|i| i.modifiers.ctrl && i.pointer.primary_clicked()) {
+            ui.input(|i| i.pointer.interact_pos()).and_then(|pos| {
+                if !text_rect.contains(pos) { return None; }
+                let line = ((pos.y - rect.top() + self.editor_scroll) / LINE_H).floor().max(0.0) as usize;
+                let col = ((pos.x - text_rect.left()) / indent_char_w).floor().max(0.0) as usize;
+                editor_lines.get(line).and_then(|text| {
+                    url_spans(text).into_iter().find(|(start, end, _)| col >= *start && col < *end).map(|(_, _, url)| url)
+                })
+            })
+        } else { None };
         let mut toggle_breakpoint = None;
         for visual_line in 0..((rect.height() / LINE_H) as usize + 2) {
             let line = first_line + visual_line;
@@ -4417,6 +4427,14 @@ impl VSCodeClone {
                         p.rect_stroke(match_rect, CornerRadius::same(2), Stroke::new(1.0, Color32::from_rgba_unmultiplied(0xd8, 0x91, 0x3a, if current { 160 } else { 70 })), StrokeKind::Inside);
                     }
                 }
+                if self.custom_setting("editor.links", true) {
+                    for (start, end, _) in url_spans(text) {
+                        let x = rect.left() + gutter_w + start as f32 * indent_char_w;
+                        let width = (end - start) as f32 * indent_char_w;
+                        let link_y = y + 7.0;
+                        p.line_segment([Pos2::new(x, link_y), Pos2::new(x + width, link_y)], Stroke::new(1.0, LINK));
+                    }
+                }
                 let spaces = text.chars().take_while(|ch| *ch == ' ').count();
                 for indent in (self.tab_size..=spaces).step_by(self.tab_size.max(1)) {
                     let x = rect.left() + gutter_w + indent as f32 * indent_char_w;
@@ -4447,6 +4465,14 @@ impl VSCodeClone {
             }
         }
 
+        if let Some(url) = clicked_editor_link.clone() {
+            #[cfg(windows)]
+            let _ = crate::quiet_command("cmd").args(["/C", "start", "", &url]).spawn();
+            #[cfg(target_os = "macos")]
+            let _ = crate::quiet_command("open").arg(&url).spawn();
+            #[cfg(all(unix, not(target_os = "macos")))]
+            let _ = crate::quiet_command("xdg-open").arg(&url).spawn();
+        }
         if first_line > 0 && self.custom_setting("editor.stickyScroll.enabled", true) {
             if let Some(path) = active_file.as_ref() {
                 if let Some(symbols) = self.lsp_symbols.get(path) {
@@ -4645,7 +4671,7 @@ impl VSCodeClone {
                     });
                 self.editor_scroll = scroll_output.state.clamped_offset().y;
                 let mut output = scroll_output.inner;
-                if output.response.clicked() && ui.input(|i| i.modifiers.ctrl) { self.pending_go_definition = true; }
+                if output.response.clicked() && ui.input(|i| i.modifiers.ctrl) && clicked_editor_link.is_none() { self.pending_go_definition = true; }
                 if output.response.secondary_clicked() {
                     self.editor_menu = ui.input(|i| i.pointer.interact_pos());
                 }
@@ -7511,6 +7537,22 @@ impl VSCodeClone {
             self.command_query.clear();
         }
     }
+}
+
+fn url_spans(line: &str) -> Vec<(usize, usize, String)> {
+    let mut spans = Vec::new();
+    let mut search_from = 0usize;
+    for token in line.split_whitespace() {
+        let Some(relative) = line.get(search_from..).and_then(|rest| rest.find(token)) else { continue; };
+        let byte_start = search_from + relative;
+        search_from = byte_start + token.len();
+        let trimmed = token.trim_end_matches([')', ']', '}', ',', ';', '.', '"', '\'']);
+        if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+            let start = line[..byte_start].chars().count();
+            spans.push((start, start + trimmed.chars().count(), trimmed.to_string()));
+        }
+    }
+    spans
 }
 
 fn aligned_diff_rows(text: &str) -> Vec<(Option<usize>, String, Option<usize>, String, char)> {

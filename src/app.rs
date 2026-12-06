@@ -35,6 +35,17 @@ fn seti_font(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("seti".into()))
 }
 
+struct StoredTerminal {
+    child: Option<Box<dyn portable_pty::Child + Send + Sync>>,
+    master: Option<Box<dyn portable_pty::MasterPty + Send>>,
+    stdin: Option<Box<dyn std::io::Write + Send>>,
+    rx: Option<std::sync::mpsc::Receiver<Vec<u8>>>,
+    parser: std::sync::Arc<std::sync::Mutex<vt100::Parser>>,
+    cwd: PathBuf,
+    size: (u16, u16),
+    scrollback: usize,
+}
+
 fn file_icon(name: &str) -> (char, Color32) {
     let lower = name.to_lowercase();
     if lower.starts_with("readme") { (icons::SETI_INFO, Color32::from_rgb(0x51, 0x9a, 0xba)) }
@@ -642,6 +653,8 @@ pub struct VSCodeClone {
     debug_active: bool,
     terminal_size: (u16, u16),
     terminal_scrollback: usize,
+    terminal_sessions: Vec<Option<StoredTerminal>>,
+    active_terminal: usize,
     status_save_flash: f32,
     new_file_name: String,
     creating_file: bool,
@@ -884,6 +897,8 @@ impl VSCodeClone {
             debug_active: false,
             terminal_size: (24, 100),
             terminal_scrollback: 0,
+            terminal_sessions: Vec::new(),
+            active_terminal: 0,
             status_save_flash: 0.0,
             new_file_name: String::new(),
             creating_file: false,
@@ -2065,7 +2080,7 @@ impl VSCodeClone {
                     if modifiers.alt && !modifiers.shift && *key == Key::ArrowRight { navigate_history = 1; }
                     if modifiers.alt && !modifiers.shift && *key == Key::ArrowDown { move_line = Some(1); }
                     if modifiers.alt && !modifiers.shift && *key == Key::ArrowUp { move_line = Some(-1); }
-                    if modifiers.ctrl && modifiers.shift && *key == Key::Backtick { self.restart_terminal(); self.panel_visible = true; self.bottom_tab = 3; }
+                    if modifiers.ctrl && modifiers.shift && *key == Key::Backtick { self.create_terminal(); self.panel_visible = true; self.bottom_tab = 3; }
                     else if modifiers.ctrl && *key == Key::Backtick { terminal_toggle = true; }
                     if modifiers.ctrl && modifiers.shift && (*key == Key::Tab || *key == Key::PageUp) { previous_tab = true; }
                     if modifiers.ctrl && !modifiers.shift && (*key == Key::Tab || *key == Key::PageDown) { next_tab = true; }
@@ -5286,6 +5301,90 @@ impl VSCodeClone {
         }
     }
 
+    fn capture_terminal(&mut self) -> StoredTerminal {
+        StoredTerminal {
+            child: self.terminal_child.take(),
+            master: self.terminal_master.take(),
+            stdin: self.terminal_stdin.take(),
+            rx: self.terminal_rx.take(),
+            parser: self.terminal_parser.clone(),
+            cwd: self.terminal_cwd.clone(),
+            size: self.terminal_size,
+            scrollback: self.terminal_scrollback,
+        }
+    }
+
+    fn clear_active_terminal_state(&mut self) {
+        self.terminal_child = None;
+        self.terminal_master = None;
+        self.terminal_stdin = None;
+        self.terminal_rx = None;
+        let (rows, cols) = self.terminal_size;
+        self.terminal_parser = std::sync::Arc::new(std::sync::Mutex::new(vt100::Parser::new(rows.max(1), cols.max(1), 1000)));
+        self.terminal_scrollback = 0;
+        self.terminal_cwd = self.workspace.clone();
+    }
+
+    fn store_active_terminal(&mut self) {
+        if self.terminal_sessions.len() <= self.active_terminal {
+            self.terminal_sessions.resize_with(self.active_terminal + 1, || None);
+        }
+        if self.terminal_child.is_some() || self.terminal_stdin.is_some() || self.terminal_rx.is_some() {
+            self.terminal_sessions[self.active_terminal] = Some(self.capture_terminal());
+        } else {
+            self.terminal_sessions[self.active_terminal] = None;
+        }
+    }
+
+    fn restore_terminal(&mut self, stored: StoredTerminal) {
+        self.terminal_child = stored.child;
+        self.terminal_master = stored.master;
+        self.terminal_stdin = stored.stdin;
+        self.terminal_rx = stored.rx;
+        self.terminal_parser = stored.parser;
+        self.terminal_cwd = stored.cwd;
+        self.terminal_size = stored.size;
+        self.terminal_scrollback = stored.scrollback;
+        if let Ok(mut parser) = self.terminal_parser.lock() { parser.set_scrollback(self.terminal_scrollback); }
+    }
+
+    fn create_terminal(&mut self) {
+        self.store_active_terminal();
+        self.clear_active_terminal_state();
+        self.active_terminal = self.terminal_sessions.len();
+        self.terminal_sessions.push(None);
+        self.ensure_terminal();
+    }
+
+    fn switch_terminal(&mut self, index: usize) {
+        if index == self.active_terminal || index >= self.terminal_sessions.len().max(self.active_terminal + 1) { return; }
+        self.store_active_terminal();
+        self.clear_active_terminal_state();
+        self.active_terminal = index;
+        if let Some(stored) = self.terminal_sessions.get_mut(index).and_then(Option::take) {
+            self.restore_terminal(stored);
+        }
+        self.ensure_terminal();
+    }
+
+    fn kill_active_terminal(&mut self) {
+        if let Some(child) = &mut self.terminal_child { let _ = child.kill(); }
+        self.clear_active_terminal_state();
+        if self.active_terminal < self.terminal_sessions.len() {
+            self.terminal_sessions.remove(self.active_terminal);
+        }
+        if self.terminal_sessions.is_empty() {
+            self.active_terminal = 0;
+            self.ensure_terminal();
+            return;
+        }
+        self.active_terminal = self.active_terminal.min(self.terminal_sessions.len() - 1);
+        if let Some(stored) = self.terminal_sessions.get_mut(self.active_terminal).and_then(Option::take) {
+            self.restore_terminal(stored);
+        }
+        self.ensure_terminal();
+    }
+
     fn ensure_terminal(&mut self) {
         if let Some(child) = &mut self.terminal_child {
             if matches!(child.try_wait(), Ok(Some(_))) {
@@ -5505,7 +5604,7 @@ impl VSCodeClone {
         if let Some(tab) = clicked_tab { self.bottom_tab = tab; }
         if self.bottom_tab == 3 {
             let new_terminal = Rect::from_center_size(Pos2::new(rect.right() - 113.0, rect.top() + 19.0), Vec2::splat(24.0));
-            if Self::draw_icon_button(ui, new_terminal, icons::ADD, "terminal-new", false) { self.restart_terminal(); }
+            if Self::draw_icon_button(ui, new_terminal, icons::ADD, "terminal-new", false) { self.create_terminal(); }
             let clear_terminal = Rect::from_center_size(Pos2::new(rect.right() - 83.0, rect.top() + 19.0), Vec2::splat(24.0));
             if Self::draw_icon_button(ui, clear_terminal, icons::CLEAR_ALL, "terminal-clear", false) {
                 if let Ok(mut parser) = self.terminal_parser.lock() { parser.process(b"\x1b[2J\x1b[H"); }
@@ -5522,13 +5621,15 @@ impl VSCodeClone {
         }
         let body = Rect::from_min_max(Pos2::new(rect.left(), rect.top() + 38.0), rect.max);
         if self.bottom_tab == 3 {
+            let terminal_list_width = 148.0_f32.min(body.width() * 0.28);
+            let terminal_body = Rect::from_min_max(body.min, Pos2::new(body.right() - terminal_list_width, body.bottom()));
             let char_w = 7.0;
             let row_h = 16.0;
-            let rows = ((body.height() - 9.0) / row_h).floor().max(1.0) as u16;
-            let cols = ((body.width() - 24.0) / char_w).floor().max(1.0) as u16;
+            let rows = ((terminal_body.height() - 9.0) / row_h).floor().max(1.0) as u16;
+            let cols = ((terminal_body.width() - 24.0) / char_w).floor().max(1.0) as u16;
             self.resize_terminal(rows, cols);
-            self.handle_terminal_input(ui, body);
-            let origin = body.left_top() + Vec2::new(12.0, 5.0);
+            self.handle_terminal_input(ui, terminal_body);
+            let origin = terminal_body.left_top() + Vec2::new(12.0, 5.0);
             if let Ok(parser) = self.terminal_parser.lock() {
                 let screen = parser.screen();
                 for row in 0..rows {
@@ -5564,6 +5665,32 @@ impl VSCodeClone {
                     }
                 }
             }
+            let list = Rect::from_min_max(Pos2::new(body.right() - terminal_list_width, body.top()), body.max);
+            p.rect_filled(list, CornerRadius::ZERO, PANEL_ALT);
+            vline(&p, list, list.left() + 0.5, BORDER);
+            let count = self.terminal_sessions.len().max(self.active_terminal + 1).max(1);
+            let mut switch_to = None;
+            let mut kill_terminal = None;
+            for index in 0..count {
+                let row = Rect::from_min_size(Pos2::new(list.left() + 4.0, list.top() + 6.0 + index as f32 * 25.0), Vec2::new(list.width() - 8.0, 23.0));
+                let response = Self::hover_response(ui, row, &format!("terminal-session-{index}"));
+                if index == self.active_terminal {
+                    p.rect_filled(row, CornerRadius::same(3), ACTIVE);
+                } else {
+                    Self::paint_hover(ui, &response, row, 3, 0x12);
+                }
+                p.text(row.left_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER, format!("{}: bash", index + 1), font(11.0), if index == self.active_terminal { FG } else { FG_DIM });
+                if response.clicked() { switch_to = Some(index); }
+                if index == self.active_terminal && count > 1 {
+                    let kill = Rect::from_center_size(row.right_center() + Vec2::new(-13.0, 0.0), Vec2::splat(18.0));
+                    let kill_response = Self::hover_response(ui, kill, &format!("terminal-kill-{index}"));
+                    Self::paint_hover(ui, &kill_response, kill, 3, 0x18);
+                    p.text(kill.center(), Align2::CENTER_CENTER, icons::CLOSE.to_string(), font(10.0), FG_DIM);
+                    if kill_response.clicked() { kill_terminal = Some(index); }
+                }
+            }
+            if let Some(index) = kill_terminal { self.kill_active_terminal(); }
+            else if let Some(index) = switch_to { self.switch_terminal(index); }
         } else {
             let input_rect = Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - 28.0), rect.max);
             let body = Rect::from_min_max(Pos2::new(rect.left(), rect.top() + 38.0), Pos2::new(rect.right(), input_rect.top()));

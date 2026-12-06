@@ -1635,6 +1635,7 @@ pub struct VSCodeClone {
     lsp_rename_request: Option<u64>,
     lsp_format_request: Option<(u64, PathBuf)>,
     lsp_code_action_request: Option<u64>,
+    lsp_code_action_last: Option<(PathBuf, usize, usize, u64)>,
     lsp_code_actions: Vec<(String, serde_json::Value)>,
     lsp_inlay_request: Option<u64>,
     lsp_inlay_last: Option<(PathBuf, usize)>,
@@ -2037,6 +2038,7 @@ impl VSCodeClone {
             lsp_rename_request: None,
             lsp_format_request: None,
             lsp_code_action_request: None,
+            lsp_code_action_last: None,
             lsp_code_actions: Vec::new(),
             lsp_inlay_request: None,
             lsp_inlay_last: None,
@@ -6901,6 +6903,24 @@ impl VSCodeClone {
                 }
             }
         }
+        if let Some(tab) = self.tabs.get(self.active_tab) {
+            if let Some(path) = tab.path.clone().filter(|path| path_lsp_language(path).is_some()) {
+                let hash = self.lsp_versions.get(&path).map(|(_, hash)| *hash).unwrap_or(0);
+                let key = (path.clone(), cursor_line, cursor_col, hash);
+                let has_diagnostic = self.active_diagnostics().into_iter().any(|(start_line, _, end_line, _, _, _)| cursor_line >= start_line && cursor_line <= end_line);
+                if has_diagnostic && self.lsp_code_action_request.is_none() && self.lsp_code_action_last.as_ref() != Some(&key) {
+                    let diagnostics = self.active_diagnostics().into_iter().filter(|diagnostic| diagnostic.0 == cursor_line).map(|(start_line, start_col, end_line, end_col, message, severity)| {
+                        serde_json::json!({"range": {"start": {"line": start_line, "character": start_col}, "end": {"line": end_line, "character": end_col}}, "message": message, "severity": severity})
+                    }).collect();
+                    if let Some(lsp) = &mut self.lsp {
+                        if let Some(id) = lsp.code_action(&path, cursor_line, cursor_col, diagnostics) {
+                            self.lsp_code_action_request = Some(id);
+                            self.lsp_code_action_last = Some(key);
+                        }
+                    }
+                }
+            }
+        }
         let diff_marks = self.tabs.get(self.active_tab)
             .and_then(|tab| tab.path.as_ref().and_then(|path| path.strip_prefix(&self.workspace).ok()).and_then(|relative| self.git_diff_cache.get(relative)))
             .cloned()
@@ -6956,6 +6976,12 @@ impl VSCodeClone {
                 let center = Pos2::new(rect.left() + 10.5, y);
                 if !disabled { p.circle_filled(center, 3.7, Color32::from_rgb(0xe5, 0x14, 0x28)); }
                 p.circle_stroke(center, 3.7, Stroke::new(0.8, if disabled { Color32::from_rgb(0x75, 0x76, 0x77) } else { Color32::from_rgb(0x8f, 0x24, 0x2d) }));
+            }
+            if line == cursor_line && !self.lsp_code_actions.is_empty() {
+                let bulb_rect = Rect::from_center_size(Pos2::new(rect.left() + 54.0, y), Vec2::splat(17.0));
+                let bulb_response = ui.interact(bulb_rect, ui.id().with("code-action-lightbulb"), Sense::click());
+                p.text(bulb_rect.center(), Align2::CENTER_CENTER, icons::LIGHTBULB.to_string(), font(11.5), Color32::from_rgb(0xe5, 0xba, 0x7d));
+                if bulb_response.clicked() { self.code_action_open = true; }
             }
             if let Some((_, marker)) = diff_marks.iter().find(|(changed, marker)| (*marker == '-' && *changed == line) || (*marker != '-' && *changed == line + 1)) {
                 let color = match *marker {

@@ -15054,7 +15054,10 @@ fn highlight_job(text: &str, extension: &str) -> egui::text::LayoutJob {
             pos = word_end;
             let trimmed = word.trim_end_matches(|c: char| !(c == '_' || c == '$' || c.is_ascii_alphanumeric()));
             let punct_start = word_start + trimmed.len();
-            if control_keywords.contains(&trimmed) {
+            if extension == "rs" && matches!(trimmed, "self" | "mut") {
+                if word_start < punct_start { final_sections.push((s + word_start, s + punct_start, syn_function)); }
+                if punct_start < word_end { final_sections.push((s + punct_start, s + word_end, EDITOR_FG())); }
+            } else if control_keywords.contains(&trimmed) {
                 if word_start < punct_start { final_sections.push((s + word_start, s + punct_start, SYN_CONTROL())); }
                 if punct_start < word_end { final_sections.push((s + punct_start, s + word_end, EDITOR_FG())); }
             } else if keywords.contains(&trimmed) {

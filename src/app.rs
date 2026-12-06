@@ -1829,13 +1829,21 @@ impl VSCodeClone {
                             let mut chars = text.chars();
                             if let Some(ch) = chars.next() {
                                 if chars.next().is_none() && replacement_text.is_none() {
-                                    let close = match ch { '(' => ')', '[' => ']', '{' => '}', '"' => '"', _ => '\0' };
+                                    let mut close = match ch { '(' => ')', '[' => ']', '{' => '}', '"' => '"', _ => '\0' };
+                                    let mut insertion = close;
+                                    if ch == '*' && matches!(Self::syntax_extension_for(tab).as_str(), "rs" | "js" | "ts" | "json" | "toml" | "css" | "c" | "cpp" | "h") {
+                                        let cursor = byte_index_at(&tab.content, tab.cursor_line, tab.cursor_col);
+                                        if cursor > 0 && tab.content.as_bytes().get(cursor - 1) == Some(&b'/') {
+                                            close = '/';
+                                            insertion = '*';
+                                        }
+                                    }
                                     if close != '\0' {
                                         if self.editor_selection_len > 0 {
                                             let selected: String = tab.content.chars().skip(self.editor_selection_start).take(self.editor_selection_len).collect();
-                                            replacement_text = Some((event_index, format!("{ch}{selected}{close}")));
+                                            replacement_text = Some((event_index, if insertion == '*' { format!("{ch}{selected}*/") } else { format!("{ch}{selected}{close}") }));
                                         } else {
-                                            replacement_text = Some((event_index, format!("{ch}{close}")));
+                                            replacement_text = Some((event_index, if insertion == '*' { format!("{ch}*/") } else { format!("{ch}{close}") }));
                                             self.auto_close_backtrack = 1;
                                         }
                                     } else if matches!(ch, ')' | ']' | '}' | '"') && self.editor_selection_len == 0 {

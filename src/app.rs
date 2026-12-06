@@ -603,6 +603,9 @@ pub struct VSCodeClone {
     lsp_completion_edits: HashMap<String, String>,
     lsp_completion_additional_edits: HashMap<String, Vec<(usize, usize, usize, usize, String)>>,
     lsp_completion_ranges: HashMap<String, (usize, usize, usize, usize)>,
+    lsp_completion_items: HashMap<String, serde_json::Value>,
+    lsp_completion_resolve_request: Option<(u64, String)>,
+    lsp_completion_resolved: HashSet<String>,
     lsp_completion_docs: HashMap<String, String>,
     lsp_diagnostics: HashMap<PathBuf, Vec<(usize, usize, usize, usize, String, u64)>>,
     lsp_hover_request: Option<(u64, PathBuf, usize, usize)>,
@@ -811,6 +814,9 @@ impl VSCodeClone {
             lsp_completion_edits: HashMap::new(),
             lsp_completion_additional_edits: HashMap::new(),
             lsp_completion_ranges: HashMap::new(),
+            lsp_completion_items: HashMap::new(),
+            lsp_completion_resolve_request: None,
+            lsp_completion_resolved: HashSet::new(),
             lsp_completion_docs: HashMap::new(),
             lsp_diagnostics: HashMap::new(),
             lsp_hover_request: None,
@@ -3553,6 +3559,18 @@ impl VSCodeClone {
                     if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter)) || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Tab)) {
                         completion_apply = Some((prefix_start, cursor_byte, items[self.completion_selected].0.clone()));
                     }
+                    let selected_label = items.get(self.completion_selected).map(|(label, _)| label.clone());
+                    if let Some(label) = selected_label {
+                        if !self.lsp_completion_docs.contains_key(&label) && !self.lsp_completion_resolved.contains(&label) && self.lsp_completion_resolve_request.is_none() {
+                            if let Some(item) = self.lsp_completion_items.get(&label).cloned() {
+                                if let Some(lsp) = &mut self.lsp {
+                                    if let Some(id) = lsp.completion_item_resolve(item) {
+                                        self.lsp_completion_resolve_request = Some((id, label));
+                                    }
+                                }
+                            }
+                        }
+                    }
                     let char_w = ui.fonts_mut(|f| f.glyph_width(&mono(14.0), 'm'));
                     let x = (rect.left() + gutter_w + cursor_col as f32 * char_w).min(rect.right() - 285.0).max(rect.left() + 8.0);
                     let y = rect.top() + (cursor_line + 1) as f32 * LINE_H - self.editor_scroll + 3.0;
@@ -4011,12 +4029,47 @@ impl VSCodeClone {
                     if let Some(lsp) = &mut self.lsp { let _ = lsp.respond(id, serde_json::Value::Null); }
                 }
             }
+            if let Some((request_id, requested_label)) = self.lsp_completion_resolve_request.clone() {
+                if id == Some(request_id) {
+                    if let Some(item) = message.get("result").filter(|result| !result.is_null()) {
+                        let label = item.get("label").and_then(serde_json::Value::as_str).unwrap_or(&requested_label).to_string();
+                        let documentation = item.get("documentation").cloned().unwrap_or(serde_json::Value::Null);
+                        let documentation = plain_hover_text(&lsp_markup_text(&documentation));
+                        let detail = item.get("detail").and_then(serde_json::Value::as_str).unwrap_or("");
+                        let text = if documentation.is_empty() { detail.to_string() } else if detail.is_empty() { documentation } else { format!("{detail}\n{documentation}") };
+                        if !text.is_empty() { self.lsp_completion_docs.insert(label.clone(), text); }
+                        if let Some(insert_text) = item.get("textEdit").and_then(|edit| edit.get("newText")).and_then(serde_json::Value::as_str).or_else(|| item.get("insertText").and_then(serde_json::Value::as_str)) {
+                            self.lsp_completion_edits.insert(label.clone(), insert_text.to_string());
+                        }
+                        let mut item_additional_edits = Vec::new();
+                        for edit in item.get("additionalTextEdits").and_then(serde_json::Value::as_array).into_iter().flatten() {
+                            let Some(range) = edit.get("range") else { continue; };
+                            let Some(new_text) = edit.get("newText").and_then(serde_json::Value::as_str) else { continue; };
+                            let start = range.get("start").cloned().unwrap_or_default();
+                            let end = range.get("end").cloned().unwrap_or_default();
+                            item_additional_edits.push((
+                                start.get("line").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize,
+                                start.get("character").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize,
+                                end.get("line").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize,
+                                end.get("character").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize,
+                                new_text.to_string(),
+                            ));
+                        }
+                        if !item_additional_edits.is_empty() { self.lsp_completion_additional_edits.insert(label.clone(), item_additional_edits); }
+                        self.lsp_completion_resolved.insert(label);
+                    } else {
+                        self.lsp_completion_resolved.insert(requested_label);
+                    }
+                    self.lsp_completion_resolve_request = None;
+                }
+            }
             if let Some((request_id, _, _, _)) = self.lsp_completion_request {
                 if id == Some(request_id) {
                     let mut items = Vec::new();
                     let mut edits = HashMap::new();
                     let mut additional_edits = HashMap::new();
                     let mut completion_ranges = HashMap::new();
+                    let mut completion_items = HashMap::new();
                     let mut docs = HashMap::new();
                     let result = message.get("result").cloned().unwrap_or(serde_json::Value::Null);
                     let list = if result.is_array() { result.as_array().cloned().unwrap_or_default() } else { result.get("items").and_then(serde_json::Value::as_array).cloned().unwrap_or_default() };
@@ -4031,6 +4084,7 @@ impl VSCodeClone {
                         let insert_text = item.get("textEdit").and_then(|edit| edit.get("newText")).and_then(serde_json::Value::as_str)
                             .or_else(|| item.get("insertText").and_then(serde_json::Value::as_str))
                             .unwrap_or(label);
+                        completion_items.insert(label.to_string(), item.clone());
                         edits.insert(label.to_string(), insert_text.to_string());
                         if let Some(edit) = item.get("textEdit") {
                             let range_value = edit.get("range").or_else(|| edit.get("insert"));
@@ -4078,6 +4132,7 @@ impl VSCodeClone {
                     self.lsp_completion_edits = edits;
                     self.lsp_completion_additional_edits = additional_edits;
                     self.lsp_completion_ranges = completion_ranges;
+                    self.lsp_completion_items = completion_items;
                     self.lsp_completion_docs = docs;
                     self.lsp_completion_request = None;
                 }

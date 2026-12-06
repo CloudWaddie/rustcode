@@ -78,7 +78,7 @@ impl LspClient {
             "capabilities": {
                 "textDocument": {
                     "synchronization": {"didOpen": true, "didChange": 1},
-                    "completion": {"completionItem": {"snippetSupport": false, "documentationFormat": ["plaintext", "markdown"]}},
+                    "completion": {"completionItem": {"snippetSupport": false, "documentationFormat": ["plaintext", "markdown"], "resolveSupport": {"properties": ["documentation", "detail", "additionalTextEdits"]}}},
                     "hover": {"contentFormat": ["plaintext", "markdown"]},
                     "documentSymbol": {"hierarchicalDocumentSymbolSupport": true},
                     "inlayHint": {},
@@ -215,6 +215,10 @@ impl LspClient {
             "textDocument": {"uri": file_uri(path)},
             "position": {"line": line, "character": character}
         })).ok()
+    }
+
+    pub fn completion_item_resolve(&mut self, item: Value) -> Option<u64> {
+        self.request("completionItem/resolve", item).ok()
     }
 
     pub fn execute_command(&mut self, command: &str, arguments: Vec<Value>) -> Option<u64> {

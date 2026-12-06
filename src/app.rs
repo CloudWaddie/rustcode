@@ -406,11 +406,17 @@ fn expand_lsp_snippet(text: &str) -> (String, Option<usize>, Vec<(usize, usize, 
     (expanded, cursor, stops)
 }
 
+fn fuzzy_completion_match(candidate: &str, query: &str) -> bool {
+    if query.is_empty() { return true; }
+    let mut chars = candidate.chars().flat_map(char::to_lowercase);
+    query.chars().flat_map(char::to_lowercase).all(|needle| chars.any(|ch| ch == needle))
+}
+
 fn completion_items(content: &str, prefix: &str, extension: &str) -> Vec<(String, &'static str)> {
     let lower = prefix.to_lowercase();
     let mut out: Vec<(String, &'static str)> = Vec::new();
     fn push(out: &mut Vec<(String, &'static str)>, name: &str, kind: &'static str, lower: &str) {
-        if name.to_lowercase().starts_with(lower) && !out.iter().any(|(existing, _)| existing == name) {
+        if fuzzy_completion_match(name, lower) && !out.iter().any(|(existing, _)| existing == name) {
             out.push((name.to_string(), kind));
         }
     }
@@ -4439,7 +4445,7 @@ impl VSCodeClone {
             }
             let mut items = completion_items(&content, &prefix, &extension);
             for (label, kind) in self.lsp_completions.iter().rev() {
-                if label.to_lowercase().starts_with(&prefix.to_lowercase()) && !items.iter().any(|(existing, _)| existing == label) {
+                if fuzzy_completion_match(label, &prefix) && !items.iter().any(|(existing, _)| existing == label) {
                     items.insert(0, (label.clone(), kind));
                 }
             }

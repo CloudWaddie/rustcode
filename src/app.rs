@@ -1866,6 +1866,7 @@ pub struct VSCodeClone {
     confirm_close: Option<usize>,
     editor_context_menu: Option<Pos2>,
     hover_stable_since: Option<((usize, usize), std::time::Instant)>,
+    palette_open_time: Option<std::time::Instant>,
     confirm_replace_all: bool,
     confirm_discard: Option<PathBuf>,
     confirm_git_sync: bool,
@@ -2342,6 +2343,7 @@ impl VSCodeClone {
             confirm_close: None,
             editor_context_menu: None,
             hover_stable_since: None,
+            palette_open_time: None,
             confirm_replace_all: false,
             confirm_discard: None,
             confirm_git_sync: false,
@@ -4398,6 +4400,7 @@ impl VSCodeClone {
         let mut source_control = false;
         let mut run_view = false;
         let mut terminal_toggle = false;
+        let mut consumed_escape = false;
         let mut bottom_panel_tab = None;
         let mut toggle_comment = false;
         let mut delete_line = false;
@@ -4669,9 +4672,18 @@ impl VSCodeClone {
                     else if modifiers.ctrl && !modifiers.shift && *key == Key::T { workspace_symbols = true; }
                     if modifiers.ctrl && modifiers.shift && *key == Key::O { document_symbols = true; }
                     if modifiers.alt && modifiers.shift && *key == Key::F { format_document = true; }
-                    if *key == Key::Escape { self.editor_menu = None; self.tab_menu = None; self.explorer_menu = None; }
-                    if *key == Key::Escape && self.find_visible { self.find_visible = false; }
-                    else if *key == Key::Escape && self.command_palette {
+                    if *key == Key::Escape {
+                        if self.editor_context_menu.is_some() { self.editor_context_menu = None; consumed_escape = true; }
+                        else if self.open_menu.is_some() { self.open_menu = None; consumed_escape = true; }
+                        else if self.indentation_menu_open { self.indentation_menu_open = false; consumed_escape = true; }
+                        else if self.encoding_menu_open { self.encoding_menu_open = false; consumed_escape = true; }
+                        else if self.eol_menu_open { self.eol_menu_open = false; consumed_escape = true; }
+                        else if self.language_menu_open { self.language_menu_open = false; consumed_escape = true; }
+                        else if self.branch_menu_open { self.branch_menu_open = false; consumed_escape = true; }
+                        self.editor_menu = None; self.tab_menu = None; self.explorer_menu = None;
+                    }
+                    if *key == Key::Escape && !consumed_escape && self.find_visible { self.find_visible = false; consumed_escape = true; }
+                    else if *key == Key::Escape && !consumed_escape && self.command_palette {
                         if self.theme_picker {
                             crate::theme::apply_theme(&self.theme_before_picker.clone());
                             self.theme_picker = false;
@@ -9280,6 +9292,8 @@ impl VSCodeClone {
                     }
                     if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter)) || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Tab)) {
                         completion_apply = Some((prefix_start, cursor_byte, items[self.completion_selected].0.clone()));
+                        self.completion_open = false;
+                        self.completion_explicit = false;
                     }
                     let selected_label = items.get(self.completion_selected).map(|(label, _)| label.clone());
                     if let Some(label) = selected_label {
@@ -9888,6 +9902,8 @@ impl VSCodeClone {
                         p.text(row.right_center() + Vec2::new(-9.0, 0.0), Align2::RIGHT_CENTER, detail_text, font(9.5), FG_DIM());
                         if response.clicked() {
                             completion_apply = Some((*popup_prefix_start, *popup_cursor_byte, item.clone()));
+                            self.completion_open = false;
+                            self.completion_explicit = false;
                         }
                     }
                     if let Some((item, _)) = items.get(self.completion_selected) {
@@ -14027,9 +14043,12 @@ impl VSCodeClone {
     }
 
     fn draw_command_palette(&mut self, ui: &mut Ui, root: Rect) {
-        let palette_t = ui.ctx().animate_bool(ui.id().with("command-palette-open"), self.command_palette);
-        if palette_t <= 0.01 { return; }
-        let slide_offset = (1.0 - palette_t) * -10.0;
+        if !self.command_palette { self.palette_open_time = None; return; }
+        if self.palette_open_time.is_none() { self.palette_open_time = Some(std::time::Instant::now()); }
+        let elapsed = self.palette_open_time.map(|at| at.elapsed().as_secs_f32()).unwrap_or(1.0);
+        let palette_t = (elapsed / 0.14).clamp(0.0, 1.0);
+        if palette_t < 1.0 { ui.ctx().request_repaint(); }
+        let slide_offset = (1.0 - palette_t) * -22.0;
         let root = root.translate(Vec2::new(0.0, slide_offset));
         let enter_pressed = ui.input(|i| i.key_pressed(Key::Enter));
         let arrow_down_pressed = ui.input(|i| i.key_pressed(Key::ArrowDown));

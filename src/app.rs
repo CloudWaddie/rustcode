@@ -165,6 +165,53 @@ fn keybinding_file() -> Option<PathBuf> {
     config_dir().map(|path| path.join("keybindings.json"))
 }
 
+
+fn path_lsp_language(path: &Path) -> Option<&'static str> {
+    let lower = path.file_name()?.to_string_lossy().to_ascii_lowercase();
+    if lower.ends_with(".rs") { return Some("rust"); }
+    if lower.ends_with(".ts") || lower.ends_with(".tsx") || lower.ends_with(".mts") || lower.ends_with(".cts")
+        || lower.ends_with(".js") || lower.ends_with(".jsx") || lower.ends_with(".mjs") || lower.ends_with(".cjs") {
+        return Some("typescript");
+    }
+    None
+}
+
+fn typescript_server_script() -> Option<PathBuf> {
+    config_dir().map(|path| path.join("node-tools/node_modules/typescript-language-server/lib/cli.mjs"))
+}
+
+fn ensure_typescript_server() -> Result<PathBuf, String> {
+    let Some(script) = typescript_server_script() else { return Err("configuration directory unavailable".into()); };
+    if script.is_file() { return Ok(script); }
+    let Some(root) = config_dir().map(|path| path.join("node-tools")) else { return Err("configuration directory unavailable".into()); };
+    fs::create_dir_all(&root).map_err(|error| error.to_string())?;
+    #[cfg(windows)]
+    let npm_program = "npm.cmd";
+    #[cfg(not(windows))]
+    let npm_program = "npm";
+    let output = crate::quiet_command(npm_program)
+        .args(["install", "--silent", "--prefix"])
+        .arg(&root)
+        .args(["typescript-language-server@4.4.1", "typescript@5.9.3"])
+        .output()
+        .map_err(|error| format!("failed to run npm: {error}"))?;
+    if !output.status.success() {
+        return Err(format!("failed to install TypeScript language server: {}", String::from_utf8_lossy(&output.stderr).trim()));
+    }
+    if script.is_file() { Ok(script) } else { Err("TypeScript language server installation did not produce cli.mjs".into()) }
+}
+
+fn spawn_language_server(workspace: &Path, language: &str) -> Result<LspClient, String> {
+    match language {
+        "rust" => LspClient::spawn(workspace),
+        "typescript" => {
+            let script = ensure_typescript_server()?;
+            LspClient::spawn_typescript(workspace, &script)
+        }
+        _ => Err(format!("unsupported language server: {language}")),
+    }
+}
+
 fn parse_keybinding_key(text: &str) -> Option<(egui::Modifiers, Key)> {
     let normalized = text.trim().to_ascii_lowercase();
     let parts: Vec<String> = if normalized.ends_with("++") {
@@ -1207,7 +1254,10 @@ pub struct VSCodeClone {
     zoom_level: i32,
     update_state: std::sync::Arc<std::sync::Mutex<updater::UpdateState>>,
     lsp: Option<LspClient>,
+    lsp_language: Option<String>,
+    lsp_suspended: HashMap<String, LspClient>,
     lsp_startup: Option<std::sync::mpsc::Receiver<Result<LspClient, String>>>,
+    lsp_startup_language: Option<String>,
     lsp_versions: HashMap<PathBuf, (u64, u64)>,
     lsp_completion_request: Option<(u64, PathBuf, usize, usize)>,
     lsp_last_completion: Option<(PathBuf, usize, usize)>,
@@ -1499,7 +1549,10 @@ impl VSCodeClone {
             zoom_level: 0,
             update_state: updater::spawn(),
             lsp: None,
+            lsp_language: None,
+            lsp_suspended: HashMap::new(),
             lsp_startup: Some(lsp_rx),
+            lsp_startup_language: Some("rust".into()),
             lsp_versions: HashMap::new(),
             lsp_completion_request: None,
             lsp_last_completion: None,
@@ -3073,7 +3126,7 @@ impl VSCodeClone {
         }
         if keyboard_hover {
             if let Some(tab) = self.tabs.get(self.active_tab) {
-                if let Some(path) = tab.path.clone().filter(|path| path.extension().is_some_and(|extension| extension == "rs")) {
+                if let Some(path) = tab.path.clone().filter(|path| path_lsp_language(path).is_some()) {
                     if self.custom_setting("editor.hover.enabled", true) {
                         self.pending_lsp_hover = Some((path, tab.cursor_line, tab.cursor_col));
                     }
@@ -4044,7 +4097,7 @@ impl VSCodeClone {
         p.text(header.left_center() + Vec2::new(16.0, 0.0), Align2::CENTER_CENTER, if self.outline_expanded { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT }.to_string(), font(10.5), FG_DIM);
         p.text(header.left_center() + Vec2::new(33.0, 0.0), Align2::LEFT_CENTER, "Outline", font(11.5), FG_DIM);
         if self.outline_expanded {
-            let active_symbol_document = self.tabs.get(self.active_tab).and_then(|tab| tab.path.clone()).filter(|path| path.extension().is_some_and(|extension| extension == "rs"));
+            let active_symbol_document = self.tabs.get(self.active_tab).and_then(|tab| tab.path.clone()).filter(|path| path_lsp_language(path).is_some());
             if let Some(path) = active_symbol_document.clone() {
                 let hash = self.lsp_versions.get(&path).map(|(_, hash)| *hash).unwrap_or(0);
                 if hash != 0 && self.lsp_symbols_request.is_none() && self.lsp_symbols_requested.get(&path) != Some(&hash) {
@@ -5480,7 +5533,7 @@ impl VSCodeClone {
             p.rect_filled(Rect::from_min_size(Pos2::new(rect.left(), y), Vec2::new(rect.width(), LINE_H)), CornerRadius::ZERO, LINE_HIGHLIGHT);
         }
         let first_line = (self.editor_scroll / LINE_H).floor().max(0.0) as usize;
-        let inlay_path = self.tabs.get(self.active_tab).and_then(|tab| tab.path.clone()).filter(|path| path.extension().is_some_and(|extension| extension == "rs"));
+        let inlay_path = self.tabs.get(self.active_tab).and_then(|tab| tab.path.clone()).filter(|path| path_lsp_language(path).is_some());
         if let Some(path) = inlay_path.clone() {
             let start_line = first_line / 20 * 20;
             let key = (path.clone(), start_line);
@@ -5803,7 +5856,7 @@ impl VSCodeClone {
             }
             items.truncate(9);
             if self.completion_open {
-                if let Some(path) = self.tabs.get(self.active_tab).and_then(|tab| tab.path.clone()).filter(|path| path.extension().is_some_and(|extension| extension == "rs")) {
+                if let Some(path) = self.tabs.get(self.active_tab).and_then(|tab| tab.path.clone()).filter(|path| path_lsp_language(path).is_some()) {
                     let position = (path.clone(), cursor_line, cursor_col);
                     let already_requested = self.lsp_last_completion.as_ref().is_some_and(|(p, l, c)| (p.clone(), *l, *c) == position);
                     if !already_requested {
@@ -6674,20 +6727,93 @@ impl VSCodeClone {
         diagnostics
     }
 
+    fn clear_lsp_session_state(&mut self) {
+        self.lsp_versions.clear();
+        self.lsp_completion_request = None;
+        self.lsp_last_completion = None;
+        self.lsp_completions.clear();
+        self.lsp_completion_edits.clear();
+        self.lsp_completion_additional_edits.clear();
+        self.lsp_completion_ranges.clear();
+        self.lsp_completion_items.clear();
+        self.lsp_completion_resolve_request = None;
+        self.lsp_completion_resolved.clear();
+        self.lsp_completion_docs.clear();
+        self.lsp_diagnostics.clear();
+        self.lsp_hover_request = None;
+        self.lsp_hover_last = None;
+        self.lsp_hover_text = None;
+        self.pending_lsp_hover = None;
+        self.lsp_definition_request = None;
+        self.lsp_signature_request = None;
+        self.lsp_signature_last = None;
+        self.lsp_signature_text = None;
+        self.lsp_references_request = None;
+        self.reference_results = None;
+        self.lsp_rename_request = None;
+        self.lsp_code_action_request = None;
+        self.lsp_code_actions.clear();
+        self.lsp_inlay_request = None;
+        self.lsp_inlay_last = None;
+        self.lsp_inlay_hints.clear();
+        self.lsp_semantic_request = None;
+        self.lsp_semantic_requested.clear();
+        self.lsp_semantic_tokens.clear();
+        self.lsp_folding_ranges.clear();
+        self.lsp_document_highlights.clear();
+        self.lsp_document_highlight_request = None;
+        self.lsp_document_highlight_last = None;
+        self.lsp_folding_request = None;
+        self.lsp_folding_requested.clear();
+        self.lsp_symbols_request = None;
+        self.lsp_symbols_requested.clear();
+        self.lsp_symbols.clear();
+        self.lsp_workspace_symbol_request = None;
+        self.lsp_workspace_symbols.clear();
+        self.pending_lsp_signature = None;
+    }
+
+    fn ensure_active_lsp_language(&mut self) {
+        let Some(path) = self.tabs.get(self.active_tab).and_then(|tab| tab.path.clone()) else { return; };
+        let Some(language) = path_lsp_language(&path) else { return; };
+        if self.lsp_language.as_deref() == Some(language) || self.lsp_startup_language.as_deref() == Some(language) { return; }
+        if let Some(client) = self.lsp.take() {
+            if let Some(old_language) = self.lsp_language.take() {
+                self.lsp_suspended.insert(old_language, client);
+            }
+        }
+        self.lsp_startup = None;
+        self.lsp_startup_language = None;
+        self.clear_lsp_session_state();
+        if let Some(client) = self.lsp_suspended.remove(language) {
+            self.lsp = Some(client);
+            self.lsp_language = Some(language.to_string());
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let workspace = self.workspace.clone();
+        let language_owned = language.to_string();
+        std::thread::spawn(move || { let _ = tx.send(spawn_language_server(&workspace, &language_owned)); });
+        self.lsp_startup = Some(rx);
+        self.lsp_startup_language = Some(language.to_string());
+    }
+
     fn poll_lsp(&mut self) {
+        self.ensure_active_lsp_language();
         if let Some(rx) = &self.lsp_startup {
             if let Ok(result) = rx.try_recv() {
                 if std::env::var_os("RUST_CODE_LSP_LOG").is_some() {
                     eprintln!("lsp startup: {}", result.as_ref().map(|_| "ok").unwrap_or_else(|error| error.as_str()));
                 }
                 self.lsp = result.ok();
+                self.lsp_language = self.lsp_startup_language.take().filter(|_| self.lsp.is_some());
                 self.lsp_startup = None;
                 self.lsp_versions.clear();
             }
         }
         if self.lsp.is_none() { return; }
         let documents: Vec<(PathBuf, String)> = self.tabs.iter()
-            .filter(|tab| tab.path.as_ref().and_then(|path| path.extension()).is_some_and(|extension| extension == "rs"))
+            .filter(|tab| tab.path.as_ref().and_then(|path| path_lsp_language(path)) == self.lsp_language.as_deref())
             .filter_map(|tab| tab.path.clone().map(|path| (path, tab.content.clone())))
             .collect();
         use std::hash::{Hash, Hasher};
@@ -8208,7 +8334,7 @@ impl VSCodeClone {
 
     fn request_code_actions(&mut self) {
         let Some(tab) = self.tabs.get(self.active_tab) else { return; };
-        if !tab.path.as_ref().and_then(|path| path.extension()).is_some_and(|extension| extension == "rs") { return; }
+        if !tab.path.as_ref().and_then(|path| path_lsp_language(path)).is_some() { return; }
         let Some(path) = tab.path.clone() else { return; };
         let line = tab.cursor_line;
         let col = tab.cursor_col;
@@ -8323,8 +8449,8 @@ impl VSCodeClone {
         if cancelled { self.rename_symbol_open = false; return; }
         if confirmed && !self.rename_symbol_name.trim().is_empty() {
             if let Some((path, line, col)) = self.rename_symbol_origin.clone() {
-                let is_rust = path.extension().is_some_and(|extension| extension == "rs");
-                if is_rust {
+                let has_lsp = path_lsp_language(&path).is_some();
+                if has_lsp {
                     if let Some(lsp) = &mut self.lsp {
                         if let Some(id) = lsp.rename(&path, line, col, self.rename_symbol_name.trim()) {
                             self.lsp_rename_request = Some(id);
@@ -9041,7 +9167,7 @@ impl VSCodeClone {
 
     fn go_to_definition(&mut self) {
         let definition_position = self.tabs.get(self.active_tab).and_then(|tab| {
-            if tab.path.as_ref().and_then(|path| path.extension()).is_some_and(|extension| extension == "rs") {
+            if tab.path.as_ref().and_then(|path| path_lsp_language(path)).is_some() {
                 tab.path.clone().map(|path| (path, tab.cursor_line, tab.cursor_col))
             } else { None }
         });
@@ -9058,7 +9184,7 @@ impl VSCodeClone {
 
     fn go_to_implementation(&mut self) {
         let position = self.tabs.get(self.active_tab).and_then(|tab| {
-            if tab.path.as_ref().and_then(|path| path.extension()).is_some_and(|extension| extension == "rs") {
+            if tab.path.as_ref().and_then(|path| path_lsp_language(path)).is_some() {
                 tab.path.clone().map(|path| (path, tab.cursor_line, tab.cursor_col))
             } else { None }
         });
@@ -9074,7 +9200,7 @@ impl VSCodeClone {
 
     fn go_to_type_definition(&mut self) {
         let position = self.tabs.get(self.active_tab).and_then(|tab| {
-            if tab.path.as_ref().and_then(|path| path.extension()).is_some_and(|extension| extension == "rs") {
+            if tab.path.as_ref().and_then(|path| path_lsp_language(path)).is_some() {
                 tab.path.clone().map(|path| (path, tab.cursor_line, tab.cursor_col))
             } else { None }
         });
@@ -9096,7 +9222,7 @@ impl VSCodeClone {
         self.activity = Activity::Search;
         self.sidebar_visible = true;
         self.reference_results = None;
-        if tab.path.as_ref().and_then(|path| path.extension()).is_some_and(|extension| extension == "rs") {
+        if tab.path.as_ref().and_then(|path| path_lsp_language(path)).is_some() {
             if let (Some(path), Some(lsp)) = (tab.path.clone(), self.lsp.as_mut()) {
                 if let Some(id) = lsp.references(&path, tab.cursor_line, tab.cursor_col) {
                     self.lsp_references_request = Some(id);
@@ -9337,7 +9463,7 @@ impl VSCodeClone {
             let symbol_filter = query.trim_start_matches('@').trim().to_lowercase();
             if let Some(tab) = self.tabs.get(self.active_tab) {
                 if let Some(path) = tab.path.clone() {
-                    if path.extension().is_some_and(|extension| extension == "rs") {
+                    if path_lsp_language(&path).is_some() {
                         let hash = self.lsp_versions.get(&path).map(|(_, hash)| *hash).unwrap_or(0);
                         if hash != 0 && self.lsp_symbols_request.is_none() && self.lsp_symbols_requested.get(&path) != Some(&hash) {
                             if let Some(lsp) = &mut self.lsp {

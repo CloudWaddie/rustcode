@@ -24,25 +24,9 @@ fn file_uri(path: &Path) -> String {
 }
 
 impl LspClient {
-    pub fn spawn(workspace: &Path) -> Result<Self, String> {
-        let spawn_server = |workspace: &Path| {
-            crate::quiet_command("rust-analyzer")
-                .current_dir(workspace)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn()
-        };
-        let mut child = match spawn_server(workspace) {
-            Ok(child) => child,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                let _ = crate::quiet_command("rustup").args(["component", "add", "rust-analyzer"]).output();
-                spawn_server(workspace).map_err(|error| format!("failed to start rust-analyzer: {error}"))?
-            }
-            Err(error) => return Err(format!("failed to start rust-analyzer: {error}")),
-        };
-        let stdin = child.stdin.take().ok_or("missing rust-analyzer stdin")?;
-        let stdout = child.stdout.take().ok_or("missing rust-analyzer stdout")?;
+    fn spawn_initialized(workspace: &Path, mut child: Child, server_name: &str) -> Result<Self, String> {
+        let stdin = child.stdin.take().ok_or_else(|| format!("missing {server_name} stdin"))?;
+        let stdout = child.stdout.take().ok_or_else(|| format!("missing {server_name} stdout"))?;
         let (tx, rx) = channel();
         std::thread::spawn(move || {
             let mut reader = BufReader::new(stdout);
@@ -111,7 +95,40 @@ impl LspClient {
                 Err(_) => break,
             }
         }
-        Err("rust-analyzer initialization timed out".into())
+        Err(format!("{server_name} initialization timed out"))
+    }
+
+    pub fn spawn(workspace: &Path) -> Result<Self, String> {
+        let spawn_server = |workspace: &Path| {
+            crate::quiet_command("rust-analyzer")
+                .current_dir(workspace)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+        };
+        let child = match spawn_server(workspace) {
+            Ok(child) => child,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let _ = crate::quiet_command("rustup").args(["component", "add", "rust-analyzer"]).output();
+                spawn_server(workspace).map_err(|error| format!("failed to start rust-analyzer: {error}"))?
+            }
+            Err(error) => return Err(format!("failed to start rust-analyzer: {error}")),
+        };
+        Self::spawn_initialized(workspace, child, "rust-analyzer")
+    }
+
+    pub fn spawn_typescript(workspace: &Path, server_script: &Path) -> Result<Self, String> {
+        let child = crate::quiet_command("node")
+            .arg(server_script)
+            .arg("--stdio")
+            .current_dir(workspace)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|error| format!("failed to start typescript-language-server: {error}"))?;
+        Self::spawn_initialized(workspace, child, "typescript-language-server")
     }
 
     fn write_message(&mut self, value: &Value) -> Result<(), String> {
@@ -146,7 +163,13 @@ impl LspClient {
 
     pub fn did_open(&mut self, path: &Path, text: &str) {
         let uri = file_uri(path);
-        let _ = self.notify("textDocument/didOpen", json!({"textDocument": {"uri": uri, "languageId": "rust", "version": 1, "text": text}}));
+        let lower = path.file_name().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
+        let language_id = if lower.ends_with(".tsx") { "typescriptreact" }
+            else if lower.ends_with(".jsx") { "javascriptreact" }
+            else if lower.ends_with(".ts") || lower.ends_with(".mts") || lower.ends_with(".cts") { "typescript" }
+            else if lower.ends_with(".js") || lower.ends_with(".mjs") || lower.ends_with(".cjs") { "javascript" }
+            else { "rust" };
+        let _ = self.notify("textDocument/didOpen", json!({"textDocument": {"uri": uri, "languageId": language_id, "version": 1, "text": text}}));
     }
 
     pub fn did_change(&mut self, path: &Path, text: &str, version: u64) {
@@ -387,6 +410,37 @@ mod tests {
             }
         }
         assert!(folding_ready, "expected folding ranges");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn typescript_language_server_completion_and_hover_respond() {
+        let script = std::path::PathBuf::from("/tmp/ts-lsp-test5/node_modules/typescript-language-server/lib/cli.mjs");
+        if !script.is_file() || crate::quiet_command("node").arg("--version").output().is_err() { return; }
+        let root = std::env::temp_dir().join(format!("rust-code-ts-lsp-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("package.json"), "{\"type\":\"module\"}\n").unwrap();
+        let source = "export function targetFunction(value: number): number {\n    return value + 1;\n}\nconst result = targetFunction(2);\nconsole.log(result);\ntarg\n";
+        let file = root.join("main.ts");
+        fs::write(&file, source).unwrap();
+        let mut client = LspClient::spawn_typescript(&root, &script).unwrap();
+        client.did_open(&file, source);
+
+        let mut completion_count = 0;
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while Instant::now() < deadline && completion_count == 0 {
+            let completion_id = client.completion(&file, 5, 4).unwrap();
+            if let Some(completion) = wait_response(&mut client, completion_id, 2) {
+                let result = completion.get("result").cloned().unwrap_or(Value::Null);
+                completion_count = result.get("items").and_then(Value::as_array).map(Vec::len).or_else(|| result.as_array().map(Vec::len)).unwrap_or(0);
+            }
+        }
+        assert!(completion_count > 0, "expected TypeScript completion items");
+
+        let hover_id = client.hover(&file, 3, 20).unwrap();
+        let hover = wait_response(&mut client, hover_id, 3).unwrap();
+        assert!(hover.get("result").is_some_and(|result| !result.is_null()), "expected TypeScript hover documentation");
         let _ = fs::remove_dir_all(&root);
     }
 }

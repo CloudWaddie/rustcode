@@ -12770,40 +12770,90 @@ impl VSCodeClone {
 
     fn draw_language_menu(&mut self, ui: &mut Ui, root: Rect) {
         if !self.language_menu_open { return; }
-        let languages = ["Plain Text", "Markdown", "Rust", "Python", "JavaScript", "JavaScript React", "TypeScript", "TypeScript React", "HTML", "CSS", "SCSS", "Less", "JSON", "JSON with Comments", "TOML", "YAML", "XML", "C", "C++", "C#", "Go", "Java", "Shell Script", "SQL"];
+        let languages: &[(&str, &str)] = &[
+            ("Agent", "chatagent"), ("Batch", "bat"), ("BibTeX", "bibtex"), ("Binary", "code-text-binary"), ("C", "c"), ("C#", "csharp"), ("C++", "cpp"),
+            ("Clojure", "clojure"), ("Code Snippets", "snippets"), ("CoffeeScript", "coffeescript"), ("Compose", "dockercompose"), ("CSS", "css"),
+            ("CUDA C++", "cuda-cpp"), ("Dart", "dart"), ("Diff", "diff"), ("Dockerfile", "dockerfile"), ("F#", "fsharp"), ("Go", "go"),
+            ("Groovy", "groovy"), ("Handlebars", "handlebars"), ("HTML", "html"), ("Ini", "ini"), ("Java", "java"), ("JavaScript", "javascript"),
+            ("JavaScript React", "javascriptreact"), ("JSON", "json"), ("JSON with Comments", "jsonc"), ("Julia", "julia"), ("Kotlin", "kotlin"),
+            ("Less", "less"), ("Lua", "lua"), ("Makefile", "makefile"), ("Markdown", "markdown"), ("Objective-C", "objective-c"), ("Perl", "perl"),
+            ("PHP", "php"), ("Plain Text", "plaintext"), ("PowerShell", "powershell"), ("Python", "python"), ("R", "r"), ("Ruby", "ruby"),
+            ("Rust", "rust"), ("SCSS", "scss"), ("Shell Script", "shellscript"), ("SQL", "sql"), ("Swift", "swift"), ("TOML", "toml"),
+            ("TypeScript", "typescript"), ("TypeScript React", "typescriptreact"), ("XML", "xml"), ("YAML", "yaml"),
+        ];
         if self.language_menu_selected == 0 {
             if let Some(tab) = self.tabs.get(self.active_tab) {
                 let current = Self::language_for(tab);
-                if let Some(index) = languages.iter().position(|language| language.eq_ignore_ascii_case(&current)) { self.language_menu_selected = index; }
+                if let Some(index) = languages.iter().position(|(language, _)| language.eq_ignore_ascii_case(&current)) { self.language_menu_selected = index + 4; }
             }
         }
-        let width = 230.0;
-        let height = languages.len() as f32 * 24.0 + 34.0;
-        let rect = Rect::from_min_size(Pos2::new(root.right() - width - 20.0, root.bottom() - height - 32.0), Vec2::new(width, height));
+        let total = languages.len() + 4;
+        self.language_menu_selected = self.language_menu_selected.min(total - 1);
+        if ui.input(|i| i.key_pressed(Key::ArrowDown)) { self.language_menu_selected = (self.language_menu_selected + 1) % total; }
+        if ui.input(|i| i.key_pressed(Key::ArrowUp)) { self.language_menu_selected = (self.language_menu_selected + total - 1) % total; }
+        let mut selected: Option<Option<String>> = None;
+        if ui.input(|i| i.key_pressed(Key::Enter)) {
+            if self.language_menu_selected < 4 { selected = Some(None); }
+            else { selected = Some(Some(languages[self.language_menu_selected - 4].0.to_string())); }
+        }
+        let width = 560.0f32.min(root.width() - 160.0);
+        let visible_rows = 14.0f32;
+        let height = 38.0 + visible_rows * 22.0 + 8.0;
+        let rect = Rect::from_min_size(Pos2::new(root.center().x - width / 2.0, root.top() + 46.0), Vec2::new(width, height));
         let p = ui.painter().clone();
         p.rect_filled(rect, CornerRadius::same(5), PANEL_ALT());
         p.rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
-        p.text(rect.left_top() + Vec2::new(13.0, 17.0), Align2::LEFT_CENTER, "Select Language Mode", bold(11.5), FG());
-        let mut selected = None;
-        self.language_menu_selected = self.language_menu_selected.min(languages.len() - 1);
-        if ui.input(|i| i.key_pressed(Key::ArrowDown)) { self.language_menu_selected = (self.language_menu_selected + 1) % languages.len(); }
-        if ui.input(|i| i.key_pressed(Key::ArrowUp)) { self.language_menu_selected = (self.language_menu_selected + languages.len() - 1) % languages.len(); }
-        if ui.input(|i| i.key_pressed(Key::Enter)) { selected = Some(languages[self.language_menu_selected].to_string()); }
-        for (index, language) in languages.iter().enumerate() {
-            let row = Rect::from_min_size(Pos2::new(rect.left() + 4.0, rect.top() + 29.0 + index as f32 * 24.0), Vec2::new(width - 8.0, 23.0));
-            let response = Self::hover_response(ui, row, &format!("language-{language}"));
-            if index == self.language_menu_selected { p.rect_filled(row, CornerRadius::same(3), Color32::from_rgb(0x04, 0x3f, 0x5e)); }
-            else { Self::paint_hover(ui, &response, row, 3, 0x14); }
-            p.text(row.left_center() + Vec2::new(12.0, 0.0), Align2::LEFT_CENTER, *language, font(11.5), FG());
-            if response.clicked() { selected = Some((*language).to_string()); }
+        let input_rect = Rect::from_min_size(Pos2::new(rect.left() + 6.0, rect.top() + 5.0), Vec2::new(width - 12.0, 26.0));
+        p.rect_filled(input_rect, CornerRadius::same(2), BG());
+        p.rect_stroke(input_rect, CornerRadius::same(2), Stroke::new(1.0, ACCENT()), StrokeKind::Inside);
+        p.text(input_rect.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, "Select Language Mode", font(11.5), FG_DIM());
+        let ext = self.tabs.get(self.active_tab).and_then(|tab| tab.path.clone()).and_then(|path| path.extension().map(|e| e.to_string_lossy().to_string())).unwrap_or_else(|| "py".into());
+        let lang_name = self.tabs.get(self.active_tab).map(|tab| Self::language_for(tab)).unwrap_or_else(|| "Python".into());
+        let special: [String; 4] = [
+            "Auto Detect".to_string(),
+            format!("Configure File Association for '.{ext}'..."),
+            format!("Configure '{lang_name}' language based settings..."),
+            format!("Search Marketplace Extensions for '.{ext}'..."),
+        ];
+        let scroll_offset = if self.language_menu_selected >= visible_rows as usize { (self.language_menu_selected + 1 - visible_rows as usize) as f32 * 22.0 } else { 0.0 };
+        p.with_clip_rect(Rect::from_min_size(Pos2::new(rect.left(), rect.top() + 34.0), Vec2::new(width, height - 38.0)));
+        let mut row_y = rect.top() + 36.0 - scroll_offset;
+        for index in 0..total {
+            let row = Rect::from_min_size(Pos2::new(rect.left() + 4.0, row_y), Vec2::new(width - 8.0, 21.0));
+            let response = Self::hover_response(ui, row, &format!("language-row-{index}"));
+            if index == self.language_menu_selected && row_y >= rect.top() + 33.0 { p.rect_filled(row, CornerRadius::same(3), BUTTON()); }
+            else if row_y >= rect.top() + 33.0 { Self::paint_hover(ui, &response, row, 3, 0x14); }
+            if row_y >= rect.top() + 30.0 && row_y < rect.bottom() {
+                if index < 4 {
+                    let label = &special[index];
+                    let key_only = index == 0;
+                    p.text(row.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, label, font(11.5), if key_only { FG_BRIGHT() } else { FG() });
+                } else {
+                    let (language, ident) = languages[index - 4];
+                    p.text(row.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, language, font(11.5), FG());
+                    let name_w = ui.fonts_mut(|f| f.layout_no_wrap((*language).to_string(), font(11.5), FG()).size().x);
+                    p.text(row.left_center() + Vec2::new(8.0 + name_w + 6.0, 0.0), Align2::LEFT_CENTER, format!("({ident})"), font(10.5), FG_DIM());
+                }
+                if response.clicked() {
+                    if index < 4 { selected = Some(None); } else { selected = Some(Some(languages[index - 4].0.to_string())); }
+                }
+            }
+            row_y += 22.0;
         }
         if let Some(language) = selected {
-            if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-                tab.language_override = (language != "Plain Text").then_some(language);
+            if let Some(language) = language {
+                if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                    tab.language_override = (language != "Plain Text").then_some(language);
+                }
             }
             self.language_menu_open = false;
         }
         if ui.input(|i| i.key_pressed(Key::Escape)) { self.language_menu_open = false; }
+        if ui.input(|i| i.pointer.any_click()) {
+            if let Some(pointer) = ui.input(|i| i.pointer.interact_pos()) {
+                if !rect.contains(pointer) { self.language_menu_open = false; }
+            }
+        }
     }
 
     fn draw_indentation_menu(&mut self, ui: &mut Ui, root: Rect) {

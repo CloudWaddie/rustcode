@@ -5565,6 +5565,7 @@ impl VSCodeClone {
                     tab.extra_cursors.clear();
                     tab.extra_selections.clear();
                 }
+                let mut replicated_primary_shift = 0isize;
                 if let Some(cursor) = output.cursor_range {
                     if output.response.changed() && !self.snippet_tabstops.is_empty() && self.snippet_tabstop_index < self.snippet_tabstops.len() {
                         let cursor_index = cursor.primary.index.0;
@@ -5635,6 +5636,7 @@ impl VSCodeClone {
                         tab.extra_selections = next_selections;
                         tab.extra_cursors = next_cursors;
                         if primary_shift != 0 {
+                            replicated_primary_shift = primary_shift;
                             let shifted = primary_after_edit.saturating_add_signed(primary_shift);
                             let mut state = output.state.clone();
                             state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(shifted))));
@@ -5648,7 +5650,7 @@ impl VSCodeClone {
                             *end = end.saturating_add_signed(delta);
                         }
                     }
-                    self.previous_primary_cursor = primary_after_edit;
+                    self.previous_primary_cursor = primary_after_edit.saturating_add_signed(replicated_primary_shift);
                 }
                 if !tab.extra_cursors.is_empty() || !tab.extra_selections.is_empty() {
                     let char_w = ui.fonts_mut(|f| f.glyph_width(&mono(14.0), 'm'));

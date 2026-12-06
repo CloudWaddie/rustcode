@@ -980,14 +980,15 @@ impl VSCodeClone {
 
     fn close_other_tabs(&mut self) {
         let active = self.active_tab;
+        let active_key = self.tabs.get(active).map(|tab| (tab.path.clone(), tab.title.clone()));
         for index in (0..self.tabs.len()).rev() {
             if index != active && (self.tabs[index].welcome || self.tabs[index].content == self.tabs[index].saved) {
                 self.tabs.remove(index);
             }
         }
         if self.tabs.is_empty() { self.tabs.push(EditorTab::welcome()); self.active_tab = 0; }
-        else {
-            self.active_tab = self.tabs.iter().take(active).filter(|tab| !tab.welcome && tab.content != tab.saved).count().min(self.tabs.len() - 1);
+        else if let Some((path, title)) = active_key {
+            self.active_tab = self.tabs.iter().position(|tab| tab.path == path && tab.title == title).unwrap_or(0);
         }
     }
 

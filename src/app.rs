@@ -2157,7 +2157,7 @@ impl VSCodeClone {
             chat_visible: true,
             panel_visible: false,
             info_visible: true,
-            workspace_trusted: false,
+            workspace_trusted: true,
             trust_dialog_open: false,
             task_picker_open: false,
             tabs: vec![EditorTab::welcome()],
@@ -7675,10 +7675,8 @@ impl VSCodeClone {
         let p = ui.painter().clone();
         p.rect_filled(rect, CornerRadius::ZERO, EDITOR_BG);
         let cx = rect.left() + 78.0;
-        let top = rect.top() + 100.0;
-        p.text(Pos2::new(cx, top), Align2::LEFT_TOP, "Visual Studio Code", bold(24.0), FG);
-        p.text(Pos2::new(cx + 1.0, top + 31.0), Align2::LEFT_TOP, "Editing evolved", font(14.0), FG_DIM);
-        let mut y = top + 88.0;
+        let top = rect.top() + 24.0;
+        let mut y = top + 8.0;
         p.text(Pos2::new(cx, y), Align2::LEFT_CENTER, "Start", bold(14.0), FG);
         y += 26.0;
         let mut welcome_action = None;
@@ -7686,6 +7684,7 @@ impl VSCodeClone {
             (icons::NEW_FILE, "New File..."),
             (icons::GO_TO_FILE, "Open File..."),
             (icons::FOLDER_OPENED, "Open Folder..."),
+            (icons::SOURCE_CONTROL, "Clone Git Repository..."),
             (icons::REMOTE, "Connect to..."),
         ].iter().enumerate() {
             let row = Rect::from_min_size(Pos2::new(cx - 5.0, y - 13.0), Vec2::new(175.0, 27.0));

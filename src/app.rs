@@ -4338,7 +4338,7 @@ impl VSCodeClone {
             });
         }
         let mut enter_edit: Option<(usize, String)> = None;
-        if self.editor_focused && !self.command_palette {
+        if self.editor_focused && !self.command_palette && !self.completion_open {
             if let Some(tab) = self.tabs.get(self.active_tab) {
                 if !tab.read_only && !tab.welcome && !tab.settings_ui && !tab.keybindings_ui {
                     let events = ctx.input(|i| i.events.clone());
@@ -14791,6 +14791,7 @@ fn first_heading(text: &str) -> String {
 
 impl eframe::App for VSCodeClone {
     fn ui(&mut self, root_ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        root_ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
         if self.extension_results.is_empty() && self.extension_search_rx.is_none() && self.extension_search_query != "@popular" {
             let (tx, rx) = std::sync::mpsc::channel();
             std::thread::spawn(move || { let _ = tx.send(marketplace_search("")); });

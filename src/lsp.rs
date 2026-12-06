@@ -537,4 +537,15 @@ targ
         assert!(completion_count > 0, "expected HTML completion items");
         let _ = fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn markdown_language_server_initializes() {
+        let script = std::path::PathBuf::from("/tmp/vls-test/node_modules/vscode-langservers-extracted/bin/vscode-markdown-language-server");
+        if !script.is_file() || crate::quiet_command("node").arg("--version").output().is_err() { return; }
+        let root = std::env::temp_dir().join(format!("rust-code-md-lsp-test-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let client = LspClient::spawn_node_server(&root, &script, "vscode-markdown-language-server");
+        assert!(client.is_ok(), "expected Markdown language server initialization");
+        let _ = fs::remove_dir_all(&root);
+    }
 }

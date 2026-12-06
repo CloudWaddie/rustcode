@@ -1266,7 +1266,10 @@ impl VSCodeClone {
                         save = true;
                     }
                     if modifiers.ctrl && modifiers.shift && *key == Key::P { palette = true; palette_command_mode = true; }
-                    if modifiers.ctrl && !modifiers.shift && *key == Key::O { self.open_file_picker(); }
+                    if modifiers.ctrl && !modifiers.shift && *key == Key::O {
+                        if self.ctrl_k_at.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2)) { self.open_folder_picker(); self.ctrl_k_at = None; }
+                        else { self.open_file_picker(); }
+                    }
                     if modifiers.alt && !modifiers.shift && !modifiers.ctrl {
                         menu_mnemonic = match key {
                             Key::F => Some("File"),

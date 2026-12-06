@@ -4080,7 +4080,7 @@ impl VSCodeClone {
                 self.draw_code_editor(ui, left);
                 vline(&p, editor_body, right.left(), BORDER);
                 self.draw_markdown_preview(ui, right);
-            } else if self.tabs.get(self.active_tab).is_some_and(|tab| Self::syntax_extension_for(tab) == "diff" && editor_body.width() > 430.0) {
+            } else if self.tabs.get(self.active_tab).is_some_and(|tab| Self::syntax_extension_for(tab) == "diff" && editor_body.width() > 430.0 && self.custom_setting("diffEditor.renderSideBySide", true)) {
                 self.draw_side_by_side_diff(ui, editor_body);
             } else {
                 self.draw_code_editor(ui, editor_body);
@@ -4298,6 +4298,7 @@ impl VSCodeClone {
             ("editor.selectionHighlight", "Editor: Selection Highlight", "Highlight other occurrences of selected text."),
             ("editor.links", "Editor: Links", "Detect clickable links in editor text."),
             ("editor.colorDecorators", "Editor: Color Decorators", "Show inline color previews for hex colors."),
+            ("diffEditor.renderSideBySide", "Diff Editor: Render Side By Side", "Show diffs in side-by-side panes when space allows."),
             ("files.trimTrailingWhitespace", "Files: Trim Trailing Whitespace", "Remove trailing whitespace when saving files."),
             ("files.insertFinalNewline", "Files: Insert Final Newline", "Insert a final newline when saving files."),
             ("workbench.tree.renderIndentGuides", "Workbench: Tree Indent Guides", "Render indentation guides in tree views."),

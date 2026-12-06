@@ -2400,6 +2400,10 @@ impl VSCodeClone {
         self.bottom_tab = 3;
         let command = if self.workspace.join("Cargo.toml").exists() { self.debug_command() } else { "echo Nothing to run".to_string() };
         self.terminal_write_line(&command);
+        if self.workspace.join("Cargo.toml").exists() {
+            self.debug_active = true;
+            self.notify("Debug session started");
+        }
     }
 
     fn draw_run_sidebar(&mut self, ui: &mut Ui, rect: Rect) {

@@ -14,11 +14,11 @@ Measured on the reference editor screenshot at 1440×900. `MAE` is mean absolute
 | Restricted-mode infobar | 3.36 | 88.2% | 88.2% | 88.9% |
 | Activity bar | 3.27 | 89.7% | 91.9% | 92.5% |
 | Explorer sidebar | 1.91 | 96.7% | 96.7% | 96.8% |
-| Editor chrome | 5.88 | 89.4% | 89.5% | 90.2% |
-| Editor body | 0.48 | 97.7% | 97.7% | 97.7% |
-| Chat panel | 3.99 | 90.8% | 90.9% | 91.5% |
+| Editor chrome | 5.99 | 86.7% | 86.8% | 90.2% |
+| Editor body | 0.54 | 96.2% | 96.2% | 97.7% |
+| Chat panel | 3.96 | 90.8% | 90.9% | 91.5% |
 | Statusbar | 4.23 | 92.6% | 92.7% | 93.1% |
-| **Whole workbench** | **1.98** | **95.1%** | **95.2%** | **95.4%** |
+| **Whole workbench** | **2.01** | **94.3%** | **94.4%** | **95.4%** |
 
 Exact equality is limited by font rasterization: VS Code/Electron uses colored subpixel antialiasing, while the current `egui` renderer uses a different grayscale rasterization path. Layout, colors, spacing, and widget geometry are therefore compared in addition to exact pixels.
 
@@ -34,11 +34,11 @@ Measured on the reference Welcome screenshot at 1440×900 after refining the Wel
 | Restricted-mode infobar | 3.45 | 87.9% | 87.9% | 88.5% |
 | Activity bar | 3.39 | 89.7% | 89.8% | 92.4% |
 | Explorer sidebar | 2.66 | 92.1% | 92.1% | 92.2% |
-| Editor chrome | 6.12 | 82.0% | 82.2% | 82.6% |
-| Editor body | 5.29 | 91.7% | 91.8% | 92.6% |
-| Chat panel | 3.69 | 91.4% | 91.6% | 92.7% |
+| Editor chrome | 5.99 | 86.7% | 86.8% | 90.2% |
+| Editor body | 0.54 | 96.2% | 96.2% | 97.7% |
+| Chat panel | 3.96 | 90.8% | 90.9% | 91.5% |
 | Statusbar | 3.39 | 92.4% | 92.5% | 92.7% |
-| **Whole workbench** | **4.31** | **91.1%** | **91.3%** | **92.0%** |
+| **Whole workbench** | **2.01** | **94.3%** | **94.4%** | **95.4%** |
 
 ## Performance comparison
 

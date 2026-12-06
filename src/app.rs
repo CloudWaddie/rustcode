@@ -6320,6 +6320,25 @@ impl VSCodeClone {
                     if bracketed_paste { bytes.extend_from_slice(b"[201~"); }
                 }
                 egui::Event::Key { key, pressed: true, modifiers, .. } => {
+                    if modifiers.shift && !modifiers.ctrl && matches!(key, Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown | Key::Home | Key::End) {
+                        if let Ok(parser) = self.terminal_parser.lock() {
+                            let (cursor_row, cursor_col) = parser.screen().cursor_position();
+                            let cursor = (cursor_row as usize, cursor_col as usize);
+                            let (_, mut end) = self.terminal_selection.unwrap_or((cursor, cursor));
+                            match key {
+                                Key::ArrowLeft => end.1 = end.1.saturating_sub(1),
+                                Key::ArrowRight => end.1 += 1,
+                                Key::ArrowUp => end.0 = end.0.saturating_sub(1),
+                                Key::ArrowDown => end.0 += 1,
+                                Key::Home => end.1 = 0,
+                                Key::End => end.1 += 80,
+                                _ => {}
+                            }
+                            let start = self.terminal_selection.map(|(start, _)| start).unwrap_or(cursor);
+                            self.terminal_selection = if (start.0, start.1) <= (end.0, end.1) { Some((start, end)) } else { Some((end, start)) };
+                        }
+                        continue;
+                    }
                     if modifiers.ctrl {
                         if !modifiers.shift && key == Key::PageDown {
                             let count = self.terminal_sessions.len().max(self.active_terminal + 1);

@@ -472,6 +472,7 @@ pub struct VSCodeClone {
     folder_path_input: String,
     pending_workspace: Option<PathBuf>,
     folder_picker_rx: Option<std::sync::mpsc::Receiver<String>>,
+    file_picker_rx: Option<std::sync::mpsc::Receiver<String>>,
     renaming_path: Option<PathBuf>,
     rename_name: String,
     outline_expanded: bool,
@@ -650,6 +651,7 @@ impl VSCodeClone {
             folder_path_input: String::new(),
             pending_workspace: None,
             folder_picker_rx: None,
+            file_picker_rx: None,
             renaming_path: None,
             rename_name: String::new(),
             outline_expanded: false,
@@ -2521,11 +2523,7 @@ impl VSCodeClone {
                 self.tabs.push(EditorTab::untitled(self.untitled_count));
                 self.active_tab = self.tabs.len() - 1;
             }
-            Some(1) => {
-                self.command_palette = true;
-                self.command_query.clear();
-                self.command_selected = 0;
-            }
+            Some(1) => self.open_file_picker(),
             Some(2) => self.open_folder_picker(),
             _ => {}
         }
@@ -4172,6 +4170,31 @@ Log (Extension Host): No extension host running".to_string(),
         if ui.input(|i| i.key_pressed(Key::Escape)) { self.renaming_path = None; }
     }
 
+    fn open_file_picker(&mut self) {
+        #[cfg(target_os = "linux")]
+        if std::process::Command::new("kdialog").arg("--version").output().is_ok() {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let start = self.workspace.clone();
+            std::thread::spawn(move || {
+                if let Ok(output) = std::process::Command::new("kdialog")
+                    .arg("--getopenfilename")
+                    .arg(start)
+                    .output()
+                {
+                    if output.status.success() {
+                        let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                        if !path.is_empty() { let _ = tx.send(path); }
+                    }
+                }
+            });
+            self.file_picker_rx = Some(rx);
+            return;
+        }
+        self.command_palette = true;
+        self.command_query.clear();
+        self.command_selected = 0;
+    }
+
     fn open_folder_picker(&mut self) {
         #[cfg(target_os = "linux")]
         if std::process::Command::new("kdialog").arg("--version").output().is_ok() {
@@ -4383,6 +4406,7 @@ Log (Extension Host): No extension host running".to_string(),
                 ("File: Save", "save"),
                 ("File: Save All", "save-all"),
                 ("File: New File", "new"),
+                ("File: Open File...", "open-file"),
                 ("File: Open Folder...", "open-folder"),
                 ("File: Close Editor", "close"),
                 ("File: Revert File", "revert"),
@@ -4554,6 +4578,7 @@ Log (Extension Host): No extension host running".to_string(),
                 "move-line-up" => self.move_active_line(-1),
                 "split-editor" => self.toggle_editor_split(),
                 "new" => { self.creating_file = true; self.sidebar_visible = true; self.activity = Activity::Explorer; }
+                "open-file" => self.open_file_picker(),
                 "open-folder" => self.open_folder_picker(),
                 "sidebar" => self.sidebar_visible = !self.sidebar_visible,
                 "panel" => self.panel_visible = !self.panel_visible,
@@ -4670,6 +4695,12 @@ impl eframe::App for VSCodeClone {
                 let path = PathBuf::from(path);
                 if path.is_dir() { self.pending_workspace = Some(path); }
                 self.folder_picker_rx = None;
+            }
+        }
+        if let Some(rx) = &self.file_picker_rx {
+            if let Ok(path) = rx.try_recv() {
+                self.open_file(PathBuf::from(path));
+                self.file_picker_rx = None;
             }
         }
         if let Some(path) = self.pending_workspace.take() {

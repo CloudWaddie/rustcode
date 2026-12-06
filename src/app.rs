@@ -1252,6 +1252,7 @@ impl VSCodeClone {
         let mut source_control = false;
         let mut run_view = false;
         let mut terminal_toggle = false;
+        let mut bottom_panel_tab = None;
         let mut toggle_comment = false;
         let mut delete_line = false;
         let mut copy_line: Option<i32> = None;
@@ -1312,6 +1313,9 @@ impl VSCodeClone {
                     if modifiers.ctrl && modifiers.shift && *key == Key::X { extensions = true; }
                     if modifiers.ctrl && modifiers.shift && *key == Key::G { source_control = true; }
                     if modifiers.ctrl && modifiers.shift && *key == Key::D { run_view = true; }
+                    if modifiers.ctrl && modifiers.shift && *key == Key::M { bottom_panel_tab = Some(0); }
+                    if modifiers.ctrl && modifiers.shift && *key == Key::U { bottom_panel_tab = Some(1); }
+                    if modifiers.ctrl && modifiers.shift && *key == Key::Y { bottom_panel_tab = Some(2); }
                     if modifiers.ctrl && *key == Key::Slash { toggle_comment = true; }
                     if modifiers.ctrl && modifiers.shift && *key == Key::K { delete_line = true; }
                     if modifiers.alt && modifiers.shift && *key == Key::ArrowDown { copy_line = Some(1); }
@@ -1411,6 +1415,7 @@ impl VSCodeClone {
         if source_control { self.activity = Activity::SourceControl; self.sidebar_visible = true; }
         if run_view { self.activity = Activity::Run; self.sidebar_visible = true; }
         if terminal_toggle { self.panel_visible = !self.panel_visible; self.bottom_tab = 3; }
+        if let Some(tab) = bottom_panel_tab { self.panel_visible = true; self.bottom_tab = tab; }
         if next_tab && !self.tabs.is_empty() { self.active_tab = (self.active_tab + 1) % self.tabs.len(); }
         if previous_tab && !self.tabs.is_empty() { self.active_tab = (self.active_tab + self.tabs.len() - 1) % self.tabs.len(); }
         if toggle_comment { self.toggle_active_line_comment(); }

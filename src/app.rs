@@ -304,43 +304,68 @@ fn completion_prefix(text: &str, byte_index: usize) -> (usize, String) {
     (start, before[start..].to_string())
 }
 
-fn expand_lsp_snippet(text: &str) -> (String, Option<usize>) {
-    let mut out = String::new();
-    let mut cursor = None;
-    let mut chars = text.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch != '$' { out.push(ch); continue; }
-        if chars.peek() == Some(&'{') {
-            chars.next();
-            let mut digits = String::new();
-            while let Some(next) = chars.peek().copied() {
-                if next.is_ascii_digit() { digits.push(next); chars.next(); } else { break; }
+fn expand_lsp_snippet(text: &str) -> (String, Option<usize>, Vec<(usize, usize, usize)>) {
+    fn parse(text: &str, base: usize, stops: &mut Vec<(usize, usize, usize)>) -> String {
+        let mut out = String::new();
+        let chars: Vec<char> = text.chars().collect();
+        let mut i = 0usize;
+        while i < chars.len() {
+            if chars[i] != '$' {
+                out.push(chars[i]);
+                i += 1;
+                continue;
             }
-            if chars.peek() == Some(&':') && !digits.is_empty() {
-                chars.next();
-                let mut depth = 1;
-                let mut default = String::new();
-                for next in chars.by_ref() {
-                    if next == '{' { depth += 1; }
-                    if next == '}' {
-                        depth -= 1;
-                        if depth == 0 { break; }
-                    }
-                    default.push(next);
+            i += 1;
+            if i < chars.len() && chars[i].is_ascii_digit() {
+                let mut number = 0usize;
+                while i < chars.len() && chars[i].is_ascii_digit() {
+                    number = number * 10 + chars[i].to_digit(10).unwrap_or(0) as usize;
+                    i += 1;
                 }
-                if cursor.is_none() { cursor = Some(out.len()); }
-                out.push_str(&default);
-            } else {
-                if cursor.is_none() { cursor = Some(out.len()); }
+                stops.push((number, base + out.len(), 0));
+                continue;
             }
-        } else if chars.peek().is_some_and(|next| next.is_ascii_digit()) {
-            while chars.peek().is_some_and(|next| next.is_ascii_digit()) { chars.next(); }
-            if cursor.is_none() { cursor = Some(out.len()); }
-        } else {
-            out.push(ch);
+            if i >= chars.len() || chars[i] != '{' {
+                out.push('$');
+                continue;
+            }
+            i += 1;
+            let mut number = 0usize;
+            while i < chars.len() && chars[i].is_ascii_digit() {
+                number = number * 10 + chars[i].to_digit(10).unwrap_or(0) as usize;
+                i += 1;
+            }
+            let mut default = String::new();
+            if i < chars.len() && chars[i] == ':' {
+                i += 1;
+                let mut depth = 1usize;
+                while i < chars.len() {
+                    if chars[i] == '{' { depth += 1; }
+                    if chars[i] == '}' {
+                        depth -= 1;
+                        if depth == 0 { i += 1; break; }
+                    }
+                    default.push(chars[i]);
+                    i += 1;
+                }
+            } else {
+                while i < chars.len() && chars[i] != '}' { i += 1; }
+                if i < chars.len() { i += 1; }
+            }
+            let start = base + out.len();
+            let expanded = parse(&default, start, stops);
+            let len = expanded.len();
+            out.push_str(&expanded);
+            stops.push((number, start, len));
         }
+        out
     }
-    (out, cursor)
+    let mut stops = Vec::new();
+    let expanded = parse(text, 0, &mut stops);
+    stops.sort_by_key(|(number, start, _)| (if *number == 0 { usize::MAX } else { *number }, *start));
+    stops.dedup_by_key(|(number, start, _)| (*number, *start));
+    let cursor = stops.first().map(|(_, start, _)| *start).or(Some(expanded.len()));
+    (expanded, cursor, stops)
 }
 
 fn completion_items(content: &str, prefix: &str, extension: &str) -> Vec<(String, &'static str)> {
@@ -579,6 +604,9 @@ pub struct VSCodeClone {
     editor_focused: bool,
     auto_close_backtrack: usize,
     overtype_forward: usize,
+    snippet_tabstops: Vec<(usize, usize)>,
+    snippet_tabstop_index: usize,
+    snippet_advance_pending: bool,
     navigation_history: Vec<(PathBuf, usize, usize)>,
     recent_files: Vec<PathBuf>,
     closed_files: Vec<PathBuf>,
@@ -814,6 +842,9 @@ impl VSCodeClone {
             editor_focused: false,
             auto_close_backtrack: 0,
             overtype_forward: 0,
+            snippet_tabstops: Vec::new(),
+            snippet_tabstop_index: 0,
+            snippet_advance_pending: false,
             navigation_history: Vec::new(),
             recent_files: Vec::new(),
             closed_files: Vec::new(),
@@ -1598,6 +1629,22 @@ impl VSCodeClone {
             let path = file.path().to_path_buf();
             if path.is_file() { self.open_file(path); }
             else if path.is_dir() { self.pending_workspace = Some(path); }
+        }
+        if self.editor_focused && !self.snippet_tabstops.is_empty() {
+            let events = ctx.input(|i| i.events.clone());
+            for (event_index, event) in events.iter().enumerate() {
+                if let egui::Event::Key { key: Key::Tab, pressed: true, repeat: false, modifiers, .. } = event {
+                    if modifiers.ctrl || modifiers.alt || modifiers.command { continue; }
+                    self.snippet_advance_pending = true;
+                    if modifiers.shift && self.snippet_tabstop_index > 0 {
+                        self.snippet_tabstop_index -= 2;
+                    }
+                    ctx.input_mut(|input| {
+                        if input.events.get(event_index).is_some() { input.events[event_index] = egui::Event::Text(String::new()); }
+                    });
+                    break;
+                }
+            }
         }
         let mut suppress_backspace = None;
         if self.editor_focused {
@@ -4118,6 +4165,24 @@ impl VSCodeClone {
                     self.editor_menu = ui.input(|i| i.pointer.interact_pos());
                 }
                 if let Some(cursor) = output.cursor_range {
+                    if output.response.changed() && !self.snippet_tabstops.is_empty() && self.snippet_tabstop_index < self.snippet_tabstops.len() {
+                        let cursor_index = cursor.primary.index.0;
+                        let current_index = self.snippet_tabstop_index;
+                        let (old_start, old_len) = self.snippet_tabstops[current_index];
+                        if cursor_index >= old_start {
+                            let new_len = cursor_index - old_start;
+                            let delta = new_len as isize - old_len as isize;
+                            self.snippet_tabstops[current_index].1 = new_len;
+                            if delta != 0 {
+                                let old_end = old_start + old_len;
+                                for (stop_index, (start, _)) in self.snippet_tabstops.clone().iter().enumerate() {
+                                    if stop_index != current_index && *start >= old_end {
+                                        self.snippet_tabstops[stop_index].0 = self.snippet_tabstops[stop_index].0.saturating_add_signed(delta);
+                                    }
+                                }
+                            }
+                        }
+                    }
                     let [selection_start, selection_end] = cursor.sorted_cursors();
                     self.editor_selection_len = selection_end.index.0.saturating_sub(selection_start.index.0);
                     self.editor_selection_start = selection_start.index.0;
@@ -4386,6 +4451,20 @@ impl VSCodeClone {
                     self.auto_close_backtrack = 0;
                     self.overtype_forward = 0;
                 }
+                if self.snippet_advance_pending {
+                    if !self.snippet_tabstops.is_empty() {
+                        self.snippet_tabstop_index += 1;
+                        if self.snippet_tabstop_index >= self.snippet_tabstops.len() {
+                            self.snippet_tabstops.clear();
+                            self.snippet_tabstop_index = 0;
+                        } else if let Some((start_char, len)) = self.snippet_tabstops.get(self.snippet_tabstop_index).copied() {
+                            let mut state = output.state.clone();
+                            state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(start_char), egui::text::CCursor::new(start_char + len))));
+                            state.store(ui.ctx(), output.response.id);
+                        }
+                    }
+                    self.snippet_advance_pending = false;
+                }
                 if self.select_line_pending {
                     let line_count = tab.content.lines().count();
                     if tab.cursor_line < line_count {
@@ -4412,7 +4491,7 @@ impl VSCodeClone {
                     let additional_edits = self.lsp_completion_additional_edits.get(&item).cloned().unwrap_or_default();
                     let lsp_range = self.lsp_completion_ranges.get(&item).copied();
                     let raw_item = self.lsp_completion_edits.get(&item).cloned().unwrap_or(item);
-                    let (item, snippet_cursor) = expand_lsp_snippet(&raw_item);
+                    let (item, snippet_cursor, snippet_stops) = expand_lsp_snippet(&raw_item);
                     let (start, end) = lsp_range.map(|(sl, sc, el, ec)| (byte_index_at(&tab.content, sl, sc), byte_index_at(&tab.content, el, ec))).unwrap_or((start, end));
                     if start <= end && end <= tab.content.len() {
                         tab.content.replace_range(start..end, &item);
@@ -4432,8 +4511,20 @@ impl VSCodeClone {
                         let before = &tab.content[..new_byte];
                         tab.cursor_line = before.matches('\n').count();
                         tab.cursor_col = before.rsplit('\n').next().map(|s| s.chars().count()).unwrap_or(0);
-                        let cursor = egui::text::CCursor::new(new_char);
-                        output.state.cursor.set_char_range(Some(egui::text::CCursorRange::one(cursor)));
+                        self.snippet_tabstops = snippet_stops.iter().filter_map(|(_, byte_start, byte_len)| {
+                            let global_byte = (start + byte_start).saturating_add_signed(cursor_shift).min(tab.content.len());
+                            let end_byte = (byte_start + byte_len).min(item.len());
+                            if *byte_start <= end_byte && item.is_char_boundary(*byte_start) && item.is_char_boundary(end_byte) {
+                                let start_char = tab.content[..global_byte].chars().count();
+                                Some((start_char, item[*byte_start..end_byte].chars().count()))
+                            } else { None }
+                        }).collect();
+                        self.snippet_tabstop_index = 0;
+                        output.state.cursor.set_char_range(if let Some((start_char, len)) = self.snippet_tabstops.first().copied() {
+                            Some(egui::text::CCursorRange::two(egui::text::CCursor::new(start_char), egui::text::CCursor::new(start_char + len)))
+                        } else {
+                            Some(egui::text::CCursorRange::one(egui::text::CCursor::new(new_char)))
+                        });
                         output.state.store(ui.ctx(), output.response.id);
                     }
                 }

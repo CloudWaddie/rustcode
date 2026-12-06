@@ -4828,10 +4828,10 @@ impl VSCodeClone {
                 if let Some(end) = fold_region_end(&editor_lines, line) {
                     let folded = overlay_folds.contains(&line);
                     let row_hovered = ui.input(|input| input.pointer.hover_pos()).is_some_and(|pos| pos.y >= y - LINE_H * 0.5 && pos.y < y + LINE_H * 0.5 && pos.x >= rect.left() && pos.x < rect.left() + gutter_w);
+                    let fold_rect = Rect::from_center_size(Pos2::new(rect.left() + 57.0, y), Vec2::new(13.0, LINE_H));
+                    let fold_response = ui.interact(fold_rect, ui.id().with(("fold-line", line)), Sense::click());
+                    if fold_response.clicked() { toggle_fold_line = Some((line, folded)); }
                     if folded || row_hovered {
-                        let fold_rect = Rect::from_center_size(Pos2::new(rect.left() + 57.0, y), Vec2::new(13.0, LINE_H));
-                        let fold_response = ui.interact(fold_rect, ui.id().with(("fold-line", line)), Sense::click());
-                        if fold_response.clicked() { toggle_fold_line = Some((line, folded)); }
                         p.text(fold_rect.center() + Vec2::new(0.0, -0.5), Align2::CENTER_CENTER, if folded { icons::CHEVRON_RIGHT } else { icons::CHEVRON_DOWN }.to_string(), font(9.0), FG_DIM);
                         if folded {
                             let hidden_count = end.saturating_sub(line + 1);

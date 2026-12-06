@@ -15,6 +15,35 @@ use portable_pty::PtySystem;
 
 const CODE_ICON_PNG: &[u8] = include_bytes!("../assets/code-32.png");
 
+type MarketplaceExtension = (String, String, String);
+
+fn marketplace_search(query: &str) -> Result<Vec<MarketplaceExtension>, String> {
+    let body = serde_json::json!({
+        "filters": [{"criteria": [{"filterType": 10, "value": query}], "pageNumber": 1, "pageSize": 20, "sortBy": 0, "sortOrder": 0}],
+        "assetTypes": [],
+        "flags": 914
+    });
+    let response = ureq::post("https://marketplace.visualstudio.com/_apis/public/gallery/extensionquery")
+        .set("Content-Type", "application/json")
+        .set("Accept", "application/json;api-version=3.0-preview.1")
+        .set("User-Agent", "rust-code")
+        .send_bytes(&serde_json::to_vec(&body).map_err(|error| error.to_string())?)
+        .map_err(|error| error.to_string())?;
+    let text = response.into_string().map_err(|error| error.to_string())?;
+    let value = serde_json::from_str::<serde_json::Value>(&text).map_err(|error| error.to_string())?;
+    let mut extensions = Vec::new();
+    for extension in value.get("results").and_then(|results| results.as_array().and_then(|items| items.first())).and_then(|result| result.get("extensions")).and_then(serde_json::Value::as_array).into_iter().flatten() {
+        let name = extension.get("displayName").or_else(|| extension.get("extensionName")).and_then(serde_json::Value::as_str).unwrap_or("Extension");
+        let extension_name = extension.get("extensionName").and_then(serde_json::Value::as_str).unwrap_or("");
+        let publisher = extension.get("publisher").and_then(|publisher| publisher.get("publisherName")).and_then(serde_json::Value::as_str).unwrap_or("");
+        let description = extension.get("shortDescription").and_then(serde_json::Value::as_str).unwrap_or("Visual Studio Code extension");
+        if !extension_name.is_empty() && !publisher.is_empty() {
+            extensions.push((name.to_string(), format!("{publisher}.{extension_name}"), description.to_string()));
+        }
+    }
+    Ok(extensions)
+}
+
 fn font(size: f32) -> FontId {
     FontId::new(size, FontFamily::Proportional)
 }
@@ -1006,6 +1035,9 @@ pub struct VSCodeClone {
     search_query: String,
     extensions_query: String,
     extension_installed: HashMap<String, bool>,
+    extension_results: Vec<MarketplaceExtension>,
+    extension_search_rx: Option<std::sync::mpsc::Receiver<Result<Vec<MarketplaceExtension>, String>>>,
+    extension_search_query: String,
     custom_settings: HashMap<String, bool>,
     recent_workspaces: Vec<PathBuf>,
     search_case_sensitive: bool,
@@ -1288,6 +1320,9 @@ impl VSCodeClone {
             search_query: String::new(),
             extensions_query: String::new(),
             extension_installed: HashMap::from([("rust-lang.rust-analyzer".to_string(), true)]),
+            extension_results: Vec::new(),
+            extension_search_rx: None,
+            extension_search_query: String::new(),
             custom_settings: HashMap::new(),
             recent_workspaces: Vec::new(),
             search_case_sensitive: false,
@@ -4456,25 +4491,42 @@ impl VSCodeClone {
             ui.add(egui::TextEdit::singleline(&mut self.extensions_query).frame(Frame::NONE).margin(Margin::ZERO).font(font(11.5)).text_color(FG).hint_text("Search Extensions in Marketplace").desired_width(input.width()));
         });
         p.rect_stroke(input, CornerRadius::same(3), Stroke::new(1.0, INPUT_BORDER), StrokeKind::Inside);
-        let items = [
-            ("Rust Analyzer", "rust-lang.rust-analyzer", "Rust language support", true),
-            ("Python", "ms-python.python", "Python language support", false),
-            ("C/C++", "ms-vscode.cpptools", "C/C++ language support", false),
-            ("GitHub Copilot", "github.copilot", "AI pair programmer", false),
-            ("Prettier", "esbenp.prettier-vscode", "Code formatter", false),
+        let query_text = self.extensions_query.trim().to_string();
+        if let Some(rx) = &self.extension_search_rx {
+            if let Ok(result) = rx.try_recv() {
+                if let Ok(results) = result { self.extension_results = results; }
+                self.extension_search_rx = None;
+            }
+        }
+        if query_text.chars().count() >= 2 && query_text != self.extension_search_query && self.extension_search_rx.is_none() {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let query = query_text.clone();
+            std::thread::spawn(move || { let _ = tx.send(marketplace_search(&query)); });
+            self.extension_search_rx = Some(rx);
+            self.extension_search_query = query_text.clone();
+        }
+        let mut items: Vec<(String, String, String, bool)> = vec![
+            ("Rust Analyzer".into(), "rust-lang.rust-analyzer".into(), "Rust language support".into(), true),
+            ("Python".into(), "ms-python.python".into(), "Python language support".into(), false),
+            ("C/C++".into(), "ms-vscode.cpptools".into(), "C/C++ language support".into(), false),
+            ("GitHub Copilot".into(), "github.copilot".into(), "AI pair programmer".into(), false),
+            ("Prettier".into(), "esbenp.prettier-vscode".into(), "Code formatter".into(), false),
         ];
+        if query_text.chars().count() >= 2 && !self.extension_results.is_empty() {
+            items = self.extension_results.iter().map(|(name, id, description)| (name.clone(), id.clone(), description.clone(), id == "rust-lang.rust-analyzer")).collect();
+        }
         let query = self.extensions_query.to_lowercase();
         let mut y = rect.top() + 78.0;
         for (name, id, description, default_installed) in items {
-            let installed = *self.extension_installed.get(id).unwrap_or(&default_installed);
-            if !query.is_empty() && !name.to_lowercase().contains(&query) && !id.to_lowercase().contains(&query) { continue; }
+            let installed = *self.extension_installed.get(id.as_str()).unwrap_or(&default_installed);
+            if query_text.chars().count() < 2 && !query.is_empty() && !name.to_lowercase().contains(&query) && !id.to_lowercase().contains(&query) { continue; }
             let row = Rect::from_min_size(Pos2::new(rect.left() + 7.0, y), Vec2::new(rect.width() - 14.0, 58.0));
             let response = Self::hover_response(ui, row, &format!("extension-{id}"));
             Self::paint_hover(ui, &response, row, 4, 0x12);
             p.rect_filled(Rect::from_min_size(row.left_top() + Vec2::new(10.0, 9.0), Vec2::splat(32.0)), CornerRadius::same(5), Color32::from_rgb(0x2f, 0x79, 0xa5));
             p.text(row.left_top() + Vec2::new(26.0, 25.0), Align2::CENTER_CENTER, icons::EXTENSIONS.to_string(), font(18.0), Color32::WHITE);
-            p.text(row.left_top() + Vec2::new(53.0, 13.0), Align2::LEFT_CENTER, name, font(11.5), FG);
-            p.text(row.left_top() + Vec2::new(53.0, 31.0), Align2::LEFT_CENTER, description, font(10.0), FG_DIM);
+            p.text(row.left_top() + Vec2::new(53.0, 13.0), Align2::LEFT_CENTER, name.as_str(), font(11.5), FG);
+            p.text(row.left_top() + Vec2::new(53.0, 31.0), Align2::LEFT_CENTER, description.as_str(), font(10.0), FG_DIM);
             let action = if installed { "Disable" } else { "Install" };
             let action_rect = Rect::from_min_size(Pos2::new(row.right() - 66.0, row.top() + 16.0), Vec2::new(55.0, 20.0));
             if Self::text_button(ui, action_rect, action, &format!("extension-action-{id}"), !installed) {

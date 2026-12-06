@@ -3216,6 +3216,7 @@ impl VSCodeClone {
                 "editor.action.trimTrailingWhitespace" => self.trim_trailing_whitespace(),
                 "editor.action.jumpToBracket" => self.jump_bracket_pending = true,
                 "editor.action.triggerSuggest" => { self.completion_open = true; self.completion_explicit = true; self.completion_selected = 0; }
+                "editor.action.selectAll" => self.select_all_pending = true,
                 "editor.action.showHover" => self.keyboard_hover_until = Some(std::time::Instant::now()),
                 "editor.action.triggerParameterHints" => {
                     if let Some(tab) = self.tabs.get(self.active_tab) {
@@ -5358,6 +5359,7 @@ impl VSCodeClone {
             ("editor.action.triggerSuggest".to_string(), "Trigger Suggest".to_string(), "Ctrl+Space".to_string()),
             ("editor.action.triggerParameterHints".to_string(), "Trigger Parameter Hints".to_string(), "Ctrl+Shift+Space".to_string()),
             ("editor.action.showHover".to_string(), "Show Hover".to_string(), "Ctrl+K Ctrl+I".to_string()),
+            ("editor.action.selectAll".to_string(), "Select All".to_string(), "Ctrl+A".to_string()),
             ("workbench.action.quickOpen".to_string(), "Go to File...".to_string(), "Ctrl+P".to_string()),
             ("workbench.action.showCommands".to_string(), "Show All Commands".to_string(), "Ctrl+Shift+P".to_string()),
             ("editor.action.startFindAction".to_string(), "Find".to_string(), "Ctrl+F".to_string()),

@@ -4403,6 +4403,23 @@ impl VSCodeClone {
         p.text(Pos2::new(check.right() + 17.0, check.center().y), Align2::LEFT_CENTER, "Show welcome page on startup", font(11.5), FG_DIM);
     }
 
+    fn paint_markdown_inline(p: &egui::Painter, pos: Pos2, text: &str, size: f32) {
+        let mut x = pos.x;
+        for (text, bold_text, italic_text, code, url) in markdown_inline_segments(text) {
+            let font = if code { mono(size - 0.5) } else if bold_text { bold(size) } else if italic_text { italic(size) } else { font(size) };
+            let color = if code { Color32::from_rgb(0xa5, 0xd6, 0xff) } else if url.is_some() { LINK } else { EDITOR_FG };
+            let width = p.layout_no_wrap(text.clone(), font.clone(), color).size().x;
+            if code {
+                p.rect_filled(Rect::from_min_size(Pos2::new(x - 1.0, pos.y - size * 0.63), Vec2::new(width + 3.0, size + 5.0)), CornerRadius::same(2), Color32::from_rgb(0x1b, 0x1c, 0x1d));
+            }
+            p.text(Pos2::new(x, pos.y), Align2::LEFT_CENTER, text.clone(), font, color);
+            if url.is_some() {
+                p.line_segment([Pos2::new(x, pos.y + size * 0.55), Pos2::new(x + width, pos.y + size * 0.55)], Stroke::new(0.8, LINK));
+            }
+            x += width;
+        }
+    }
+
     fn draw_markdown_preview(&mut self, ui: &mut Ui, rect: Rect) {
         let p = ui.painter().clone();
         p.rect_filled(rect, CornerRadius::ZERO, EDITOR_BG);
@@ -4417,7 +4434,7 @@ impl VSCodeClone {
             let max_chars = ((rect.width() - 74.0) / 6.4).max(20.0) as usize;
             for part in wrap_text(&text, max_chars) {
                 if *y > rect.bottom() - 20.0 { break; }
-                p.text(Pos2::new(x, *y), Align2::LEFT_CENTER, part, font(12.0), EDITOR_FG);
+                Self::paint_markdown_inline(&p, Pos2::new(x, *y), &part, 12.0);
                 *y += 18.0;
             }
             paragraph.clear();
@@ -4444,33 +4461,33 @@ impl VSCodeClone {
                 y += 8.0;
             } else if let Some(text) = trimmed.strip_prefix("# ") {
                 flush_paragraph(&p, &mut paragraph, &mut y);
-                p.text(Pos2::new(x, y + 3.0), Align2::LEFT_CENTER, markdown_plain(text), bold(19.0), EDITOR_FG);
+                Self::paint_markdown_inline(&p, Pos2::new(x, y + 3.0), text, 19.0);
                 y += 32.0;
                 p.line_segment([Pos2::new(x, y - 6.0), Pos2::new(rect.right() - 35.0, y - 6.0)], Stroke::new(1.0, BORDER));
                 y += 4.0;
             } else if let Some(text) = trimmed.strip_prefix("## ") {
                 flush_paragraph(&p, &mut paragraph, &mut y);
-                p.text(Pos2::new(x, y + 2.0), Align2::LEFT_CENTER, markdown_plain(text), bold(15.5), EDITOR_FG);
+                Self::paint_markdown_inline(&p, Pos2::new(x, y + 2.0), text, 15.5);
                 y += 27.0;
             } else if let Some(text) = trimmed.strip_prefix("### ") {
                 flush_paragraph(&p, &mut paragraph, &mut y);
-                p.text(Pos2::new(x, y + 1.0), Align2::LEFT_CENTER, markdown_plain(text), bold(13.5), EDITOR_FG);
+                Self::paint_markdown_inline(&p, Pos2::new(x, y + 1.0), text, 13.5);
                 y += 24.0;
             } else if trimmed.starts_with('>') {
                 flush_paragraph(&p, &mut paragraph, &mut y);
                 p.line_segment([Pos2::new(x - 10.0, y - 9.0), Pos2::new(x - 10.0, y + 9.0)], Stroke::new(2.0, ACCENT));
-                p.text(Pos2::new(x, y), Align2::LEFT_CENTER, markdown_plain(trimmed.trim_start_matches('>').trim()), italic(12.0), FG_DIM);
+                Self::paint_markdown_inline(&p, Pos2::new(x, y), trimmed.trim_start_matches('>').trim(), 12.0);
                 y += 22.0;
             } else if trimmed.starts_with("- ") || trimmed.starts_with("* ") {
                 flush_paragraph(&p, &mut paragraph, &mut y);
                 p.circle_filled(Pos2::new(x + 4.0, y), 2.0, FG_DIM);
-                p.text(Pos2::new(x + 14.0, y), Align2::LEFT_CENTER, markdown_plain(&trimmed[2..]), font(12.0), EDITOR_FG);
+                Self::paint_markdown_inline(&p, Pos2::new(x + 14.0, y), &trimmed[2..], 12.0);
                 y += 20.0;
             } else if trimmed.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false) && trimmed.contains(". ") {
                 flush_paragraph(&p, &mut paragraph, &mut y);
                 let split = trimmed.find(". ").unwrap();
                 p.text(Pos2::new(x, y), Align2::LEFT_CENTER, &trimmed[..split + 1], font(12.0), FG_DIM);
-                p.text(Pos2::new(x + 24.0, y), Align2::LEFT_CENTER, markdown_plain(&trimmed[split + 2..]), font(12.0), EDITOR_FG);
+                Self::paint_markdown_inline(&p, Pos2::new(x + 24.0, y), &trimmed[split + 2..], 12.0);
                 y += 20.0;
             } else if trimmed.starts_with("---") {
                 flush_paragraph(&p, &mut paragraph, &mut y);
@@ -8152,6 +8169,56 @@ fn aligned_diff_rows(text: &str) -> Vec<(Option<usize>, String, Option<usize>, S
     }
     flush(&mut rows, &mut pending_old, &mut pending_new);
     rows
+}
+
+fn markdown_inline_segments(text: &str) -> Vec<(String, bool, bool, bool, Option<String>)> {
+    let mut segments = Vec::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        let mut consumed = false;
+        if let Some(after_open) = rest.strip_prefix('[') {
+            if let Some(close) = after_open.find("](") {
+                let label = &after_open[..close];
+                let tail = &after_open[close + 2..];
+                if let Some(url_end) = tail.find(')') {
+                    let url = &tail[..url_end];
+                    if !label.is_empty() && (url.starts_with("http://") || url.starts_with("https://")) {
+                        segments.push((label.to_string(), false, false, false, Some(url.to_string())));
+                        rest = &tail[url_end + 1..];
+                        consumed = true;
+                    }
+                }
+            }
+        }
+        if !consumed {
+            for marker in ["**", "`", "*"] {
+                if let Some(after_open) = rest.strip_prefix(marker) {
+                    if let Some(end) = after_open.find(marker) {
+                        if end > 0 {
+                            let content = &after_open[..end];
+                            segments.push((content.to_string(), marker == "**", marker == "*", marker == "`", None));
+                            rest = &after_open[end + marker.len()..];
+                            consumed = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if consumed { continue; }
+        if matches!(rest.chars().next(), Some('*' | '`' | '[')) {
+            let ch_len = rest.chars().next().unwrap().len_utf8();
+            segments.push((rest[..ch_len].to_string(), false, false, false, None));
+            rest = &rest[ch_len..];
+            continue;
+        }
+        let next_special = rest.char_indices().find(|(_, ch)| matches!(ch, '*' | '`' | '[')).map(|(index, _)| index).unwrap_or(rest.len());
+        let end = if next_special == 0 { rest.len() } else { next_special };
+        if end == 0 { break; }
+        segments.push((rest[..end].to_string(), false, false, false, None));
+        rest = &rest[end..];
+    }
+    segments
 }
 
 fn markdown_plain(text: &str) -> String {

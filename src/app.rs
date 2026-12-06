@@ -12518,6 +12518,7 @@ impl eframe::App for VSCodeClone {
                 "error" => {
                     let message = event.value.get("message").and_then(serde_json::Value::as_str).unwrap_or("extension host error");
                     self.output_log.push(format!("[{}] {message}", event.extension));
+                    self.notify(format!("Extension error in {}: {}", event.extension, message.lines().next().unwrap_or("unknown error")));
                 }
                 _ => {}
             }

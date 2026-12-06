@@ -149,6 +149,7 @@ struct EditorTab {
     settings_ui: bool,
     keybindings_ui: bool,
     read_only: bool,
+    pinned: bool,
     language_override: Option<String>,
     crlf: bool,
     modified_time: Option<std::time::SystemTime>,
@@ -167,6 +168,7 @@ impl EditorTab {
             settings_ui: false,
             keybindings_ui: false,
             read_only: false,
+            pinned: false,
             language_override: None,
             crlf: false,
             modified_time: None,
@@ -189,6 +191,7 @@ impl EditorTab {
             settings_ui: false,
             keybindings_ui: false,
             read_only: false,
+            pinned: false,
             language_override: None,
             crlf,
             modified_time: fs::metadata(&path).and_then(|metadata| metadata.modified()).ok(),
@@ -207,6 +210,7 @@ impl EditorTab {
             settings_ui: false,
             keybindings_ui: false,
             read_only: false,
+            pinned: false,
             language_override: None,
             crlf: false,
             modified_time: None,
@@ -225,6 +229,7 @@ impl EditorTab {
             settings_ui: true,
             keybindings_ui: false,
             read_only: false,
+            pinned: false,
             language_override: None,
             crlf: false,
             modified_time: None,
@@ -243,6 +248,7 @@ impl EditorTab {
             settings_ui: false,
             keybindings_ui: true,
             read_only: false,
+            pinned: false,
             language_override: None,
             crlf: false,
             modified_time: None,
@@ -1208,7 +1214,7 @@ impl VSCodeClone {
         let active = self.active_tab;
         let active_key = self.tabs.get(active).map(|tab| (tab.path.clone(), tab.title.clone()));
         for index in (0..self.tabs.len()).rev() {
-            if index != active && (self.tabs[index].welcome || self.tabs[index].content == self.tabs[index].saved) {
+            if index != active && !self.tabs[index].pinned && (self.tabs[index].welcome || self.tabs[index].content == self.tabs[index].saved) {
                 self.tabs.remove(index);
             }
         }
@@ -1219,7 +1225,7 @@ impl VSCodeClone {
     }
 
     fn close_all_editors(&mut self) {
-        self.tabs.retain(|tab| !tab.welcome && tab.content != tab.saved);
+        self.tabs.retain(|tab| tab.pinned || (!tab.welcome && tab.content != tab.saved));
         if self.tabs.is_empty() { self.tabs.push(EditorTab::welcome()); }
         self.active_tab = self.active_tab.min(self.tabs.len() - 1);
     }
@@ -1227,7 +1233,7 @@ impl VSCodeClone {
     fn close_tabs_to_right(&mut self) {
         let active = self.active_tab;
         for index in (active + 1..self.tabs.len()).rev() {
-            if self.tabs[index].welcome || self.tabs[index].content == self.tabs[index].saved {
+            if !self.tabs[index].pinned && (self.tabs[index].welcome || self.tabs[index].content == self.tabs[index].saved) {
                 self.tabs.remove(index);
             }
         }
@@ -2852,6 +2858,9 @@ impl VSCodeClone {
             let (icon, icon_color, icon_font) = if self.tabs[index].welcome { (icons::VSCODE, FG_DIM, font(14.0)) } else { let (i, c) = file_icon(&self.tabs[index].title); (i, c, seti_font(18.0)) };
             p.text(Pos2::new(tr.left() + 16.0, tr.center().y), Align2::CENTER_CENTER, icon.to_string(), icon_font, icon_color);
             p.text(Pos2::new(tr.left() + 30.0, tr.center().y - 0.5), Align2::LEFT_CENTER, self.tabs[index].title.clone(), if self.tabs[index].welcome { font(11.5) } else { italic(13.5) }, if active { FG } else { FG_DIM });
+            if self.tabs[index].pinned {
+                p.text(Pos2::new(tr.right() - 34.0, tr.center().y), Align2::CENTER_CENTER, icons::PINNED.to_string(), font(10.0), FG_DIM);
+            }
             if self.tabs[index].dirty() {
                 p.circle_filled(Pos2::new(tr.right() - 17.0, tr.center().y), 4.0, FG_DIM);
             } else {
@@ -5138,7 +5147,8 @@ Log (Extension Host): No extension host running".to_string(),
     fn draw_tab_menu(&mut self, ui: &mut Ui, root: Rect) {
         let Some((tab_index, pos)) = self.tab_menu else { return; };
         if ui.input(|i| i.key_pressed(Key::Escape)) { self.tab_menu = None; return; }
-        let entries = [("Close", "close"), ("Close Others", "close-others"), ("Close to the Right", "close-right"), ("Close All", "close-all"), ("Copy Path", "copy-path"), ("Reveal in Explorer", "reveal")];
+        let pinned = self.tabs.get(tab_index).is_some_and(|tab| tab.pinned);
+        let entries = [("Close", "close"), (if pinned { "Unpin" } else { "Pin" }, "pin"), ("Close Others", "close-others"), ("Close to the Right", "close-right"), ("Close All", "close-all"), ("Copy Path", "copy-path"), ("Reveal in Explorer", "reveal")];
         let width = 205.0;
         let height = entries.len() as f32 * 25.0 + 10.0;
         let menu_rect = Rect::from_min_size(Pos2::new(pos.x.min(root.right() - width - 8.0), pos.y.min(root.bottom() - height - 8.0)), Vec2::new(width, height));
@@ -5156,6 +5166,7 @@ Log (Extension Host): No extension host running".to_string(),
         if let Some(action) = action {
             match action {
                 "close" => self.close_tab(tab_index),
+                "pin" => { if let Some(tab) = self.tabs.get_mut(tab_index) { tab.pinned = !tab.pinned; } }
                 "close-others" => { self.active_tab = tab_index.min(self.tabs.len().saturating_sub(1)); self.close_other_tabs(); }
                 "close-right" => { self.active_tab = tab_index.min(self.tabs.len().saturating_sub(1)); self.close_tabs_to_right(); }
                 "close-all" => self.close_all_editors(),

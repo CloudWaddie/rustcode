@@ -1,2 +1,4 @@
 /target
 docs/gallery/raw/
+
+scripts/__pycache__/

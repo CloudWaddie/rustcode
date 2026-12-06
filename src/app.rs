@@ -1057,7 +1057,6 @@ impl VSCodeClone {
     fn draw_titlebar(&mut self, ui: &mut Ui, rect: Rect) {
         let p = ui.painter().clone();
         p.rect_filled(rect, CornerRadius::ZERO, BG);
-        hline(&p, rect, rect.bottom() - 0.5, BORDER);
 
         let drag = ui.interact(rect, ui.id().with("title-drag"), Sense::drag());
         if drag.drag_started() {
@@ -1191,10 +1190,10 @@ impl VSCodeClone {
         p.rect_filled(rect, CornerRadius::ZERO, Color32::from_rgb(0x36, 0x37, 0x38));
         p.text(rect.left_center() + Vec2::new(17.0, 0.0), Align2::CENTER_CENTER, icons::CIRCLE_SLASH.to_string(), font(13.0), ACCENT);
         p.text(rect.left_center() + Vec2::new(32.0, -1.5), Align2::LEFT_CENTER, "Restricted Mode is intended for safe code browsing. Trust this folder to enable all features.", font(12.0), FG);
-        p.text(rect.left_center() + Vec2::new(591.0, -1.5), Align2::LEFT_CENTER, "Manage", font(12.0), FG);
-        p.text(rect.left_center() + Vec2::new(657.0, -1.5), Align2::LEFT_CENTER, "Learn More", font(12.0), FG);
-        p.line_segment([Pos2::new(rect.left() + 591.0, rect.top() + 18.0), Pos2::new(rect.left() + 638.0, rect.top() + 18.0)], Stroke::new(1.0, FG));
-        p.line_segment([Pos2::new(rect.left() + 657.0, rect.top() + 18.0), Pos2::new(rect.left() + 723.0, rect.top() + 18.0)], Stroke::new(1.0, FG));
+        p.text(rect.left_center() + Vec2::new(591.0, -1.5), Align2::LEFT_CENTER, "Manage", font(12.0), FG_BRIGHT);
+        p.text(rect.left_center() + Vec2::new(657.0, -1.5), Align2::LEFT_CENTER, "Learn More", font(12.0), FG_BRIGHT);
+        p.line_segment([Pos2::new(rect.left() + 591.0, rect.top() + 18.0), Pos2::new(rect.left() + 638.0, rect.top() + 18.0)], Stroke::new(1.0, FG_BRIGHT));
+        p.line_segment([Pos2::new(rect.left() + 657.0, rect.top() + 18.0), Pos2::new(rect.left() + 723.0, rect.top() + 18.0)], Stroke::new(1.0, FG_BRIGHT));
         let close_rect = Rect::from_center_size(rect.right_center() + Vec2::new(-20.0, 0.0), Vec2::splat(24.0));
         if Self::draw_icon_button(ui, close_rect, icons::CLOSE, "close-info", false) {
             self.info_visible = false;
@@ -1300,7 +1299,7 @@ impl VSCodeClone {
     fn draw_activity_bar(&mut self, ui: &mut Ui, rect: Rect) {
         let p = ui.painter().clone();
         p.rect_filled(rect, CornerRadius::ZERO, BG);
-        vline(&p, rect, rect.right() - 0.5, BORDER);
+        vline(&p, rect, rect.right() - 0.5, HOVER);
         let items = [
             (icons::FILES, Activity::Explorer),
             (icons::SEARCH, Activity::Search),
@@ -1315,6 +1314,7 @@ impl VSCodeClone {
             let t = ui.ctx().animate_bool(response.id.with("activity-active"), active);
             if t > 0.01 {
                 p.rect_filled(r.shrink(2.0).translate(Vec2::new(2.0, 0.0)), CornerRadius::same(7), mix(BG, ACTIVE, t));
+                p.rect_filled(Rect::from_min_size(Pos2::new(rect.left() + 4.0, r.top() + 1.0), Vec2::new(1.0, r.height() - 2.0)), CornerRadius::ZERO, mix(BG, HOVER, t));
             }
             Self::paint_hover(ui, &response, r.shrink(2.0), 7, 0x10);
             p.text(r.center() + Vec2::new(2.0, 1.5), Align2::CENTER_CENTER, icon.to_string(), font(24.0), if active { FG_BRIGHT } else { FG_DIM });
@@ -2006,7 +2006,7 @@ impl VSCodeClone {
         }
 
         let body_top = if settings_tab { crumb_rect.top() } else { crumb_rect.bottom() };
-        let editor_body = Rect::from_min_max(Pos2::new(rect.left() + 1.0, body_top), Pos2::new(rect.right(), rect.bottom()));
+        let editor_body = Rect::from_min_max(Pos2::new(rect.left() + 5.0, body_top), Pos2::new(rect.right(), rect.bottom()));
         if self.tabs.get(self.active_tab).map(|t| t.welcome).unwrap_or(true) {
             self.draw_welcome(ui, editor_body);
         } else if settings_tab {
@@ -3330,7 +3330,13 @@ Log (Extension Host): No extension host running".to_string(),
         p.rect_filled(rect, CornerRadius::ZERO, BG);
         vline(&p, rect, rect.left() + 0.5, BORDER);
         let header = Rect::from_min_size(rect.min, Vec2::new(rect.width(), TAB_H));
-        p.rect_filled(header, CornerRadius::ZERO, PANEL_ALT);
+        let top_radius = CornerRadius { nw: 5, ne: 5, sw: 0, se: 0 };
+        p.rect_filled(header, top_radius, PANEL_ALT);
+        let chat_tab = Rect::from_min_size(rect.min + Vec2::new(1.0, 1.0), Vec2::new(55.0, TAB_H - 1.0));
+        p.rect_filled(chat_tab, top_radius, BG);
+        p.line_segment([chat_tab.left_top(), chat_tab.left_bottom()], Stroke::new(1.0, BORDER));
+        p.line_segment([chat_tab.left_top() + Vec2::new(4.0, 0.0), chat_tab.right_top() + Vec2::new(-4.0, 0.0)], Stroke::new(1.0, BORDER));
+        p.line_segment([chat_tab.right_top(), chat_tab.right_bottom()], Stroke::new(1.0, BORDER));
         p.text(header.left_center() + Vec2::new(15.0, 0.0), Align2::LEFT_CENTER, "Chat", font(11.5), FG);
         // Chat title actions: new chat/dropdown, open in editor, overflow, maximize, close.
         for (i, (center_x, icon, size)) in [
@@ -3430,7 +3436,6 @@ Log (Extension Host): No extension host running".to_string(),
     fn draw_statusbar(&mut self, ui: &mut Ui, rect: Rect) {
         let p = ui.painter().clone();
         p.rect_filled(rect, CornerRadius::ZERO, BG);
-        hline(&p, rect, rect.top(), BORDER);
         p.text(rect.left_center() + Vec2::new(15.0, 0.0), Align2::CENTER_CENTER, icons::REMOTE.to_string(), font(12.0), FG);
         let pill = Rect::from_min_size(Pos2::new(rect.left() + 36.0, rect.top() + 4.0), Vec2::new(128.0, 24.0));
         p.rect_filled(pill, CornerRadius::same(3), ACCENT);

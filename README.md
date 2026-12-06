@@ -10,15 +10,15 @@ Measured on the reference editor screenshot at 1440×900. `MAE` is mean absolute
 
 | Region | MAE ↓ | Exact pixels | Within ±2 | Within ±8 |
 |---|---:|---:|---:|---:|
-| Titlebar | 3.87 | 89.3% | 90.3% | 91.0% |
-| Restricted-mode infobar | 3.45 | 87.9% | 87.9% | 88.5% |
-| Activity bar | 3.39 | 89.7% | 89.8% | 92.4% |
+| Titlebar | 3.38 | 92.2% | 93.2% | 93.9% |
+| Restricted-mode infobar | 3.36 | 88.2% | 88.2% | 88.9% |
+| Activity bar | 3.27 | 89.7% | 91.9% | 92.5% |
 | Explorer sidebar | 1.91 | 96.7% | 96.7% | 96.8% |
 | Editor chrome | 5.88 | 89.4% | 89.5% | 90.2% |
-| Editor body | 0.51 | 97.2% | 97.2% | 97.6% |
-| Chat panel | 4.03 | 90.2% | 90.3% | 91.5% |
-| Statusbar | 4.76 | 89.4% | 89.6% | 90.0% |
-| **Whole workbench** | **2.05** | **94.5%** | **94.6%** | **95.1%** |
+| Editor body | 0.48 | 97.7% | 97.7% | 97.7% |
+| Chat panel | 3.99 | 90.8% | 90.9% | 91.5% |
+| Statusbar | 4.23 | 92.6% | 92.7% | 93.1% |
+| **Whole workbench** | **1.98** | **95.1%** | **95.2%** | **95.4%** |
 
 Exact equality is limited by font rasterization: VS Code/Electron uses colored subpixel antialiasing, while the current `egui` renderer uses a different grayscale rasterization path. Layout, colors, spacing, and widget geometry are therefore compared in addition to exact pixels.
 

@@ -41,6 +41,7 @@ let nextProviderId = 1;
 const completionProviders = new Map();
 const hoverProviders = new Map();
 const formattingProviders = new Map();
+const documentSymbolProviders = new Map();
 let nextStatusBarItemId = 1;
 const activeEditorEmitter = new EventEmitter();
 const textDocumentEmitter = new EventEmitter();
@@ -286,6 +287,14 @@ const vscode = {
       send({ type: 'registerCompletionProvider', id, languages });
       return makeDisposable(() => { completionProviders.delete(id); send({ type: 'unregisterCompletionProvider', id }); });
     },
+    registerDocumentSymbolProvider(selector, provider) {
+      const id = nextProviderId++;
+      const selectors = Array.isArray(selector) ? selector : [selector];
+      const languages = selectors.map((item) => typeof item === 'string' ? item : (item && item.language || '*')).filter(Boolean);
+      documentSymbolProviders.set(id, { provider, languages });
+      send({ type: 'registerDocumentSymbolProvider', id, languages });
+      return makeDisposable(() => { documentSymbolProviders.delete(id); send({ type: 'unregisterDocumentSymbolProvider', id }); });
+    },
     registerHoverProvider(selector, provider) {
       const id = nextProviderId++;
       const selectors = Array.isArray(selector) ? selector : [selector];
@@ -374,6 +383,24 @@ pendingLines.on('line', (line) => {
     const contentChanges = oldText === undefined || oldText === text ? [] : documentContentChange(oldText, text);
     activeEditorEmitter.fire(activeEditor);
     textDocumentEmitter.fire({ document, contentChanges });
+  }
+  if (message.type === 'documentSymbolRequest') {
+    const entry = documentSymbolProviders.get(message.providerId);
+    if (!entry || !entry.provider || typeof entry.provider.provideDocumentSymbols !== 'function') {
+      send({ type: 'documentSymbolResult', requestId: message.requestId, symbols: [] });
+    } else {
+      const text = message.text || '';
+      const document = { fileName: message.file || '', uri: Uri.file(message.file || ''), languageId: message.language || 'plaintext', getText() { return text; } };
+      const token = { isCancellationRequested: false, onCancellationRequested() { return makeDisposable(() => {}); } };
+      Promise.resolve(entry.provider.provideDocumentSymbols(document, token)).then((result) => {
+        const serializeSymbol = (symbol) => ({
+          name: symbol.name || '', detail: symbol.detail || '', kind: typeof symbol.kind === 'number' ? symbol.kind + 1 : 13,
+          range: rangeValue(symbol.range), selectionRange: rangeValue(symbol.selectionRange || symbol.range),
+          children: (symbol.children || []).map(serializeSymbol)
+        });
+        send({ type: 'documentSymbolResult', requestId: message.requestId, symbols: (Array.isArray(result) ? result : []).map(serializeSymbol) });
+      }).catch(() => send({ type: 'documentSymbolResult', requestId: message.requestId, symbols: [] }));
+    }
   }
   if (message.type === 'completionRequest') {
     const entry = completionProviders.get(message.providerId);

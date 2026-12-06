@@ -1695,6 +1695,9 @@ pub struct VSCodeClone {
     extension_hover_text: Option<(PathBuf, usize, usize, String)>,
     extension_hover_request: Option<u64>,
     extension_hover_position: Option<(PathBuf, usize, usize)>,
+    extension_document_symbol_providers: Vec<(String, u64, Vec<String>)>,
+    extension_document_symbol_request: Option<(u64, PathBuf)>,
+    extension_document_symbol_requested: HashMap<PathBuf, u64>,
     extension_format_providers: Vec<(String, u64, Vec<String>)>,
     extension_format_request: Option<(u64, PathBuf)>,
     extension_status_items: HashMap<String, (String, String, bool, String)>,
@@ -2121,6 +2124,9 @@ impl VSCodeClone {
             extension_hover_text: None,
             extension_hover_request: None,
             extension_hover_position: None,
+            extension_document_symbol_providers: Vec::new(),
+            extension_document_symbol_request: None,
+            extension_document_symbol_requested: HashMap::new(),
             extension_format_providers: Vec::new(),
             extension_format_request: None,
             extension_status_items: HashMap::new(),
@@ -2893,6 +2899,34 @@ impl VSCodeClone {
             "selectionEmpty": self.editor_selection_len == 0,
             "language": language
         }));
+    }
+
+    fn request_extension_document_symbols(&mut self, path: &Path) {
+        let Some(tab) = self.tabs.get(self.active_tab).filter(|tab| tab.path.as_ref() == Some(&path.to_path_buf())) else { return; };
+        let language = path_lsp_language(path).unwrap_or("plaintext").to_string();
+        let providers: Vec<(String, u64)> = self.extension_document_symbol_providers.iter()
+            .filter(|(_, _, languages)| languages.iter().any(|item| item == "*" || item == &language))
+            .map(|(extension, provider, _)| (extension.clone(), *provider))
+            .collect();
+        if providers.is_empty() || self.extension_document_symbol_request.is_some() { return; }
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        tab.content.hash(&mut hasher);
+        let hash = hasher.finish();
+        if self.extension_document_symbol_requested.get(path) == Some(&hash) { return; }
+        self.extension_completion_sequence += 1;
+        let request_id = self.extension_completion_sequence;
+        self.extension_document_symbol_request = Some((request_id, path.to_path_buf()));
+        for (extension, provider_id) in providers {
+            self.extension_host.send_to(&extension, &serde_json::json!({
+                "type":"documentSymbolRequest",
+                "requestId":request_id,
+                "providerId":provider_id,
+                "file":path.to_string_lossy(),
+                "language":language,
+                "text":tab.content
+            }));
+        }
     }
 
     fn activate_language_extensions(&mut self, path: &Path) {
@@ -5860,6 +5894,7 @@ impl VSCodeClone {
                     }
                 }
             }
+            if let Some(path) = active_symbol_document.clone() { self.request_extension_document_symbols(&path); }
             let semantic_symbols = active_symbol_document.as_ref().and_then(|path| self.lsp_symbols.get(path)).cloned();
             let mut y = header.bottom() + 5.0;
             if let Some(tab) = self.tabs.get(self.active_tab) {
@@ -12308,6 +12343,8 @@ impl VSCodeClone {
             }
         } else if query.starts_with('@') {
             let symbol_filter = query.trim_start_matches('@').trim().to_lowercase();
+            let extension_symbol_path = self.tabs.get(self.active_tab).and_then(|tab| tab.path.clone());
+            if let Some(path) = extension_symbol_path { self.request_extension_document_symbols(&path); }
             if let Some(tab) = self.tabs.get(self.active_tab) {
                 if let Some(path) = tab.path.clone() {
                     if path_lsp_language(&path).is_some() {
@@ -12978,6 +13015,34 @@ impl eframe::App for VSCodeClone {
                 "statusBarItemDisposed" => {
                     let id = event.value.get("id").and_then(serde_json::Value::as_u64).unwrap_or(0);
                     self.extension_status_items.remove(&format!("{}:{id}", event.extension));
+                }
+                "registerDocumentSymbolProvider" => {
+                    let id = event.value.get("id").and_then(serde_json::Value::as_u64).unwrap_or(0);
+                    let languages = event.value.get("languages").and_then(serde_json::Value::as_array).map(|items| items.iter().filter_map(|item| item.as_str().map(str::to_string)).collect()).unwrap_or_default();
+                    self.extension_document_symbol_providers.push((event.extension.clone(), id, languages));
+                }
+                "unregisterDocumentSymbolProvider" => {
+                    let id = event.value.get("id").and_then(serde_json::Value::as_u64).unwrap_or(0);
+                    self.extension_document_symbol_providers.retain(|(extension, provider, _)| !(extension == &event.extension && *provider == id));
+                }
+                "documentSymbolResult" => {
+                    if let Some((request_id, path)) = self.extension_document_symbol_request.clone() {
+                        if event.value.get("requestId").and_then(serde_json::Value::as_u64) == Some(request_id) {
+                            let mut symbols = Vec::new();
+                            if let Some(result) = event.value.get("symbols").and_then(serde_json::Value::as_array) {
+                                flatten_document_symbols(result, 0, &mut symbols);
+                            }
+                            if !symbols.is_empty() {
+                                symbols.sort_by_key(|(line, _, _, _)| *line);
+                                use std::hash::{Hash, Hasher};
+                                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                                self.tabs.iter().find(|tab| tab.path.as_ref() == Some(&path)).map(|tab| tab.content.hash(&mut hasher));
+                                self.lsp_symbols.insert(path.clone(), symbols);
+                                self.extension_document_symbol_requested.insert(path, hasher.finish());
+                            }
+                            self.extension_document_symbol_request = None;
+                        }
+                    }
                 }
                 "registerFormattingProvider" => {
                     let id = event.value.get("id").and_then(serde_json::Value::as_u64).unwrap_or(0);

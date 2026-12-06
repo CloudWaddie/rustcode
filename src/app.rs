@@ -791,6 +791,7 @@ struct EditorTab {
     pinned: bool,
     language_override: Option<String>,
     crlf: bool,
+    encoding: FileEncoding,
     modified_time: Option<std::time::SystemTime>,
     cursor_line: usize,
     cursor_col: usize,
@@ -800,15 +801,20 @@ struct EditorTab {
     image: Option<image::RgbaImage>,
 }
 
-fn decode_file_text(bytes: &[u8]) -> String {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FileEncoding { Utf8, Utf8Bom, Utf16Le, Utf16Be }
+
+fn decode_file_text(bytes: &[u8]) -> (String, FileEncoding) {
     if bytes.starts_with(&[0xff, 0xfe]) {
-        return String::from_utf16_lossy(&bytes[2..].chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect::<Vec<u16>>());
+        let units: Vec<u16> = bytes[2..].chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect();
+        return (String::from_utf16_lossy(&units), FileEncoding::Utf16Le);
     }
     if bytes.starts_with(&[0xfe, 0xff]) {
-        return String::from_utf16_lossy(&bytes[2..].chunks_exact(2).map(|pair| u16::from_be_bytes([pair[0], pair[1]])).collect::<Vec<u16>>());
+        let units: Vec<u16> = bytes[2..].chunks_exact(2).map(|pair| u16::from_be_bytes([pair[0], pair[1]])).collect();
+        return (String::from_utf16_lossy(&units), FileEncoding::Utf16Be);
     }
-    if bytes.starts_with(&[0xef, 0xbb, 0xbf]) { return String::from_utf8_lossy(&bytes[3..]).to_string(); }
-    String::from_utf8_lossy(bytes).to_string()
+    if bytes.starts_with(&[0xef, 0xbb, 0xbf]) { return (String::from_utf8_lossy(&bytes[3..]).to_string(), FileEncoding::Utf8Bom); }
+    (String::from_utf8_lossy(bytes).to_string(), FileEncoding::Utf8)
 }
 
 impl EditorTab {
@@ -825,6 +831,7 @@ impl EditorTab {
             pinned: false,
             language_override: None,
             crlf: false,
+            encoding: FileEncoding::Utf8,
             modified_time: None,
             cursor_line: 0,
             cursor_col: 0,
@@ -838,7 +845,8 @@ impl EditorTab {
     fn file(path: PathBuf) -> Self {
         let is_image = matches!(path.extension().and_then(|extension| extension.to_str()).map(str::to_ascii_lowercase).as_deref(), Some("png" | "jpg" | "jpeg" | "gif" | "bmp" | "ico"));
         let image_data = if is_image { image::open(&path).ok().map(|image| image.to_rgba8()) } else { None };
-        let raw_content = if image_data.is_some() { String::new() } else { fs::read(&path).map(|bytes| decode_file_text(&bytes)).unwrap_or_default() };
+        let (decoded_content, encoding) = if image_data.is_some() { (String::new(), FileEncoding::Utf8) } else { fs::read(&path).map_or_else(|_| (String::new(), FileEncoding::Utf8), |bytes| decode_file_text(&bytes)) };
+        let raw_content = decoded_content;
         let crlf = raw_content.contains("\r\n");
         let content = raw_content.replace("\r\n", "\n");
         let title = path.file_name().unwrap_or_default().to_string_lossy().to_string();
@@ -854,6 +862,7 @@ impl EditorTab {
             pinned: false,
             language_override: None,
             crlf,
+            encoding,
             modified_time: fs::metadata(&path).and_then(|metadata| metadata.modified()).ok(),
             cursor_line: 0,
             cursor_col: 0,
@@ -877,6 +886,7 @@ impl EditorTab {
             pinned: false,
             language_override: None,
             crlf: false,
+            encoding: FileEncoding::Utf8,
             modified_time: None,
             cursor_line: 0,
             cursor_col: 0,
@@ -900,6 +910,7 @@ impl EditorTab {
             pinned: false,
             language_override: None,
             crlf: false,
+            encoding: FileEncoding::Utf8,
             modified_time: None,
             cursor_line: 0,
             cursor_col: 0,
@@ -923,6 +934,7 @@ impl EditorTab {
             pinned: false,
             language_override: None,
             crlf: false,
+            encoding: FileEncoding::Utf8,
             modified_time: None,
             cursor_line: 0,
             cursor_col: 0,
@@ -956,6 +968,16 @@ fn detect_indentation(content: &str, fallback_size: usize) -> (usize, bool) {
 
 fn encoded_line_endings(content: &str, crlf: bool) -> String {
     if crlf { content.replace('\n', "\r\n") } else { content.to_string() }
+}
+
+fn encode_file_text(content: &str, crlf: bool, encoding: FileEncoding) -> Vec<u8> {
+    let text = encoded_line_endings(content, crlf);
+    match encoding {
+        FileEncoding::Utf8 => text.into_bytes(),
+        FileEncoding::Utf8Bom => [vec![0xef, 0xbb, 0xbf], text.into_bytes()].concat(),
+        FileEncoding::Utf16Le => [vec![0xff, 0xfe], text.encode_utf16().flat_map(u16::to_le_bytes).collect()].concat(),
+        FileEncoding::Utf16Be => [vec![0xfe, 0xff], text.encode_utf16().flat_map(u16::to_be_bytes).collect()].concat(),
+    }
 }
 
 fn editor_line_count(content: &str) -> usize {
@@ -2843,7 +2865,7 @@ impl VSCodeClone {
         for tab in &mut self.tabs {
             if !tab.welcome && tab.content != tab.saved {
                 if let Some(path) = &tab.path {
-                    if fs::write(path, encoded_line_endings(&tab.content, tab.crlf)).is_ok() {
+                    if fs::write(path, encode_file_text(&tab.content, tab.crlf, tab.encoding)).is_ok() {
                         tab.saved = tab.content.clone();
                     }
                 }
@@ -2884,7 +2906,7 @@ impl VSCodeClone {
                 tab.content.push('\n');
             }
             if let Some(path) = tab.path.clone() {
-                if fs::write(&path, encoded_line_endings(&tab.content, tab.crlf)).is_ok() {
+                if fs::write(&path, encode_file_text(&tab.content, tab.crlf, tab.encoding)).is_ok() {
                     tab.saved = tab.content.clone();
                     tab.modified_time = fs::metadata(&path).and_then(|metadata| metadata.modified()).ok();
                     self.status_save_flash = 1.0;
@@ -11508,7 +11530,7 @@ impl eframe::App for VSCodeClone {
             if let Ok(path) = rx.try_recv() {
                 let path = PathBuf::from(path);
                 if let Some(tab) = self.tabs.get_mut(self.active_tab).filter(|tab| !tab.welcome && !tab.settings_ui && !tab.keybindings_ui) {
-                    if fs::write(&path, encoded_line_endings(&tab.content, tab.crlf)).is_ok() {
+                    if fs::write(&path, encode_file_text(&tab.content, tab.crlf, tab.encoding)).is_ok() {
                         tab.saved = tab.content.clone();
                         tab.title = path.file_name().unwrap_or_default().to_string_lossy().to_string();
                         tab.modified_time = fs::metadata(&path).and_then(|metadata| metadata.modified()).ok();
@@ -11545,7 +11567,7 @@ impl eframe::App for VSCodeClone {
             for tab in &mut self.tabs {
                 if tab.dirty() {
                     if let Some(path) = &tab.path {
-                        if fs::write(path, &tab.content).is_ok() { tab.saved = tab.content.clone(); }
+                        if fs::write(path, encode_file_text(&tab.content, tab.crlf, tab.encoding)).is_ok() { tab.saved = tab.content.clone(); }
                     }
                 }
             }

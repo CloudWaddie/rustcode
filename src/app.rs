@@ -1999,6 +1999,47 @@ impl VSCodeClone {
         tab.cursor_col = tab.content[..cursor].rsplit('\n').next().map(|text| text.chars().count()).unwrap_or(0);
     }
 
+    fn add_cursor_direction(&mut self, direction: isize) {
+        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            let mut sources = vec![(tab.cursor_line, tab.cursor_col)];
+            sources.extend(tab.extra_cursors.iter().map(|position| line_col_at_char(&tab.content, *position)));
+            sources.extend(tab.extra_selections.iter().map(|(_, end)| line_col_at_char(&tab.content, *end)));
+            let line_count = editor_line_count(&tab.content);
+            let primary_index = char_index_at_line_col(&tab.content, tab.cursor_line, tab.cursor_col);
+            for (line, col) in sources {
+                let target_line = line.saturating_add_signed(direction);
+                if target_line >= line_count { continue; }
+                let index = char_index_at_line_col(&tab.content, target_line, col);
+                if index != primary_index && !tab.extra_cursors.contains(&index) && !tab.extra_selections.iter().any(|(_, end)| *end == index) {
+                    tab.extra_cursors.push(index);
+                }
+            }
+            tab.extra_cursors.dedup();
+        }
+    }
+
+    fn add_cursors_to_top_bottom(&mut self, bottom: bool) {
+        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            let line = if bottom { editor_line_count(&tab.content).saturating_sub(1) } else { 0 };
+            let index = char_index_at_line_col(&tab.content, line, tab.cursor_col);
+            let primary = char_index_at_line_col(&tab.content, tab.cursor_line, tab.cursor_col);
+            if index != primary && !tab.extra_cursors.contains(&index) { tab.extra_cursors.push(index); }
+        }
+    }
+
+    fn add_cursors_to_line_ends(&mut self) {
+        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            let total = tab.content.chars().count();
+            let start_line = line_col_at_char(&tab.content, self.editor_selection_start.min(total)).0;
+            let end_line = line_col_at_char(&tab.content, self.editor_selection_end.min(total)).0.max(tab.cursor_line);
+            for line in start_line..=end_line {
+                let len = tab.content.lines().nth(line).map(|line| line.chars().count()).unwrap_or(0);
+                let index = char_index_at_line_col(&tab.content, line, len);
+                if index != char_index_at_line_col(&tab.content, tab.cursor_line, tab.cursor_col) && !tab.extra_cursors.contains(&index) { tab.extra_cursors.push(index); }
+            }
+        }
+    }
+
     fn fold_all_regions(&mut self) {
         let lsp_ranges = self.tabs.get(self.active_tab)
             .and_then(|tab| tab.path.as_ref())
@@ -2864,24 +2905,7 @@ impl VSCodeClone {
                 if tab.extra_selections.pop().is_none() { let _ = tab.extra_cursors.pop(); }
             }
         }
-        if add_cursor_direction != 0 {
-            if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-                let mut sources = vec![(tab.cursor_line, tab.cursor_col)];
-                sources.extend(tab.extra_cursors.iter().map(|position| line_col_at_char(&tab.content, *position)));
-                sources.extend(tab.extra_selections.iter().map(|(_, end)| line_col_at_char(&tab.content, *end)));
-                let line_count = editor_line_count(&tab.content);
-                let primary_index = char_index_at_line_col(&tab.content, tab.cursor_line, tab.cursor_col);
-                for (line, col) in sources {
-                    let target_line = line.saturating_add_signed(add_cursor_direction);
-                    if target_line >= line_count { continue; }
-                    let index = char_index_at_line_col(&tab.content, target_line, col);
-                    if index != primary_index && !tab.extra_cursors.contains(&index) && !tab.extra_selections.iter().any(|(_, end)| *end == index) {
-                        tab.extra_cursors.push(index);
-                    }
-                }
-                tab.extra_cursors.dedup();
-            }
-        }
+        if add_cursor_direction != 0 { self.add_cursor_direction(add_cursor_direction); }
         if select_all_occurrences { self.select_all_occurrences_pending = true; }
         if save { self.save_active(); }
         if go_definition { self.go_to_definition(); }
@@ -9023,11 +9047,11 @@ impl VSCodeClone {
                 ("Accounts: Manage Extension Account Preferences...", "noop"),
                 ("Accounts: Manage Trusted Extensions For Account", "noop"),
                 ("Accounts: Manage Trusted MCP Servers For Account", "noop"),
-                ("Add Cursor Above", "noop"),
-                ("Add Cursor Below", "noop"),
-                ("Add Cursors to Bottom", "noop"),
-                ("Add Cursors to Line Ends", "noop"),
-                ("Add Cursors to Top", "noop"),
+                ("Add Cursor Above", "add-cursor-above"),
+                ("Add Cursor Below", "add-cursor-below"),
+                ("Add Cursors to Bottom", "add-cursors-bottom"),
+                ("Add Cursors to Line Ends", "add-cursors-line-ends"),
+                ("Add Cursors to Top", "add-cursors-top"),
                 ("Add Data Breakpoint at Address", "noop"),
                 ("Add Function Breakpoint", "noop"),
                 ("Add Line Comment", "toggle-comment"),
@@ -9329,6 +9353,11 @@ impl VSCodeClone {
                 "word-wrap" => { self.word_wrap = !self.word_wrap; self.save_user_settings(); }
                 "minimap" => { self.minimap_enabled = !self.minimap_enabled; self.save_user_settings(); }
                 "select-line" => self.select_line_pending = true,
+                "add-cursor-above" => self.add_cursor_direction(-1),
+                "add-cursor-below" => self.add_cursor_direction(1),
+                "add-cursors-bottom" => self.add_cursors_to_top_bottom(true),
+                "add-cursors-top" => self.add_cursors_to_top_bottom(false),
+                "add-cursors-line-ends" => self.add_cursors_to_line_ends(),
                 "fold-all" => self.fold_all_regions(),
                 "unfold-all" => self.unfold_all_regions(),
                 "toggle-zen" => self.toggle_zen_mode(),

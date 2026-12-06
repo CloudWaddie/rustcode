@@ -11072,9 +11072,10 @@ impl VSCodeClone {
             let branch_response = Self::hover_response(ui, branch_rect, "status-branch");
             Self::paint_hover(ui, &branch_response, branch_rect, 3, 0x14);
             if branch_response.clicked() { self.activity = Activity::SourceControl; self.sidebar_visible = true; }
-            p.text(rect.left_center() + Vec2::new(status_x, 0.0), Align2::LEFT_CENTER, format!("{} {}", icons::SOURCE_CONTROL, branch), font(11.5), FG_DIM);
-            status_x += 30.0 + branch.len() as f32 * 6.5;
-            if self.git_ahead > 0 || self.git_behind > 0 || !self.git_has_upstream {
+            let dirty_mark = if self.git_status_cache.trim().is_empty() { "" } else { "*" };
+            p.text(rect.left_center() + Vec2::new(status_x, 0.0), Align2::LEFT_CENTER, format!("{} {}{}", icons::SOURCE_CONTROL, branch, dirty_mark), font(11.5), FG_DIM);
+            status_x += 30.0 + branch.len() as f32 * 6.5 + if dirty_mark.is_empty() { 0.0 } else { 6.0 };
+            if self.git_has_upstream || self.git_ahead > 0 || self.git_behind > 0 || !self.git_has_upstream {
                 let sync_text = if self.git_has_upstream { format!("{}↓{} ↑{}", icons::SYNC, self.git_behind, self.git_ahead) } else { format!("{} Publish", icons::CLOUD_UPLOAD) };
                 let sync_rect = Rect::from_min_size(Pos2::new(rect.left() + status_x - 2.0, rect.top() + 3.0), Vec2::new(62.0, rect.height() - 6.0));
                 let sync_response = Self::hover_response(ui, sync_rect, "status-git-sync");

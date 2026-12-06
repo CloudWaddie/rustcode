@@ -3399,12 +3399,10 @@ impl VSCodeClone {
         if Self::text_button(ui, commit_rect, "Commit", "git-commit", true) && !self.git_commit_message.trim().is_empty() {
             let message = self.git_commit_message.trim().to_string();
             let has_staged = self.git_status_cache.lines().any(|line| line.chars().next().is_some_and(|status| status != ' ' && status != '?'));
-            let script = if has_staged {
-                format!("git commit -m {}", shlex_quote(&message))
-            } else {
-                format!("git add -A && git commit -m {}", shlex_quote(&message))
-            };
-            let _ = crate::quiet_command("sh").arg("-c").arg(script).current_dir(&self.workspace).output();
+            if !has_staged {
+                let _ = crate::quiet_command("git").args(["add", "-A"]).current_dir(&self.workspace).output();
+            }
+            let _ = crate::quiet_command("git").args(["commit", "-m"]).arg(&message).current_dir(&self.workspace).output();
             self.git_commit_message.clear();
             self.git_status_dirty = true;
         }

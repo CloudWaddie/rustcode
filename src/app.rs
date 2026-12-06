@@ -4041,6 +4041,7 @@ impl VSCodeClone {
             ("editor.occurrencesHighlight", "Editor: Occurrences Highlight", "Highlight occurrences of the selected symbol."),
             ("editor.selectionHighlight", "Editor: Selection Highlight", "Highlight other occurrences of selected text."),
             ("editor.links", "Editor: Links", "Detect clickable links in editor text."),
+            ("editor.colorDecorators", "Editor: Color Decorators", "Show inline color previews for hex colors."),
             ("files.trimTrailingWhitespace", "Files: Trim Trailing Whitespace", "Remove trailing whitespace when saving files."),
             ("files.insertFinalNewline", "Files: Insert Final Newline", "Insert a final newline when saving files."),
             ("workbench.tree.renderIndentGuides", "Workbench: Tree Indent Guides", "Render indentation guides in tree views."),
@@ -4430,6 +4431,14 @@ impl VSCodeClone {
                         let fill = if current { Color32::from_rgba_unmultiplied(0xb5, 0x6a, 0x24, 100) } else { Color32::from_rgba_unmultiplied(0x8f, 0x77, 0x32, 58) };
                         p.rect_filled(match_rect, CornerRadius::same(2), fill);
                         p.rect_stroke(match_rect, CornerRadius::same(2), Stroke::new(1.0, Color32::from_rgba_unmultiplied(0xd8, 0x91, 0x3a, if current { 160 } else { 70 })), StrokeKind::Inside);
+                    }
+                }
+                if self.custom_setting("editor.colorDecorators", true) {
+                    for (column, color) in hex_color_spans(text) {
+                        let x = rect.left() + gutter_w + column as f32 * indent_char_w - 11.0;
+                        let swatch = Rect::from_center_size(Pos2::new(x, y), Vec2::new(8.0, 8.0));
+                        p.rect_filled(swatch, CornerRadius::same(2), color);
+                        p.rect_stroke(swatch, CornerRadius::same(2), Stroke::new(0.7, BORDER), StrokeKind::Inside);
                     }
                 }
                 if self.custom_setting("editor.links", true) {
@@ -7611,6 +7620,20 @@ impl VSCodeClone {
             self.command_query.clear();
         }
     }
+}
+
+fn hex_color_spans(line: &str) -> Vec<(usize, Color32)> {
+    let chars: Vec<char> = line.chars().collect();
+    let mut out = Vec::new();
+    for index in 0..chars.len() {
+        if chars[index] != '#' || index + 6 >= chars.len() { continue; }
+        let hex: String = chars[index + 1..index + 7].iter().collect();
+        if hex.chars().all(|ch| ch.is_ascii_hexdigit()) {
+            let value = u32::from_str_radix(&hex, 16).unwrap_or(0);
+            out.push((index, Color32::from_rgb(((value >> 16) & 0xff) as u8, ((value >> 8) & 0xff) as u8, (value & 0xff) as u8)));
+        }
+    }
+    out
 }
 
 fn url_spans(line: &str) -> Vec<(usize, usize, String)> {

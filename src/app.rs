@@ -4692,7 +4692,8 @@ impl VSCodeClone {
             if let Some(tab) = self.tabs.get(self.active_tab) {
                 if let Some(path) = tab.path.clone().filter(|path| path_lsp_language(path).is_some()) {
                     if self.custom_setting("editor.hover.enabled", true) {
-                        self.pending_lsp_hover = Some((path, tab.cursor_line, tab.cursor_col));
+                        let hover_col = word_span_at(&tab.content, tab.cursor_line, tab.cursor_col).map(|(start, _, _)| start + 1).unwrap_or(tab.cursor_col);
+                        self.pending_lsp_hover = Some((path, tab.cursor_line, hover_col));
                     }
                     self.keyboard_hover_until = Some(std::time::Instant::now() + std::time::Duration::from_secs(4));
                     self.ctrl_k_at = None;
@@ -9567,6 +9568,7 @@ impl VSCodeClone {
                                 }
                             }
                             if let Some(lines) = hover_lines {
+                                if std::env::var_os("RUST_CODE_LSP_LOG").is_some() { eprintln!("hover render {} lines at {hover_pos:?}", lines.len()); }
                                 let width = 365.0;
                                 let height = 22.0 + lines.len() as f32 * 17.0;
                                 let x = (hover_pos.x + 9.0).min(rect.right() - width - 8.0);
@@ -10418,6 +10420,7 @@ impl VSCodeClone {
                         let contents = result.get("contents").cloned().unwrap_or(serde_json::Value::Null);
                         let text = plain_hover_text(&lsp_markup_text(&contents));
                         let empty = text.is_empty();
+                        if std::env::var_os("RUST_CODE_LSP_LOG").is_some() { eprintln!("hover response {line}:{col} empty={empty}"); }
                         self.lsp_hover_text = if empty { None } else { Some((path, line, col, text)) };
                         if empty { self.lsp_hover_last = None; }
                     }

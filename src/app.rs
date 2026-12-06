@@ -845,7 +845,9 @@ impl EditorTab {
     fn file(path: PathBuf) -> Self {
         let is_image = matches!(path.extension().and_then(|extension| extension.to_str()).map(str::to_ascii_lowercase).as_deref(), Some("png" | "jpg" | "jpeg" | "gif" | "bmp" | "ico"));
         let image_data = if is_image { image::open(&path).ok().map(|image| image.to_rgba8()) } else { None };
-        let (decoded_content, encoding) = if image_data.is_some() { (String::new(), FileEncoding::Utf8) } else { fs::read(&path).map_or_else(|_| (String::new(), FileEncoding::Utf8), |bytes| decode_file_text(&bytes)) };
+        let raw_bytes = if image_data.is_some() { Vec::new() } else { fs::read(&path).unwrap_or_default() };
+        let is_binary = raw_bytes.iter().take(8192).any(|byte| *byte == 0) && !raw_bytes.starts_with(&[0xff, 0xfe]) && !raw_bytes.starts_with(&[0xfe, 0xff]);
+        let (decoded_content, encoding) = if image_data.is_some() { (String::new(), FileEncoding::Utf8) } else { decode_file_text(&raw_bytes) };
         let raw_content = decoded_content;
         let crlf = raw_content.contains("\r\n");
         let content = raw_content.replace("\r\n", "\n");
@@ -858,7 +860,7 @@ impl EditorTab {
             welcome: false,
             settings_ui: false,
             keybindings_ui: false,
-            read_only: image_data.is_some(),
+            read_only: image_data.is_some() || is_binary,
             pinned: false,
             language_override: None,
             crlf,

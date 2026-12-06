@@ -12360,6 +12360,22 @@ impl eframe::App for VSCodeClone {
                     let file = event.value.get("file").and_then(serde_json::Value::as_str).unwrap_or_default();
                     if !file.is_empty() { self.open_file(PathBuf::from(file)); }
                 }
+                "executeCommand" => {
+                    let command = event.value.get("command").and_then(serde_json::Value::as_str).unwrap_or_default();
+                    let first_arg = event.value.get("args").and_then(serde_json::Value::as_array).and_then(|args| args.first());
+                    match command {
+                        "vscode.open" => {
+                            let file = first_arg.and_then(|arg| arg.get("fsPath").or_else(|| arg.get("path")).and_then(serde_json::Value::as_str).or_else(|| arg.as_str())).unwrap_or_default();
+                            if !file.is_empty() { self.open_file(PathBuf::from(file)); }
+                        }
+                        "workbench.action.files.save" => self.save_active(),
+                        "workbench.action.files.saveAll" => self.save_all(),
+                        "editor.action.formatDocument" => self.format_active_document(),
+                        "workbench.action.terminal.new" => { self.panel_visible = true; self.bottom_tab = 3; self.create_terminal(); }
+                        _ if !command.is_empty() => { self.extension_host.execute_command(command); }
+                        _ => {}
+                    }
+                }
                 "error" => {
                     let message = event.value.get("message").and_then(serde_json::Value::as_str).unwrap_or("extension host error");
                     self.output_log.push(format!("[{}] {message}", event.extension));

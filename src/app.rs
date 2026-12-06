@@ -1539,6 +1539,21 @@ impl VSCodeClone {
         }
     }
 
+    fn insert_line_relative(&mut self, below: bool) {
+        let Some(tab) = self.tabs.get_mut(self.active_tab) else { return; };
+        if tab.welcome || tab.settings_ui || tab.keybindings_ui || tab.read_only { return; }
+        let Some((start, end, line)) = Self::active_line_range(&tab.content, tab.cursor_line) else { return; };
+        let indent: String = line.chars().take_while(|ch| *ch == ' ').collect();
+        if below {
+            let insert_at = end.saturating_sub(usize::from(end > start && tab.content.as_bytes().get(end.saturating_sub(1)) == Some(&b'\n')));
+            tab.content.insert_str(insert_at, &format!("\n{indent}"));
+            tab.cursor_line += 1;
+        } else {
+            tab.content.insert_str(start, &format!("{indent}\n"));
+        }
+        tab.cursor_col = indent.chars().count();
+    }
+
     fn delete_active_line(&mut self) {
         let Some(tab) = self.tabs.get_mut(self.active_tab) else { return; };
         if tab.welcome { return; }
@@ -1856,6 +1871,8 @@ impl VSCodeClone {
         let mut select_word = false;
         let mut select_line = false;
         let mut block_comment = false;
+        let mut insert_line_below = false;
+        let mut insert_line_above = false;
         let mut reopen_closed = false;
         let mut trim_whitespace = false;
         let mut markdown_preview = false;
@@ -1933,6 +1950,8 @@ impl VSCodeClone {
                     if modifiers.ctrl && modifiers.shift && *key == Key::V { markdown_preview = true; }
                     if modifiers.ctrl && *key == Key::Slash { toggle_comment = true; }
                     if modifiers.ctrl && modifiers.shift && *key == Key::K { delete_line = true; }
+                    if modifiers.ctrl && !modifiers.shift && *key == Key::Enter && self.editor_focused && !self.completion_open && !self.command_palette { insert_line_below = true; }
+                    if modifiers.ctrl && modifiers.shift && *key == Key::Enter && self.editor_focused && !self.completion_open && !self.command_palette { insert_line_above = true; }
                     if modifiers.ctrl && !modifiers.shift && *key == Key::CloseBracket { indent_line = true; }
                     if modifiers.ctrl && !modifiers.shift && *key == Key::OpenBracket { outdent_line = true; }
                     if modifiers.alt && modifiers.shift && *key == Key::ArrowDown { copy_line = Some(1); }
@@ -2057,6 +2076,8 @@ impl VSCodeClone {
         if block_comment { self.toggle_block_comment(); }
         if toggle_comment { self.toggle_active_line_comment(); }
         if delete_line { self.delete_active_line(); }
+        if insert_line_below { self.insert_line_relative(true); }
+        if insert_line_above { self.insert_line_relative(false); }
         if indent_line { self.indent_active_line(true); }
         if outdent_line { self.indent_active_line(false); }
         if let Some(direction) = copy_line { self.copy_active_line(direction); }

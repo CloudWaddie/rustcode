@@ -37,6 +37,8 @@ let nextEditId = 1;
 let nextClipboardId = 1;
 let nextUiRequestId = 1;
 const pendingUiRequests = new Map();
+let nextProviderId = 1;
+const completionProviders = new Map();
 const pendingClipboardReads = new Map();
 const pendingEdits = new Map();
 const registeredCommands = new Map();
@@ -148,7 +150,14 @@ const vscode = {
     registerTextDocumentContentProvider() { return makeDisposable(() => {}); }
   },
   languages: {
-    registerCompletionItemProvider() { return makeDisposable(() => {}); },
+    registerCompletionItemProvider(selector, provider) {
+      const id = nextProviderId++;
+      const selectors = Array.isArray(selector) ? selector : [selector];
+      const languages = selectors.map((item) => typeof item === 'string' ? item : (item && item.language || '*')).filter(Boolean);
+      completionProviders.set(id, { provider, languages });
+      send({ type: 'registerCompletionProvider', id, languages });
+      return makeDisposable(() => { completionProviders.delete(id); send({ type: 'unregisterCompletionProvider', id }); });
+    },
     registerHoverProvider() { return makeDisposable(() => {}); },
     registerDefinitionProvider() { return makeDisposable(() => {}); },
     registerCodeActionsProvider() { return makeDisposable(() => {}); },
@@ -214,6 +223,36 @@ pendingLines.on('line', (line) => {
         return new Promise((resolve) => pendingEdits.set(id, resolve));
       }
     };
+  }
+  if (message.type === 'completionRequest') {
+    const entry = completionProviders.get(message.providerId);
+    if (!entry || !entry.provider || typeof entry.provider.provideCompletionItems !== 'function') {
+      send({ type: 'completionResult', requestId: message.requestId, items: [] });
+    } else {
+      const text = message.text || '';
+      const lines = text.split(/\r\n|\r|\n/);
+      const document = {
+        fileName: message.file || '', uri: Uri.file(message.file || ''), languageId: message.language || 'plaintext', lineCount: lines.length,
+        getText() { return text; },
+        lineAt(line) { return { text: lines[line] || '', lineNumber: line }; },
+        positionAt() { return new vscode.Position(message.line || 0, message.character || 0); },
+        offsetAt() { return message.offset || 0; }
+      };
+      const position = new vscode.Position(message.line || 0, message.character || 0);
+      const token = { isCancellationRequested: false, onCancellationRequested() { return makeDisposable(() => {}); } };
+      const context = { triggerKind: message.triggerKind || 1, triggerCharacter: message.triggerCharacter };
+      Promise.resolve(entry.provider.provideCompletionItems(document, position, token, context)).then((result) => {
+        const raw = Array.isArray(result) ? result : (result && result.items || []);
+        const items = raw.slice(0, 80).map((item) => ({
+          label: typeof item.label === 'string' ? item.label : (item.label && item.label.label || String(item.label || '')),
+          kind: item.kind == null ? 0 : item.kind,
+          detail: item.detail || '',
+          documentation: typeof item.documentation === 'string' ? item.documentation : (item.documentation && item.documentation.value || ''),
+          insertText: typeof item.insertText === 'string' ? item.insertText : undefined
+        }));
+        send({ type: 'completionResult', requestId: message.requestId, items });
+      }).catch((error) => send({ type: 'completionResult', requestId: message.requestId, items: [], error: String(error && error.stack || error) }));
+    }
   }
   if (message.type === 'editResult') {
     const resolve = pendingEdits.get(message.id);

@@ -1332,6 +1332,24 @@ fn completion_rank(label: &str, prefix: &str) -> (u8, usize) {
     (3, label.len())
 }
 
+fn extension_completion_kind(kind: u64) -> &'static str {
+    match kind {
+        1 | 2 | 3 => "function",
+        4 | 5 | 9 => "property",
+        6 | 7 | 21 => "class",
+        8 => "module",
+        12 | 19 => "enum",
+        13 => "keyword",
+        14 => "snippet",
+        15 => "color",
+        16 => "file",
+        17 => "reference",
+        18 => "folder",
+        20 => "constant",
+        _ => "value",
+    }
+}
+
 fn completion_items(content: &str, prefix: &str, extension: &str, include_words: bool) -> Vec<(String, &'static str)> {
     let lower = prefix.to_lowercase();
     let mut out: Vec<(String, &'static str)> = Vec::new();
@@ -1590,6 +1608,11 @@ pub struct VSCodeClone {
     extension_editor_state: Option<(PathBuf, u64)>,
     extension_input_box: Option<(String, u64, String, String)>,
     extension_quick_pick: Option<(String, u64, Vec<String>, usize)>,
+    extension_completion_providers: Vec<(String, u64, Vec<String>)>,
+    extension_completion_items: Vec<(String, &'static str)>,
+    extension_completion_request: Option<u64>,
+    extension_completion_position: Option<(PathBuf, usize, usize)>,
+    extension_completion_sequence: u64,
     custom_settings: HashMap<String, bool>,
     editor_font_size: f32,
     editor_line_height: f32,
@@ -2001,6 +2024,11 @@ impl VSCodeClone {
             extension_editor_state: None,
             extension_input_box: None,
             extension_quick_pick: None,
+            extension_completion_providers: Vec::new(),
+            extension_completion_items: Vec::new(),
+            extension_completion_request: None,
+            extension_completion_position: None,
+            extension_completion_sequence: 0,
             custom_settings: HashMap::new(),
             editor_font_size: 14.0,
             editor_line_height: 19.0,
@@ -7637,6 +7665,12 @@ impl VSCodeClone {
                     items.insert(0, (label.clone(), kind));
                 }
             }
+            for (label, kind) in self.extension_completion_items.iter().rev() {
+                if fuzzy_completion_match(label, &prefix) {
+                    if let Some(position) = items.iter().position(|(existing, _)| existing == label) { items.remove(position); }
+                    items.insert(0, (label.clone(), kind));
+                }
+            }
             items.sort_by_key(|(label, _)| completion_rank(label, &prefix));
             items.truncate(9);
             if self.completion_open {
@@ -7649,6 +7683,39 @@ impl VSCodeClone {
                                 if std::env::var_os("RUST_CODE_LSP_LOG").is_some() { eprintln!("lsp completion request {id} at {cursor_line}:{cursor_col}"); }
                                 self.lsp_completion_request = Some((id, path.clone(), cursor_line, cursor_col));
                                 self.lsp_last_completion = Some((path, cursor_line, cursor_col));
+                            }
+                        }
+                    }
+                }
+            }
+            if self.completion_open {
+                if let Some(path) = self.tabs.get(self.active_tab).and_then(|tab| tab.path.clone()) {
+                    let position = (path.clone(), cursor_line, cursor_col);
+                    if self.extension_completion_position.as_ref() != Some(&position) {
+                        let language = path_lsp_language(&path).unwrap_or("plaintext").to_string();
+                        let providers: Vec<(String, u64)> = self.extension_completion_providers.iter()
+                            .filter(|(_, _, languages)| languages.iter().any(|language_pattern| language_pattern == "*" || language_pattern == &language))
+                            .map(|(extension, provider, _)| (extension.clone(), *provider))
+                            .collect();
+                        if !providers.is_empty() {
+                            self.extension_completion_sequence += 1;
+                            let request_id = self.extension_completion_sequence;
+                            self.extension_completion_request = Some(request_id);
+                            self.extension_completion_position = Some(position);
+                            self.extension_completion_items.clear();
+                            for (extension, provider_id) in providers {
+                                self.extension_host.send_to(&extension, &serde_json::json!({
+                                    "type":"completionRequest",
+                                    "requestId":request_id,
+                                    "providerId":provider_id,
+                                    "file":path.to_string_lossy(),
+                                    "language":language,
+                                    "text":content,
+                                    "line":cursor_line,
+                                    "character":cursor_col,
+                                    "offset":cursor_byte,
+                                    "triggerKind":if self.completion_explicit {1} else {2}
+                                }));
                             }
                         }
                     }
@@ -12554,6 +12621,25 @@ impl eframe::App for VSCodeClone {
                     let id = event.value.get("id").and_then(serde_json::Value::as_u64).unwrap_or(0);
                     let text = arboard::Clipboard::new().ok().and_then(|mut clipboard| clipboard.get_text().ok()).unwrap_or_default();
                     self.extension_host.send_to(&event.extension, &serde_json::json!({"type":"clipboardResult","id":id,"text":text}));
+                }
+                "registerCompletionProvider" => {
+                    let id = event.value.get("id").and_then(serde_json::Value::as_u64).unwrap_or(0);
+                    let languages = event.value.get("languages").and_then(serde_json::Value::as_array).map(|items| items.iter().filter_map(|item| item.as_str().map(str::to_string)).collect()).unwrap_or_default();
+                    self.extension_completion_providers.push((event.extension.clone(), id, languages));
+                }
+                "unregisterCompletionProvider" => {
+                    let id = event.value.get("id").and_then(serde_json::Value::as_u64).unwrap_or(0);
+                    self.extension_completion_providers.retain(|(extension, provider, _)| !(extension == &event.extension && *provider == id));
+                }
+                "completionResult" => {
+                    if self.extension_completion_request == event.value.get("requestId").and_then(serde_json::Value::as_u64) {
+                        for item in event.value.get("items").and_then(serde_json::Value::as_array).into_iter().flatten() {
+                            let label = item.get("insertText").and_then(serde_json::Value::as_str).or_else(|| item.get("label").and_then(serde_json::Value::as_str)).unwrap_or_default();
+                            if label.is_empty() || self.extension_completion_items.iter().any(|(existing, _)| existing == label) { continue; }
+                            let kind = extension_completion_kind(item.get("kind").and_then(serde_json::Value::as_u64).unwrap_or(0));
+                            self.extension_completion_items.push((label.to_string(), kind));
+                        }
+                    }
                 }
                 "inputBox" => {
                     let id = event.value.get("id").and_then(serde_json::Value::as_u64).unwrap_or(0);

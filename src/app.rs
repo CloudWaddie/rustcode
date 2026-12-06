@@ -7496,6 +7496,11 @@ impl VSCodeClone {
         p.text(Pos2::new(x, tabs_y), Align2::LEFT_CENTER, "User", font(11.5), FG);
         p.text(Pos2::new(x + 48.0, tabs_y), Align2::LEFT_CENTER, "Workspace", font(11.5), FG_DIM);
         p.line_segment([Pos2::new(x, tabs_y + 11.0), Pos2::new(x + 24.0, tabs_y + 11.0)], Stroke::new(1.0, ACCENT));
+        let backup = Rect::from_min_size(Pos2::new(rect.right() - 190.0, tabs_y - 9.0), Vec2::new(158.0, 22.0));
+        let backup_response = Self::hover_response(ui, backup, "settings-backup-sync");
+        p.rect_filled(backup, CornerRadius::same(2), BUTTON);
+        Self::paint_hover(ui, &backup_response, backup, 2, 0x20);
+        p.text(backup.center(), Align2::CENTER_CENTER, "Backup and Sync Settings...", font(10.5), Color32::WHITE);
         let content_x = rect.left() + 230.0;
         let mut y = rect.top() + 125.0 - self.settings_scroll;
         p.text(Pos2::new(x, y), Align2::LEFT_CENTER, "Commonly Used", bold(12.5), FG);

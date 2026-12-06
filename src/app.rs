@@ -1138,6 +1138,25 @@ impl VSCodeClone {
         self.editor_scroll = 0.0;
     }
 
+    fn open_working_tree_diff(&mut self, path: PathBuf) {
+        let relative = path.strip_prefix(&self.workspace).unwrap_or(&path).to_string_lossy().to_string();
+        let output = std::process::Command::new("git").args(["diff", "--", &relative]).current_dir(&self.workspace).output();
+        let mut diff = output.ok().and_then(|output| String::from_utf8(output.stdout).ok()).unwrap_or_default();
+        if diff.trim().is_empty() {
+            diff = std::process::Command::new("git").args(["diff", "--cached", "--", &relative]).current_dir(&self.workspace).output()
+                .ok().and_then(|output| String::from_utf8(output.stdout).ok()).unwrap_or_default();
+        }
+        if diff.trim().is_empty() { diff = "No diff available.".into(); }
+        self.untitled_count += 1;
+        let mut tab = EditorTab::untitled(self.untitled_count);
+        tab.title = format!("{} (Working Tree)", path.file_name().unwrap_or_default().to_string_lossy());
+        tab.content = diff.clone();
+        tab.saved = diff;
+        tab.language_override = Some("Diff".into());
+        self.tabs.push(tab);
+        self.active_tab = self.tabs.len() - 1;
+    }
+
     fn move_tab(&mut self, from: usize, to: usize) {
         if from >= self.tabs.len() || to >= self.tabs.len() || from == to { return; }
         let tab = self.tabs.remove(from);
@@ -2592,7 +2611,7 @@ impl VSCodeClone {
                 self.git_status_dirty = true;
             } else if response.clicked() {
                 let path = self.workspace.join(path_text);
-                if path.is_file() { self.open_file(path); }
+                if path.is_file() { self.open_working_tree_diff(path); }
             }
             y += 21.0;
         }
@@ -5001,6 +5020,7 @@ Log (Extension Host): No extension host running".to_string(),
                 "TypeScript" => "ts",
                 "JSON" => "json",
                 "TOML" => "toml",
+                "Diff" => "diff",
                 _ => "txt",
             }.to_string();
         }
@@ -6058,6 +6078,19 @@ fn highlight_job(text: &str, extension: &str) -> egui::text::LayoutJob {
         ..Default::default()
     };
     if text.is_empty() { return job; }
+    if extension == "diff" {
+        let mut cursor = 0usize;
+        for line in text.split_inclusive('\n') {
+            let color = if line.starts_with('+') && !line.starts_with("+++") { Color32::from_rgb(0x7d, 0xb5, 0x88) }
+                else if line.starts_with('-') && !line.starts_with("---") { Color32::from_rgb(0xf4, 0x87, 0x71) }
+                else if line.starts_with("@@") { Color32::from_rgb(0x56, 0x9c, 0xd6) }
+                else if line.starts_with("diff ") || line.starts_with("index ") || line.starts_with("+++") || line.starts_with("---") { Color32::from_rgb(0x85, 0x88, 0x89) }
+                else { EDITOR_FG };
+            push_section(&mut job, cursor, cursor + line.len(), color);
+            cursor += line.len();
+        }
+        return job;
+    }
     if extension == "md" {
         let mut cursor = 0usize;
         for line in text.split_inclusive('\n') {

@@ -173,7 +173,7 @@ def main():
             continue
         # Close transient overlays before constructing the next state.
         for wid in (ref, clone):
-            perform(wid, [("key", "Escape"), ("key", "Escape"), ("key", "ctrl+shift+e"), ("click", (96, 300))])
+            perform(wid, [("key", "Escape"), ("key", "Escape"), ("key", "shift+F5"), ("keys", ("ctrl+k", "ctrl+w")), ("key", "ctrl+shift+e"), ("click", (96, 300))])
         ref_png = RAW / f"{slug}-reference.png"
         clone_png = RAW / f"{slug}-rust-code.png"
         output = OUT / f"{slug}.png"

@@ -3291,8 +3291,8 @@ impl VSCodeClone {
     fn draw_source_control_sidebar(&mut self, ui: &mut Ui, rect: Rect) {
         let p = ui.painter().clone();
         p.text(Pos2::new(rect.left() + 16.0, rect.top() + 18.0), Align2::LEFT_CENTER, "Source Control", bold(12.5), FG);
-        for (i, (label, args)) in [("Pull", vec!["pull", "--ff-only"]), ("Push", vec!["push"])].iter().enumerate() {
-            let button = Rect::from_min_size(Pos2::new(rect.right() - 94.0 + i as f32 * 47.0, rect.top() + 8.0), Vec2::new(43.0, 19.0));
+        for (i, (label, args)) in [("Fetch", vec!["fetch", "--all", "--prune"]), ("Pull", vec!["pull", "--ff-only"]), ("Push", vec!["push"])].iter().enumerate() {
+            let button = Rect::from_min_size(Pos2::new(rect.right() - 135.0 + i as f32 * 45.0, rect.top() + 8.0), Vec2::new(43.0, 19.0));
             if Self::text_button(ui, button, *label, &format!("git-{label}"), false) {
                 let workspace = self.workspace.clone();
                 let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();

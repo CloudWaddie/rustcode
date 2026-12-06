@@ -6348,6 +6348,12 @@ impl VSCodeClone {
                             Key::ArrowDown => bytes.extend_from_slice(b"\x1b[1;5B"),
                             Key::Backspace => bytes.push(0x17),
                             Key::Delete => bytes.extend_from_slice(b"\x1b[3;5~"),
+                            Key::Insert => {
+                                let copied = self.terminal_selected_text().filter(|text| !text.is_empty()).or_else(|| {
+                                    self.terminal_parser.lock().ok().map(|parser| parser.screen().contents())
+                                });
+                                if let Some(text) = copied { ui.ctx().copy_text(text); }
+                            }
                             Key::V => {
                                 if let Ok(mut clipboard) = arboard::Clipboard::new() {
                                     if let Ok(text) = clipboard.get_text() {
@@ -6370,6 +6376,15 @@ impl VSCodeClone {
                             Key::ArrowLeft => bytes.extend_from_slice(if application_cursor { b"\x1bOD".as_slice() } else { b"\x1b[D".as_slice() }),
                             Key::Home => bytes.extend_from_slice(if application_cursor { b"\x1bOH".as_slice() } else { b"\x1b[H".as_slice() }),
                             Key::End => bytes.extend_from_slice(if application_cursor { b"\x1bOF".as_slice() } else { b"\x1b[F".as_slice() }),
+                            Key::Insert if modifiers.shift => {
+                                if let Ok(mut clipboard) = arboard::Clipboard::new() {
+                                    if let Ok(text) = clipboard.get_text() {
+                                        if bracketed_paste { bytes.extend_from_slice(b"\x1b[200~"); }
+                                        bytes.extend_from_slice(text.as_bytes());
+                                        if bracketed_paste { bytes.extend_from_slice(b"\x1b[201~"); }
+                                    }
+                                }
+                            }
                             Key::Delete => bytes.extend_from_slice(b"\x1b[3~"),
                             Key::PageUp => bytes.extend_from_slice(b"\x1b[5~"),
                             Key::PageDown => bytes.extend_from_slice(b"\x1b[6~"),

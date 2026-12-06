@@ -14856,6 +14856,18 @@ fn highlight_job(text: &str, extension: &str) -> egui::text::LayoutJob {
         "css" | "scss" | "less" => &["import", "media", "keyframes", "font-face", "important", "inherit", "initial", "none", "auto", "true", "false"],
         _ => &[],
     };
+    let control_keywords: &[&str] = match extension {
+        "rs" => &["if", "else", "for", "while", "loop", "match", "return", "break", "continue", "in"],
+        "js" | "ts" | "tsx" | "jsx" => &["if", "else", "for", "while", "return", "import", "export", "from", "do", "switch", "case", "break", "continue", "try", "catch", "finally", "throw", "yield", "await", "of"],
+        "py" => &["if", "else", "elif", "for", "while", "return", "import", "from", "as", "with", "try", "except", "finally", "raise", "pass", "break", "continue", "yield", "await", "in"],
+        "c" | "h" | "cpp" | "cc" | "cxx" | "hpp" => &["if", "else", "for", "while", "return", "do", "switch", "case", "break", "continue", "goto", "try", "catch", "throw", "default"],
+        "cs" => &["if", "else", "for", "foreach", "while", "return", "do", "switch", "case", "break", "continue", "try", "catch", "finally", "throw", "using", "yield", "await", "in"],
+        "go" => &["if", "else", "for", "return", "range", "switch", "case", "break", "continue", "go", "defer", "select", "default", "import", "package"],
+        "java" => &["if", "else", "for", "while", "return", "do", "switch", "case", "break", "continue", "try", "catch", "finally", "throw", "throws", "import", "package"],
+        "sh" | "bash" | "zsh" => &["if", "then", "else", "elif", "fi", "for", "while", "do", "done", "case", "esac", "return", "in"],
+        "sql" => &["select", "from", "where", "insert", "into", "values", "update", "set", "delete", "create", "table", "alter", "drop", "join", "group", "order", "having", "limit", "and", "or", "not"],
+        _ => &[],
+    };
     let mut sections: Vec<(usize, usize, Color32)> = Vec::new();
     let mut start = 0usize;
     let mut state = 0u8;
@@ -14922,7 +14934,10 @@ fn highlight_job(text: &str, extension: &str) -> egui::text::LayoutJob {
             pos = word_end;
             let trimmed = word.trim_end_matches(|c: char| !(c == '_' || c == '$' || c.is_ascii_alphanumeric()));
             let punct_start = word_start + trimmed.len();
-            if keywords.contains(&trimmed) {
+            if control_keywords.contains(&trimmed) {
+                if word_start < punct_start { final_sections.push((s + word_start, s + punct_start, SYN_CONTROL())); }
+                if punct_start < word_end { final_sections.push((s + punct_start, s + word_end, EDITOR_FG())); }
+            } else if keywords.contains(&trimmed) {
                 if word_start < punct_start { final_sections.push((s + word_start, s + punct_start, SYN_KEYWORD())); }
                 if punct_start < word_end { final_sections.push((s + punct_start, s + word_end, EDITOR_FG())); }
             } else if trimmed.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false) {

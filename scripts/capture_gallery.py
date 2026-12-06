@@ -120,7 +120,7 @@ def compose(ref_img, clone_img, output, caption):
 
 
 def open_file(name):
-    return [("key", "ctrl+p"), ("type", name), ("key", "Return"), ("sleep", 0.65)]
+    return [("click", (700, 220)), ("key", "ctrl+p"), ("type", name), ("key", "Return"), ("sleep", 0.65)]
 
 SCENARIOS = [
     ("welcome", "Welcome page and Copilot enrollment", [("key", "ctrl+shift+p"), ("type", "welcome"), ("key", "Return"), ("sleep", 1.0)]),
@@ -198,7 +198,7 @@ def main():
         if slug not in {entry[0] for entry in ordered}:
             ordered.append(item)
     (OUT / "manifest.tsv").write_text("".join(f"{slug}\t{caption}\t{path}\n" for slug, caption, path in ordered))
-    print(f"wrote {len(manifest)} comparisons to {OUT}")
+    print(f"wrote {len(ordered)} comparisons to {OUT}")
 
 if __name__ == "__main__":
     main()

@@ -8416,7 +8416,8 @@ impl VSCodeClone {
     }
 
     fn draw_code_editor(&mut self, ui: &mut Ui, rect: Rect) {
-        let p = ui.painter().clone();
+        let mut p = ui.painter().clone();
+        p.set_clip_rect(rect.intersect(ui.clip_rect()));
         p.rect_filled(rect, CornerRadius::ZERO, EDITOR_BG());
         let gutter_w = 75.0;
         let text_left = rect.left() + gutter_w - 5.0;
@@ -9311,6 +9312,7 @@ impl VSCodeClone {
                                 let visual_line = visual_line_index(line, &hidden_editor_lines).unwrap_or(usize::MAX);
                                 if visual_line >= first_visible && visual_line < last_visible {
                                     let x = text_left + col as f32 * char_w;
+                                    if x + char_w > rect.right() - 107.0 { continue; }
                                     let y = rect.top() + visual_line as f32 * editor_line_height() - self.editor_scroll + editor_line_height() * 0.5;
                                     p.text(Pos2::new(x, y), Align2::LEFT_CENTER, ch.to_string(), editor_mono(), colors[depth % colors.len()]);
                                 }
@@ -9322,6 +9324,7 @@ impl VSCodeClone {
                     let Some(visual_hint_line) = visual_line_index(*hint_line, &hidden_editor_lines) else { continue; };
                     let char_w = ui.fonts_mut(|f| f.glyph_width(&editor_mono(), 'm'));
                     let x = text_left + *hint_col as f32 * char_w + 2.0;
+                    if x + char_w > rect.right() - 107.0 { continue; }
                     let y = rect.top() + visual_hint_line as f32 * editor_line_height() - self.editor_scroll + editor_line_height() * 0.5;
                     if y > rect.top() && y < rect.bottom() {
                         p.text(Pos2::new(x, y), Align2::LEFT_CENTER, hint_text, font(10.5), Color32::from_rgb(0x8a, 0x8e, 0x91));

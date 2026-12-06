@@ -5970,6 +5970,21 @@ impl VSCodeClone {
         self.active_tab = self.tabs.len() - 1;
     }
 
+    fn open_file_diff(&mut self, left: PathBuf, right: PathBuf, title: Option<String>) {
+        let mut diff = crate::quiet_command("diff").args(["-u"]).arg(&left).arg(&right).output()
+            .ok().and_then(|output| String::from_utf8(output.stdout).ok()).unwrap_or_default();
+        if diff.trim().is_empty() { diff = "No differences.".into(); }
+        self.untitled_count += 1;
+        let mut tab = EditorTab::untitled(self.untitled_count);
+        tab.title = title.unwrap_or_else(|| format!("{} ↔ {}", left.file_name().unwrap_or_default().to_string_lossy(), right.file_name().unwrap_or_default().to_string_lossy()));
+        tab.content = diff.clone();
+        tab.saved = diff;
+        tab.language_override = Some("Diff".into());
+        tab.read_only = true;
+        self.tabs.push(tab);
+        self.active_tab = self.tabs.len() - 1;
+    }
+
     fn paste_explorer_clipboard(&mut self, target: PathBuf) {
         let Some((source, cut)) = self.explorer_clipboard.clone() else { return; };
         let directory = if target.is_dir() { target } else { target.parent().unwrap_or(&self.workspace).to_path_buf() };
@@ -13056,6 +13071,15 @@ impl eframe::App for VSCodeClone {
                     let command = event.value.get("command").and_then(serde_json::Value::as_str).unwrap_or_default();
                     let first_arg = event.value.get("args").and_then(serde_json::Value::as_array).and_then(|args| args.first());
                     match command {
+                        "vscode.diff" => {
+                            let args = event.value.get("args").and_then(serde_json::Value::as_array);
+                            let uri = |index: usize| args.and_then(|args| args.get(index)).and_then(|arg| arg.get("fsPath").or_else(|| arg.get("path")).and_then(serde_json::Value::as_str).or_else(|| arg.as_str())).unwrap_or_default();
+                            let (left, right) = (uri(0), uri(1));
+                            if !left.is_empty() && !right.is_empty() {
+                                let title = args.and_then(|args| args.get(2)).and_then(serde_json::Value::as_str).map(str::to_string);
+                                self.open_file_diff(PathBuf::from(left), PathBuf::from(right), title);
+                            }
+                        }
                         "vscode.open" => {
                             let file = first_arg.and_then(|arg| arg.get("fsPath").or_else(|| arg.get("path")).and_then(serde_json::Value::as_str).or_else(|| arg.as_str())).unwrap_or_default();
                             if !file.is_empty() {

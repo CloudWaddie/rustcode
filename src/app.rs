@@ -1745,6 +1745,7 @@ pub struct VSCodeClone {
     extension_tree_pending: HashMap<u64, (String, String, u64)>,
     extension_tree_collapsed_nodes: HashSet<(String, String, u64)>,
     extension_tree_collapsed_views: HashSet<(String, String)>,
+    extension_diagnostics: HashMap<PathBuf, Vec<(usize, usize, usize, usize, String, u64)>>,
     extension_status_items: HashMap<String, (String, String, bool, String)>,
     custom_settings: HashMap<String, bool>,
     editor_font_size: f32,
@@ -2188,6 +2189,7 @@ impl VSCodeClone {
             extension_tree_pending: HashMap::new(),
             extension_tree_collapsed_nodes: HashSet::new(),
             extension_tree_collapsed_views: HashSet::new(),
+            extension_diagnostics: HashMap::new(),
             extension_status_items: HashMap::new(),
             custom_settings: HashMap::new(),
             editor_font_size: 14.0,
@@ -6953,7 +6955,7 @@ impl VSCodeClone {
                 p.rect_stroke(viewport_rect, CornerRadius::ZERO, Stroke::new(1.0, Color32::from_white_alpha(10)), StrokeKind::Inside);
             }
             if let Some(path) = tab.path.as_ref() {
-                if let Some(diagnostics) = self.lsp_diagnostics.get(path) {
+                for diagnostics in [&self.lsp_diagnostics, &self.extension_diagnostics].into_iter().filter_map(|source| source.get(path)) {
                     for (line, _, _, _, _, severity) in diagnostics {
                         let y = minimap.top() + *line as f32 * 2.0 - mini_offset;
                         if y > minimap.top() && y < minimap.bottom() {
@@ -9126,7 +9128,7 @@ impl VSCodeClone {
             }
         }
         if let Some(path) = &tab.path {
-            for source in [&self.lsp_diagnostics, &self.task_diagnostics] {
+            for source in [&self.lsp_diagnostics, &self.task_diagnostics, &self.extension_diagnostics] {
                 if let Some(found) = source.get(path) {
                     for diagnostic in found {
                         if !diagnostics.iter().any(|existing| existing.0 == diagnostic.0 && existing.1 == diagnostic.1 && existing.4 == diagnostic.4) {
@@ -10612,7 +10614,7 @@ impl VSCodeClone {
             }
             if self.bottom_tab == 0 {
                 let mut problems: Vec<(PathBuf, usize, usize, String, u64)> = Vec::new();
-                for diagnostics in [&self.lsp_diagnostics, &self.task_diagnostics] {
+                for diagnostics in [&self.lsp_diagnostics, &self.task_diagnostics, &self.extension_diagnostics] {
                     for (path, diagnostics) in diagnostics {
                         for (line, col, _, _, message, severity) in diagnostics {
                             problems.push((path.clone(), *line, *col, message.clone(), *severity));
@@ -13288,6 +13290,27 @@ impl eframe::App for VSCodeClone {
                     let id = event.value.get("id").and_then(serde_json::Value::as_u64).unwrap_or(0);
                     self.extension_status_items.remove(&format!("{}:{id}", event.extension));
                 }
+                "diagnosticsSet" => {
+                    let file = event.value.get("file").and_then(serde_json::Value::as_str).unwrap_or_default();
+                    if !file.is_empty() {
+                        let path = PathBuf::from(file);
+                        let mut diagnostics = Vec::new();
+                        for diagnostic in event.value.get("diagnostics").and_then(serde_json::Value::as_array).into_iter().flatten() {
+                            let range = diagnostic.get("range").cloned().unwrap_or_default();
+                            let start = range.get("start").cloned().unwrap_or_default();
+                            let end = range.get("end").cloned().unwrap_or_default();
+                            let line = start.get("line").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
+                            let col = start.get("character").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
+                            let end_line = end.get("line").and_then(serde_json::Value::as_u64).unwrap_or(line as u64) as usize;
+                            let end_col = end.get("character").and_then(serde_json::Value::as_u64).unwrap_or(col as u64 + 1) as usize;
+                            let message = diagnostic.get("message").and_then(serde_json::Value::as_str).unwrap_or_default().to_string();
+                            let severity = match diagnostic.get("severity").and_then(serde_json::Value::as_u64).unwrap_or(0) { 0 => 1, 1 => 2, 2 => 3, _ => 4 };
+                            diagnostics.push((line, col, end_line, end_col, message, severity));
+                        }
+                        if diagnostics.is_empty() { self.extension_diagnostics.remove(&path); } else { self.extension_diagnostics.insert(path, diagnostics); }
+                    }
+                }
+                "diagnosticsClear" => self.extension_diagnostics.clear(),
                 "registerTreeProvider" => {
                     let view_id = event.value.get("viewId").and_then(serde_json::Value::as_str).unwrap_or_default().to_string();
                     if !view_id.is_empty() {

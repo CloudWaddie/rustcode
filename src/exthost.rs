@@ -389,7 +389,25 @@ const vscode = {
       send({ type: 'registerFormattingProvider', id, languages });
       return makeDisposable(() => { formattingProviders.delete(id); send({ type: 'unregisterFormattingProvider', id }); });
     },
-    createDiagnosticCollection() { return { set() {}, clear() {}, dispose() {} }; }
+    createDiagnosticCollection(name) {
+      const serializeDiagnostic = (diagnostic) => ({
+        range: rangeValue(diagnostic.range),
+        message: String(diagnostic.message || ''),
+        severity: typeof diagnostic.severity === 'number' ? diagnostic.severity : 0,
+        source: diagnostic.source || name || ''
+      });
+      return {
+        name,
+        set(uri, diagnostics) {
+          if (diagnostics === undefined && uri && Array.isArray(uri.entries ? [...uri.entries()] : [])) return;
+          send({ type: 'diagnosticsSet', name, file: uri && uri.fsPath || '', diagnostics: (diagnostics || []).map(serializeDiagnostic) });
+        },
+        delete(uri) { send({ type: 'diagnosticsSet', file: uri && uri.fsPath || '', diagnostics: [] }); },
+        clear() { send({ type: 'diagnosticsClear', name }); },
+        dispose() { send({ type: 'diagnosticsClear', name }); },
+        forEach() {}, entries() { return []; }
+      };
+    }
   },
   debug: { registerDebugConfigurationProvider() { return makeDisposable(() => {}); }, registerDebugAdapterDescriptorFactory() { return makeDisposable(() => {}); } },
   tasks: { registerTaskProvider() { return makeDisposable(() => {}); } },
@@ -410,6 +428,7 @@ const vscode = {
   TreeItem: class TreeItem { constructor(label, collapsibleState) { this.label = label; this.collapsibleState = collapsibleState || 0; } },
   CompletionItem: class CompletionItem { constructor(label, kind) { this.label = label; this.kind = kind; } },
   CompletionItemKind: { Text: 0, Method: 1, Function: 2, Constructor: 3, Field: 4, Variable: 5, Class: 6, Interface: 7, Module: 8, Property: 9, Unit: 10, Value: 11, Enum: 12, Keyword: 13, Snippet: 14, Color: 15, File: 16, Reference: 17, Folder: 18, EnumMember: 19, Constant: 20, Struct: 21, Event: 22, Operator: 23, TypeParameter: 24 },
+  Diagnostic: class Diagnostic { constructor(range, message, severity) { this.range = range; this.message = message; this.severity = severity || 0; } },
   Hover: class Hover { constructor(contents, range) { this.contents = Array.isArray(contents) ? contents : [contents]; this.range = range; } },
   Location: class Location { constructor(uri, range) { this.uri = uri; this.range = range; } },
   StatusBarAlignment: { Left: 1, Right: 2 },

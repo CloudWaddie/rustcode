@@ -7687,7 +7687,7 @@ impl VSCodeClone {
         if let Some(menu) = tab_menu_clicked { self.tab_menu = Some(menu); self.active_tab = menu.0; }
 
         // Markdown editor title actions: preview-to-side, preview, split editor, overflow.
-        for (i, center_x) in [-104.0, -78.0, -52.0, -26.0].iter().enumerate() {
+        for (i, center_x) in if zen_tabs_hidden { [].as_slice() } else { [-104.0, -78.0, -52.0, -26.0].as_slice() }.iter().enumerate() {
             let r = Rect::from_center_size(Pos2::new(rect.right() + center_x, rect.top() + 16.0), Vec2::new(24.0, 24.0));
             let response = Self::hover_response(ui, r, &format!("editor-tool-{i}"));
             Self::paint_hover(ui, &response, r, 4, 0x18);

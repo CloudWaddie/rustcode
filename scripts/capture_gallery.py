@@ -160,6 +160,12 @@ def main():
     ref, clone = detect_windows()
     if not ref or not clone:
         raise SystemExit(f"could not detect windows: reference={ref} clone={clone}; set VSCODE_REFERENCE_WINDOW/RUST_CODE_WINDOW")
+    manifest_by_slug = {}
+    if (OUT / "manifest.tsv").exists():
+        for line in (OUT / "manifest.tsv").read_text().splitlines():
+            parts = line.split("\t")
+            if len(parts) == 3:
+                manifest_by_slug[parts[0]] = (parts[0], parts[1], parts[2])
     manifest = []
     only = set(sys.argv[1:])
     for slug, caption, actions in SCENARIOS:
@@ -167,7 +173,7 @@ def main():
             continue
         # Close transient overlays before constructing the next state.
         for wid in (ref, clone):
-            perform(wid, [("key", "Escape"), ("key", "Escape")])
+            perform(wid, [("key", "Escape"), ("key", "Escape"), ("key", "ctrl+shift+e"), ("click", (96, 300))])
         ref_png = RAW / f"{slug}-reference.png"
         clone_png = RAW / f"{slug}-rust-code.png"
         output = OUT / f"{slug}.png"
@@ -175,13 +181,23 @@ def main():
         capture(ref, ref_png)
         perform(clone, actions)
         capture(clone, clone_png)
+        if slug == "keyboard-shortcuts":
+            for wid in (ref, clone):
+                perform(wid, [("key", "ctrl+w")])
         if ref_png.exists() and clone_png.exists():
             compose(ref_png, clone_png, output, caption)
-            manifest.append((slug, caption, output.relative_to(ROOT).as_posix()))
+            manifest_by_slug[slug] = (slug, caption, output.relative_to(ROOT).as_posix())
             print(f"captured {slug}")
         else:
             print(f"capture failed {slug}", file=sys.stderr)
-    (OUT / "manifest.tsv").write_text("".join(f"{slug}\t{caption}\t{path}\n" for slug, caption, path in manifest))
+    ordered = []
+    for slug, _caption, _actions in SCENARIOS:
+        if slug in manifest_by_slug:
+            ordered.append(manifest_by_slug[slug])
+    for slug, item in manifest_by_slug.items():
+        if slug not in {entry[0] for entry in ordered}:
+            ordered.append(item)
+    (OUT / "manifest.tsv").write_text("".join(f"{slug}\t{caption}\t{path}\n" for slug, caption, path in ordered))
     print(f"wrote {len(manifest)} comparisons to {OUT}")
 
 if __name__ == "__main__":

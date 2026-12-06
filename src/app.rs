@@ -3030,22 +3030,6 @@ impl VSCodeClone {
             if !lines.remove(&line) { lines.insert(line); }
         }
 
-        let space_w = ui.fonts_mut(|f| f.glyph_width(&mono(14.0), ' '));
-        for visual_line in 0..((rect.height() / LINE_H) as usize + 2) {
-            let line_index = first_line + visual_line;
-            if line_index >= line_count { break; }
-            if let Some(tab) = self.tabs.get(self.active_tab) {
-                if let Some(line) = tab.content.lines().nth(line_index) {
-                    let spaces = line.chars().take_while(|c| *c == ' ').count();
-                    let center_y = rect.top() + visual_line as f32 * LINE_H - line_scroll_remainder + LINE_H * 0.5;
-                    for level in 1..=(spaces / 4) {
-                        let x = rect.left() + gutter_w + level as f32 * 4.0 * space_w - 0.5;
-                        p.line_segment([Pos2::new(x, center_y - LINE_H * 0.5), Pos2::new(x, center_y + LINE_H * 0.5)], Stroke::new(1.0, Color32::from_rgb(0x27, 0x28, 0x29)));
-                    }
-                }
-            }
-        }
-
         if self.find_visible && !self.find_query.is_empty() {
             let needle = self.find_query.to_lowercase();
             let char_w = ui.fonts_mut(|f| f.glyph_width(&mono(14.0), 'm'));

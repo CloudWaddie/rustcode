@@ -1599,6 +1599,12 @@ impl VSCodeClone {
                         self.close_all_editors();
                         self.ctrl_k_at = None;
                     }
+                    if *key == Key::R && modifiers.ctrl && self.ctrl_k_at.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2)) {
+                        self.watch_workspace_files();
+                        self.refresh_files();
+                        self.notify("Workbench reloaded");
+                        self.ctrl_k_at = None;
+                    }
                     if modifiers.ctrl && (*key == Key::Plus || *key == Key::Equals) { zoom_delta = 1; }
                     if modifiers.ctrl && *key == Key::Minus { zoom_delta = -1; }
                     if modifiers.ctrl && modifiers.shift && *key == Key::Num0 { zoom_reset = true; }

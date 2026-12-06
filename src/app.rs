@@ -8581,6 +8581,22 @@ impl VSCodeClone {
             let entries = self.task_diagnostics.entry(path).or_default();
             if !entries.contains(&diagnostic) { entries.push(diagnostic); }
         }
+        for line in &lines {
+            let trimmed = line.trim_start();
+            let mut parts = trimmed.splitn(5, ':');
+            let (Some(file), Some(line_number), Some(column), Some(kind), Some(message)) = (parts.next(), parts.next(), parts.next(), parts.next(), parts.next()) else { continue; };
+            let kind = kind.trim();
+            let severity = if kind.starts_with("error") || kind == "fatal error" { 1 } else if kind.starts_with("warning") { 2 } else { continue; };
+            let (Ok(line_number), Ok(column)) = (line_number.trim().parse::<usize>(), column.trim().parse::<usize>()) else { continue; };
+            if file.trim().is_empty() { continue; }
+            let file_path = PathBuf::from(file.trim());
+            let path = if file_path.is_absolute() { file_path } else { self.workspace.join(file_path) };
+            let line_index = line_number.saturating_sub(1);
+            let col_index = column.saturating_sub(1);
+            let diagnostic = (line_index, col_index, line_index, col_index + 1, format!("task: {kind}:{}", message.trim()), severity);
+            let entries = self.task_diagnostics.entry(path).or_default();
+            if !entries.contains(&diagnostic) { entries.push(diagnostic); }
+        }
     }
 
     fn poll_terminal(&mut self) {

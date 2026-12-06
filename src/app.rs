@@ -4014,6 +4014,8 @@ impl VSCodeClone {
         p.text(Pos2::new(x, y + 85.0), Align2::LEFT_CENTER, "Workbench", bold(11.5), FG_DIM);
         let query = self.settings_query.to_lowercase();
         let rows: &[(&str, &str, &str)] = &[
+            ("editor.tabSize", "Editor: Tab Size", "The number of spaces a tab is equal to."),
+            ("editor.insertSpaces", "Editor: Insert Spaces", "Insert spaces when pressing Tab."),
             ("editor.minimap.enabled", "Editor: Minimap Enabled", "Controls whether the minimap is shown."),
             ("editor.formatOnSave", "Editor: Format On Save", "Format Rust files automatically when saved."),
             ("editor.renderWhitespace", "Editor: Render Whitespace", "Render spaces and tabs as visible glyphs."),
@@ -4049,7 +4051,21 @@ impl VSCodeClone {
             Self::paint_hover(ui, &response, row, 3, 0x10);
             p.text(row.left_top() + Vec2::new(0.0, 14.0), Align2::LEFT_CENTER, label, bold(12.0), FG);
             p.text(row.left_top() + Vec2::new(0.0, 34.0), Align2::LEFT_CENTER, description, font(11.0), FG_DIM);
-            if id == "workbench.colorTheme" {
+            if id == "editor.tabSize" {
+                let input_rect = Rect::from_min_size(Pos2::new(row.right() - 90.0, row.top() + 16.0), Vec2::new(72.0, 23.0));
+                p.rect_filled(input_rect, CornerRadius::same(2), BG);
+                p.rect_stroke(input_rect, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER), StrokeKind::Inside);
+                let mut value = self.tab_size.to_string();
+                let response = ui.scope_builder(UiBuilder::new().max_rect(input_rect.shrink2(Vec2::new(6.0, 2.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
+                    ui.add(egui::TextEdit::singleline(&mut value).frame(Frame::NONE).margin(Margin::ZERO).font(font(11.0)).text_color(FG).desired_width(58.0))
+                }).inner;
+                if response.changed() {
+                    if let Ok(size) = value.trim().parse::<usize>() {
+                        self.tab_size = size.clamp(1, 16);
+                        self.save_user_settings();
+                    }
+                }
+            } else if id == "workbench.colorTheme" {
                 let theme_rect = Rect::from_min_size(Pos2::new(row.right() - 160.0, row.top() + 16.0), Vec2::new(145.0, 23.0));
                 p.rect_filled(theme_rect, CornerRadius::same(2), BG);
                 p.rect_stroke(theme_rect, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER), StrokeKind::Inside);
@@ -4057,6 +4073,7 @@ impl VSCodeClone {
                 p.text(theme_rect.right_center() + Vec2::new(-13.0, 0.0), Align2::CENTER_CENTER, icons::CHEVRON_DOWN.to_string(), font(10.0), FG_DIM);
             } else {
                 let checked = match id {
+                    "editor.insertSpaces" => self.insert_spaces,
                     "editor.minimap.enabled" => self.minimap_enabled,
                     "editor.lineNumbers" => self.line_numbers_enabled,
                     "editor.formatOnSave" => self.format_on_save,
@@ -4072,6 +4089,7 @@ impl VSCodeClone {
                 if checked { p.text(check_rect.center(), Align2::CENTER_CENTER, icons::CHECK.to_string(), font(10.0), Color32::WHITE); }
                 if response.clicked() {
                     match id {
+                        "editor.insertSpaces" => self.insert_spaces = !self.insert_spaces,
                         "editor.minimap.enabled" => self.minimap_enabled = !self.minimap_enabled,
                         "editor.lineNumbers" => self.line_numbers_enabled = !self.line_numbers_enabled,
                         "editor.formatOnSave" => self.format_on_save = !self.format_on_save,

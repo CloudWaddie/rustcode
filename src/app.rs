@@ -3210,6 +3210,7 @@ impl VSCodeClone {
                 "editor.action.sortLinesDescending" => self.sort_lines(false),
                 "editor.action.trimTrailingWhitespace" => self.trim_trailing_whitespace(),
                 "editor.action.jumpToBracket" => self.jump_bracket_pending = true,
+                "editor.action.triggerSuggest" => { self.completion_open = true; self.completion_explicit = true; self.completion_selected = 0; }
                 "editor.action.outdentLines" => outdent_line = true,
                 "editor.action.deleteLines" => delete_line = true,
                 "editor.action.copyLinesDownAction" => copy_line = Some(1),
@@ -5341,6 +5342,7 @@ impl VSCodeClone {
             ("editor.action.sortLinesDescending".to_string(), "Sort Lines Descending".to_string(), "".to_string()),
             ("editor.action.trimTrailingWhitespace".to_string(), "Trim Trailing Whitespace".to_string(), "".to_string()),
             ("editor.action.jumpToBracket".to_string(), "Go to Bracket".to_string(), "Ctrl+Shift+\\".to_string()),
+            ("editor.action.triggerSuggest".to_string(), "Trigger Suggest".to_string(), "Ctrl+Space".to_string()),
             ("workbench.action.quickOpen".to_string(), "Go to File...".to_string(), "Ctrl+P".to_string()),
             ("workbench.action.showCommands".to_string(), "Show All Commands".to_string(), "Ctrl+Shift+P".to_string()),
             ("editor.action.startFindAction".to_string(), "Find".to_string(), "Ctrl+F".to_string()),

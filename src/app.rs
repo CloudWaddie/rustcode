@@ -5107,7 +5107,7 @@ impl VSCodeClone {
 
     fn draw_explorer(&mut self, ui: &mut Ui, rect: Rect) {
         let p = ui.painter().clone();
-        p.text(Pos2::new(rect.left() + 16.0, rect.top() + 16.0), Align2::LEFT_CENTER, "Explorer", bold(12.5), FG);
+        p.text(Pos2::new(rect.left() + 16.0, rect.top() + 16.0), Align2::LEFT_CENTER, "Explorer", bold(11.0), FG);
         let more = Rect::from_center_size(Pos2::new(rect.right() - 19.0, rect.top() + 18.0), Vec2::splat(22.0));
         Self::draw_icon_button(ui, more, icons::ELLIPSIS, "explorer-more", false);
 
@@ -5204,11 +5204,11 @@ impl VSCodeClone {
                 p.text(Pos2::new(row_rect.left() + indent + 15.0, row_rect.center().y), Align2::LEFT_CENTER, row.name.clone(), font(11.5), FG);
             } else {
                 let (icon, icon_color) = file_icon(&row.name);
-                p.text(Pos2::new(row_rect.left() + indent + 7.0, row_rect.center().y), Align2::CENTER_CENTER, icon.to_string(), seti_font(18.0), icon_color);
+                p.text(Pos2::new(row_rect.left() + indent - 6.0, row_rect.center().y), Align2::CENTER_CENTER, icon.to_string(), seti_font(18.0), icon_color);
                 let relative = row.path.strip_prefix(&self.workspace).unwrap_or(&row.path).to_string_lossy().replace('\\', "/");
                 let git_badge = git_badges.get(&relative).copied();
                 let text_color = if selected { FG_BRIGHT } else { git_badge.map(|(_, color)| color).unwrap_or(FG) };
-                p.text(Pos2::new(row_rect.left() + indent + 22.0, row_rect.center().y), Align2::LEFT_CENTER, row.name.clone(), font(11.5), text_color);
+                p.text(Pos2::new(row_rect.left() + indent + 9.0, row_rect.center().y), Align2::LEFT_CENTER, row.name.clone(), font(11.5), text_color);
                 if let Some((badge, color)) = git_badge {
                     p.text(row_rect.right_center() + Vec2::new(-9.0, 0.0), Align2::RIGHT_CENTER, badge.to_string(), bold(9.5), color);
                 }
@@ -12184,11 +12184,10 @@ fn highlight_job_with_tokens(text: &str, extension: &str, tokens: &[(usize, usiz
             .filter(|(token_start, token_end, _)| start >= *token_start && end <= *token_end)
             .map(|(_, _, color)| *color);
         let middle = start + (end - start) / 2;
-        let fallback_color = base_job.sections.iter()
+        let fallback_format = base_job.sections.iter()
             .find(|section| middle >= section.byte_range.start.0 && middle < section.byte_range.end.0)
-            .map(|section| section.format.color)
-            .unwrap_or(EDITOR_FG);
-        push_section(&mut job, start, end, semantic_color.unwrap_or(fallback_color));
+            .map(|section| section.format.clone());
+        push_section_with_format(&mut job, start, end, semantic_color, fallback_format);
     }
     job
 }
@@ -12244,6 +12243,11 @@ fn highlight_job(text: &str, extension: &str) -> egui::text::LayoutJob {
                     points.push(leading);
                     points.push((leading + 1).min(content_len));
                 }
+                let inline_spans = markdown_inline_spans(content);
+                for (a, b, _, _, _) in &inline_spans {
+                    points.push(*a);
+                    points.push(*b);
+                }
                 for (a, b) in &code_spans {
                     points.push(*a);
                     points.push(*b);
@@ -12254,9 +12258,13 @@ fn highlight_job(text: &str, extension: &str) -> egui::text::LayoutJob {
                     let (a, b) = (pair[0], pair[1]);
                     if a >= b { continue; }
                     let in_code = code_spans.iter().any(|(ca, cb)| a >= *ca && b <= *cb);
+                    let inline = inline_spans.iter().find(|(sa, sb, _, _, _)| a >= *sa && b <= *sb);
+                    let bold_span = inline.map(|(_, _, bold, _, _)| *bold).unwrap_or(false);
+                    let italic_span = inline.map(|(_, _, _, italic, _)| *italic).unwrap_or(false);
+                    let strike_span = inline.map(|(_, _, _, _, strike)| *strike).unwrap_or(false);
                     let color = if in_code { SYN_MD_HEADING } else if bullet && a == leading { SYN_TYPE } else { base_color };
-                    let font_id = if heading { mono_bold(14.0) } else { mono(14.0) };
-                    push_section_styled(&mut job, cursor + a, cursor + b, color, font_id);
+                    let font_id = if heading || bold_span { mono_bold(14.0) } else { mono(14.0) };
+                    push_section_decorated(&mut job, cursor + a, cursor + b, color, font_id, italic_span, false, strike_span);
                 }
             }
             if line.len() > content_len {
@@ -12522,6 +12530,10 @@ fn push_section(job: &mut egui::text::LayoutJob, start: usize, end: usize, color
 }
 
 fn push_section_styled(job: &mut egui::text::LayoutJob, start: usize, end: usize, color: Color32, font_id: FontId) {
+    push_section_decorated(job, start, end, color, font_id, false, false, false);
+}
+
+fn push_section_decorated(job: &mut egui::text::LayoutJob, start: usize, end: usize, color: Color32, font_id: FontId, italics: bool, underline: bool, strikethrough: bool) {
     use egui::text::{ByteIndex, LayoutSection, TextFormat};
     job.sections.push(LayoutSection {
         leading_space: 0.0,
@@ -12531,7 +12543,52 @@ fn push_section_styled(job: &mut egui::text::LayoutJob, start: usize, end: usize
             font_id,
             line_height: Some(LINE_H),
             color,
+            italics,
+            underline: if underline { Stroke::new(1.0, color) } else { Stroke::NONE },
+            strikethrough: if strikethrough { Stroke::new(1.0, color) } else { Stroke::NONE },
             ..Default::default()
         },
     });
+}
+
+fn push_section_with_format(job: &mut egui::text::LayoutJob, start: usize, end: usize, color: Option<Color32>, fallback: Option<egui::text::TextFormat>) {
+    use egui::text::{ByteIndex, LayoutSection, TextFormat};
+    let mut format = fallback.unwrap_or_else(|| TextFormat {
+        font_id: mono(14.0),
+        line_height: Some(LINE_H),
+        color: EDITOR_FG,
+        ..Default::default()
+    });
+    if let Some(color) = color { format.color = color; }
+    job.sections.push(LayoutSection {
+        leading_space: 0.0,
+        wrap_indent: 0.0,
+        byte_range: ByteIndex(start)..ByteIndex(end),
+        format,
+    });
+}
+
+fn markdown_inline_spans(content: &str) -> Vec<(usize, usize, bool, bool, bool)> {
+    let mut spans = Vec::new();
+    for (delimiter, bold, italic, strike) in [("**", true, false, false), ("__", true, false, false), ("~~", false, false, true), ("*", false, true, false), ("_", false, true, false)] {
+        let mut search = 0usize;
+        while let Some(open_rel) = content[search..].find(delimiter) {
+            let open = search + open_rel;
+            let inner_start = open + delimiter.len();
+            if inner_start >= content.len() { break; }
+            if let Some(close_rel) = content[inner_start..].find(delimiter) {
+                let close = inner_start + close_rel;
+                if close > inner_start {
+                    let end = close + delimiter.len();
+                    let overlaps = spans.iter().any(|(a, b, _, _, _)| open < *b && end > *a);
+                    if !overlaps { spans.push((open, end, bold, italic, strike)); }
+                    search = end;
+                    continue;
+                }
+            }
+            search = inner_start;
+        }
+    }
+    spans.sort_unstable_by_key(|(start, _, _, _, _)| *start);
+    spans
 }

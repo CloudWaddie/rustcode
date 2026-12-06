@@ -4726,6 +4726,27 @@ impl VSCodeClone {
         p.rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, BORDER), StrokeKind::Inside);
         p.text(rect.left_top() + Vec2::new(20.0, 27.0), Align2::LEFT_CENTER, format!("Change Keybinding for {label}"), bold(12.5), FG);
         p.text(rect.left_top() + Vec2::new(20.0, 50.0), Align2::LEFT_CENTER, command.chars().take(58).collect::<String>(), font(10.5), FG_DIM);
+        let captured = ui.input(|input| {
+            input.events.iter().filter_map(|event| {
+                let egui::Event::Key { key, pressed: true, modifiers, .. } = event else { return None; };
+                if matches!(key, Key::Enter | Key::Escape) { return None; }
+                let name = match key {
+                    Key::A => "a", Key::B => "b", Key::C => "c", Key::D => "d", Key::E => "e", Key::F => "f", Key::G => "g", Key::H => "h", Key::I => "i", Key::J => "j", Key::K => "k", Key::L => "l", Key::M => "m", Key::N => "n", Key::O => "o", Key::P => "p", Key::Q => "q", Key::R => "r", Key::S => "s", Key::T => "t", Key::U => "u", Key::V => "v", Key::W => "w", Key::X => "x", Key::Y => "y", Key::Z => "z",
+                    Key::Num0 => "0", Key::Num1 => "1", Key::Num2 => "2", Key::Num3 => "3", Key::Num4 => "4", Key::Num5 => "5", Key::Num6 => "6", Key::Num7 => "7", Key::Num8 => "8", Key::Num9 => "9",
+                    Key::ArrowUp => "up", Key::ArrowDown => "down", Key::ArrowLeft => "left", Key::ArrowRight => "right",
+                    Key::OpenBracket => "[", Key::CloseBracket => "]", Key::Slash => "/", Key::Backslash => "\\", Key::Comma => ",", Key::Period => ".", Key::Minus => "-", Key::Equals => "=", Key::Semicolon => ";", Key::Quote => "'", Key::Backtick => "`",
+                    Key::F1 => "f1", Key::F2 => "f2", Key::F3 => "f3", Key::F4 => "f4", Key::F5 => "f5", Key::F6 => "f6", Key::F7 => "f7", Key::F8 => "f8", Key::F9 => "f9", Key::F10 => "f10", Key::F11 => "f11", Key::F12 => "f12",
+                    _ => return None,
+                };
+                let mut text = String::new();
+                if modifiers.ctrl { text.push_str("ctrl+"); }
+                if modifiers.shift { text.push_str("shift+"); }
+                if modifiers.alt { text.push_str("alt+"); }
+                text.push_str(name);
+                Some(text)
+            }).next_back()
+        });
+        if let Some(captured) = captured { self.keybinding_capture = captured; }
         let input = Rect::from_min_size(rect.left_top() + Vec2::new(20.0, 68.0), Vec2::new(390.0, 30.0));
         p.rect_filled(input, CornerRadius::same(2), BG);
         p.rect_stroke(input, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER), StrokeKind::Inside);

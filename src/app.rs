@@ -6854,14 +6854,14 @@ impl VSCodeClone {
             let discard_rect = Rect::from_center_size(row.right_center() + Vec2::new(-52.0, 0.0), Vec2::splat(17.0));
             let discard_response = Self::hover_response(ui, discard_rect, &format!("git-discard-{staged_section}-{line}"));
             Self::paint_hover(ui, &discard_response, discard_rect, 3, 0x18);
-            p.text(discard_rect.center(), Align2::CENTER_CENTER, icons::DISCARD.to_string(), font(10.5), FG_DIM());
+            if response.hovered() { p.text(discard_rect.center(), Align2::CENTER_CENTER, icons::DISCARD.to_string(), font(10.5), FG_DIM()); }
             if discard_response.clicked() {
                 self.confirm_discard = Some(self.workspace.join(path_text));
             }
             let stage_rect = Rect::from_center_size(row.right_center() + Vec2::new(-32.0, 0.0), Vec2::splat(17.0));
             let stage_response = Self::hover_response(ui, stage_rect, &format!("git-stage-{staged_section}-{line}"));
             Self::paint_hover(ui, &stage_response, stage_rect, 3, 0x18);
-            p.text(stage_rect.center(), Align2::CENTER_CENTER, if *staged_section { "-" } else { "+" }, font(12.0), FG_DIM());
+            if response.hovered() { p.text(stage_rect.center(), Align2::CENTER_CENTER, if *staged_section { "-" } else { "+" }, font(12.0), FG_DIM()); }
             if stage_response.clicked() {
                 let operation = if *staged_section { "reset" } else { "add" };
                 let _ = crate::quiet_command("git").arg(operation).arg("--").arg(path_text).current_dir(&self.workspace).output();

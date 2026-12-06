@@ -6491,6 +6491,9 @@ impl VSCodeClone {
 
     fn draw_command_palette(&mut self, ui: &mut Ui, root: Rect) {
         if !self.command_palette { return; }
+        let enter_pressed = ui.input(|i| i.key_pressed(Key::Enter));
+        let arrow_down_pressed = ui.input(|i| i.key_pressed(Key::ArrowDown));
+        let arrow_up_pressed = ui.input(|i| i.key_pressed(Key::ArrowUp));
         let width = 590.0_f32.min(root.width() - 120.0);
         let x = root.center().x - width / 2.0;
         let y = root.top() + 5.0;
@@ -6672,9 +6675,9 @@ impl VSCodeClone {
             }
             if response.clicked() { run = Some((*action).to_string()); }
         }
-        if ui.input(|i| i.key_pressed(Key::ArrowDown)) { self.command_selected = (self.command_selected + 1).min(filtered.len().saturating_sub(1)); }
-        if ui.input(|i| i.key_pressed(Key::ArrowUp)) { self.command_selected = self.command_selected.saturating_sub(1); }
-        if ui.input(|i| i.key_pressed(Key::Enter)) {
+        if arrow_down_pressed { self.command_selected = (self.command_selected + 1).min(filtered.len().saturating_sub(1)); }
+        if arrow_up_pressed { self.command_selected = self.command_selected.saturating_sub(1); }
+        if enter_pressed {
             if query.starts_with(':') {
                 if let Ok(line) = query.trim_start_matches(':').trim().parse::<usize>() {
                     if let Some(tab) = self.tabs.get_mut(self.active_tab) {

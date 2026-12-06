@@ -578,6 +578,7 @@ pub struct VSCodeClone {
     editor_selection_end: usize,
     editor_focused: bool,
     auto_close_backtrack: usize,
+    overtype_forward: usize,
     navigation_history: Vec<(PathBuf, usize, usize)>,
     recent_files: Vec<PathBuf>,
     closed_files: Vec<PathBuf>,
@@ -812,6 +813,7 @@ impl VSCodeClone {
             editor_selection_end: 0,
             editor_focused: false,
             auto_close_backtrack: 0,
+            overtype_forward: 0,
             navigation_history: Vec::new(),
             recent_files: Vec::new(),
             closed_files: Vec::new(),
@@ -1607,10 +1609,16 @@ impl VSCodeClone {
                             let mut chars = text.chars();
                             if let Some(ch) = chars.next() {
                                 if chars.next().is_none() && replacement_text.is_none() {
-                                    let close = match ch { '(' => ')', '[' => ']', '{' => '}', _ => '\0' };
+                                    let close = match ch { '(' => ')', '[' => ']', '{' => '}', '"' => '"', _ => '\0' };
                                     if close != '\0' {
                                         replacement_text = Some((event_index, format!("{ch}{close}")));
                                         self.auto_close_backtrack = 1;
+                                    } else if matches!(ch, ')' | ']' | '}' | '"') {
+                                        let cursor = byte_index_at(&tab.content, tab.cursor_line, tab.cursor_col);
+                                        if tab.content.as_bytes().get(cursor) == Some(&(ch as u8)) {
+                                            replacement_text = Some((event_index, String::new()));
+                                            self.overtype_forward = 1;
+                                        }
                                     }
                                 }
                             }
@@ -4296,14 +4304,15 @@ impl VSCodeClone {
                     self.select_all_pending = false;
                 }
                 self.editor_focused = output.response.has_focus();
-                if self.auto_close_backtrack > 0 {
+                if self.auto_close_backtrack > 0 || self.overtype_forward > 0 {
                     if let Some(cursor) = output.cursor_range {
-                        let index = cursor.primary.index.0.saturating_sub(self.auto_close_backtrack);
+                        let index = if self.overtype_forward > 0 { cursor.primary.index.0 + self.overtype_forward } else { cursor.primary.index.0.saturating_sub(self.auto_close_backtrack) };
                         let mut state = output.state.clone();
                         state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(index))));
                         state.store(ui.ctx(), output.response.id);
                     }
                     self.auto_close_backtrack = 0;
+                    self.overtype_forward = 0;
                 }
                 if self.select_line_pending {
                     let line_count = tab.content.lines().count();

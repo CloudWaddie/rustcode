@@ -3009,6 +3009,19 @@ impl VSCodeClone {
             }
         }
 
+        let git_status_text = self.git_status();
+        let mut git_badges: HashMap<String, (char, Color32)> = HashMap::new();
+        for line in git_status_text.lines() {
+            let path_text = line.get(3..).unwrap_or("").trim();
+            if path_text.is_empty() { continue; }
+            let x_status = line.chars().next().unwrap_or(' ');
+            let y_status = line.chars().nth(1).unwrap_or(' ');
+            let (badge, color) = if x_status == '?' || y_status == '?' { ('U', Color32::from_rgb(0x73, 0xc9, 0x91)) }
+                else if x_status == 'D' || y_status == 'D' { ('D', Color32::from_rgb(0xf4, 0x87, 0x71)) }
+                else if x_status == 'A' || y_status == 'A' { ('A', Color32::from_rgb(0x73, 0xc9, 0x91)) }
+                else { ('M', Color32::from_rgb(0xe2, 0xc0, 0x8d)) };
+            git_badges.insert(path_text.to_string(), (badge, color));
+        }
         let mut rows = Vec::new();
         if self.expanded.contains(&self.workspace) {
             collect_rows(&self.tree, &self.expanded, 0, &mut rows);
@@ -3066,7 +3079,13 @@ impl VSCodeClone {
             } else {
                 let (icon, icon_color) = file_icon(&row.name);
                 p.text(Pos2::new(row_rect.left() + indent + 7.0, row_rect.center().y), Align2::CENTER_CENTER, icon.to_string(), seti_font(18.0), icon_color);
-                p.text(Pos2::new(row_rect.left() + indent + 22.0, row_rect.center().y), Align2::LEFT_CENTER, row.name.clone(), font(11.5), if selected { FG_BRIGHT } else { FG });
+                let relative = row.path.strip_prefix(&self.workspace).unwrap_or(&row.path).to_string_lossy().replace('\\', "/");
+                let git_badge = git_badges.get(&relative).copied();
+                let text_color = if selected { FG_BRIGHT } else { git_badge.map(|(_, color)| color).unwrap_or(FG) };
+                p.text(Pos2::new(row_rect.left() + indent + 22.0, row_rect.center().y), Align2::LEFT_CENTER, row.name.clone(), font(11.5), text_color);
+                if let Some((badge, color)) = git_badge {
+                    p.text(row_rect.right_center() + Vec2::new(-9.0, 0.0), Align2::RIGHT_CENTER, badge.to_string(), bold(9.5), color);
+                }
             }
             if response.clicked() {
                 if row.is_dir {

@@ -4310,7 +4310,8 @@ impl VSCodeClone {
                     if modifiers.ctrl && *key == Key::Period { code_action = true; }
                     if *key == Key::F9 { breakpoint_toggle = true; }
                     if *key == Key::F5 {
-                        if modifiers.ctrl { run_without_debug = true; } else { start_debug = true; }
+                        if modifiers.ctrl && !modifiers.shift { run_without_debug = true; }
+                        else if !modifiers.ctrl && !modifiers.shift && !modifiers.alt { start_debug = true; }
                     }
                     if modifiers.ctrl && modifiers.shift && *key == Key::B { build_task = true; }
                     if modifiers.ctrl && modifiers.shift && *key == Key::T { reopen_closed = true; }

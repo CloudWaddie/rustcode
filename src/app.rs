@@ -7669,8 +7669,7 @@ impl VSCodeClone {
         let p = ui.painter().clone();
         p.rect_filled(rect, CornerRadius::ZERO, EDITOR_BG());
         let x = rect.left() + 30.0;
-        p.text(Pos2::new(x, rect.top() + 26.0), Align2::LEFT_CENTER, "Keyboard Shortcuts", bold(18.0), FG());
-        let search = Rect::from_min_size(Pos2::new(x, rect.top() + 47.0), Vec2::new(470.0, 27.0));
+        let search = Rect::from_min_size(Pos2::new(x, rect.top() + 14.0), Vec2::new((rect.width() - 90.0).max(470.0), 24.0));
         p.rect_filled(search, CornerRadius::same(2), BG());
         p.rect_stroke(search, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER()), StrokeKind::Inside);
         ui.scope_builder(UiBuilder::new().max_rect(search.shrink2(Vec2::new(9.0, 4.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
@@ -7756,6 +7755,20 @@ impl VSCodeClone {
         }
         let query = self.keybinding_query.to_lowercase();
         for (id, label, key) in [
+            ("editor.action.inlineSuggest.commit", "Accept Inline Completion", "Ctrl+/"),
+            ("editor.action.inlineSuggest.accept", "Accept Inline Suggestion", "Tab"),
+            ("editor.action.inlineSuggest.acceptAlternative", "Accept Inline Suggestion Alternative Action", "Shift+Tab"),
+            ("editor.action.inlineSuggest.acceptNextWord", "Accept Next Word Of Inline Suggestion", "Ctrl+RightArrow"),
+            ("editor.action.accessibleDiffViewer.next", "Accessible Diff Viewer: Go to Next Difference", "F7"),
+            ("editor.action.accessibleDiffViewer.prev", "Accessible Diff Viewer: Go to Previous Difference", "Shift+F7"),
+            ("editor.action.insertCursorAbove.alt", "Add Cursor Above", "Shift+Alt+UpArrow"),
+            ("editor.action.insertCursorBelow.alt", "Add Cursor Below", "Shift+Alt+DownArrow"),
+            ("editor.action.addCursorsToLineEnds", "Add Cursors to Line Ends", "Shift+Alt+I"),
+            ("editor.action.addCommentLine", "Add Line Comment", "Ctrl+K Ctrl+C"),
+            ("editor.action.announceCursorPosition", "Announce Cursor Position", ""),
+            ("editor.action.autoFix", "Auto Fix...", "Shift+Alt+."),
+            ("editor.action.autoFix.all", "Auto Fix...", "Ctrl+Shift+."),
+            ("editor.action.selectNextFindMatch", "Add Selection To Next Find Match", "Ctrl+D"),
             ("workbench.action.files.newUntitledFile", "File: New Text File", "Ctrl+N"),
             ("workbench.action.files.openFile", "File: Open File...", "Ctrl+O"),
             ("workbench.action.files.openFolder", "File: Open Folder...", "Ctrl+K Ctrl+O"),
@@ -7877,7 +7890,7 @@ impl VSCodeClone {
         }
         rows.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
         rows.dedup_by(|a, b| a.0 == b.0 && a.2 == b.2);
-        let mut y = rect.top() + 88.0 - self.keybinding_scroll;
+        let mut y = rect.top() + 52.0 - self.keybinding_scroll;
         let content_x = x + 12.0;
         let kb_x = content_x + 335.0;
         let src_x = (rect.right() - 95.0).max(content_x + 420.0);
@@ -7890,7 +7903,7 @@ impl VSCodeClone {
         for (id, command, binding) in rows {
             if !query.is_empty() && !command.to_lowercase().contains(&query) && !id.contains(&query) && !binding.to_lowercase().contains(&query) { continue; }
             if y > rect.bottom() - 20.0 { break; }
-            let row = Rect::from_min_size(Pos2::new(x, y - 10.0), Vec2::new(rect.width() - 60.0, 22.0));
+            let row = Rect::from_min_size(Pos2::new(x, y - 8.0), Vec2::new(rect.width() - 60.0, 17.0));
             let response = Self::hover_response(ui, row, &format!("keybinding-{id}"));
             Self::paint_hover(ui, &response, row, 2, 0x10);
             if response.clicked() {
@@ -7902,7 +7915,7 @@ impl VSCodeClone {
             p.text(Pos2::new(content_x, y), Align2::LEFT_CENTER, &command, font(11.0), FG());
             let mut cap_x = kb_x;
             if binding.is_empty() {
-                y += 23.0;
+                y += 18.0;
                 continue;
             }
             let tokens: Vec<&str> = binding.split('+').filter(|t| !t.is_empty()).collect();
@@ -7927,7 +7940,7 @@ impl VSCodeClone {
             let when = if id.starts_with("editor.action") { "editorTextFocus" } else { "" };
             p.text(Pos2::new(when_x, y), Align2::LEFT_CENTER, when, font(10.0), FG_DIM());
             p.text(Pos2::new(src_x, y), Align2::LEFT_CENTER, if is_user { "User" } else { "System" }, font(10.0), FG_DIM());
-            y += 23.0;
+            y += 18.0;
         }
     }
 

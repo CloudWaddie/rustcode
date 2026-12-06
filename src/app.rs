@@ -64,8 +64,14 @@ fn codicon_markup(text: &str) -> String {
 }
 
 fn marketplace_search(query: &str) -> Result<Vec<MarketplaceExtension>, String> {
+    let popular = query.trim().is_empty();
+    let criteria = if popular {
+        serde_json::json!([{"filterType": 8, "value": "Microsoft.VisualStudio.Code"}])
+    } else {
+        serde_json::json!([{"filterType": 10, "value": query}])
+    };
     let body = serde_json::json!({
-        "filters": [{"criteria": [{"filterType": 10, "value": query}], "pageNumber": 1, "pageSize": 20, "sortBy": if query.trim().is_empty() { 4 } else { 0 }, "sortOrder": 0}],
+        "filters": [{"criteria": criteria, "pageNumber": 1, "pageSize": 20, "sortBy": if popular { 4 } else { 0 }, "sortOrder": 0}],
         "assetTypes": [],
         "flags": 914
     });

@@ -1468,6 +1468,7 @@ pub struct VSCodeClone {
     line_numbers_enabled: bool,
     auto_save: bool,
     auto_save_mode: String,
+    settings_auto_save_menu_open: bool,
     auto_save_delay: u64,
     editor_focused_before: bool,
     format_on_save: bool,
@@ -1837,6 +1838,7 @@ impl VSCodeClone {
             line_numbers_enabled: true,
             auto_save: false,
             auto_save_mode: "off".to_string(),
+            settings_auto_save_menu_open: false,
             auto_save_delay: 1000,
             editor_focused_before: false,
             format_on_save: false,
@@ -6226,6 +6228,33 @@ impl VSCodeClone {
                         if id == "editor.tabSize" { self.tab_size = size.clamp(1, 16); }
                         else { self.auto_save_delay = size.clamp(0, 60_000) as u64; }
                         self.save_user_settings();
+                    }
+                }
+            } else if id == "files.autoSave" {
+                let mode_rect = Rect::from_min_size(Pos2::new(row.right() - 160.0, row.top() + 16.0), Vec2::new(145.0, 23.0));
+                let mode_response = Self::hover_response(ui, mode_rect, "settings-auto-save-mode");
+                p.rect_filled(mode_rect, CornerRadius::same(2), BG);
+                p.rect_stroke(mode_rect, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER), StrokeKind::Inside);
+                Self::paint_hover(ui, &mode_response, mode_rect, 2, 0x10);
+                p.text(mode_rect.left_center() + Vec2::new(9.0, 0.0), Align2::LEFT_CENTER, self.auto_save_mode.clone(), font(11.0), FG);
+                p.text(mode_rect.right_center() + Vec2::new(-13.0, 0.0), Align2::CENTER_CENTER, icons::CHEVRON_DOWN.to_string(), font(10.0), FG_DIM);
+                if mode_response.clicked() { self.settings_auto_save_menu_open = !self.settings_auto_save_menu_open; }
+                if self.settings_auto_save_menu_open {
+                    let modes = ["off", "afterDelay", "onFocusChange"];
+                    let menu = Rect::from_min_size(mode_rect.left_bottom() + Vec2::new(0.0, 3.0), Vec2::new(mode_rect.width(), modes.len() as f32 * 23.0 + 6.0));
+                    p.rect_filled(menu, CornerRadius::same(3), PANEL_ALT);
+                    p.rect_stroke(menu, CornerRadius::same(3), Stroke::new(1.0, BORDER), StrokeKind::Inside);
+                    for (index, mode) in modes.iter().enumerate() {
+                        let item = Rect::from_min_size(Pos2::new(menu.left() + 3.0, menu.top() + 3.0 + index as f32 * 23.0), Vec2::new(menu.width() - 6.0, 22.0));
+                        let item_response = Self::hover_response(ui, item, &format!("settings-auto-save-{mode}"));
+                        Self::paint_hover(ui, &item_response, item, 2, 0x14);
+                        p.text(item.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, *mode, font(10.5), if self.auto_save_mode == *mode { FG } else { FG_DIM });
+                        if item_response.clicked() {
+                            self.auto_save_mode = mode.to_string();
+                            self.auto_save = self.auto_save_mode != "off";
+                            self.settings_auto_save_menu_open = false;
+                            self.save_user_settings();
+                        }
                     }
                 }
             } else if id == "workbench.colorTheme" {

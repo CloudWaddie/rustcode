@@ -231,3 +231,74 @@ impl Drop for LspClient {
         let _ = self.child.kill();
     }
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::LspClient;
+    use serde_json::Value;
+    use std::fs;
+    use std::time::{Duration, Instant};
+
+    fn wait_response(client: &mut LspClient, id: u64, seconds: u64) -> Option<Value> {
+        let deadline = Instant::now() + Duration::from_secs(seconds);
+        while Instant::now() < deadline {
+            for message in client.poll() {
+                if std::env::var_os("RUST_CODE_LSP_TEST_LOG").is_some() { eprintln!("lsp test message: {}", serde_json::to_string(&message).unwrap_or_default().chars().take(300).collect::<String>()); }
+                if message.get("method").is_some() {
+                    if let Some(request_id) = message.get("id").and_then(Value::as_u64) {
+                        let _ = client.respond(request_id, Value::Null);
+                    }
+                } else if message.get("id").and_then(Value::as_u64) == Some(id) {
+                    return Some(message);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        None
+    }
+
+    #[test]
+    fn rust_analyzer_completion_hover_and_definition_respond() {
+        if std::process::Command::new("rust-analyzer").arg("--version").output().is_err() { return; }
+        let root = std::env::temp_dir().join(format!("rust-code-lsp-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(root.join("Cargo.toml"), "[package]\nname = \"lsp_test\"\nversion = \"0.1.0\"\nedition = \"2021\"\n").unwrap();
+        let source = "pub fn target_function(value: i32) -> i32 { value + 1 }\nfn main() { let result = target_function(2); println!(\"{:?}\", result); }\nfn incomplete() { target }\n";
+        let file = root.join("src/main.rs");
+        fs::write(&file, source).unwrap();
+        let mut client = LspClient::spawn(&root).unwrap();
+        client.did_open(&file, source);
+
+        let mut completion_count = 0;
+        let deadline = Instant::now() + Duration::from_secs(12);
+        while Instant::now() < deadline && completion_count == 0 {
+            let completion_id = client.completion(&file, 2, 24).unwrap();
+            let completion = wait_response(&mut client, completion_id, 2).expect("completion response");
+            let result = completion.get("result").cloned().unwrap_or(Value::Null);
+            completion_count = result.get("items").and_then(Value::as_array).map(Vec::len).or_else(|| result.as_array().map(Vec::len)).unwrap_or(0);
+            if completion_count == 0 { std::thread::sleep(Duration::from_millis(300)); }
+        }
+        assert!(completion_count > 0, "expected rust-analyzer completion items");
+
+        let mut hover_ready = false;
+        let deadline = Instant::now() + Duration::from_secs(12);
+        while Instant::now() < deadline && !hover_ready {
+            let hover_id = client.hover(&file, 0, 10).unwrap();
+            let hover = wait_response(&mut client, hover_id, 2).expect("hover response");
+            hover_ready = hover.get("result").is_some_and(|result| !result.is_null());
+        }
+        assert!(hover_ready, "expected hover documentation");
+
+        let mut definition_ready = false;
+        let deadline = Instant::now() + Duration::from_secs(12);
+        while Instant::now() < deadline && !definition_ready {
+            let definition_id = client.definition(&file, 1, 30).unwrap();
+            let definition = wait_response(&mut client, definition_id, 2).expect("definition response");
+            definition_ready = definition.get("result").is_some_and(|result| !result.is_null());
+        }
+        assert!(definition_ready, "expected definition location");
+        let _ = fs::remove_dir_all(&root);
+    }
+}

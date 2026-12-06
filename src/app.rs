@@ -3886,6 +3886,11 @@ impl VSCodeClone {
                         items.push((label.to_string(), kind));
                         if items.len() >= 30 { break; }
                     }
+                    if items.is_empty() && message.get("error").is_none() {
+                        // rust-analyzer returns null/empty while the workspace is still indexing;
+                        // clearing the position cache lets the open completion popup retry instead of sticking empty.
+                        self.lsp_last_completion = None;
+                    }
                     self.lsp_completions = items;
                     self.lsp_completion_edits = edits;
                     self.lsp_completion_docs = docs;

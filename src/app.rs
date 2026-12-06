@@ -85,6 +85,91 @@ fn file_icon(name: &str) -> (char, Color32) {
     else { icon(icons::SETI_FILE, rgb(0xd4, 0xd7, 0xd6)) }
 }
 
+fn indentation_width(line: &str) -> usize {
+    line.chars().take_while(|ch| ch.is_whitespace() && *ch != '\n').map(|ch| if ch == '\t' { 4 } else { 1 }).sum()
+}
+
+fn fold_region_end(lines: &[&str], start: usize) -> Option<usize> {
+    let start_text = lines.get(start)?.trim_end();
+    if start_text.is_empty() { return None; }
+    if let Some(level) = start_text.chars().take_while(|ch| *ch == '#').count().checked_sub(1).filter(|_| start_text.starts_with('#')) {
+        for index in start + 1..lines.len() {
+            let trimmed = lines[index].trim_start();
+            let next_level = trimmed.chars().take_while(|ch| *ch == '#').count();
+            if next_level > 0 && next_level <= level + 1 {
+                return (index > start + 1).then_some(index);
+            }
+        }
+        return (lines.len() > start + 1).then_some(lines.len());
+    }
+    let start_indent = indentation_width(lines[start]);
+    let mut saw_content = false;
+    for index in start + 1..lines.len() {
+        let line = lines[index];
+        if line.trim().is_empty() { continue; }
+        let indent = indentation_width(line);
+        if indent <= start_indent {
+            return if saw_content && index > start + 1 { Some(index) } else { None };
+        }
+        saw_content = true;
+    }
+    if saw_content && lines.len() > start + 1 { Some(lines.len()) } else { None }
+}
+
+fn folded_hidden_lines(lines: &[&str], folded: &HashSet<usize>) -> HashSet<usize> {
+    let mut hidden = HashSet::new();
+    for start in folded {
+        if let Some(end) = fold_region_end(lines, *start) {
+            for line in start + 1..end { hidden.insert(line); }
+        }
+    }
+    hidden
+}
+
+fn apply_folding_to_layout(job: &mut egui::text::LayoutJob, text: &str, lines: &[&str], folded: &HashSet<usize>) {
+    if folded.is_empty() { return; }
+    let hidden_lines = folded_hidden_lines(lines, folded);
+    if hidden_lines.is_empty() { return; }
+    let mut byte = 0usize;
+    let mut hidden_ranges = Vec::new();
+    for (index, line) in text.split_inclusive('\n').enumerate() {
+        let end = byte + line.len();
+        if hidden_lines.contains(&index) { hidden_ranges.push((byte, end)); }
+        byte = end;
+    }
+    if byte < text.len() && hidden_lines.contains(&lines.len().saturating_sub(1)) {
+        hidden_ranges.push((byte, text.len()));
+    }
+    if hidden_ranges.is_empty() { return; }
+    let mut points = Vec::new();
+    for section in &job.sections {
+        points.push(section.byte_range.start.0);
+        points.push(section.byte_range.end.0);
+        for (start, end) in &hidden_ranges {
+            if *start > section.byte_range.start.0 && *start < section.byte_range.end.0 { points.push(*start); }
+            if *end > section.byte_range.start.0 && *end < section.byte_range.end.0 { points.push(*end); }
+        }
+    }
+    points.sort_unstable();
+    points.dedup();
+    let mut sections = Vec::new();
+    for pair in points.windows(2) {
+        let (start, end) = (pair[0], pair[1]);
+        if start >= end { continue; }
+        let Some(original) = job.sections.iter().find(|section| start >= section.byte_range.start.0 && end <= section.byte_range.end.0).cloned() else { continue; };
+        let hidden = hidden_ranges.iter().any(|(hidden_start, hidden_end)| start >= *hidden_start && end <= *hidden_end);
+        let mut section = original;
+        section.byte_range = egui::text::ByteIndex(start)..egui::text::ByteIndex(end);
+        if hidden {
+            section.format.font_id.size = 0.0;
+            section.format.line_height = Some(0.0);
+            section.format.color = Color32::TRANSPARENT;
+        }
+        sections.push(section);
+    }
+    if !sections.is_empty() { job.sections = sections; }
+}
+
 fn overlay_alpha(base: u8, t: f32) -> Color32 {
     Color32::from_white_alpha((base as f32 * t.clamp(0.0, 1.0)) as u8)
 }
@@ -279,6 +364,7 @@ struct EditorTab {
     modified_time: Option<std::time::SystemTime>,
     cursor_line: usize,
     cursor_col: usize,
+    folded_lines: HashSet<usize>,
     image: Option<image::RgbaImage>,
 }
 
@@ -299,6 +385,7 @@ impl EditorTab {
             modified_time: None,
             cursor_line: 0,
             cursor_col: 0,
+            folded_lines: HashSet::new(),
             image: None,
         }
     }
@@ -325,6 +412,7 @@ impl EditorTab {
             modified_time: fs::metadata(&path).and_then(|metadata| metadata.modified()).ok(),
             cursor_line: 0,
             cursor_col: 0,
+            folded_lines: HashSet::new(),
             image: image_data,
         }
     }
@@ -345,6 +433,7 @@ impl EditorTab {
             modified_time: None,
             cursor_line: 0,
             cursor_col: 0,
+            folded_lines: HashSet::new(),
             image: None,
         }
     }
@@ -365,6 +454,7 @@ impl EditorTab {
             modified_time: None,
             cursor_line: 0,
             cursor_col: 0,
+            folded_lines: HashSet::new(),
             image: None,
         }
     }
@@ -385,6 +475,7 @@ impl EditorTab {
             modified_time: None,
             cursor_line: 0,
             cursor_col: 0,
+            folded_lines: HashSet::new(),
             image: None,
         }
     }
@@ -4646,8 +4737,15 @@ impl VSCodeClone {
         let text_rect = Rect::from_min_max(Pos2::new(rect.left() + gutter_w, rect.top()), rect.max);
         let line_count = self.tabs.get(self.active_tab).map(|t| editor_line_count(&t.content)).unwrap_or(1);
         let cursor_line = self.tabs.get(self.active_tab).map(|t| t.cursor_line).unwrap_or(0);
+        let overlay_folding_enabled = self.custom_setting("editor.folding", true);
+        let (overlay_folds, cursor_visual_line) = self.tabs.get(self.active_tab).map(|tab| {
+            let lines: Vec<&str> = tab.content.lines().collect();
+            let hidden = if overlay_folding_enabled { folded_hidden_lines(&lines, &tab.folded_lines) } else { HashSet::new() };
+            let visual_cursor = tab.cursor_line.saturating_sub(hidden.iter().filter(|line| **line < tab.cursor_line).count());
+            (tab.folded_lines.clone(), visual_cursor)
+        }).unwrap_or_default();
         if cursor_line < line_count {
-            let y = rect.top() + cursor_line as f32 * LINE_H - self.editor_scroll;
+            let y = rect.top() + cursor_visual_line as f32 * LINE_H - self.editor_scroll;
             p.rect_filled(Rect::from_min_size(Pos2::new(rect.left(), y), Vec2::new(rect.width(), LINE_H)), CornerRadius::ZERO, LINE_HIGHLIGHT);
         }
         let first_line = (self.editor_scroll / LINE_H).floor().max(0.0) as usize;
@@ -4682,6 +4780,8 @@ impl VSCodeClone {
         let line_scroll_remainder = self.editor_scroll - first_line as f32 * LINE_H;
         let indent_char_w = ui.fonts_mut(|f| f.glyph_width(&mono(14.0), 'm'));
         let editor_lines: Vec<&str> = self.tabs.get(self.active_tab).map(|tab| tab.content.lines().collect()).unwrap_or_default();
+        let hidden_editor_lines = if overlay_folding_enabled { folded_hidden_lines(&editor_lines, &overlay_folds) } else { HashSet::new() };
+        let visible_editor_lines: Vec<usize> = (0..line_count).filter(|line| !hidden_editor_lines.contains(line)).collect();
         let cursor_word = self.tabs.get(self.active_tab).map(|tab| word_at(&tab.content, tab.cursor_line, tab.cursor_col)).unwrap_or_default();
         let find_ranges = if self.find_visible && !self.find_query.is_empty() { self.find_matches_detailed() } else { Vec::new() };
         let active_file = self.tabs.get(self.active_tab).and_then(|tab| tab.path.clone());
@@ -4690,16 +4790,17 @@ impl VSCodeClone {
                 if !text_rect.contains(pos) { return None; }
                 let line = ((pos.y - rect.top() + self.editor_scroll) / LINE_H).floor().max(0.0) as usize;
                 let col = ((pos.x - text_rect.left()) / indent_char_w).floor().max(0.0) as usize;
-                editor_lines.get(line).and_then(|text| {
+                visible_editor_lines.get(line).and_then(|logical| editor_lines.get(*logical)).and_then(|text| {
                     url_spans(text).into_iter().find(|(start, end, _)| col >= *start && col < *end).map(|(_, _, url)| url)
                 })
             })
         } else { None };
         let mut toggle_breakpoint = None;
         let mut color_picker_click = None;
+        let mut toggle_fold_line = None;
         for visual_line in 0..((rect.height() / LINE_H) as usize + 2) {
-            let line = first_line + visual_line;
-            if line >= line_count { break; }
+            let visual_index = first_line + visual_line;
+            let Some(line) = visible_editor_lines.get(visual_index).copied() else { break; };
             let y = rect.top() + visual_line as f32 * LINE_H - line_scroll_remainder + LINE_H * 0.5;
             let active = line == cursor_line;
             let gutter_hit = Rect::from_min_size(Pos2::new(rect.left(), y - LINE_H * 0.5), Vec2::new(24.0, LINE_H));
@@ -4722,6 +4823,24 @@ impl VSCodeClone {
             }
             if self.line_numbers_enabled {
                 p.text(Pos2::new(rect.left() + 46.0, y + 1.0), Align2::RIGHT_CENTER, (line + 1).to_string(), mono(12.0), if active { EDITOR_FG } else { Color32::from_rgb(0x85, 0x88, 0x89) });
+            }
+            if overlay_folding_enabled {
+                if let Some(end) = fold_region_end(&editor_lines, line) {
+                    let folded = overlay_folds.contains(&line);
+                    let row_hovered = ui.input(|input| input.pointer.hover_pos()).is_some_and(|pos| pos.y >= y - LINE_H * 0.5 && pos.y < y + LINE_H * 0.5 && pos.x >= rect.left() && pos.x < rect.left() + gutter_w);
+                    if folded || row_hovered {
+                        let fold_rect = Rect::from_center_size(Pos2::new(rect.left() + 57.0, y), Vec2::new(13.0, LINE_H));
+                        let fold_response = ui.interact(fold_rect, ui.id().with(("fold-line", line)), Sense::click());
+                        if fold_response.clicked() { toggle_fold_line = Some((line, folded)); }
+                        p.text(fold_rect.center() + Vec2::new(0.0, -0.5), Align2::CENTER_CENTER, if folded { icons::CHEVRON_RIGHT } else { icons::CHEVRON_DOWN }.to_string(), font(9.0), FG_DIM);
+                        if folded {
+                            let hidden_count = end.saturating_sub(line + 1);
+                            if hidden_count > 0 {
+                                p.text(Pos2::new(rect.left() + gutter_w + 4.0, y), Align2::LEFT_CENTER, "⋯", mono(12.0), FG_DIM);
+                            }
+                        }
+                    }
+                }
             }
             if let Some(text) = editor_lines.get(line) {
                 for (match_index, (match_line, match_col, match_len)) in find_ranges.iter().enumerate() {
@@ -4815,6 +4934,12 @@ impl VSCodeClone {
                         let _ = name;
                     }
                 }
+            }
+        }
+
+        if let Some((line, folded)) = toggle_fold_line {
+            if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                if folded { tab.folded_lines.remove(&line); } else { tab.folded_lines.insert(line); }
             }
         }
 
@@ -4953,6 +5078,7 @@ impl VSCodeClone {
             }
         }
         let parameter_hints_enabled = self.custom_setting("editor.parameterHints.enabled", true);
+        let folding_enabled = self.custom_setting("editor.folding", true);
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
             let extension = Self::syntax_extension_for(tab);
             let is_rust_file = extension == "rs";
@@ -4965,8 +5091,17 @@ impl VSCodeClone {
                 }).collect())
                 .unwrap_or_default();
             let word_wrap = self.word_wrap;
+            let folded_lines = tab.folded_lines.clone();
+            let visual_rows = if folding_enabled {
+                let layout_lines: Vec<&str> = tab.content.lines().collect();
+                editor_line_count(&tab.content).saturating_sub(folded_hidden_lines(&layout_lines, &folded_lines).len()).max(1)
+            } else { line_count };
             let mut layouter = move |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap_width: f32| {
                 let mut job = highlight_job_with_tokens(buf.as_str(), &extension, &semantic_ranges);
+                if folding_enabled {
+                    let layout_lines: Vec<&str> = buf.as_str().lines().collect();
+                    apply_folding_to_layout(&mut job, buf.as_str(), &layout_lines, &folded_lines);
+                }
                 job.wrap.max_width = if word_wrap { wrap_width } else { f32::INFINITY };
                 ui.fonts_mut(|f| f.layout_job(job))
             };
@@ -4985,7 +5120,7 @@ impl VSCodeClone {
                             .font(mono(14.0))
                             .text_color(EDITOR_FG)
                             .desired_width(text_rect.width())
-                            .desired_rows(line_count + 2)
+                            .desired_rows(visual_rows + 2)
                             .layouter(&mut layouter)
                             .show(ui)
                     });

@@ -2412,6 +2412,9 @@ impl VSCodeClone {
         if save_as { self.open_save_as_picker(); }
         if zoom_reset { self.zoom_level = 0; self.save_user_settings(); }
         if zoom_delta != 0 { self.zoom_level = (self.zoom_level + zoom_delta).clamp(-4, 8); self.save_user_settings(); }
+        if new_window {
+            if let Ok(exe) = std::env::current_exe() { let _ = crate::quiet_command(exe).spawn(); }
+        }
         if keyboard_hover {
             if let Some(tab) = self.tabs.get(self.active_tab) {
                 if let Some(path) = tab.path.clone().filter(|path| path.extension().is_some_and(|extension| extension == "rs")) {
@@ -6743,7 +6746,7 @@ impl VSCodeClone {
     fn draw_menu_overlay(&mut self, ui: &mut Ui, root: Rect) {
         let Some(menu) = self.open_menu else { return; };
         let menus: &[(&str, &str)] = match menu {
-            "File" => &[("New Text File", "Ctrl+N"), ("New File...", ""), ("Open File...", "Ctrl+O"), ("Open Folder...", "Ctrl+K Ctrl+O"), ("Open Recent...", "Ctrl+R"), ("Save", "Ctrl+S"), ("Save As...", "Ctrl+Shift+S"), ("Save All", "Ctrl+K S"), ("Close Editor", "Ctrl+W"), ("Reopen Closed Editor", "Ctrl+Shift+T"), ("Exit", "Alt+F4")],
+            "File" => &[("New Text File", "Ctrl+N"), ("New File...", ""), ("New Window", "Ctrl+Shift+N"), ("Open File...", "Ctrl+O"), ("Open Folder...", "Ctrl+K Ctrl+O"), ("Open Recent...", "Ctrl+R"), ("Save", "Ctrl+S"), ("Save As...", "Ctrl+Shift+S"), ("Save All", "Ctrl+K S"), ("Close Editor", "Ctrl+W"), ("Reopen Closed Editor", "Ctrl+Shift+T"), ("Exit", "Alt+F4")],
             "Edit" => &[("Undo", "Ctrl+Z"), ("Redo", "Ctrl+Y"), ("Cut", "Ctrl+X"), ("Copy", "Ctrl+C"), ("Paste", "Ctrl+V"), ("Find", "Ctrl+F")],
             "Selection" => &[("Select All", "Ctrl+A"), ("Copy Line Down", "Shift+Alt+DownArrow"), ("Copy Line Up", "Shift+Alt+UpArrow"), ("Move Line Down", "Alt+DownArrow"), ("Move Line Up", "Alt+UpArrow"), ("Toggle Line Comment", "Ctrl+/")],
             "View" => &[("Command Palette...", "Ctrl+Shift+P"), ("Explorer", "Ctrl+Shift+E"), ("Search", "Ctrl+Shift+F"), ("Terminal", "Ctrl+`"), ("Toggle Side Bar", "Ctrl+B"), ("Toggle Panel", "Ctrl+J"), ("Chat", "Ctrl+Alt+I"), ("Word Wrap", "Alt+Z"), ("Minimap", ""), ("Split Editor", "Ctrl+\\"), ("Zoom In", "Ctrl+="), ("Zoom Out", "Ctrl+-"), ("Reset Zoom", "Ctrl+Shift+0"), ("Toggle Full Screen", "F11")],
@@ -6813,6 +6816,9 @@ impl VSCodeClone {
                     self.untitled_count += 1;
                     self.tabs.push(EditorTab::untitled(self.untitled_count));
                     self.active_tab = self.tabs.len() - 1;
+                }
+                "New Window" => {
+                    if let Ok(exe) = std::env::current_exe() { let _ = crate::quiet_command(exe).spawn(); }
                 }
                 "Open File..." => self.open_file_picker(),
                 "Open Folder..." => self.open_folder_picker(),

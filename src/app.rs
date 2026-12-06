@@ -4386,7 +4386,13 @@ impl VSCodeClone {
         if show_editor_chrome {
             let scroll_rect = Rect::from_min_max(Pos2::new(scrollbar_left, crumb_rect.bottom()), Pos2::new(lane_left, rect.bottom()));
             p.rect_filled(scroll_rect, CornerRadius::ZERO, Color32::from_rgb(0x1e, 0x1e, 0x20));
-            let line_count = self.tabs.get(self.active_tab).map(|t| editor_line_count(&t.content)).unwrap_or(1);
+            let line_count = self.tabs.get(self.active_tab).map(|t| {
+                let logical = editor_line_count(&t.content);
+                if self.custom_setting("editor.folding", true) {
+                    let lines: Vec<&str> = t.content.lines().collect();
+                    logical.saturating_sub(folded_hidden_lines(&lines, &t.folded_lines).len()).max(1)
+                } else { logical }
+            }).unwrap_or(1);
             let content_h = line_count as f32 * LINE_H;
             let visible_h = rect.height().max(1.0);
             let thumb_h = (scroll_rect.height() * visible_h / content_h.max(visible_h)).max(18.0).min(scroll_rect.height());

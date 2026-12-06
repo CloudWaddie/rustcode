@@ -11154,7 +11154,7 @@ fn hex_color_spans(line: &str) -> Vec<(usize, usize, Color32)> {
     let mut out = Vec::new();
     for index in 0..chars.len() {
         if chars[index] != '#' { continue; }
-        let length = chars.iter().skip(index + 1).take_while(|ch| ch.is_ascii_hexdigit()).take(8).count();
+        let length = chars.iter().skip(index + 1).take_while(|ch| ch.is_ascii_hexdigit()).take(9).count();
         if !matches!(length, 3 | 4 | 6 | 8) { continue; }
         let hex: String = chars[index + 1..index + 1 + length].iter().collect();
         let (r, g, b, a) = match length {

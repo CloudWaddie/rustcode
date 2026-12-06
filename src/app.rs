@@ -3627,10 +3627,6 @@ impl VSCodeClone {
             let status_color = if line.starts_with(" M") || line.starts_with("M") { Color32::from_rgb(0xd7,0xba,0x7d) } else { Color32::from_rgb(0x7d,0xb5,0x88) };
             p.text(row.left_center() + Vec2::new(12.0, 0.0), Align2::LEFT_CENTER, path_text.to_string(), font(11.0), FG);
             p.text(row.right_center() + Vec2::new(-10.0, 0.0), Align2::RIGHT_CENTER, line.chars().take(2).collect::<String>().trim().to_string(), font(10.0), status_color);
-            let x_status = line.chars().next().unwrap_or(' ');
-            let y_status = line.chars().nth(1).unwrap_or(' ');
-            let staged = x_status != ' ' && x_status != '?';
-            let unstaged = y_status != ' ' || x_status == '?';
             let discard_rect = Rect::from_center_size(row.right_center() + Vec2::new(-52.0, 0.0), Vec2::splat(17.0));
             let discard_response = Self::hover_response(ui, discard_rect, &format!("git-discard-{line}"));
             Self::paint_hover(ui, &discard_response, discard_rect, 3, 0x18);
@@ -3641,7 +3637,7 @@ impl VSCodeClone {
             let stage_rect = Rect::from_center_size(row.right_center() + Vec2::new(-32.0, 0.0), Vec2::splat(17.0));
             let stage_response = Self::hover_response(ui, stage_rect, &format!("git-stage-{line}"));
             Self::paint_hover(ui, &stage_response, stage_rect, 3, 0x18);
-            p.text(stage_rect.center(), Align2::CENTER_CENTER, if unstaged { "+" } else { "-" }, font(12.0), FG_DIM);
+            p.text(stage_rect.center(), Align2::CENTER_CENTER, if *staged_section { "-" } else { "+" }, font(12.0), FG_DIM);
             if stage_response.clicked() {
                 let operation = if *staged_section { "reset" } else { "add" };
                 let _ = crate::quiet_command("git").arg(operation).arg("--").arg(path_text).current_dir(&self.workspace).output();

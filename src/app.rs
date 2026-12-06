@@ -1406,6 +1406,7 @@ pub struct VSCodeClone {
     smart_home_target: usize,
     clipboard_line_mode: bool,
     select_line_pending: bool,
+    jump_bracket_pending: bool,
     expand_selection_pending: bool,
     shrink_selection_pending: bool,
     lsp_selection_request: Option<(u64, PathBuf, bool)>,
@@ -1707,6 +1708,7 @@ impl VSCodeClone {
             smart_home_target: 0,
             clipboard_line_mode: false,
             select_line_pending: false,
+            jump_bracket_pending: false,
             expand_selection_pending: false,
             shrink_selection_pending: false,
             lsp_selection_request: None,
@@ -3183,6 +3185,7 @@ impl VSCodeClone {
                 "editor.action.sortLinesAscending" => self.sort_lines(true),
                 "editor.action.sortLinesDescending" => self.sort_lines(false),
                 "editor.action.trimTrailingWhitespace" => self.trim_trailing_whitespace(),
+                "editor.action.jumpToBracket" => self.jump_bracket_pending = true,
                 "editor.action.outdentLines" => outdent_line = true,
                 "editor.action.deleteLines" => delete_line = true,
                 "editor.action.copyLinesDownAction" => copy_line = Some(1),
@@ -5307,6 +5310,7 @@ impl VSCodeClone {
             ("editor.action.sortLinesAscending".to_string(), "Sort Lines Ascending".to_string(), "".to_string()),
             ("editor.action.sortLinesDescending".to_string(), "Sort Lines Descending".to_string(), "".to_string()),
             ("editor.action.trimTrailingWhitespace".to_string(), "Trim Trailing Whitespace".to_string(), "".to_string()),
+            ("editor.action.jumpToBracket".to_string(), "Go to Bracket".to_string(), "Ctrl+Shift+\\".to_string()),
             ("workbench.action.quickOpen".to_string(), "Go to File...".to_string(), "Ctrl+P".to_string()),
             ("workbench.action.showCommands".to_string(), "Show All Commands".to_string(), "Ctrl+Shift+P".to_string()),
             ("editor.action.startFindAction".to_string(), "Find".to_string(), "Ctrl+F".to_string()),
@@ -6791,6 +6795,37 @@ impl VSCodeClone {
                     }
                     self.expand_selection_pending = false;
                     self.shrink_selection_pending = false;
+                }
+                if self.jump_bracket_pending {
+                    let chars: Vec<char> = tab.content.chars().collect();
+                    let line_start: usize = tab.content.lines().take(tab.cursor_line).map(|line| line.chars().count() + 1).sum();
+                    let cursor_index = line_start + tab.cursor_col;
+                    if let Some(start_index) = [cursor_index, cursor_index.saturating_sub(1)].into_iter().find(|index| chars.get(*index).is_some_and(|ch| matches!(ch, '(' | ')' | '[' | ']' | '{' | '}'))) {
+                        let start_ch = chars[start_index];
+                        let forward = matches!(start_ch, '(' | '[' | '{');
+                        let (open, close) = match start_ch { '(' | ')' => ('(', ')'), '[' | ']' => ('[', ']'), _ => ('{', '}') };
+                        let mut depth = 0isize;
+                        let mut matched = None;
+                        if forward {
+                            for index in start_index..chars.len() {
+                                if chars[index] == open { depth += 1; }
+                                if chars[index] == close { depth -= 1; }
+                                if depth == 0 { matched = Some(index); break; }
+                            }
+                        } else {
+                            for index in (0..=start_index).rev() {
+                                if chars[index] == close { depth += 1; }
+                                if chars[index] == open { depth -= 1; }
+                                if depth == 0 { matched = Some(index); break; }
+                            }
+                        }
+                        if let Some(target) = matched {
+                            let mut state = output.state.clone();
+                            state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(target))));
+                            state.store(ui.ctx(), output.response.id);
+                        }
+                    }
+                    self.jump_bracket_pending = false;
                 }
                 if self.select_line_pending {
                     let line_count = tab.content.lines().count();

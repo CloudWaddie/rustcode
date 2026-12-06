@@ -3485,6 +3485,33 @@ impl VSCodeClone {
                     }
                     let text = lines.get(li).copied().unwrap_or("");
                     p.text(Pos2::new(pane.left() + gutter_w + 8.0, y + lh / 2.0), Align2::LEFT_CENTER, text, mono_f.clone(), EDITOR_FG());
+                    if changed {
+                        // intra-line highlight: compare with adjacent counterpart row
+                        let counterpart: Option<&str> = if side == 0 {
+                            rows.get(row_index + 1).and_then(|(nlo, nro)| if nlo.is_none() { nro.and_then(|ni| new_lines.get(ni).copied()) } else { None })
+                                .or_else(|| row_index.checked_sub(1).and_then(|pi| rows.get(pi)).and_then(|(plo, pro)| if plo.is_none() { pro.and_then(|ni| new_lines.get(ni).copied()) } else { None }))
+                        } else {
+                            row_index.checked_sub(1).and_then(|pi| rows.get(pi)).and_then(|(plo, pro)| if pro.is_none() { plo.and_then(|ni| old_lines.get(ni).copied()) } else { None })
+                                .or_else(|| rows.get(row_index + 1).and_then(|(nlo, nro)| if nro.is_none() { nlo.and_then(|ni| old_lines.get(ni).copied()) } else { None }))
+                        };
+                        if let Some(other) = counterpart {
+                            let a: Vec<char> = text.chars().collect();
+                            let b: Vec<char> = other.chars().collect();
+                            let mut pre = 0;
+                            while pre < a.len() && pre < b.len() && a[pre] == b[pre] { pre += 1; }
+                            let mut suf = 0;
+                            while suf < a.len() - pre && suf < b.len() - pre && a[a.len() - 1 - suf] == b[b.len() - 1 - suf] { suf += 1; }
+                            let changed_chars = a.len().saturating_sub(pre + suf);
+                            if changed_chars > 0 {
+                                let char_w = ui.fonts_mut(|f| f.glyph_width(&mono_f, 'm'));
+                                let hx = pane.left() + gutter_w + 8.0 + pre as f32 * char_w;
+                                let hw = changed_chars as f32 * char_w;
+                                let strong = if side == 0 { Color32::from_rgba_unmultiplied(0x9b, 0x3c, 0x3e, 90) } else { Color32::from_rgba_unmultiplied(0x3c, 0x7a, 0x46, 90) };
+                                p.rect_filled(Rect::from_min_size(Pos2::new(hx, y + 1.0), Vec2::new(hw, lh - 2.0)), CornerRadius::ZERO, strong);
+                                p.text(Pos2::new(pane.left() + gutter_w + 8.0, y + lh / 2.0), Align2::LEFT_CENTER, text, mono_f.clone(), EDITOR_FG());
+                            }
+                        }
+                    }
                 } else {
                     p.rect_filled(Rect::from_min_size(Pos2::new(pane.left(), y), Vec2::new(pane.width(), lh)), CornerRadius::ZERO, filler);
                 }

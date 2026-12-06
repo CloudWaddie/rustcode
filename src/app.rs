@@ -2318,7 +2318,20 @@ impl VSCodeClone {
             let action = if installed { "Disable" } else { "Install" };
             let action_rect = Rect::from_min_size(Pos2::new(row.right() - 66.0, row.top() + 16.0), Vec2::new(55.0, 20.0));
             if Self::text_button(ui, action_rect, action, &format!("extension-action-{id}"), !installed) {
-                self.extension_installed.insert(id.to_string(), !installed);
+                let now_installed = !installed;
+                self.extension_installed.insert(id.to_string(), now_installed);
+                if *id == "rust-lang.rust-analyzer" {
+                    if now_installed && self.lsp.is_none() && self.lsp_startup.is_none() {
+                        let (tx, rx) = std::sync::mpsc::channel();
+                        let workspace = self.workspace.clone();
+                        std::thread::spawn(move || { let _ = tx.send(LspClient::spawn(&workspace)); });
+                        self.lsp_startup = Some(rx);
+                    } else if !now_installed {
+                        self.lsp = None;
+                        self.lsp_diagnostics.clear();
+                        self.lsp_completions.clear();
+                    }
+                }
             }
             y += 62.0;
         }

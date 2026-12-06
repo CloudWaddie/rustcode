@@ -2645,6 +2645,7 @@ impl VSCodeClone {
                 "workbench.action.terminal.new" => { self.create_terminal(); self.panel_visible = true; self.bottom_tab = 3; }
                 "workbench.action.terminal.clear" => { if let Ok(mut parser) = self.terminal_parser.lock() { parser.process(b"\x1b[2J\x1b[H"); } self.terminal_write_bytes(b"\x0c"); }
                 "workbench.action.terminal.restart" => self.restart_terminal(),
+                "workbench.action.terminal.kill" => self.kill_active_terminal(),
                 "workbench.action.terminal.focusNext" => { let count = self.terminal_sessions.len().max(self.active_terminal + 1); if count > 1 { self.switch_terminal((self.active_terminal + 1) % count); } }
                 "workbench.action.terminal.focusPrevious" => { let count = self.terminal_sessions.len().max(self.active_terminal + 1); if count > 1 { self.switch_terminal((self.active_terminal + count - 1) % count); } }
                 "workbench.action.terminal.split" => self.terminal_split = !self.terminal_split,

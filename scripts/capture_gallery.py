@@ -248,7 +248,7 @@ SCENARIOS = [
     ("autocomplete", "IntelliSense completion popup", [("key", "ctrl+shift+e")] + open_file("sample.rs") + [("click", (620, 210)), ("key", "ctrl+space"), ("sleep", 0.8)]),
     ("file-menu", "File menu dropdown", [("click", (54, 18)), ("sleep", 0.4)]),
     ("editor-context-menu", "Editor context menu", open_file("sample.rs") + [("rightclick", (610, 210)), ("sleep", 0.45)]),
-    ("language-menu", "Language mode selector", [("click", (1320, 888)), ("sleep", 0.45)]),
+    ("language-menu", "Language mode selector", open_file("test.py") + [("click", (1320, 888)), ("sleep", 0.45)]),
     ("editor-selection", "Editor selection and line highlight", open_file("sample.rs") + [("click", (620, 210)), ("keys", ("shift+Down", "shift+Down")), ("sleep", 0.4)]),
     ("multi-cursor", "Multiple cursors and occurrence selection", open_file("sample.rs") + [("click", (620, 210)), ("keys", ("ctrl+d", "ctrl+d")), ("sleep", 0.4)]),
     ("hover-info", "Editor hover information", open_file("sample.rs") + [("mousemove", (500, 300)), ("sleep", 0.4), ("mousemove", (502, 300)), ("sleep", 0.4), ("mousemove", (500, 301)), ("sleep", 1.8)]),

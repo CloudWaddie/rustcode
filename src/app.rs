@@ -7485,12 +7485,18 @@ impl VSCodeClone {
         if ui.input(|i| i.pointer.hover_pos().is_some_and(|pos| rect.contains(pos))) {
             self.settings_scroll = (self.settings_scroll - ui.input(|i| i.smooth_scroll_delta.y)).max(0.0);
         }
+        let tabs_y = rect.top() + 91.0;
+        p.text(Pos2::new(x, tabs_y), Align2::LEFT_CENTER, "User", font(11.5), FG);
+        p.text(Pos2::new(x + 48.0, tabs_y), Align2::LEFT_CENTER, "Workspace", font(11.5), FG_DIM);
+        p.line_segment([Pos2::new(x, tabs_y + 11.0), Pos2::new(x + 24.0, tabs_y + 11.0)], Stroke::new(1.0, ACCENT));
         let content_x = rect.left() + 230.0;
-        let mut y = rect.top() + 103.0 - self.settings_scroll;
+        let mut y = rect.top() + 125.0 - self.settings_scroll;
         p.text(Pos2::new(x, y), Align2::LEFT_CENTER, "Commonly Used", bold(12.5), FG);
         p.text(Pos2::new(x, y + 29.0), Align2::LEFT_CENTER, "Editor", bold(11.5), FG_DIM);
         p.text(Pos2::new(x, y + 57.0), Align2::LEFT_CENTER, "Files", bold(11.5), FG_DIM);
-        p.text(Pos2::new(x, y + 85.0), Align2::LEFT_CENTER, "Workbench", bold(11.5), FG_DIM);
+        for (index, category) in ["Text Editor", "Workbench", "Window", "Chat", "Features", "Application", "Security", "Extensions"].iter().enumerate() {
+            p.text(Pos2::new(x, y + 85.0 + index as f32 * 24.0), Align2::LEFT_CENTER, *category, bold(11.5), FG_DIM);
+        }
         let query = self.settings_query.to_lowercase();
         let rows: &[(&str, &str, &str)] = &[
             ("editor.tabSize", "Editor: Tab Size", "The number of spaces a tab is equal to."),
@@ -7534,13 +7540,13 @@ impl VSCodeClone {
         ];
         for &(id, label, description) in rows {
             if !query.is_empty() && !label.to_lowercase().contains(&query) && !id.contains(&query) { continue; }
-            let row = Rect::from_min_size(Pos2::new(content_x, y), Vec2::new(rect.right() - content_x - 48.0, 55.0));
+            let row = Rect::from_min_size(Pos2::new(content_x, y), Vec2::new(rect.right() - content_x - 48.0, 92.0));
             let response = Self::hover_response(ui, row, &format!("setting-{id}"));
             Self::paint_hover(ui, &response, row, 3, 0x10);
             p.text(row.left_top() + Vec2::new(0.0, 14.0), Align2::LEFT_CENTER, label, bold(12.0), FG);
             p.text(row.left_top() + Vec2::new(0.0, 34.0), Align2::LEFT_CENTER, description, font(11.0), FG_DIM);
             if matches!(id, "editor.fontFamily" | "editor.fontWeight") {
-                let input_rect = Rect::from_min_size(Pos2::new(row.right() - 175.0, row.top() + 16.0), Vec2::new(158.0, 23.0));
+                let input_rect = Rect::from_min_size(Pos2::new(row.left(), row.top() + 50.0), Vec2::new(row.width().min(420.0), 23.0));
                 p.rect_filled(input_rect, CornerRadius::same(2), BG);
                 p.rect_stroke(input_rect, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER), StrokeKind::Inside);
                 let mut value = if id == "editor.fontFamily" { self.editor_font_family.clone() } else { self.editor_font_weight.clone() };
@@ -7559,7 +7565,7 @@ impl VSCodeClone {
                     self.save_user_settings();
                 }
             } else if matches!(id, "editor.tabSize" | "files.autoSaveDelay" | "editor.fontSize" | "editor.lineHeight") {
-                let input_rect = Rect::from_min_size(Pos2::new(row.right() - 90.0, row.top() + 16.0), Vec2::new(72.0, 23.0));
+                let input_rect = Rect::from_min_size(Pos2::new(row.left(), row.top() + 50.0), Vec2::new(120.0, 23.0));
                 p.rect_filled(input_rect, CornerRadius::same(2), BG);
                 p.rect_stroke(input_rect, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER), StrokeKind::Inside);
                 let mut value = match id {
@@ -7586,7 +7592,7 @@ impl VSCodeClone {
                     }
                 }
             } else if id == "files.autoSave" {
-                let mode_rect = Rect::from_min_size(Pos2::new(row.right() - 160.0, row.top() + 16.0), Vec2::new(145.0, 23.0));
+                let mode_rect = Rect::from_min_size(Pos2::new(row.left(), row.top() + 50.0), Vec2::new(240.0, 23.0));
                 let mode_response = Self::hover_response(ui, mode_rect, "settings-auto-save-mode");
                 p.rect_filled(mode_rect, CornerRadius::same(2), BG);
                 p.rect_stroke(mode_rect, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER), StrokeKind::Inside);
@@ -7613,7 +7619,7 @@ impl VSCodeClone {
                     }
                 }
             } else if id == "workbench.colorTheme" {
-                let theme_rect = Rect::from_min_size(Pos2::new(row.right() - 160.0, row.top() + 16.0), Vec2::new(145.0, 23.0));
+                let theme_rect = Rect::from_min_size(Pos2::new(row.left(), row.top() + 50.0), Vec2::new(240.0, 23.0));
                 p.rect_filled(theme_rect, CornerRadius::same(2), BG);
                 p.rect_stroke(theme_rect, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER), StrokeKind::Inside);
                 p.text(theme_rect.left_center() + Vec2::new(9.0, 0.0), Align2::LEFT_CENTER, "2026 Dark", font(11.0), FG);
@@ -7630,7 +7636,7 @@ impl VSCodeClone {
                     "files.autoSave" => self.auto_save,
                     _ => *self.custom_settings.get(id).unwrap_or(&true),
                 };
-                let check_rect = Rect::from_center_size(Pos2::new(row.right() - 24.0, row.top() + 27.0), Vec2::new(17.0, 17.0));
+                let check_rect = Rect::from_center_size(Pos2::new(row.left() + 9.0, row.top() + 61.0), Vec2::new(17.0, 17.0));
                 p.rect_filled(check_rect, CornerRadius::same(3), if checked { ACCENT } else { BG });
                 p.rect_stroke(check_rect, CornerRadius::same(3), Stroke::new(1.0, if checked { ACCENT } else { INPUT_BORDER }), StrokeKind::Inside);
                 if checked { p.text(check_rect.center(), Align2::CENTER_CENTER, icons::CHECK.to_string(), font(10.0), Color32::WHITE); }
@@ -7652,7 +7658,7 @@ impl VSCodeClone {
                     self.save_user_settings();
                 }
             }
-            y += 59.0;
+            y += 96.0;
         }
     }
 

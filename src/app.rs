@@ -3955,6 +3955,13 @@ impl VSCodeClone {
             if std::env::var_os("RUST_CODE_LSP_LOG").is_some() {
                 eprintln!("lsp message: {}", serde_json::to_string(&message).unwrap_or_default().chars().take(500).collect::<String>());
             }
+            if message.get("method").and_then(serde_json::Value::as_str) == Some("workspace/applyEdit") {
+                let applied = message.get("params").and_then(|params| params.get("edit")).is_some_and(|edit| self.apply_rename_workspace_edit(edit));
+                if let Some(request_id) = message.get("id").and_then(serde_json::Value::as_u64) {
+                    if let Some(lsp) = &mut self.lsp { let _ = lsp.respond(request_id, serde_json::json!({"applied": applied})); }
+                }
+                continue;
+            }
             if message.get("method").and_then(serde_json::Value::as_str) == Some("textDocument/publishDiagnostics") {
                 if let Some(params) = message.get("params") {
                     if let Some(path) = params.get("uri").and_then(serde_json::Value::as_str).and_then(path_from_file_uri) {
@@ -4161,7 +4168,9 @@ impl VSCodeClone {
                 for action in message.get("result").and_then(serde_json::Value::as_array).into_iter().flatten() {
                     let Some(title) = action.get("title").and_then(serde_json::Value::as_str) else { continue; };
                     if let Some(edit) = action.get("edit") {
-                        actions.push((title.to_string(), edit.clone()));
+                        actions.push((title.to_string(), serde_json::json!({"edit": edit.clone()})));
+                    } else if let Some(command) = action.get("command") {
+                        actions.push((title.to_string(), serde_json::json!({"command": command.clone()})));
                     }
                     if actions.len() >= 8 { break; }
                 }
@@ -4837,8 +4846,16 @@ Log (Extension Host): No extension host running".to_string(),
             if response.clicked() || (index == 0 && ui.input(|i| i.key_pressed(Key::Enter))) { apply_index = Some(index); }
         }
         if let Some(index) = apply_index {
-            if let Some((_, edit)) = self.lsp_code_actions.get(index).cloned() {
-                self.apply_rename_workspace_edit(&edit);
+            if let Some((_, payload)) = self.lsp_code_actions.get(index).cloned() {
+                if let Some(edit) = payload.get("edit") {
+                    self.apply_rename_workspace_edit(edit);
+                } else if let Some(command) = payload.get("command") {
+                    let name = command.get("command").and_then(serde_json::Value::as_str).unwrap_or("");
+                    let arguments = command.get("arguments").and_then(serde_json::Value::as_array).cloned().unwrap_or_default();
+                    if !name.is_empty() {
+                        if let Some(lsp) = &mut self.lsp { let _ = lsp.execute_command(name, arguments); }
+                    }
+                }
             }
             self.code_action_open = false;
         }

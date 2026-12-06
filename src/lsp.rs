@@ -217,6 +217,10 @@ impl LspClient {
         })).ok()
     }
 
+    pub fn execute_command(&mut self, command: &str, arguments: Vec<Value>) -> Option<u64> {
+        self.request("workspace/executeCommand", json!({"command": command, "arguments": arguments})).ok()
+    }
+
     pub fn completion(&mut self, path: &Path, line: usize, character: usize) -> Option<u64> {
         self.request("textDocument/completion", json!({
             "textDocument": {"uri": file_uri(path)},

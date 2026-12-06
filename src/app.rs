@@ -155,6 +155,7 @@ struct EditorTab {
     modified_time: Option<std::time::SystemTime>,
     cursor_line: usize,
     cursor_col: usize,
+    image: Option<image::RgbaImage>,
 }
 
 impl EditorTab {
@@ -174,11 +175,14 @@ impl EditorTab {
             modified_time: None,
             cursor_line: 0,
             cursor_col: 0,
+            image: None,
         }
     }
 
     fn file(path: PathBuf) -> Self {
-        let raw_content = fs::read_to_string(&path).unwrap_or_default();
+        let is_image = matches!(path.extension().and_then(|extension| extension.to_str()).map(str::to_ascii_lowercase).as_deref(), Some("png" | "jpg" | "jpeg" | "gif" | "bmp" | "ico"));
+        let image_data = if is_image { image::open(&path).ok().map(|image| image.to_rgba8()) } else { None };
+        let raw_content = if image_data.is_some() { String::new() } else { fs::read_to_string(&path).unwrap_or_default() };
         let crlf = raw_content.contains("\r\n");
         let content = raw_content.replace("\r\n", "\n");
         let title = path.file_name().unwrap_or_default().to_string_lossy().to_string();
@@ -190,13 +194,14 @@ impl EditorTab {
             welcome: false,
             settings_ui: false,
             keybindings_ui: false,
-            read_only: false,
+            read_only: image_data.is_some(),
             pinned: false,
             language_override: None,
             crlf,
             modified_time: fs::metadata(&path).and_then(|metadata| metadata.modified()).ok(),
             cursor_line: 0,
             cursor_col: 0,
+            image: image_data,
         }
     }
 
@@ -216,6 +221,7 @@ impl EditorTab {
             modified_time: None,
             cursor_line: 0,
             cursor_col: 0,
+            image: None,
         }
     }
 
@@ -235,6 +241,7 @@ impl EditorTab {
             modified_time: None,
             cursor_line: 0,
             cursor_col: 0,
+            image: None,
         }
     }
 
@@ -254,6 +261,7 @@ impl EditorTab {
             modified_time: None,
             cursor_line: 0,
             cursor_col: 0,
+            image: None,
         }
     }
 
@@ -556,6 +564,7 @@ pub struct VSCodeClone {
     git_status_cache: String,
     git_branch_cache: String,
     git_diff_cache: HashMap<PathBuf, Vec<(usize, char)>>,
+    image_textures: HashMap<PathBuf, egui::TextureHandle>,
     workspace_tree_signature: Option<u64>,
     breakpoints: HashMap<PathBuf, HashSet<usize>>,
     launch_configuration_selected: usize,
@@ -782,6 +791,7 @@ impl VSCodeClone {
             git_status_cache: String::new(),
             git_branch_cache: String::new(),
             git_diff_cache: HashMap::new(),
+            image_textures: HashMap::new(),
             workspace_tree_signature: None,
             breakpoints: HashMap::new(),
             launch_configuration_selected: 0,
@@ -3169,7 +3179,9 @@ impl VSCodeClone {
 
         let body_top = if settings_tab || keybindings_tab { crumb_rect.top() } else { crumb_rect.bottom() };
         let editor_body = Rect::from_min_max(Pos2::new(rect.left() + 5.0, body_top), Pos2::new(rect.right(), rect.bottom()));
-        if self.tabs.get(self.active_tab).map(|t| t.welcome).unwrap_or(true) {
+        if self.tabs.get(self.active_tab).is_some_and(|tab| tab.image.is_some()) {
+            self.draw_image_viewer(ui, editor_body);
+        } else if self.tabs.get(self.active_tab).map(|t| t.welcome).unwrap_or(true) {
             self.draw_welcome(ui, editor_body);
         } else if settings_tab {
             self.draw_settings_editor(ui, editor_body);
@@ -3257,6 +3269,23 @@ impl VSCodeClone {
         }
     }
 
+
+    fn draw_image_viewer(&mut self, ui: &mut Ui, rect: Rect) {
+        let p = ui.painter().clone();
+        p.rect_filled(rect, CornerRadius::ZERO, EDITOR_BG);
+        let Some((path, image)) = self.tabs.get(self.active_tab).and_then(|tab| tab.path.clone().zip(tab.image.clone())) else { return; };
+        let (width, height) = (image.width() as usize, image.height() as usize);
+        let texture = self.image_textures.entry(path).or_insert_with(|| {
+            let color = egui::ColorImage::from_rgba_unmultiplied([width, height], image.as_raw());
+            ui.ctx().load_texture("editor-image", color, egui::TextureOptions::LINEAR)
+        }).clone();
+        let scale = ((rect.width() - 70.0) / width as f32).min((rect.height() - 90.0) / height as f32).min(1.0).max(0.02);
+        let size = Vec2::new(width as f32 * scale, height as f32 * scale);
+        let image_rect = Rect::from_center_size(rect.center(), size);
+        p.image(texture.id(), image_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+        p.rect_stroke(image_rect, CornerRadius::ZERO, Stroke::new(1.0, BORDER), StrokeKind::Inside);
+        p.text(Pos2::new(rect.center().x, image_rect.bottom() + 23.0), Align2::CENTER_CENTER, format!("{width} × {height}"), font(11.5), FG_DIM);
+    }
 
     fn draw_keybindings_editor(&mut self, ui: &mut Ui, rect: Rect) {
         let p = ui.painter().clone();

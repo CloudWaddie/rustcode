@@ -79,7 +79,7 @@ Development executables under Cargo's `target/` directory are not overwritten. S
 - Find and replace inside the active editor, including match highlighting, navigation, and scrolling.
 - Workspace search with case-sensitive, whole-word, and regular-expression modes plus mode-aware replace-all.
 - Command palette with recent-file-prioritized quick file open, go-to-line, workbench layout commands, editor commands, settings, terminal, Markdown preview, and Welcome commands.
-- Markdown preview with headings, wrapping, bullets, numbered lists, blockquotes, code blocks, horizontal rules, links, and inline formatting cleanup.
+- Image preview for PNG/JPEG/GIF/BMP/ICO files plus Markdown preview with headings, wrapping, bullets, numbered lists, blockquotes, code blocks, horizontal rules, links, and inline formatting cleanup.
 - Persistent workbench zoom controls plus a searchable Keyboard Shortcuts editor and interactive Settings editor with persistent minimap, inlay-hint, line-number, auto-save, and format-on-save settings, plus an editable user `settings.json`.
 - Source-control sidebar with repository status, current-branch display, commit/pull/push actions, and editor gutter indicators for added/modified/deleted lines.
 - Bottom panel tabs and a PTY-backed terminal with ANSI/true-color rendering, shell interaction, control keys, cursor display, working-directory continuity, mouse-wheel scrollback, and resizable terminal geometry. `.vscode/tasks.json` task picker, build tasks, and test tasks run in the terminal with Ctrl+Shift+B or the Command Palette.

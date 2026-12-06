@@ -6767,6 +6767,17 @@ impl VSCodeClone {
                             _ => {}
                         }
                     } else {
+                        if modifiers.alt {
+                            match key {
+                                Key::ArrowLeft => bytes.extend_from_slice(b"\x1b[1;3D"),
+                                Key::ArrowRight => bytes.extend_from_slice(b"\x1b[1;3C"),
+                                Key::ArrowUp => bytes.extend_from_slice(b"\x1b[1;3A"),
+                                Key::ArrowDown => bytes.extend_from_slice(b"\x1b[1;3B"),
+                                Key::Backspace => bytes.extend_from_slice(b"\x1b\x7f"),
+                                _ => {}
+                            }
+                            if !bytes.is_empty() { continue; }
+                        }
                         match key {
                             Key::Enter => bytes.push(b'\r'),
                             Key::Backspace => bytes.push(0x7f),

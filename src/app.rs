@@ -5563,9 +5563,10 @@ impl VSCodeClone {
                 p.rect_filled(input_rect, CornerRadius::ZERO, BG);
                 p.text(input_body.left_center() + Vec2::new(2.0, 0.0), Align2::LEFT_CENTER, ">", mono(11.5), FG_DIM);
                 let mut submit = false;
+                let enter_pressed = ui.input(|i| i.key_pressed(Key::Enter));
                 ui.scope_builder(UiBuilder::new().max_rect(Rect::from_min_max(input_body.left_top() + Vec2::new(16.0, 0.0), input_body.max)), |ui| {
                     let response = ui.add(egui::TextEdit::singleline(&mut self.debug_console_input).frame(Frame::NONE).margin(Margin::ZERO).font(mono(11.5)).text_color(FG).hint_text("Evaluate expression"));
-                    if response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) { submit = true; }
+                    if response.lost_focus() && enter_pressed { submit = true; }
                 });
                 if submit && !self.debug_console_input.trim().is_empty() {
                     let expression = self.debug_console_input.trim().to_string();
@@ -5701,9 +5702,10 @@ impl VSCodeClone {
             p.text(chip.left_center() + Vec2::new(52.0, 0.0), Align2::LEFT_CENTER, tab.title.clone(), italic(11.0), FG);
         }
         let chat_edit = Rect::from_min_size(input.left_top() + Vec2::new(6.0, 33.0), Vec2::new(input.width() - 19.0, 33.0));
+        let enter_pressed = ui.input(|i| i.key_pressed(Key::Enter));
         ui.scope_builder(UiBuilder::new().max_rect(chat_edit).layout(Layout::left_to_right(Align::Center)), |ui| {
             let response = ui.add(egui::TextEdit::singleline(&mut self.chat_input).frame(Frame::NONE).margin(Margin::ZERO).font(font(11.0)).text_color(FG).hint_text("Chat with Copilot").desired_width(chat_edit.width()));
-            if response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !self.chat_input.trim().is_empty() {
+            if response.lost_focus() && enter_pressed && !self.chat_input.trim().is_empty() {
                 let prompt = self.chat_input.trim().to_string();
                 self.chat_messages.push(("You".into(), prompt.clone()));
                 self.chat_messages.push(("Copilot".into(), "Sign in or add a model to use Copilot chat.".into()));

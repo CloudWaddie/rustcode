@@ -2304,6 +2304,24 @@ impl VSCodeClone {
         if let Some(tab) = self.tabs.get_mut(self.active_tab) { tab.folded_lines.clear(); }
     }
 
+    fn transform_selection_case(&mut self, uppercase: bool) {
+        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            if tab.read_only { return; }
+            let mut chars: Vec<char> = tab.content.chars().collect();
+            let (start, end) = if self.editor_selection_len > 0 {
+                (self.editor_selection_start.min(chars.len()), self.editor_selection_end.min(chars.len()))
+            } else if let Some((word_start, word_end, _)) = word_span_at(&tab.content, tab.cursor_line, tab.cursor_col) {
+                let line_start: usize = tab.content.lines().take(tab.cursor_line).map(|line| line.chars().count() + 1).sum();
+                (line_start + word_start, line_start + word_end)
+            } else { return };
+            if end <= start { return; }
+            for ch in &mut chars[start..end] {
+                *ch = if uppercase { ch.to_ascii_uppercase() } else { ch.to_ascii_lowercase() };
+            }
+            tab.content = chars.into_iter().collect();
+        }
+    }
+
     fn convert_indentation(&mut self, to_spaces: bool) {
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
             let trailing_newline = tab.content.ends_with('\n');
@@ -3116,6 +3134,8 @@ impl VSCodeClone {
                 "editor.action.indentLines" => indent_line = true,
                 "editor.action.indentationToSpaces" => self.convert_indentation(true),
                 "editor.action.indentationToTabs" => self.convert_indentation(false),
+                "editor.action.transformToUppercase" => self.transform_selection_case(true),
+                "editor.action.transformToLowercase" => self.transform_selection_case(false),
                 "editor.action.outdentLines" => outdent_line = true,
                 "editor.action.deleteLines" => delete_line = true,
                 "editor.action.copyLinesDownAction" => copy_line = Some(1),
@@ -5233,6 +5253,8 @@ impl VSCodeClone {
             ("editor.action.moveLinesUpAction".to_string(), "Move Line Up".to_string(), "Alt+Up".to_string()),
             ("editor.action.indentationToSpaces".to_string(), "Convert Indentation to Spaces".to_string(), "".to_string()),
             ("editor.action.indentationToTabs".to_string(), "Convert Indentation to Tabs".to_string(), "".to_string()),
+            ("editor.action.transformToUppercase".to_string(), "Transform to Uppercase".to_string(), "".to_string()),
+            ("editor.action.transformToLowercase".to_string(), "Transform to Lowercase".to_string(), "".to_string()),
             ("workbench.action.quickOpen".to_string(), "Go to File...".to_string(), "Ctrl+P".to_string()),
             ("workbench.action.showCommands".to_string(), "Show All Commands".to_string(), "Ctrl+Shift+P".to_string()),
             ("editor.action.startFindAction".to_string(), "Find".to_string(), "Ctrl+F".to_string()),

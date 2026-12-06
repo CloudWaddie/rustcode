@@ -283,8 +283,9 @@ impl ExtensionHostManager {
         let script = self.root.join("_extension_host.js");
         if fs::write(&script, HOST_SCRIPT).is_err() { return false; }
         let extension_dir = info.root.join("extension");
+        let settings = self.root.parent().unwrap_or_else(|| self.root.as_path()).join("settings.json");
         let mut command = crate::quiet_command("node");
-        command.arg(script).arg(&extension_dir).arg(self.workspace.as_deref().unwrap_or_else(|| extension_dir.as_path())).arg(self.root.parent().unwrap_or(self.root.as_path()).join("settings.json"))
+        command.arg(script).arg(&extension_dir).arg(self.workspace.as_deref().unwrap_or_else(|| extension_dir.as_path())).arg(settings).arg(self.root.parent().unwrap_or(self.root.as_path()).join("settings.json"))
             .current_dir(&extension_dir)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

@@ -493,6 +493,21 @@ struct Row {
     depth: usize,
 }
 
+fn glob_pattern_match(patterns: &str, path: &str) -> bool {
+    let path = path.replace('\\', "/");
+    patterns.split(',').map(str::trim).filter(|pattern| !pattern.is_empty()).any(|pattern| {
+        let mut regex = String::new();
+        for ch in pattern.chars() {
+            match ch {
+                '*' => regex.push_str(".*"),
+                '?' => regex.push('.'),
+                ch => regex.push_str(&regex::escape(&ch.to_string())),
+            }
+        }
+        regex::Regex::new(&format!("(^|/){regex}$")).is_ok_and(|re| re.is_match(&path))
+    })
+}
+
 fn collect_rows(nodes: &[FileNode], expanded: &HashSet<PathBuf>, depth: usize, out: &mut Vec<Row>) {
     for node in nodes {
         out.push(Row {
@@ -541,6 +556,8 @@ pub struct VSCodeClone {
     search_regex: bool,
     search_focus: bool,
     search_replace_focus: bool,
+    search_include: String,
+    search_exclude: String,
     replace_query: String,
     find_visible: bool,
     find_replace_open: bool,
@@ -770,6 +787,8 @@ impl VSCodeClone {
             search_regex: false,
             search_focus: false,
             search_replace_focus: false,
+            search_include: String::new(),
+            search_exclude: String::new(),
             replace_query: String::new(),
             find_visible: false,
             find_replace_open: false,
@@ -2926,7 +2945,16 @@ impl VSCodeClone {
         if Self::text_button(ui, replace_button, "Replace All", "replace-all", false) && !self.search_query.is_empty() {
             self.confirm_replace_all = true;
         }
-        let mut result_y = replace_input.bottom() + 16.0;
+        for (index, (label, value)) in [("files to include", 0usize), ("files to exclude", 1usize)].iter().enumerate() {
+            let input = Rect::from_min_size(Pos2::new(replace_input.left(), replace_input.bottom() + 4.0 + index as f32 * 24.0), Vec2::new(replace_input.width() + 76.0, 20.0));
+            p.rect_filled(input, CornerRadius::same(2), BG);
+            p.rect_stroke(input, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER), StrokeKind::Inside);
+            ui.scope_builder(UiBuilder::new().max_rect(input.shrink2(Vec2::new(6.0, 1.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
+                let target = if *value == 0 { &mut self.search_include } else { &mut self.search_exclude };
+                ui.add(egui::TextEdit::singleline(target).frame(Frame::NONE).margin(Margin::ZERO).font(font(10.5)).text_color(FG).hint_text(*label));
+            });
+        }
+        let mut result_y = replace_input.bottom() + 68.0;
         if !self.search_query.is_empty() {
             let results = self.reference_results.clone().unwrap_or_else(|| self.search_files());
             p.text(Pos2::new(rect.left() + 16.0, result_y), Align2::LEFT_CENTER, format!("{} results in {} files", results.len(), results.iter().map(|r| r.0.clone()).collect::<HashSet<_>>().len()), font(11.0), FG_DIM);
@@ -2956,14 +2984,19 @@ impl VSCodeClone {
         let source = if self.search_whole_word { format!(r"\b(?:{source})\b") } else { source };
         let Some(re) = RegexBuilder::new(&source).case_insensitive(!self.search_case_sensitive).build().ok() else { return; };
         let replacement = self.replace_query.clone();
-        fn walk(path: &Path, re: &regex::Regex, replacement: &str) {
+        let include = self.search_include.clone();
+        let exclude = self.search_exclude.clone();
+        let workspace = self.workspace.clone();
+        fn walk(path: &Path, re: &regex::Regex, replacement: &str, include: &str, exclude: &str, workspace: &Path) {
             if let Ok(entries) = fs::read_dir(path) {
                 for entry in entries.flatten() {
                     let p = entry.path();
                     let name = entry.file_name().to_string_lossy().to_string();
                     if name.starts_with('.') || name == "target" || name == "node_modules" { continue; }
-                    if p.is_dir() { walk(&p, re, replacement); }
+                    if p.is_dir() { walk(&p, re, replacement, include, exclude, workspace); }
                     else if p.is_file() && p.metadata().map(|m| m.len() < 512_000).unwrap_or(false) {
+                        let relative = p.strip_prefix(workspace).unwrap_or(&p).to_string_lossy();
+                        if (!include.is_empty() && !glob_pattern_match(include, &relative)) || (!exclude.is_empty() && glob_pattern_match(exclude, &relative)) { continue; }
                         if let Ok(text) = fs::read_to_string(&p) {
                             if re.is_match(&text) {
                                 let _ = fs::write(&p, re.replace_all(&text, replacement).as_ref());
@@ -2973,7 +3006,7 @@ impl VSCodeClone {
                 }
             }
         }
-        walk(&self.workspace, &re, &replacement);
+        walk(&self.workspace, &re, &replacement, &include, &exclude, &workspace);
         self.refresh_files();
         for tab in &mut self.tabs {
             if let Some(path) = &tab.path {
@@ -3008,7 +3041,10 @@ impl VSCodeClone {
         let regex = if self.search_regex {
             RegexBuilder::new(&query).case_insensitive(!self.search_case_sensitive).build().ok()
         } else { None };
-        lines.into_iter().filter(|(_, _, line)| {
+        lines.into_iter().filter(|(path, _, line)| {
+            let relative = path.strip_prefix(&self.workspace).unwrap_or(path).to_string_lossy();
+            if !self.search_include.is_empty() && !glob_pattern_match(&self.search_include, &relative) { return false; }
+            if !self.search_exclude.is_empty() && glob_pattern_match(&self.search_exclude, &relative) { return false; }
             if let Some(re) = &regex { return re.is_match(line); }
             let (haystack, needle) = if self.search_case_sensitive { (line.clone(), query.clone()) } else { (line.to_lowercase(), query.to_lowercase()) };
             if !self.search_whole_word { return haystack.contains(&needle); }

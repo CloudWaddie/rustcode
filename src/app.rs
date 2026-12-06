@@ -12939,9 +12939,6 @@ impl VSCodeClone {
         } else if !query.starts_with(':') {
             let mut paths = Vec::new();
             if query.is_empty() {
-                for path in self.recent_workspaces.iter().filter(|path| path.is_dir() && **path != self.workspace).take(5) {
-                    entries.push((format!("{}  —  recent folder", path.file_name().unwrap_or_default().to_string_lossy()), format!("workspace:{}", path.display())));
-                }
                 for path in &self.recent_files {
                     if path.starts_with(&self.workspace) && path.is_file() && !paths.contains(path) { paths.push(path.clone()); }
                 }
@@ -12953,6 +12950,11 @@ impl VSCodeClone {
                 let relative = path.strip_prefix(&self.workspace).unwrap_or(&path).to_string_lossy().to_string();
                 if fuzzy_score(&query, &relative).is_some() {
                     entries.push((relative, format!("file:{}", path.display())));
+                }
+            }
+            if query.is_empty() {
+                for path in self.recent_workspaces.iter().filter(|path| path.is_dir() && **path != self.workspace).take(5) {
+                    entries.push((format!("{}  —  recent folder", path.file_name().unwrap_or_default().to_string_lossy()), format!("workspace:{}", path.display())));
                 }
             }
         }
@@ -12969,7 +12971,7 @@ impl VSCodeClone {
         p.rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, BORDER), StrokeKind::Inside);
         let input_rect = Rect::from_min_size(Pos2::new(rect.left() + 2.0, rect.top() + 2.0), Vec2::new(rect.width() - 4.0, 29.0));
         ui.scope_builder(UiBuilder::new().max_rect(input_rect.shrink2(Vec2::new(8.0, 3.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
-            let out = ui.add(egui::TextEdit::singleline(&mut self.command_query).frame(Frame::NONE).margin(Margin::ZERO).font(font(13.0)).text_color(FG).hint_text("Type a command or search"));
+            let out = ui.add(egui::TextEdit::singleline(&mut self.command_query).frame(Frame::NONE).margin(Margin::ZERO).font(font(13.0)).text_color(FG).hint_text(if command_mode { "Type a command or search" } else { "Search files by name (append : to go to line or @ to go to symbol)" }));
             out.request_focus();
         });
         p.rect_stroke(input_rect, CornerRadius::same(2), Stroke::new(1.0, ACCENT), StrokeKind::Inside);
@@ -12980,7 +12982,14 @@ impl VSCodeClone {
             if selected { p.rect_filled(rr, CornerRadius::ZERO, BUTTON); }
             let response = Self::hover_response(ui, rr, &format!("palette-{i}"));
             if response.hovered() && !selected { Self::paint_hover(ui, &response, rr, 3, 0x10); }
-            p.text(rr.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, label.clone(), font(12.5), FG);
+            let mut text_x = 8.0;
+            if let Some(file_path) = action.strip_prefix("file:") {
+                let name = Path::new(file_path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                let (icon, color) = file_icon(&name);
+                p.text(rr.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, icon.to_string(), seti_font(11.0), color);
+                text_x = 24.0;
+            }
+            p.text(rr.left_center() + Vec2::new(text_x, 0.0), Align2::LEFT_CENTER, label.clone(), font(12.5), FG);
             let keybinding = match label.as_str() {
                 "Add Cursor Above" => "Shift + Alt + UpArrow",
                 "Add Cursor Below" => "Shift + Alt + DownArrow",

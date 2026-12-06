@@ -339,8 +339,6 @@ const vscode = {
       send({ type: 'registerHoverProvider', id, languages });
       return makeDisposable(() => { hoverProviders.delete(id); send({ type: 'unregisterHoverProvider', id }); });
     },
-    registerDefinitionProvider() { return makeDisposable(() => {}); },
-    registerCodeActionsProvider() { return makeDisposable(() => {}); },
     registerDocumentFormattingEditProvider(selector, provider) {
       const id = nextProviderId++;
       const selectors = Array.isArray(selector) ? selector : [selector];

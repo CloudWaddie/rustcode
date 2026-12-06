@@ -2635,6 +2635,13 @@ impl VSCodeClone {
                 "workbench.action.splitEditor" => split_editor = true,
                 "workbench.action.terminal.toggleTerminal" => terminal_toggle = true,
                 "workbench.action.terminal.new" => { self.create_terminal(); self.panel_visible = true; self.bottom_tab = 3; }
+                "workbench.action.terminal.clear" => { if let Ok(mut parser) = self.terminal_parser.lock() { parser.process(b"\x1b[2J\x1b[H"); } self.terminal_write_bytes(b"\x0c"); }
+                "workbench.action.terminal.restart" => self.restart_terminal(),
+                "workbench.action.terminal.split" => self.terminal_split = !self.terminal_split,
+                "workbench.action.toggleStatusbarVisibility" => { let enabled = !self.custom_setting("workbench.statusBar.visible", true); self.custom_settings.insert("workbench.statusBar.visible".into(), enabled); self.save_user_settings(); }
+                "workbench.action.zoomIn" => { self.zoom_level = (self.zoom_level + 1).min(8); self.save_user_settings(); }
+                "workbench.action.zoomOut" => { self.zoom_level = (self.zoom_level - 1).max(-5); self.save_user_settings(); }
+                "workbench.action.zoomReset" => { self.zoom_level = 0; self.save_user_settings(); }
                 "workbench.action.gotoSymbol" => document_symbols = true,
                 "workbench.action.showAllSymbols" => workspace_symbols = true,
                 "editor.action.revealDefinition" => go_definition = true,

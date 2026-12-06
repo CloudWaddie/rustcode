@@ -2847,6 +2847,10 @@ impl VSCodeClone {
                 _ => self.notify(format!("Unsupported keybinding command: {command}")),
             }
         }
+        if select_word { self.select_word_pending = true; }
+        if select_line { self.select_line_pending = true; }
+        if expand_selection { self.expand_selection_pending = true; }
+        if shrink_selection { self.shrink_selection_pending = true; }
         if clear_cursors {
             if let Some(tab) = self.tabs.get_mut(self.active_tab) {
                 tab.extra_cursors.clear();

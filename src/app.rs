@@ -3210,6 +3210,10 @@ impl VSCodeClone {
             let file = path.to_string_lossy().to_string();
             if enabled { client.insert_breakpoint(&file, line); } else { client.clear_breakpoint(&file, line); }
         }
+        if let Some(client) = &mut self.dap_client {
+            let lines: Vec<usize> = self.breakpoints.get(&path).map(|lines| lines.iter().copied().filter(|line| !self.disabled_breakpoints.get(&path).is_some_and(|disabled| disabled.contains(line))).collect()).unwrap_or_default();
+            client.set_breakpoints(&path, &lines);
+        }
     }
 
     fn toggle_breakpoint(&mut self) {
@@ -10821,6 +10825,8 @@ impl VSCodeClone {
                     if let Some(client) = &mut self.debug_client {
                         let token = client.evaluate(&expression);
                         self.debug_eval_requests.insert(token, expression);
+                    } else if let Some(client) = &mut self.dap_client {
+                        client.evaluate(&expression, self.dap_frame_id);
                     } else { self.output_log.push("No active debug session.".into()); }
                     self.debug_console_input.clear();
                 }

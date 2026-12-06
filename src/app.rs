@@ -6603,6 +6603,15 @@ impl VSCodeClone {
         self.ensure_terminal();
     }
 
+    fn terminal_paste_text(&mut self, text: &str) {
+        let bracketed = self.terminal_parser.lock().ok().map(|parser| parser.screen().bracketed_paste()).unwrap_or(false);
+        let mut bytes = Vec::new();
+        if bracketed { bytes.extend_from_slice(b"\x1b[200~"); }
+        bytes.extend_from_slice(text.as_bytes());
+        if bracketed { bytes.extend_from_slice(b"\x1b[201~"); }
+        self.terminal_write_bytes(&bytes);
+    }
+
     fn terminal_write_bytes(&mut self, bytes: &[u8]) {
         self.ensure_terminal();
         if let Some(stdin) = &mut self.terminal_stdin {
@@ -6862,11 +6871,7 @@ impl VSCodeClone {
                             Key::End => bytes.extend_from_slice(if application_cursor { b"\x1bOF".as_slice() } else { b"\x1b[F".as_slice() }),
                             Key::Insert if modifiers.shift => {
                                 if let Ok(mut clipboard) = arboard::Clipboard::new() {
-                                    if let Ok(text) = clipboard.get_text() {
-                                        if bracketed_paste { bytes.extend_from_slice(b"\x1b[200~"); }
-                                        bytes.extend_from_slice(text.as_bytes());
-                                        if bracketed_paste { bytes.extend_from_slice(b"\x1b[201~"); }
-                                    }
+                                    if let Ok(text) = clipboard.get_text() { self.terminal_paste_text(&text); }
                                 }
                             }
                             Key::Delete => bytes.extend_from_slice(b"\x1b[3~"),
@@ -6908,7 +6913,7 @@ impl VSCodeClone {
                 "select-all" => self.terminal_select_all(),
                 "paste" => {
                     if let Ok(mut clipboard) = arboard::Clipboard::new() {
-                        if let Ok(text) = clipboard.get_text() { self.terminal_write_bytes(text.as_bytes()); }
+                        if let Ok(text) = clipboard.get_text() { self.terminal_paste_text(&text); }
                     }
                 }
                 "clear" => {

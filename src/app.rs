@@ -938,7 +938,13 @@ fn paint_terminal_surface(p: &egui::Painter, parser: &std::sync::Arc<std::sync::
                 let cell_rect = Rect::from_min_size(origin + Vec2::new(col as f32 * char_w, row as f32 * row_h), Vec2::new(char_w * if cell.is_wide() { 2.0 } else { 1.0 }, row_h));
                 let default_fg = FG_DIM();
                 let default_bg = BG();
-                let mut fg = terminal_color(cell.fgcolor(), default_fg);
+                let fgcolor = if cell.bold() {
+                    match cell.fgcolor() {
+                        vt100::Color::Idx(index) if index < 8 => vt100::Color::Idx(index + 8),
+                        other => other,
+                    }
+                } else { cell.fgcolor() };
+                let mut fg = terminal_color(fgcolor, default_fg);
                 let mut bg = terminal_color(cell.bgcolor(), default_bg);
                 if cell.inverse() { std::mem::swap(&mut fg, &mut bg); }
                 if bg != default_bg { p.rect_filled(cell_rect, CornerRadius::ZERO, bg); }

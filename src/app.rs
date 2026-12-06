@@ -11812,7 +11812,7 @@ impl VSCodeClone {
             let response = Self::hover_response(ui, rr, &format!("bottom-tab-{label}"));
             if response.clicked() { clicked_tab = Some(i); }
             let active = i == self.bottom_tab;
-            p.text(Pos2::new(x, rect.top() + 19.0), Align2::LEFT_CENTER, *label, font(11.5), if active { FG() } else { FG_DIM() });
+            p.text(Pos2::new(x, rect.top() + 19.0), Align2::LEFT_CENTER, *label, font(11.0), if active { FG() } else { FG_DIM() });
             if active {
                 p.line_segment([Pos2::new(x - 2.0, rect.top() + 34.0), Pos2::new(x + width - 9.0, rect.top() + 34.0)], Stroke::new(1.0, ACCENT()));
             }

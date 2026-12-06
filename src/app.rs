@@ -48,6 +48,25 @@ fn marketplace_search(query: &str) -> Result<Vec<MarketplaceExtension>, String> 
     Ok(extensions)
 }
 
+fn installed_extension_metadata() -> Vec<MarketplaceExtension> {
+    let mut out = Vec::new();
+    let Some(root) = config_dir().map(|path| path.join("extensions")) else { return out; };
+    let Ok(entries) = fs::read_dir(root) else { return out; };
+    for entry in entries.flatten() {
+        let manifest = entry.path().join("extension/package.json");
+        let Ok(text) = fs::read_to_string(manifest) else { continue; };
+        let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) else { continue; };
+        let name = json.get("name").and_then(serde_json::Value::as_str).unwrap_or_default();
+        let publisher = json.get("publisher").and_then(serde_json::Value::as_str).unwrap_or_default();
+        if name.is_empty() || publisher.is_empty() { continue; }
+        let display = json.get("displayName").and_then(serde_json::Value::as_str).unwrap_or(name).to_string();
+        let description = json.get("description").and_then(serde_json::Value::as_str).unwrap_or("Installed extension").to_string();
+        out.push((display, format!("{publisher}.{name}"), description, String::new()));
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
 fn install_extension_vsix(id: &str, url: &str) -> Result<(), String> {
     let response = ureq::get(url).set("User-Agent", "rust-code").call().map_err(|error| error.to_string())?;
     let mut bytes = Vec::new();
@@ -4846,6 +4865,11 @@ impl VSCodeClone {
             ("GitHub Copilot".into(), "github.copilot".into(), "AI pair programmer".into(), String::new(), false),
             ("Prettier".into(), "esbenp.prettier-vscode".into(), "Code formatter".into(), String::new(), false),
         ];
+        for installed in installed_extension_metadata() {
+            if !items.iter().any(|(_, id, _, _, _)| *id == installed.1) {
+                items.push((installed.0, installed.1, installed.2, installed.3, true));
+            }
+        }
         if query_text.chars().count() >= 2 && !self.extension_results.is_empty() {
             items = self.extension_results.iter().map(|(name, id, description, download)| (name.clone(), id.clone(), description.clone(), download.clone(), id == "rust-lang.rust-analyzer")).collect();
         }

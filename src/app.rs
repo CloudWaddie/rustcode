@@ -2032,6 +2032,10 @@ pub struct VSCodeClone {
     terminal_cwd: PathBuf,
     terminal_commands: Vec<(u16, i32)>,
     terminal_prompt_row: u16,
+    terminal_command_col: u16,
+    terminal_recent: Vec<String>,
+    terminal_recent_open: bool,
+    terminal_recent_selected: usize,
     terminal_child: Option<Box<dyn portable_pty::Child + Send + Sync>>,
     terminal_master: Option<Box<dyn portable_pty::MasterPty + Send>>,
     terminal_stdin: Option<Box<dyn std::io::Write + Send>>,
@@ -2515,6 +2519,10 @@ impl VSCodeClone {
             terminal_cwd,
             terminal_commands: Vec::new(),
             terminal_prompt_row: 0,
+            terminal_command_col: 0,
+            terminal_recent: Vec::new(),
+            terminal_recent_open: false,
+            terminal_recent_selected: 0,
             terminal_child: None,
             terminal_master: None,
             terminal_stdin: None,
@@ -11297,8 +11305,21 @@ impl VSCodeClone {
                                         self.terminal_prompt_row = row;
                                         self.terminal_commands.retain(|(r, _)| *r <= row + 1);
                                     }
+                                    b'B' => {
+                                        let (_, col) = parser.screen().cursor_position();
+                                        self.terminal_command_col = col;
+                                    }
                                     b'C' => {
                                         let anchor = if self.terminal_prompt_row <= row { self.terminal_prompt_row } else { row };
+                                        let cols = parser.screen().size().1;
+                                        let line = terminal_line_text(parser.screen(), anchor, cols);
+                                        let text: String = line.chars().skip(self.terminal_command_col as usize).collect();
+                                        let text = text.trim().to_string();
+                                        if !text.is_empty() && self.terminal_recent.last() != Some(&text) {
+                                            self.terminal_recent.retain(|entry| entry != &text);
+                                            self.terminal_recent.push(text);
+                                            if self.terminal_recent.len() > 50 { self.terminal_recent.remove(0); }
+                                        }
                                         self.terminal_commands.push((anchor, i32::MIN));
                                         if self.terminal_commands.len() > 200 { self.terminal_commands.remove(0); }
                                     }
@@ -11521,6 +11542,43 @@ impl VSCodeClone {
             }
         }
         if !self.terminal_focused || self.terminal_find_visible { return; }
+        if ui.input_mut(|i| i.consume_key(egui::Modifiers { ctrl: true, alt: true, ..Default::default() }, Key::R)) {
+            self.terminal_recent_open = !self.terminal_recent_open;
+            self.terminal_recent_selected = 0;
+            return;
+        }
+        if self.terminal_recent_open {
+            let mut events = ui.input_mut(|i| std::mem::take(&mut i.events));
+            let mut picked = None;
+            let mut close = false;
+            let count = self.terminal_recent.len().min(12);
+            events.retain(|event| {
+                if let egui::Event::Key { key, pressed: true, modifiers, .. } = event {
+                    {
+                        match key {
+                            Key::ArrowDown => { if count > 0 { self.terminal_recent_selected = (self.terminal_recent_selected + 1).min(count - 1); } return false; }
+                            Key::ArrowUp => { self.terminal_recent_selected = self.terminal_recent_selected.saturating_sub(1); return false; }
+                            Key::Enter => {
+                                if count > 0 {
+                                    let index = self.terminal_recent.len() - 1 - self.terminal_recent_selected.min(self.terminal_recent.len().saturating_sub(1));
+                                    picked = self.terminal_recent.get(index).cloned();
+                                }
+                                close = true;
+                                return false;
+                            }
+                            Key::Escape => { close = true; return false; }
+                            _ => {}
+                        }
+                    }
+                    let _ = modifiers;
+                }
+                !matches!(event, egui::Event::Text(_))
+            });
+            ui.input_mut(|i| i.events = events);
+            if let Some(command) = picked { self.terminal_write_bytes(command.as_bytes()); }
+            if close { self.terminal_recent_open = false; }
+            return;
+        }
         let events = ui.input(|i| i.events.clone());
         let (bracketed_paste, application_cursor) = self.terminal_parser.lock().ok().map(|parser| (parser.screen().bracketed_paste(), parser.screen().application_cursor())).unwrap_or((false, false));
         let mut bytes = Vec::new();
@@ -11902,6 +11960,41 @@ impl VSCodeClone {
                 ui.ctx().request_repaint();
             }
             self.draw_terminal_menu(ui, terminal_body);
+            if self.terminal_recent_open {
+                let entries: Vec<String> = self.terminal_recent.iter().rev().take(12).cloned().collect();
+                let width = (terminal_body.width() - 200.0).clamp(300.0, 620.0);
+                let row_h2 = 22.0;
+                let height = entries.len().max(1) as f32 * row_h2 + 34.0;
+                let x = terminal_body.left() + (terminal_body.width() - width) / 2.0;
+                let popup = Rect::from_min_size(Pos2::new(x, terminal_body.top() + 2.0), Vec2::new(width, height));
+                p.rect_filled(popup, CornerRadius::same(5), PANEL_ALT());
+                p.rect_stroke(popup, CornerRadius::same(5), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
+                p.text(popup.left_top() + Vec2::new(12.0, 16.0), Align2::LEFT_CENTER, "Select a command to run", font(11.0), FG_DIM());
+                let mut chosen = None;
+                for (index, command) in entries.iter().enumerate() {
+                    let row = Rect::from_min_size(Pos2::new(popup.left() + 4.0, popup.top() + 28.0 + index as f32 * row_h2), Vec2::new(popup.width() - 8.0, row_h2 - 1.0));
+                    if index == self.terminal_recent_selected {
+                        p.rect_filled(row, CornerRadius::same(3), ACTIVE());
+                    } else {
+                        let response = Self::hover_response(ui, row, &format!("terminal-recent-{index}"));
+                        Self::paint_hover(ui, &response, row, 3, 0x12);
+                        if response.clicked() { chosen = Some(command.clone()); }
+                    }
+                    p.text(row.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, command.chars().take(90).collect::<String>(), mono(11.0), FG());
+                }
+                if entries.is_empty() {
+                    p.text(popup.left_top() + Vec2::new(12.0, 42.0), Align2::LEFT_CENTER, "No recently used commands", font(11.0), FG_DIM());
+                }
+                if let Some(command) = chosen {
+                    self.terminal_write_bytes(command.as_bytes());
+                    self.terminal_recent_open = false;
+                }
+                if ui.input(|i| i.pointer.any_click()) && !self.popup_opening_this_frame(ui.ctx()) {
+                    if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
+                        if !popup.contains(pos) { self.terminal_recent_open = false; }
+                    }
+                }
+            }
             if let (Some(other), Some(other_rect)) = (other_index, inactive_terminal_body) {
                 if let Some(stored) = self.terminal_sessions.get_mut(other).and_then(|stored| stored.as_mut()) {
                     let rows = ((other_rect.height() - 9.0) / row_h).floor().max(1.0) as u16;

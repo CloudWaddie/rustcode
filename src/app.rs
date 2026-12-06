@@ -5730,11 +5730,20 @@ impl VSCodeClone {
                             state.store(ui.ctx(), output.response.id);
                         }
                     } else if !output.response.changed() && primary_after_edit != self.previous_primary_cursor {
-                        let delta = primary_after_edit as isize - self.previous_primary_cursor as isize;
-                        for position in &mut tab.extra_cursors { *position = position.saturating_add_signed(delta); }
+                        let (old_line, old_col) = line_col_at_char(&content_before_edit, self.previous_primary_cursor);
+                        let (new_line, new_col) = line_col_at_char(&tab.content, primary_after_edit);
+                        let line_delta = new_line as isize - old_line as isize;
+                        let col_delta = new_col as isize - old_col as isize;
+                        let move_position = |position: usize| {
+                            let (line, col) = line_col_at_char(&content_before_edit, position);
+                            let target_line = line.saturating_add_signed(line_delta).min(tab.content.lines().count().saturating_sub(1));
+                            let target_col = col.saturating_add_signed(col_delta);
+                            char_index_at_line_col(&tab.content, target_line, target_col)
+                        };
+                        for position in &mut tab.extra_cursors { *position = move_position(*position); }
                         for (start, end) in &mut tab.extra_selections {
-                            *start = start.saturating_add_signed(delta);
-                            *end = end.saturating_add_signed(delta);
+                            *start = move_position(*start);
+                            *end = move_position(*end);
                         }
                     }
                     self.previous_primary_cursor = primary_after_edit.saturating_add_signed(replicated_primary_shift);

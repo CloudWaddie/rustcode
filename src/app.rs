@@ -2398,9 +2398,10 @@ impl VSCodeClone {
         }
         self.panel_visible = true;
         self.bottom_tab = 3;
-        let command = if self.workspace.join("Cargo.toml").exists() { self.debug_command() } else { "echo Nothing to run".to_string() };
+        let can_debug = self.workspace.join("Cargo.toml").exists() || self.launch_configuration().is_some();
+        let command = if can_debug { self.debug_command() } else { "echo Nothing to run".to_string() };
         self.terminal_write_line(&command);
-        if self.workspace.join("Cargo.toml").exists() {
+        if can_debug {
             self.debug_active = true;
             self.notify("Debug session started");
         }

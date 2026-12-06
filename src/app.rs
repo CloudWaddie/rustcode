@@ -9325,8 +9325,8 @@ impl VSCodeClone {
         let Some(menu) = self.open_menu else { return; };
         let menus: &[(&str, &str)] = match menu {
             "File" => &[("New Text File", "Ctrl+N"), ("New File...", ""), ("New Window", "Ctrl+Shift+N"), ("Open File...", "Ctrl+O"), ("Open Folder...", "Ctrl+K Ctrl+O"), ("Open Recent...", "Ctrl+R"), ("Save", "Ctrl+S"), ("Save As...", "Ctrl+Shift+S"), ("Save All", "Ctrl+K S"), ("Close Editor", "Ctrl+W"), ("Reopen Closed Editor", "Ctrl+Shift+T"), ("Exit", "Alt+F4")],
-            "Edit" => &[("Undo", "Ctrl+Z"), ("Redo", "Ctrl+Y"), ("Cut", "Ctrl+X"), ("Copy", "Ctrl+C"), ("Paste", "Ctrl+V"), ("Find", "Ctrl+F")],
-            "Selection" => &[("Select All", "Ctrl+A"), ("Copy Line Down", "Shift+Alt+DownArrow"), ("Copy Line Up", "Shift+Alt+UpArrow"), ("Move Line Down", "Alt+DownArrow"), ("Move Line Up", "Alt+UpArrow"), ("Toggle Line Comment", "Ctrl+/")],
+            "Edit" => &[("Undo", "Ctrl+Z"), ("Redo", "Ctrl+Y"), ("Cut", "Ctrl+X"), ("Copy", "Ctrl+C"), ("Paste", "Ctrl+V"), ("Find", "Ctrl+F"), ("Replace", "Ctrl+H")],
+            "Selection" => &[("Select All", "Ctrl+A"), ("Copy Line Down", "Shift+Alt+DownArrow"), ("Copy Line Up", "Shift+Alt+UpArrow"), ("Move Line Down", "Alt+DownArrow"), ("Move Line Up", "Alt+UpArrow"), ("Toggle Line Comment", "Ctrl+/"), ("Expand Selection", "Shift+Alt+RightArrow"), ("Shrink Selection", "Shift+Alt+LeftArrow"), ("Add Cursor Above", "Ctrl+Alt+UpArrow"), ("Add Cursor Below", "Ctrl+Alt+DownArrow"), ("Select All Occurrences", "Ctrl+Shift+L")],
             "View" => &[("Command Palette...", "Ctrl+Shift+P"), ("Explorer", "Ctrl+Shift+E"), ("Search", "Ctrl+Shift+F"), ("Terminal", "Ctrl+`"), ("Toggle Side Bar", "Ctrl+B"), ("Toggle Panel", "Ctrl+J"), ("Chat", "Ctrl+Alt+I"), ("Word Wrap", "Alt+Z"), ("Minimap", ""), ("Split Editor", "Ctrl+\\"), ("Zoom In", "Ctrl+="), ("Zoom Out", "Ctrl+-"), ("Reset Zoom", "Ctrl+Shift+0"), ("Toggle Full Screen", "F11")],
             "Go" => &[("Back", "Alt+LeftArrow"), ("Forward", "Alt+RightArrow"), ("Go to File...", "Ctrl+P"), ("Go to Symbol in Editor...", "Ctrl+Shift+O"), ("Go to Symbol in Workspace...", "Ctrl+T"), ("Go to Definition", "F12"), ("Go to References", "Shift+F12")],
             "Run" => &[("Start Debugging", "F5"), ("Run Without Debugging", "Ctrl+F5"), ("Step Over", "F10"), ("Step Into", "F11"), ("Step Out", "Shift+F11"), ("Restart", "Ctrl+Shift+F5"), ("Stop Debugging", "Shift+F5"), ("Run Build Task...", "Ctrl+Shift+B"), ("Toggle Breakpoint", "F9")],
@@ -9380,6 +9380,7 @@ impl VSCodeClone {
                 "Exit" => ui.ctx().send_viewport_cmd(ViewportCommand::Close),
                 "Search" => { self.activity = Activity::Search; self.sidebar_visible = true; }
                 "Find" => { self.find_visible = true; self.find_needs_focus = true; }
+                "Replace" => { self.find_visible = true; self.find_replace_open = true; self.find_needs_focus = true; }
                 "Undo" | "Redo" => {
                     let undo = action == "Undo";
                     ui.ctx().input_mut(|input| input.events.push(egui::Event::Key {
@@ -9426,6 +9427,11 @@ impl VSCodeClone {
                 "Move Line Up" => self.move_active_line(-1),
                 "Toggle Line Comment" => self.toggle_active_line_comment(),
                 "Select All" => self.select_all_pending = true,
+                "Expand Selection" => self.expand_selection_pending = true,
+                "Shrink Selection" => self.shrink_selection_pending = true,
+                "Add Cursor Above" => self.add_cursor_direction(-1),
+                "Add Cursor Below" => self.add_cursor_direction(1),
+                "Select All Occurrences" => self.select_all_occurrences_pending = true,
                 "Copy" => self.editor_copy_selection(false),
                 "Cut" => self.editor_copy_selection(true),
                 "Paste" => self.editor_paste(),

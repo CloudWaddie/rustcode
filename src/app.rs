@@ -800,6 +800,17 @@ struct EditorTab {
     image: Option<image::RgbaImage>,
 }
 
+fn decode_file_text(bytes: &[u8]) -> String {
+    if bytes.starts_with(&[0xff, 0xfe]) {
+        return String::from_utf16_lossy(&bytes[2..].chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect::<Vec<u16>>());
+    }
+    if bytes.starts_with(&[0xfe, 0xff]) {
+        return String::from_utf16_lossy(&bytes[2..].chunks_exact(2).map(|pair| u16::from_be_bytes([pair[0], pair[1]])).collect::<Vec<u16>>());
+    }
+    if bytes.starts_with(&[0xef, 0xbb, 0xbf]) { return String::from_utf8_lossy(&bytes[3..]).to_string(); }
+    String::from_utf8_lossy(bytes).to_string()
+}
+
 impl EditorTab {
     fn welcome() -> Self {
         Self {
@@ -827,7 +838,7 @@ impl EditorTab {
     fn file(path: PathBuf) -> Self {
         let is_image = matches!(path.extension().and_then(|extension| extension.to_str()).map(str::to_ascii_lowercase).as_deref(), Some("png" | "jpg" | "jpeg" | "gif" | "bmp" | "ico"));
         let image_data = if is_image { image::open(&path).ok().map(|image| image.to_rgba8()) } else { None };
-        let raw_content = if image_data.is_some() { String::new() } else { fs::read_to_string(&path).unwrap_or_default() };
+        let raw_content = if image_data.is_some() { String::new() } else { fs::read(&path).map(|bytes| decode_file_text(&bytes)).unwrap_or_default() };
         let crlf = raw_content.contains("\r\n");
         let content = raw_content.replace("\r\n", "\n");
         let title = path.file_name().unwrap_or_default().to_string_lossy().to_string();

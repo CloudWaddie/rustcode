@@ -43,6 +43,7 @@ const hoverProviders = new Map();
 const formattingProviders = new Map();
 const documentSymbolProviders = new Map();
 const definitionProviders = new Map();
+const referenceProviders = new Map();
 let nextStatusBarItemId = 1;
 const activeEditorEmitter = new EventEmitter();
 const textDocumentEmitter = new EventEmitter();
@@ -288,6 +289,14 @@ const vscode = {
       send({ type: 'registerCompletionProvider', id, languages });
       return makeDisposable(() => { completionProviders.delete(id); send({ type: 'unregisterCompletionProvider', id }); });
     },
+    registerReferenceProvider(selector, provider) {
+      const id = nextProviderId++;
+      const selectors = Array.isArray(selector) ? selector : [selector];
+      const languages = selectors.map((item) => typeof item === 'string' ? item : (item && item.language || '*')).filter(Boolean);
+      referenceProviders.set(id, { provider, languages });
+      send({ type: 'registerReferenceProvider', id, languages });
+      return makeDisposable(() => { referenceProviders.delete(id); send({ type: 'unregisterReferenceProvider', id }); });
+    },
     registerDefinitionProvider(selector, provider) {
       const id = nextProviderId++;
       const selectors = Array.isArray(selector) ? selector : [selector];
@@ -392,6 +401,23 @@ pendingLines.on('line', (line) => {
     const contentChanges = oldText === undefined || oldText === text ? [] : documentContentChange(oldText, text);
     activeEditorEmitter.fire(activeEditor);
     textDocumentEmitter.fire({ document, contentChanges });
+  }
+  if (message.type === 'referencesRequest') {
+    const entry = referenceProviders.get(message.providerId);
+    if (!entry || !entry.provider || typeof entry.provider.provideReferences !== 'function') {
+      send({ type: 'referencesResult', requestId: message.requestId, locations: [] });
+    } else {
+      const text = message.text || '';
+      const document = { fileName: message.file || '', uri: Uri.file(message.file || ''), languageId: message.language || 'plaintext', getText() { return text; } };
+      const position = new vscode.Position(message.line || 0, message.character || 0);
+      const token = { isCancellationRequested: false, onCancellationRequested() { return makeDisposable(() => {}); } };
+      const context = { includeDeclaration: message.includeDeclaration !== false };
+      const serializeLocation = (location) => ({ file: location.uri && location.uri.fsPath || '', range: rangeValue(location.range) });
+      Promise.resolve(entry.provider.provideReferences(document, position, context, token)).then((result) => {
+        const locations = (Array.isArray(result) ? result : []).map(serializeLocation).filter((location) => location.file);
+        send({ type: 'referencesResult', requestId: message.requestId, locations });
+      }).catch(() => send({ type: 'referencesResult', requestId: message.requestId, locations: [] }));
+    }
   }
   if (message.type === 'definitionRequest') {
     const entry = definitionProviders.get(message.providerId);

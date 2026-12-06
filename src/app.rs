@@ -1695,6 +1695,8 @@ pub struct VSCodeClone {
     extension_hover_text: Option<(PathBuf, usize, usize, String)>,
     extension_hover_request: Option<u64>,
     extension_hover_position: Option<(PathBuf, usize, usize)>,
+    extension_reference_providers: Vec<(String, u64, Vec<String>)>,
+    extension_reference_request: Option<u64>,
     extension_definition_providers: Vec<(String, u64, Vec<String>)>,
     extension_definition_request: Option<u64>,
     extension_document_symbol_providers: Vec<(String, u64, Vec<String>)>,
@@ -2126,6 +2128,8 @@ impl VSCodeClone {
             extension_hover_text: None,
             extension_hover_request: None,
             extension_hover_position: None,
+            extension_reference_providers: Vec::new(),
+            extension_reference_request: None,
             extension_definition_providers: Vec::new(),
             extension_definition_request: None,
             extension_document_symbol_providers: Vec::new(),
@@ -2903,6 +2907,33 @@ impl VSCodeClone {
             "selectionEmpty": self.editor_selection_len == 0,
             "language": language
         }));
+    }
+
+    fn request_extension_references(&mut self, path: &Path, line: usize, character: usize) -> bool {
+        let language = path_lsp_language(path).unwrap_or("plaintext").to_string();
+        let providers: Vec<(String, u64)> = self.extension_reference_providers.iter()
+            .filter(|(_, _, languages)| languages.iter().any(|item| item == "*" || item == &language))
+            .map(|(extension, provider, _)| (extension.clone(), *provider))
+            .collect();
+        if providers.is_empty() { return false; }
+        let Some(text) = self.tabs.iter().find(|tab| tab.path.as_ref() == Some(&path.to_path_buf())).map(|tab| tab.content.clone()) else { return false; };
+        self.extension_completion_sequence += 1;
+        let request_id = self.extension_completion_sequence;
+        self.extension_reference_request = Some(request_id);
+        for (extension, provider_id) in providers {
+            self.extension_host.send_to(&extension, &serde_json::json!({
+                "type":"referencesRequest",
+                "requestId":request_id,
+                "providerId":provider_id,
+                "file":path.to_string_lossy(),
+                "language":language,
+                "text":text,
+                "line":line,
+                "character":character,
+                "includeDeclaration":true
+            }));
+        }
+        true
     }
 
     fn request_extension_definition(&mut self, path: &Path, line: usize, character: usize) -> bool {
@@ -12122,16 +12153,19 @@ impl VSCodeClone {
     }
 
     fn find_references(&mut self) {
-        let Some(tab) = self.tabs.get(self.active_tab) else { return; };
-        let word = word_at(&tab.content, tab.cursor_line, tab.cursor_col);
+        let Some((content, path, line, col)) = self.tabs.get(self.active_tab).map(|tab| (tab.content.clone(), tab.path.clone(), tab.cursor_line, tab.cursor_col)) else { return; };
+        let word = word_at(&content, line, col);
         if word.is_empty() { return; }
         self.search_query = word;
         self.activity = Activity::Search;
         self.sidebar_visible = true;
         self.reference_results = None;
-        if tab.path.as_ref().and_then(|path| path_lsp_language(path)).is_some() {
-            if let (Some(path), Some(lsp)) = (tab.path.clone(), self.lsp.as_mut()) {
-                if let Some(id) = lsp.references(&path, tab.cursor_line, tab.cursor_col) {
+        if let Some(path) = path.clone() {
+            if self.request_extension_references(&path, line, col) { return; }
+        }
+        if path.as_ref().and_then(|path| path_lsp_language(path)).is_some() {
+            if let (Some(path), Some(lsp)) = (path, self.lsp.as_mut()) {
+                if let Some(id) = lsp.references(&path, line, col) {
                     self.lsp_references_request = Some(id);
                 }
             }
@@ -13048,6 +13082,31 @@ impl eframe::App for VSCodeClone {
                 "statusBarItemDisposed" => {
                     let id = event.value.get("id").and_then(serde_json::Value::as_u64).unwrap_or(0);
                     self.extension_status_items.remove(&format!("{}:{id}", event.extension));
+                }
+                "registerReferenceProvider" => {
+                    let id = event.value.get("id").and_then(serde_json::Value::as_u64).unwrap_or(0);
+                    let languages = event.value.get("languages").and_then(serde_json::Value::as_array).map(|items| items.iter().filter_map(|item| item.as_str().map(str::to_string)).collect()).unwrap_or_default();
+                    self.extension_reference_providers.push((event.extension.clone(), id, languages));
+                }
+                "unregisterReferenceProvider" => {
+                    let id = event.value.get("id").and_then(serde_json::Value::as_u64).unwrap_or(0);
+                    self.extension_reference_providers.retain(|(extension, provider, _)| !(extension == &event.extension && *provider == id));
+                }
+                "referencesResult" => {
+                    if Some(event.value.get("requestId").and_then(serde_json::Value::as_u64).unwrap_or(0)) == self.extension_reference_request {
+                        self.extension_reference_request = None;
+                        let mut results = Vec::new();
+                        for location in event.value.get("locations").and_then(serde_json::Value::as_array).into_iter().flatten() {
+                            let file = location.get("file").and_then(serde_json::Value::as_str).unwrap_or_default();
+                            let path = PathBuf::from(file);
+                            let range = location.get("range").cloned().unwrap_or_default();
+                            let start = range.get("start").cloned().unwrap_or_default();
+                            let line = start.get("line").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
+                            let preview = fs::read_to_string(&path).ok().and_then(|text| text.lines().nth(line).map(str::to_string)).unwrap_or_default();
+                            results.push((path, line, preview));
+                        }
+                        self.reference_results = if results.is_empty() { None } else { Some(results) };
+                    }
                 }
                 "registerDefinitionProvider" => {
                     let id = event.value.get("id").and_then(serde_json::Value::as_u64).unwrap_or(0);

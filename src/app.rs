@@ -1008,6 +1008,7 @@ pub struct VSCodeClone {
     editor_selection_start: usize,
     editor_selection_end: usize,
     previous_primary_cursor: usize,
+    box_select_anchor: Option<(usize, usize)>,
     editor_focused: bool,
     auto_close_backtrack: usize,
     overtype_forward: usize,
@@ -1288,6 +1289,7 @@ impl VSCodeClone {
             editor_selection_start: 0,
             editor_selection_end: 0,
             previous_primary_cursor: 0,
+            box_select_anchor: None,
             editor_focused: false,
             auto_close_backtrack: 0,
             overtype_forward: 0,
@@ -5753,6 +5755,52 @@ impl VSCodeClone {
                         }
                     }
                     self.previous_primary_cursor = primary_after_edit.saturating_add_signed(replicated_primary_shift);
+                }
+                let box_modifiers = ui.input(|i| i.modifiers.shift && i.modifiers.alt);
+                if box_modifiers && ui.input(|i| i.pointer.primary_pressed()) {
+                    if let Some(pos) = ui.input(|i| i.pointer.interact_pos()).filter(|pos| text_rect.contains(*pos)) {
+                        let row = ((pos.y - rect.top() + self.editor_scroll) / LINE_H).floor().max(0.0) as usize;
+                        let col = ((pos.x - rect.left() - gutter_w) / indent_char_w).round().max(0.0) as usize;
+                        if let Some(line) = visible_editor_lines.get(row).copied() { self.box_select_anchor = Some((line, col)); }
+                    }
+                }
+                if let Some(anchor) = self.box_select_anchor {
+                    if let Some(pos) = ui.input(|i| i.pointer.interact_pos()).filter(|pos| box_modifiers) {
+                        let row = ((pos.y - rect.top() + self.editor_scroll) / LINE_H).floor().max(0.0) as usize;
+                        let col = ((pos.x - rect.left() - gutter_w) / indent_char_w).round().max(0.0) as usize;
+                        if let Some(current_line) = visible_editor_lines.get(row.min(visible_editor_lines.len().saturating_sub(1))).copied() {
+                            let (line_a, line_b) = if anchor.0 <= current_line { (anchor.0, current_line) } else { (current_line, anchor.0) };
+                            let (col_a, col_b) = if anchor.1 <= col { (anchor.1, col) } else { (col, anchor.1) };
+                            let mut ranges = Vec::new();
+                            for line in line_a..=line_b {
+                                if hidden_editor_lines.contains(&line) { continue; }
+                                let start = char_index_at_line_col(&tab.content, line, col_a);
+                                let end = char_index_at_line_col(&tab.content, line, col_b);
+                                ranges.push((line, start, end));
+                            }
+                            if !ranges.is_empty() {
+                                let primary_line = current_line;
+                                let primary = ranges.iter().copied().find(|(line, _, _)| *line == primary_line).or_else(|| ranges.last().copied());
+                                if let Some((_, primary_start, primary_end)) = primary {
+                                    tab.extra_cursors.clear();
+                                    tab.extra_selections.clear();
+                                    for (line, start, end) in &ranges {
+                                        if Some(*line) == Some(primary_line) { continue; }
+                                        if start == end { tab.extra_cursors.push(*start); } else { tab.extra_selections.push((*start, *end)); }
+                                    }
+                                    let mut state = output.state.clone();
+                                    state.cursor.set_char_range(Some(if primary_start == primary_end {
+                                        egui::text::CCursorRange::one(egui::text::CCursor::new(primary_start))
+                                    } else {
+                                        egui::text::CCursorRange::two(egui::text::CCursor::new(primary_start), egui::text::CCursor::new(primary_end))
+                                    }));
+                                    state.store(ui.ctx(), output.response.id);
+                                    self.previous_primary_cursor = primary_end;
+                                }
+                            }
+                        }
+                    }
+                    if ui.input(|i| i.pointer.primary_released()) || !box_modifiers { self.box_select_anchor = None; }
                 }
                 if !tab.extra_cursors.is_empty() || !tab.extra_selections.is_empty() {
                     let char_w = ui.fonts_mut(|f| f.glyph_width(&mono(14.0), 'm'));

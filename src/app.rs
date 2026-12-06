@@ -834,6 +834,25 @@ fn decode_file_text_as(bytes: &[u8], encoding: FileEncoding) -> String {
     }
 }
 
+fn encoding_state_name(encoding: FileEncoding) -> &'static str {
+    match encoding {
+        FileEncoding::Utf8 => "utf8",
+        FileEncoding::Utf8Bom => "utf8bom",
+        FileEncoding::Utf16Le => "utf16le",
+        FileEncoding::Utf16Be => "utf16be",
+    }
+}
+
+fn encoding_from_state_name(name: &str) -> Option<FileEncoding> {
+    match name {
+        "utf8" => Some(FileEncoding::Utf8),
+        "utf8bom" => Some(FileEncoding::Utf8Bom),
+        "utf16le" => Some(FileEncoding::Utf16Le),
+        "utf16be" => Some(FileEncoding::Utf16Be),
+        _ => None,
+    }
+}
+
 impl EditorTab {
     fn welcome() -> Self {
         Self {
@@ -2149,6 +2168,8 @@ impl VSCodeClone {
                         tab.cursor_line = file.get("line").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
                         tab.cursor_col = file.get("col").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
                         tab.language_override = file.get("language").and_then(serde_json::Value::as_str).map(str::to_string);
+                        tab.crlf = file.get("crlf").and_then(serde_json::Value::as_bool).unwrap_or(tab.crlf);
+                        if let Some(encoding) = file.get("encoding").and_then(serde_json::Value::as_str).and_then(encoding_from_state_name) { tab.encoding = encoding; }
                         tab.folded_lines = file.get("foldedLines").and_then(serde_json::Value::as_array).into_iter().flatten().filter_map(serde_json::Value::as_u64).map(|line| line as usize).collect();
                         tab.folded_lines = file.get("foldedLines").and_then(serde_json::Value::as_array).into_iter().flatten().filter_map(serde_json::Value::as_u64).map(|line| line as usize).collect();
                         if let Some(content) = file.get("unsavedContent").and_then(serde_json::Value::as_str) {
@@ -2180,6 +2201,8 @@ impl VSCodeClone {
                     tab.cursor_line = file.get("line").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
                     tab.cursor_col = file.get("col").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
                     tab.language_override = file.get("language").and_then(serde_json::Value::as_str).map(str::to_string);
+                    tab.crlf = file.get("crlf").and_then(serde_json::Value::as_bool).unwrap_or(tab.crlf);
+                    if let Some(encoding) = file.get("encoding").and_then(serde_json::Value::as_str).and_then(encoding_from_state_name) { tab.encoding = encoding; }
                     if let Some(content) = file.get("unsavedContent").and_then(serde_json::Value::as_str) {
                         tab.content = content.replace("\r\n", "\n");
                         tab.saved = fs::read_to_string(tab.path.as_ref().unwrap()).unwrap_or_default().replace("\r\n", "\n");
@@ -2223,6 +2246,8 @@ impl VSCodeClone {
             "line": tab.cursor_line,
             "col": tab.cursor_col,
             "language": tab.language_override,
+            "crlf": tab.crlf,
+            "encoding": encoding_state_name(tab.encoding),
             "foldedLines": tab.folded_lines.iter().copied().collect::<Vec<_>>(),
             "unsavedContent": tab.dirty().then_some(tab.content.as_str()),
         }))).collect();
@@ -2249,6 +2274,8 @@ impl VSCodeClone {
             "line": tab.cursor_line,
             "col": tab.cursor_col,
             "language": tab.language_override,
+            "crlf": tab.crlf,
+            "encoding": encoding_state_name(tab.encoding),
             "unsavedContent": tab.dirty().then_some(tab.content.as_str()),
         }))).collect();
         let value = serde_json::json!({

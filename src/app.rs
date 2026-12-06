@@ -102,6 +102,7 @@ fn install_extension_vsix(id: &str, url: &str) -> Result<(), String> {
 static EDITOR_FONT_SIZE_BITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(14.0f32.to_bits());
 static EDITOR_LINE_HEIGHT_BITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(19.0f32.to_bits());
 static EDITOR_FONT_FAMILY: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
+static EDITOR_FONT_WEIGHT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(400);
 
 fn editor_font_size() -> f32 {
     f32::from_bits(EDITOR_FONT_SIZE_BITS.load(std::sync::atomic::Ordering::Relaxed))
@@ -124,7 +125,24 @@ fn set_editor_font_family(family: Option<String>) {
     if let Ok(mut slot) = EDITOR_FONT_FAMILY.write() { *slot = family; }
 }
 
+fn set_editor_font_weight(weight: u32) {
+    EDITOR_FONT_WEIGHT.store(weight.clamp(100, 1000), std::sync::atomic::Ordering::Relaxed);
+}
+
+fn editor_font_weight() -> u32 {
+    EDITOR_FONT_WEIGHT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn parse_editor_font_weight(value: &str) -> u32 {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "normal" => 400,
+        "bold" => 700,
+        other => other.parse::<u32>().unwrap_or(400),
+    }
+}
+
 fn editor_mono() -> FontId {
+    if editor_font_weight() >= 600 { return editor_mono_bold(); }
     if let Some(family) = configured_editor_font_family() {
         FontId::new(editor_font_size(), FontFamily::Name(family.into()))
     } else {
@@ -1552,6 +1570,7 @@ pub struct VSCodeClone {
     editor_line_height: f32,
     editor_font_family: String,
     editor_fonts_installed_for: Option<String>,
+    editor_font_weight: String,
     recent_workspaces: Vec<PathBuf>,
     search_case_sensitive: bool,
     search_whole_word: bool,
@@ -1957,6 +1976,7 @@ impl VSCodeClone {
             editor_line_height: 19.0,
             editor_font_family: "'Droid Sans Mono', 'monospace', monospace".to_string(),
             editor_fonts_installed_for: None,
+            editor_font_weight: "normal".to_string(),
             recent_workspaces: Vec::new(),
             search_case_sensitive: false,
             search_whole_word: false,
@@ -2255,6 +2275,8 @@ impl VSCodeClone {
         self.editor_line_height = value.get("editor.lineHeight").and_then(serde_json::Value::as_f64).map(|height| if height == 0.0 { 19.0 } else { height as f32 }).unwrap_or(self.editor_line_height).clamp(8.0, 120.0);
         self.editor_font_family = value.get("editor.fontFamily").and_then(serde_json::Value::as_str).unwrap_or(&self.editor_font_family).to_string();
         set_editor_font_family(select_editor_font_family(&self.editor_font_family));
+        self.editor_font_weight = value.get("editor.fontWeight").map(|weight| weight.as_str().map(str::to_string).or_else(|| weight.as_u64().map(|number| number.to_string())).unwrap_or_else(|| self.editor_font_weight.clone())).unwrap_or_else(|| self.editor_font_weight.clone());
+        set_editor_font_weight(parse_editor_font_weight(&self.editor_font_weight));
         set_editor_typography(self.editor_font_size, self.editor_line_height);
         if let Some(recent) = value.get("workbench.recentWorkspaces").and_then(serde_json::Value::as_array) {
             self.recent_workspaces = recent.iter().filter_map(serde_json::Value::as_str).map(PathBuf::from).collect();
@@ -2288,6 +2310,7 @@ impl VSCodeClone {
         root.insert("editor.fontSize".into(), serde_json::json!(self.editor_font_size));
         root.insert("editor.lineHeight".into(), serde_json::json!(self.editor_line_height));
         root.insert("editor.fontFamily".into(), serde_json::json!(self.editor_font_family));
+        root.insert("editor.fontWeight".into(), serde_json::json!(self.editor_font_weight));
         root.insert("workbench.colorTheme".into(), serde_json::json!("2026 Dark"));
         root.insert("window.zoomLevel".into(), serde_json::json!(self.zoom_level));
         root.insert("extensions.installed".into(), serde_json::json!(self.extension_installed));

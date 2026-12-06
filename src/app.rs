@@ -820,6 +820,7 @@ pub struct VSCodeClone {
     lsp_signature_text: Option<(PathBuf, usize, usize, String, String)>,
     lsp_references_request: Option<u64>,
     reference_results: Option<Vec<(PathBuf, usize, String)>>,
+    search_collapsed: HashSet<PathBuf>,
     rename_symbol_open: bool,
     rename_symbol_name: String,
     rename_symbol_origin: Option<(PathBuf, usize, usize)>,
@@ -1079,6 +1080,7 @@ impl VSCodeClone {
             lsp_signature_text: None,
             lsp_references_request: None,
             reference_results: None,
+            search_collapsed: HashSet::new(),
             rename_symbol_open: false,
             rename_symbol_name: String::new(),
             rename_symbol_origin: None,
@@ -3619,13 +3621,20 @@ impl VSCodeClone {
                 if current_file.as_ref() != Some(&path) {
                     current_file = Some(path.clone());
                     let header = Rect::from_min_size(Pos2::new(rect.left() + 6.0, result_y), Vec2::new(rect.width() - 12.0, 20.0));
-                    p.text(header.left_center() + Vec2::new(15.0, 0.0), Align2::CENTER_CENTER, icons::CHEVRON_DOWN.to_string(), font(9.5), FG_DIM);
+                    let collapsed = self.search_collapsed.contains(&path);
+                    let header_response = Self::hover_response(ui, header, &format!("search-group-{path:?}"));
+                    Self::paint_hover(ui, &header_response, header, 3, 0x10);
+                    if header_response.clicked() {
+                        if collapsed { self.search_collapsed.remove(&path); } else { self.search_collapsed.insert(path.clone()); }
+                    }
+                    p.text(header.left_center() + Vec2::new(15.0, 0.0), Align2::CENTER_CENTER, if collapsed { icons::CHEVRON_RIGHT } else { icons::CHEVRON_DOWN }.to_string(), font(9.5), FG_DIM);
                     let name = path.file_name().unwrap_or_default().to_string_lossy();
                     let (icon, color) = file_icon(&name);
                     p.text(header.left_center() + Vec2::new(28.0, 0.0), Align2::CENTER_CENTER, icon.to_string(), seti_font(14.0), color);
                     p.text(header.left_center() + Vec2::new(43.0, 0.0), Align2::LEFT_CENTER, name.to_string(), bold(10.5), FG);
                     result_y += 20.0;
                 }
+                if self.search_collapsed.contains(&path) { continue; }
                 let rr = Rect::from_min_size(Pos2::new(rect.left() + 8.0, result_y), Vec2::new(rect.width() - 16.0, 21.0));
                 let response = Self::hover_response(ui, rr, &format!("search-result-{path:?}-{line_no}"));
                 Self::paint_hover(ui, &response, rr, 3, 0x14);

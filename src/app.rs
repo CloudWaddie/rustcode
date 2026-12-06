@@ -1582,7 +1582,8 @@ impl VSCodeClone {
                     }
                     if modifiers.ctrl && (*key == Key::Plus || *key == Key::Equals) { zoom_delta = 1; }
                     if modifiers.ctrl && *key == Key::Minus { zoom_delta = -1; }
-                    if modifiers.ctrl && *key == Key::Num0 { zoom_reset = true; }
+                    if modifiers.ctrl && modifiers.shift && *key == Key::Num0 { zoom_reset = true; }
+                    else if modifiers.ctrl && *key == Key::Num0 { explorer = true; }
                     if modifiers.alt && !modifiers.shift && !modifiers.ctrl {
                         menu_mnemonic = match key {
                             Key::F => Some("File"),

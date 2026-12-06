@@ -9557,7 +9557,17 @@ impl VSCodeClone {
                         let hover_visual_line = ((hover_pos.y - rect.top() + self.editor_scroll) / editor_line_height()).floor().max(0.0) as usize;
                         let hover_line = visible_editor_lines.get(hover_visual_line).copied().unwrap_or(hover_visual_line);
                         let hover_col = ((hover_pos.x - rect.left() - gutter_w) / char_w).floor().max(0.0) as usize;
-                        if let Some((word_start, _, word)) = word_span_at(&tab.content, hover_line, hover_col) {
+                        if let Some((word_start, word_end, word)) = word_span_at(&tab.content, hover_line, hover_col) {
+                            if ui.input(|i| i.modifiers.ctrl) && !word.is_empty() && tab.path.as_ref().and_then(|path| path_lsp_language(path)).is_some() {
+                                let char_w2 = ui.fonts_mut(|f| f.glyph_width(&editor_mono(), 'm'));
+                                let x1 = text_left + word_start as f32 * char_w2;
+                                let x2 = text_left + word_end as f32 * char_w2;
+                                let underline_y = rect.top() + hover_visual_line as f32 * editor_line_height() - self.editor_scroll + editor_line_height() - 5.0;
+                                if underline_y > rect.top() && underline_y < rect.bottom() && x2 < rect.right() - 107.0 {
+                                    p.line_segment([Pos2::new(x1, underline_y), Pos2::new(x2, underline_y)], Stroke::new(1.0, Color32::from_rgb(0x4e, 0x94, 0xce)));
+                                }
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
                             let mut hover_lines = None;
                             if self.debug_active && self.debug_stopped {
                                 if let Some(value) = self.debug_hover_values.get(&word) {

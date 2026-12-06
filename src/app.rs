@@ -1200,6 +1200,7 @@ pub struct VSCodeClone {
     previous_primary_cursor: usize,
     box_select_anchor: Option<(usize, usize)>,
     editor_focused: bool,
+    editor_cursor_restore: bool,
     editor_focus_request: bool,
     auto_close_backtrack: usize,
     overtype_forward: usize,
@@ -1494,6 +1495,7 @@ impl VSCodeClone {
             previous_primary_cursor: 0,
             box_select_anchor: None,
             editor_focused: false,
+            editor_cursor_restore: false,
             editor_focus_request: false,
             auto_close_backtrack: 0,
             overtype_forward: 0,
@@ -2014,6 +2016,7 @@ impl VSCodeClone {
         self.recent_files.insert(0, path.clone());
         self.recent_files.truncate(20);
         self.editor_focus_request = true;
+        self.editor_cursor_restore = true;
         if let Some(index) = self.tabs.iter().position(|t| t.path.as_ref() == Some(&path)) {
             self.active_tab = index;
             return;
@@ -6004,6 +6007,7 @@ impl VSCodeClone {
                     .auto_shrink([false, false]);
                 if let Some(offset) = scroll_target { scroll_area = scroll_area.vertical_scroll_offset(offset); }
                 let content_before_edit = tab.content.clone();
+                let restore_cursor_position = if self.editor_cursor_restore { Some((tab.cursor_line, tab.cursor_col)) } else { None };
                 let primary_before_edit = self.previous_primary_cursor;
                 let scroll_output = scroll_area.show(ui, |ui| {
                         egui::TextEdit::multiline(&mut tab.content)
@@ -6180,6 +6184,17 @@ impl VSCodeClone {
                         }
                     }
                     if ui.input(|i| i.pointer.primary_released()) || !box_modifiers { self.box_select_anchor = None; }
+                }
+                if let Some((restore_line, restore_col)) = restore_cursor_position {
+                    let line_start: usize = tab.content.lines().take(restore_line).map(|line| line.chars().count() + 1).sum();
+                    let cursor_index = line_start + restore_col;
+                    let mut state = output.state.clone();
+                    state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(cursor_index))));
+                    state.store(ui.ctx(), output.response.id);
+                    tab.cursor_line = restore_line;
+                    tab.cursor_col = restore_col;
+                    self.previous_primary_cursor = cursor_index;
+                    self.editor_cursor_restore = false;
                 }
                 if !tab.extra_cursors.is_empty() || !tab.extra_selections.is_empty() {
                     let char_w = ui.fonts_mut(|f| f.glyph_width(&mono(14.0), 'm'));

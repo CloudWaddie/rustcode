@@ -83,6 +83,7 @@ impl LspClient {
                     "documentSymbol": {"hierarchicalDocumentSymbolSupport": true},
                     "inlayHint": {},
                     "publishDiagnostics": {},
+                    "foldingRange": {"rangeLimit": 5000, "lineFoldingOnly": true},
                     "semanticTokens": {"tokenTypes": [], "tokenModifiers": [], "formats": ["relative"], "requests": {"full": true}, "overlappingTokenSupport": false, "multilineTokenSupport": false}
                 },
                 "workspace": {"workspaceFolders": true}
@@ -177,6 +178,10 @@ impl LspClient {
 
     pub fn semantic_tokens(&mut self, path: &Path) -> Option<u64> {
         self.request("textDocument/semanticTokens/full", json!({"textDocument": {"uri": file_uri(path)}})).ok()
+    }
+
+    pub fn folding_ranges(&mut self, path: &Path) -> Option<u64> {
+        self.request("textDocument/foldingRange", json!({"textDocument": {"uri": file_uri(path)}})).ok()
     }
 
     pub fn inlay_hints(&mut self, path: &Path, start_line: usize, end_line: usize) -> Option<u64> {
@@ -287,7 +292,7 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("src")).unwrap();
         fs::write(root.join("Cargo.toml"), "[package]\nname = \"lsp_test\"\nversion = \"0.1.0\"\nedition = \"2021\"\n").unwrap();
-        let source = "pub fn target_function(value: i32) -> i32 { value + 1 }\nfn main() { let result = target_function(2); println!(\"{:?}\", result); }\nfn incomplete() { target }\n";
+        let source = "pub fn target_function(value: i32) -> i32 {\n    value + 1\n}\nfn main() {\n    let result = target_function(2);\n    println!(\"{:?}\", result);\n}\nfn incomplete() { target }\n";
         let file = root.join("src/main.rs");
         fs::write(&file, source).unwrap();
         let mut client = LspClient::spawn(&root).unwrap();
@@ -296,7 +301,7 @@ mod tests {
         let mut completion_count = 0;
         let deadline = Instant::now() + Duration::from_secs(12);
         while Instant::now() < deadline && completion_count == 0 {
-            let completion_id = client.completion(&file, 2, 24).unwrap();
+            let completion_id = client.completion(&file, 7, 24).unwrap();
             if let Some(completion) = wait_response(&mut client, completion_id, 3) {
                 let result = completion.get("result").cloned().unwrap_or(Value::Null);
                 completion_count = result.get("items").and_then(Value::as_array).map(Vec::len).or_else(|| result.as_array().map(Vec::len)).unwrap_or(0);
@@ -318,7 +323,7 @@ mod tests {
         let mut definition_ready = false;
         let deadline = Instant::now() + Duration::from_secs(12);
         while Instant::now() < deadline && !definition_ready {
-            let definition_id = client.definition(&file, 1, 30).unwrap();
+            let definition_id = client.definition(&file, 4, 30).unwrap();
             if let Some(definition) = wait_response(&mut client, definition_id, 2) {
                 definition_ready = definition.get("result").is_some_and(|result| !result.is_null());
             }
@@ -354,6 +359,16 @@ mod tests {
             }
         }
         assert!(tokens_ready, "expected semantic tokens");
+
+        let mut folding_ready = false;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline && !folding_ready {
+            let folding_id = client.folding_ranges(&file).unwrap();
+            if let Some(folding) = wait_response(&mut client, folding_id, 2) {
+                folding_ready = folding.get("result").and_then(Value::as_array).is_some_and(|items| !items.is_empty());
+            }
+        }
+        assert!(folding_ready, "expected folding ranges");
         let _ = fs::remove_dir_all(&root);
     }
 }

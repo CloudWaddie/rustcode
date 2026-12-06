@@ -255,14 +255,34 @@ fn replace_char_range(text: &str, start: usize, end: usize, replacement: &str) -
     format!("{}{}{}", &text[..start], replacement, &text[end..])
 }
 
+fn folding_region_end(lines: &[&str], start: usize, lsp_ranges: &[(usize, usize)]) -> Option<usize> {
+    lsp_ranges.iter().find(|(range_start, _)| *range_start == start).map(|(_, end)| *end)
+        .or_else(|| fold_region_end(lines, start))
+}
+
+fn folded_hidden_lines_with_ranges(lines: &[&str], folded: &HashSet<usize>, lsp_ranges: &[(usize, usize)]) -> HashSet<usize> {
+    let mut hidden = HashSet::new();
+    let mut starts: Vec<usize> = folded.iter().copied().collect();
+    starts.sort_unstable();
+    let mut hidden_until = 0usize;
+    for start in starts {
+        if start < hidden_until { continue; }
+        if let Some(end) = folding_region_end(lines, start, lsp_ranges) {
+            hidden.extend(start + 1..end.min(lines.len()));
+            hidden_until = hidden_until.max(end);
+        }
+    }
+    hidden
+}
+
 fn visual_line_index(line: usize, hidden: &HashSet<usize>) -> Option<usize> {
     if hidden.contains(&line) { return None; }
     Some(line.saturating_sub(hidden.iter().filter(|hidden_line| **hidden_line < line).count()))
 }
 
-fn apply_folding_to_layout(job: &mut egui::text::LayoutJob, text: &str, lines: &[&str], folded: &HashSet<usize>) {
+fn apply_folding_to_layout(job: &mut egui::text::LayoutJob, text: &str, lines: &[&str], folded: &HashSet<usize>, lsp_ranges: &[(usize, usize)]) {
     if folded.is_empty() { return; }
-    let hidden_lines = folded_hidden_lines(lines, folded);
+    let hidden_lines = folded_hidden_lines_with_ranges(lines, folded, lsp_ranges);
     if hidden_lines.is_empty() { return; }
     let mut byte = 0usize;
     let mut hidden_ranges = Vec::new();
@@ -1133,6 +1153,9 @@ pub struct VSCodeClone {
     lsp_semantic_request: Option<(u64, PathBuf, u64)>,
     lsp_semantic_requested: HashMap<PathBuf, u64>,
     lsp_semantic_tokens: HashMap<PathBuf, Vec<(usize, usize, usize, String)>>,
+    lsp_folding_ranges: HashMap<PathBuf, Vec<(usize, usize)>>,
+    lsp_folding_request: Option<(u64, PathBuf, u64)>,
+    lsp_folding_requested: HashMap<PathBuf, u64>,
     lsp_symbols_request: Option<(u64, PathBuf, u64)>,
     lsp_symbols_requested: HashMap<PathBuf, u64>,
     lsp_symbols: HashMap<PathBuf, Vec<(usize, String, u64, usize)>>,
@@ -1412,6 +1435,9 @@ impl VSCodeClone {
             lsp_semantic_request: None,
             lsp_semantic_requested: HashMap::new(),
             lsp_semantic_tokens: HashMap::new(),
+            lsp_folding_ranges: HashMap::new(),
+            lsp_folding_request: None,
+            lsp_folding_requested: HashMap::new(),
             lsp_symbols_request: None,
             lsp_symbols_requested: HashMap::new(),
             lsp_symbols: HashMap::new(),
@@ -1947,10 +1973,15 @@ impl VSCodeClone {
     }
 
     fn fold_all_regions(&mut self) {
+        let lsp_ranges = self.tabs.get(self.active_tab)
+            .and_then(|tab| tab.path.as_ref())
+            .and_then(|path| self.lsp_folding_ranges.get(path))
+            .cloned()
+            .unwrap_or_default();
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
             let lines: Vec<&str> = tab.content.lines().collect();
             for line in 0..lines.len() {
-                if fold_region_end(&lines, line).is_some() { tab.folded_lines.insert(line); }
+                if folding_region_end(&lines, line, &lsp_ranges).is_some() { tab.folded_lines.insert(line); }
             }
         }
     }
@@ -5179,9 +5210,14 @@ impl VSCodeClone {
         let line_count = self.tabs.get(self.active_tab).map(|t| editor_line_count(&t.content)).unwrap_or(1);
         let cursor_line = self.tabs.get(self.active_tab).map(|t| t.cursor_line).unwrap_or(0);
         let overlay_folding_enabled = self.custom_setting("editor.folding", true);
+        let active_lsp_folds = self.tabs.get(self.active_tab)
+            .and_then(|tab| tab.path.as_ref())
+            .and_then(|path| self.lsp_folding_ranges.get(path))
+            .cloned()
+            .unwrap_or_default();
         let (overlay_folds, cursor_visual_line) = self.tabs.get(self.active_tab).map(|tab| {
             let lines: Vec<&str> = tab.content.lines().collect();
-            let hidden = if overlay_folding_enabled { folded_hidden_lines(&lines, &tab.folded_lines) } else { HashSet::new() };
+            let hidden = if overlay_folding_enabled { folded_hidden_lines_with_ranges(&lines, &tab.folded_lines, &active_lsp_folds) } else { HashSet::new() };
             let visual_cursor = tab.cursor_line.saturating_sub(hidden.iter().filter(|line| **line < tab.cursor_line).count());
             (tab.folded_lines.clone(), visual_cursor)
         }).unwrap_or_default();
@@ -5210,6 +5246,16 @@ impl VSCodeClone {
                 if let Some(lsp) = &mut self.lsp {
                     if let Some(id) = lsp.semantic_tokens(&path) {
                         self.lsp_semantic_request = Some((id, path.clone(), hash));
+                    }
+                }
+            }
+        }
+        if let Some(path) = inlay_path.clone() {
+            let hash = self.lsp_versions.get(&path).map(|(_, hash)| *hash).unwrap_or(0);
+            if hash != 0 && self.lsp_folding_request.is_none() && self.lsp_folding_requested.get(&path) != Some(&hash) {
+                if let Some(lsp) = &mut self.lsp {
+                    if let Some(id) = lsp.folding_ranges(&path) {
+                        self.lsp_folding_request = Some((id, path.clone(), hash));
                     }
                 }
             }
@@ -5267,7 +5313,7 @@ impl VSCodeClone {
                 p.text(Pos2::new(rect.left() + 46.0, y + 1.0), Align2::RIGHT_CENTER, (line + 1).to_string(), mono(12.0), if active { EDITOR_FG } else { Color32::from_rgb(0x85, 0x88, 0x89) });
             }
             if overlay_folding_enabled {
-                if let Some(end) = fold_region_end(&editor_lines, line) {
+                if let Some(end) = folding_region_end(&editor_lines, line, &active_lsp_folds) {
                     let folded = overlay_folds.contains(&line);
                     let row_hovered = ui.input(|input| input.pointer.hover_pos()).is_some_and(|pos| pos.y >= y - LINE_H * 0.5 && pos.y < y + LINE_H * 0.5 && pos.x >= rect.left() && pos.x < rect.left() + gutter_w);
                     let fold_rect = Rect::from_center_size(Pos2::new(rect.left() + 57.0, y), Vec2::new(13.0, LINE_H));
@@ -5548,13 +5594,17 @@ impl VSCodeClone {
             let folded_lines = tab.folded_lines.clone();
             let visual_rows = if folding_enabled {
                 let layout_lines: Vec<&str> = tab.content.lines().collect();
-                editor_line_count(&tab.content).saturating_sub(folded_hidden_lines(&layout_lines, &folded_lines).len()).max(1)
+                editor_line_count(&tab.content).saturating_sub(folded_hidden_lines_with_ranges(&layout_lines, &folded_lines, &active_lsp_folds).len()).max(1)
             } else { line_count };
             let mut layouter = move |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap_width: f32| {
                 let mut job = highlight_job_with_tokens(buf.as_str(), &extension, &semantic_ranges);
                 if folding_enabled {
                     let layout_lines: Vec<&str> = buf.as_str().lines().collect();
-                    apply_folding_to_layout(&mut job, buf.as_str(), &layout_lines, &folded_lines);
+                    let mut folded_lines = folded_lines.clone();
+                if !active_lsp_folds.is_empty() {
+                    folded_lines.retain(|line| active_lsp_folds.iter().any(|(start, _)| start == line) || fold_region_end(&layout_lines, *line).is_some());
+                }
+                apply_folding_to_layout(&mut job, buf.as_str(), &layout_lines, &folded_lines, &active_lsp_folds);
                 }
                 job.wrap.max_width = if word_wrap { wrap_width } else { f32::INFINITY };
                 ui.fonts_mut(|f| f.layout_job(job))
@@ -6569,6 +6619,21 @@ impl VSCodeClone {
                     self.lsp_semantic_tokens.insert(path.clone(), tokens);
                     self.lsp_semantic_requested.insert(path, hash);
                     self.lsp_semantic_request = None;
+                }
+            }
+            if let Some((request_id, path, hash)) = self.lsp_folding_request.clone() {
+                if id == Some(request_id) {
+                    let mut ranges = Vec::new();
+                    for range in message.get("result").and_then(serde_json::Value::as_array).into_iter().flatten() {
+                        let start = range.get("startLine").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
+                        let end = range.get("endLine").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
+                        if end > start { ranges.push((start, end + 1)); }
+                    }
+                    ranges.sort_unstable();
+                    ranges.dedup();
+                    self.lsp_folding_ranges.insert(path.clone(), ranges);
+                    self.lsp_folding_requested.insert(path, hash);
+                    self.lsp_folding_request = None;
                 }
             }
             if self.lsp_inlay_request.is_some() && self.lsp_inlay_request == id {

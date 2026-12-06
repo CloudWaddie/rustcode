@@ -847,7 +847,13 @@ impl EditorTab {
         let image_data = if is_image { image::open(&path).ok().map(|image| image.to_rgba8()) } else { None };
         let raw_bytes = if image_data.is_some() { Vec::new() } else { fs::read(&path).unwrap_or_default() };
         let is_binary = raw_bytes.iter().take(8192).any(|byte| *byte == 0) && !raw_bytes.starts_with(&[0xff, 0xfe]) && !raw_bytes.starts_with(&[0xfe, 0xff]);
-        let (decoded_content, encoding) = if image_data.is_some() { (String::new(), FileEncoding::Utf8) } else { decode_file_text(&raw_bytes) };
+        let (decoded_content, encoding) = if image_data.is_some() {
+            (String::new(), FileEncoding::Utf8)
+        } else if is_binary {
+            ("The file is not displayed in the text editor because it is either binary or uses an unsupported text encoding.".to_string(), FileEncoding::Utf8)
+        } else {
+            decode_file_text(&raw_bytes)
+        };
         let raw_content = decoded_content;
         let crlf = raw_content.contains("\r\n");
         let content = raw_content.replace("\r\n", "\n");

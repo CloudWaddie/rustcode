@@ -1588,6 +1588,8 @@ pub struct VSCodeClone {
     extension_install_rx: Option<(String, std::sync::mpsc::Receiver<Result<(), String>>)>,
     extension_host: ExtensionHostManager,
     extension_editor_state: Option<(PathBuf, u64)>,
+    extension_input_box: Option<(String, u64, String, String)>,
+    extension_quick_pick: Option<(String, u64, Vec<String>, usize)>,
     custom_settings: HashMap<String, bool>,
     editor_font_size: f32,
     editor_line_height: f32,
@@ -1997,6 +1999,8 @@ impl VSCodeClone {
             extension_install_rx: None,
             extension_host: ExtensionHostManager::new(config_dir().map(|path| path.join("extensions")).unwrap_or_default()),
             extension_editor_state: None,
+            extension_input_box: None,
+            extension_quick_pick: None,
             custom_settings: HashMap::new(),
             editor_font_size: 14.0,
             editor_line_height: 19.0,
@@ -4254,8 +4258,67 @@ impl VSCodeClone {
         self.draw_eol_menu(ui, rect);
         self.draw_indentation_menu(ui, rect);
         self.draw_task_picker(ui, rect);
+        self.draw_extension_ui_requests(ui, rect);
         self.draw_notifications(ui, rect);
         self.draw_notification_center(ui, rect);
+    }
+
+    fn draw_extension_ui_requests(&mut self, ui: &mut Ui, root: Rect) {
+        let escape = ui.input(|i| i.key_pressed(Key::Escape));
+        let enter = ui.input(|i| i.key_pressed(Key::Enter));
+        let width = 590.0_f32.min(root.width() - 120.0);
+        let x = root.center().x - width / 2.0;
+        let y = root.top() + 5.0;
+        if let Some((extension, id, prompt, mut value)) = self.extension_input_box.take() {
+            let height = if prompt.is_empty() { 62.0 } else { 82.0 };
+            let rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(width, height));
+            ui.painter().rect_filled(rect, CornerRadius::same(5), PANEL_ALT);
+            ui.painter().rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, BORDER), StrokeKind::Inside);
+            let mut text_y = rect.top() + 10.0;
+            if !prompt.is_empty() {
+                ui.painter().text(Pos2::new(rect.left() + 10.0, text_y + 8.0), Align2::LEFT_CENTER, &prompt, font(11.0), FG_DIM);
+                text_y += 20.0;
+            }
+            let input = Rect::from_min_size(Pos2::new(rect.left() + 8.0, text_y), Vec2::new(rect.width() - 16.0, 28.0));
+            ui.scope_builder(UiBuilder::new().max_rect(input.shrink2(Vec2::new(7.0, 4.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
+                let response = ui.add(egui::TextEdit::singleline(&mut value).frame(Frame::NONE).margin(Margin::ZERO).font(font(12.5)).text_color(FG).desired_width(input.width()));
+                response.request_focus();
+            });
+            ui.painter().rect_stroke(input, CornerRadius::same(2), Stroke::new(1.0, ACCENT), StrokeKind::Inside);
+            if enter || escape {
+                let result = if enter { serde_json::Value::String(value) } else { serde_json::Value::Null };
+                self.extension_host.send_to(&extension, &serde_json::json!({"type":"uiResult","id":id,"value":result}));
+            } else {
+                self.extension_input_box = Some((extension, id, prompt, value));
+            }
+            return;
+        }
+        if let Some((extension, id, items, mut selected)) = self.extension_quick_pick.take() {
+            let visible = items.len().min(10);
+            let height = 36.0 + visible as f32 * 22.0 + 5.0;
+            let rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(width, height));
+            ui.painter().rect_filled(rect, CornerRadius::same(5), PANEL_ALT);
+            ui.painter().rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, BORDER), StrokeKind::Inside);
+            if ui.input(|i| i.key_pressed(Key::ArrowDown)) { selected = (selected + 1).min(items.len().saturating_sub(1)); }
+            if ui.input(|i| i.key_pressed(Key::ArrowUp)) { selected = selected.saturating_sub(1); }
+            let mut chosen = None;
+            for (index, item) in items.iter().enumerate().take(10) {
+                let row = Rect::from_min_size(Pos2::new(rect.left() + 3.0, rect.top() + 34.0 + index as f32 * 22.0), Vec2::new(rect.width() - 6.0, 22.0));
+                if index == selected { ui.painter().rect_filled(row, CornerRadius::ZERO, BUTTON); }
+                let response = Self::hover_response(ui, row, &format!("extension-pick-{index}"));
+                if response.hovered() { selected = index; }
+                ui.painter().text(row.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, item, font(12.0), FG);
+                if response.clicked() { chosen = Some(index); }
+            }
+            ui.painter().text(Pos2::new(rect.left() + 10.0, rect.top() + 17.0), Align2::LEFT_CENTER, "Select an option", font(11.0), FG_DIM);
+            if enter { chosen = Some(selected); }
+            if escape || chosen.is_some() {
+                let result = chosen.map(|index| serde_json::json!(index)).unwrap_or(serde_json::Value::Null);
+                self.extension_host.send_to(&extension, &serde_json::json!({"type":"uiResult","id":id,"value":result}));
+            } else {
+                self.extension_quick_pick = Some((extension, id, items, selected));
+            }
+        }
     }
 
     fn draw_debug_toolbar(&mut self, ui: &mut Ui, content: Rect) {
@@ -12491,6 +12554,17 @@ impl eframe::App for VSCodeClone {
                     let id = event.value.get("id").and_then(serde_json::Value::as_u64).unwrap_or(0);
                     let text = arboard::Clipboard::new().ok().and_then(|mut clipboard| clipboard.get_text().ok()).unwrap_or_default();
                     self.extension_host.send_to(&event.extension, &serde_json::json!({"type":"clipboardResult","id":id,"text":text}));
+                }
+                "inputBox" => {
+                    let id = event.value.get("id").and_then(serde_json::Value::as_u64).unwrap_or(0);
+                    let prompt = event.value.get("prompt").and_then(serde_json::Value::as_str).unwrap_or("").to_string();
+                    let value = event.value.get("value").and_then(serde_json::Value::as_str).unwrap_or_default().to_string();
+                    self.extension_input_box = Some((event.extension.clone(), id, prompt, value));
+                }
+                "quickPick" => {
+                    let id = event.value.get("id").and_then(serde_json::Value::as_u64).unwrap_or(0);
+                    let items = event.value.get("items").and_then(serde_json::Value::as_array).map(|items| items.iter().filter_map(|item| item.as_str().map(str::to_string)).collect()).unwrap_or_default();
+                    self.extension_quick_pick = Some((event.extension.clone(), id, items, 0));
                 }
                 "configurationChanged" => self.load_user_settings(),
                 "editActive" => self.apply_extension_edit(&event.extension, &event.value),

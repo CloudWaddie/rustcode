@@ -35,6 +35,8 @@ class Uri {
 let activeEditor;
 let nextEditId = 1;
 let nextClipboardId = 1;
+let nextUiRequestId = 1;
+const pendingUiRequests = new Map();
 const pendingClipboardReads = new Map();
 const pendingEdits = new Map();
 const registeredCommands = new Map();
@@ -105,6 +107,8 @@ const vscode = {
     get activeTextEditor() { return activeEditor; },
     get visibleTextEditors() { return activeEditor ? [activeEditor] : []; },
     showTextDocument(document) { const file = typeof document === 'string' ? document : (document && (document.fsPath || document.fileName || (document.uri && document.uri.fsPath)) || ''); send({ type: 'openFile', file }); return Promise.resolve(undefined); },
+    showInputBox(options) { const id = nextUiRequestId++; send({ type: 'inputBox', id, prompt: options && options.prompt || '', placeHolder: options && options.placeHolder || '', value: options && options.value || '' }); return new Promise((resolve) => pendingUiRequests.set(id, resolve)); },
+    showQuickPick(items, options) { const id = nextUiRequestId++; const labels = (items || []).map((item) => typeof item === 'string' ? item : (item && (item.label || item.description || item.detail) || String(item))); send({ type: 'quickPick', id, items: labels, placeHolder: options && options.placeHolder || '' }); return new Promise((resolve) => pendingUiRequests.set(id, (index) => index == null || index < 0 ? undefined : (items || [])[index])); },
     showInformationMessage(message) { send({ type: 'message', level: 'info', message: String(message) }); return Promise.resolve(undefined); },
     showWarningMessage(message) { send({ type: 'message', level: 'warning', message: String(message) }); return Promise.resolve(undefined); },
     showErrorMessage(message) { send({ type: 'message', level: 'error', message: String(message) }); return Promise.resolve(undefined); },
@@ -215,6 +219,11 @@ pendingLines.on('line', (line) => {
     const resolve = pendingEdits.get(message.id);
     pendingEdits.delete(message.id);
     if (resolve) resolve(Boolean(message.success));
+  }
+  if (message.type === 'uiResult') {
+    const resolve = pendingUiRequests.get(message.id);
+    pendingUiRequests.delete(message.id);
+    if (resolve) resolve(message.value);
   }
   if (message.type === 'clipboardResult') {
     const resolve = pendingClipboardReads.get(message.id);

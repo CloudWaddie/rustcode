@@ -8662,7 +8662,7 @@ impl VSCodeClone {
 
     fn draw_terminal_menu(&mut self, ui: &mut Ui, body: Rect) {
         let Some(pos) = self.terminal_menu else { return; };
-        let entries = [("Copy", "copy"), ("Select All", "select-all"), ("Paste", "paste"), ("Clear", "clear"), ("Restart Terminal", "restart"), ("Split Terminal", "split"), ("Kill Terminal", "kill")];
+        let entries = [("Copy", "copy"), ("Select All", "select-all"), ("Paste", "paste"), ("Find", "find"), ("Clear", "clear"), ("Restart Terminal", "restart"), ("Split Terminal", "split"), ("Kill Terminal", "kill")];
         let width = 170.0;
         let height = entries.len() as f32 * 24.0 + 9.0;
         let menu = Rect::from_min_size(Pos2::new(pos.x.min(body.right() - width - 4.0), pos.y.min(body.bottom() - height - 4.0)), Vec2::new(width, height));
@@ -8687,6 +8687,10 @@ impl VSCodeClone {
                     if let Ok(mut clipboard) = arboard::Clipboard::new() {
                         if let Ok(text) = clipboard.get_text() { self.terminal_paste_text(&text); }
                     }
+                }
+                "find" => {
+                    self.terminal_find_visible = true;
+                    self.terminal_find_focus = true;
                 }
                 "clear" => {
                     if let Ok(mut parser) = self.terminal_parser.lock() { parser.process(b"\x1b[2J\x1b[H"); }

@@ -13080,7 +13080,7 @@ impl eframe::App for VSCodeClone {
                                 self.open_file_diff(PathBuf::from(left), PathBuf::from(right), title);
                             }
                         }
-                        "vscode.open" => {
+                        "vscode.open" | "vscode.openWith" => {
                             let file = first_arg.and_then(|arg| arg.get("fsPath").or_else(|| arg.get("path")).and_then(serde_json::Value::as_str).or_else(|| arg.as_str())).unwrap_or_default();
                             if !file.is_empty() {
                                 let path = PathBuf::from(file);

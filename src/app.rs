@@ -141,8 +141,36 @@ fn editor_mono_bold() -> FontId {
 }
 
 fn first_editor_font_family(setting: &str) -> Option<String> {
+    let normalized = setting.replace('\'', "").replace('"', "").split(',').map(str::trim).collect::<Vec<_>>().join(",");
+    if normalized.eq_ignore_ascii_case("Droid Sans Mono,monospace,monospace") { return None; }
     let first = setting.split(',').next()?.trim().trim_matches('\'').trim_matches('"');
-    if first.is_empty() || matches!(first.to_ascii_lowercase().as_str(), "monospace" | "mono" | "system-ui" | "sans-serif") { None } else { Some(first.to_string()) }
+    if first.is_empty() || matches!(first.to_ascii_lowercase().as_str(), "monospace" | "mono" | "system-ui" | "sans-serif" | "droid sans mono") { None } else { Some(first.to_string()) }
+}
+
+fn editor_font_family_available(family: &str) -> bool {
+    #[cfg(not(windows))]
+    {
+        let output = crate::quiet_command("fc-match").arg("-f").arg("%{family}").arg(family).output().ok();
+        output.filter(|output| output.status.success())
+            .map(|output| String::from_utf8_lossy(&output.stdout).split(',').next().unwrap_or_default().trim().eq_ignore_ascii_case(family))
+            .unwrap_or(false)
+    }
+    #[cfg(windows)]
+    {
+        let normalized = family.to_ascii_lowercase();
+        normalized.contains("consolas") || normalized.contains("cascadia") || normalized.contains("courier") || normalized.contains("lucida")
+    }
+}
+
+fn select_editor_font_family(setting: &str) -> Option<String> {
+    for part in setting.split(',') {
+        let family = part.trim().trim_matches('\'').trim_matches('"');
+        if family.is_empty() { continue; }
+        if matches!(family.to_ascii_lowercase().as_str(), "monospace" | "mono") { return None; }
+        if matches!(family.to_ascii_lowercase().as_str(), "system-ui" | "sans-serif" | "droid sans mono") { continue; }
+        if editor_font_family_available(family) { return Some(family.to_string()); }
+    }
+    None
 }
 
 fn resolve_editor_font_file(family: &str, bold: bool) -> Option<Vec<u8>> {
@@ -2226,7 +2254,7 @@ impl VSCodeClone {
         self.editor_font_size = value.get("editor.fontSize").and_then(serde_json::Value::as_f64).map(|size| size as f32).unwrap_or(self.editor_font_size).clamp(6.0, 72.0);
         self.editor_line_height = value.get("editor.lineHeight").and_then(serde_json::Value::as_f64).map(|height| if height == 0.0 { 19.0 } else { height as f32 }).unwrap_or(self.editor_line_height).clamp(8.0, 120.0);
         self.editor_font_family = value.get("editor.fontFamily").and_then(serde_json::Value::as_str).unwrap_or(&self.editor_font_family).to_string();
-        set_editor_font_family(first_editor_font_family(&self.editor_font_family));
+        set_editor_font_family(select_editor_font_family(&self.editor_font_family));
         set_editor_typography(self.editor_font_size, self.editor_line_height);
         if let Some(recent) = value.get("workbench.recentWorkspaces").and_then(serde_json::Value::as_array) {
             self.recent_workspaces = recent.iter().filter_map(serde_json::Value::as_str).map(PathBuf::from).collect();
@@ -12196,7 +12224,7 @@ impl eframe::App for VSCodeClone {
         let ctx = &ctx;
         ctx.set_zoom_factor(1.0 + self.zoom_level as f32 * 0.1);
         if self.editor_fonts_installed_for.as_deref() != Some(self.editor_font_family.as_str()) {
-            if let Some(family) = first_editor_font_family(&self.editor_font_family) {
+            if let Some(family) = select_editor_font_family(&self.editor_font_family) {
                 install_editor_font_family(ctx, &family);
             }
             self.editor_fonts_installed_for = Some(self.editor_font_family.clone());

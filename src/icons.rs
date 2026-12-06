@@ -95,6 +95,15 @@ pub const WINDOW_COMPACT: char = '\u{ec97}';
 pub const SYMBOL_VARIABLE: char = '\u{ea88}';
 pub const SYMBOL_METHOD: char = '\u{ea8c}';
 pub const SYMBOL_KEYWORD: char = '\u{eb62}';
+pub const SYMBOL_MODULE: char = '\u{ea8b}';
+pub const SYMBOL_ENUM: char = '\u{ea95}';
+pub const SYMBOL_CLASS: char = '\u{eb5b}';
+pub const SYMBOL_CONSTANT: char = '\u{eb5d}';
+pub const SYMBOL_ENUM_MEMBER: char = '\u{eb5e}';
+pub const SYMBOL_FIELD: char = '\u{eb5f}';
+pub const SYMBOL_INTERFACE: char = '\u{eb61}';
+pub const SYMBOL_PROPERTY: char = '\u{eb65}';
+pub const SYMBOL_STRUCT: char = '\u{ea91}';
 pub const SYMBOL_SNIPPET: char = '\u{eb66}';
 
 pub const DISCARD: char = '\u{eae2}';

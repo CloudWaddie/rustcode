@@ -887,6 +887,19 @@ fn fuzzy_completion_match(candidate: &str, query: &str) -> bool {
     query.chars().flat_map(char::to_lowercase).all(|needle| chars.any(|ch| ch == needle))
 }
 
+fn completion_rank(label: &str, prefix: &str) -> (u8, usize) {
+    if prefix.is_empty() { return (4, label.len()); }
+    let label_lower = label.to_lowercase();
+    let prefix_lower = prefix.to_lowercase();
+    if label_lower.starts_with(&prefix_lower) { return (0, label.len()); }
+    let boundary = label.char_indices().any(|(index, ch)| {
+        index > 0 && ch.is_uppercase() && label_lower[index..].starts_with(&prefix_lower)
+    });
+    if boundary { return (1, label.len()); }
+    if label_lower.contains(&prefix_lower) { return (2, label.len()); }
+    (3, label.len())
+}
+
 fn completion_items(content: &str, prefix: &str, extension: &str, include_words: bool) -> Vec<(String, &'static str)> {
     let lower = prefix.to_lowercase();
     let mut out: Vec<(String, &'static str)> = Vec::new();
@@ -911,7 +924,7 @@ fn completion_items(content: &str, prefix: &str, extension: &str, include_words:
     }
     if include_words {
         for token in content.split(|ch: char| !(ch.is_alphanumeric() || ch == '_')) {
-            if token.len() >= 2 { push(&mut out, token, "symbol", &lower); }
+            if token.len() >= 2 && token != prefix { push(&mut out, token, "symbol", &lower); }
             if out.len() >= 32 { break; }
         }
     }
@@ -978,7 +991,13 @@ fn plain_hover_text(markdown: &str) -> String {
         let trimmed = line.trim();
         if trimmed.starts_with("```") { in_fence = !in_fence; continue; }
         let cleaned = trimmed.trim_start_matches("# ").trim_start_matches("## ");
-        if !cleaned.is_empty() { lines.push(cleaned.replace('`', "")); }
+        if !cleaned.is_empty() {
+            let mut cleaned = cleaned.replace('`', "").replace("**", "").replace("__", "");
+            if let Ok(link_re) = regex::Regex::new(r"\[([^\]]+)\]\([^\)]+\)") {
+                cleaned = link_re.replace_all(&cleaned, "$1").to_string();
+            }
+            lines.push(cleaned);
+        }
         if lines.len() >= 7 { break; }
     }
     lines.join("\n")
@@ -5852,10 +5871,12 @@ impl VSCodeClone {
             }
             let mut items = completion_items(&content, &prefix, &extension, self.custom_setting("editor.suggest.showWords", true));
             for (label, kind) in self.lsp_completions.iter().rev() {
-                if fuzzy_completion_match(label, &prefix) && !items.iter().any(|(existing, _)| existing == label) {
+                if fuzzy_completion_match(label, &prefix) {
+                    if let Some(position) = items.iter().position(|(existing, _)| existing == label) { items.remove(position); }
                     items.insert(0, (label.clone(), kind));
                 }
             }
+            items.sort_by_key(|(label, _)| completion_rank(label, &prefix));
             items.truncate(9);
             if self.completion_open {
                 if let Some(path) = self.tabs.get(self.active_tab).and_then(|tab| tab.path.clone()).filter(|path| path_lsp_language(path).is_some()) {
@@ -6342,16 +6363,29 @@ impl VSCodeClone {
                         if index == self.completion_selected { p.rect_filled(row, CornerRadius::ZERO, Color32::from_rgb(0x04, 0x3f, 0x5e)); }
                         let response = Self::hover_response(ui, row, &format!("completion-{index}"));
                         if response.hovered() && index != self.completion_selected { p.rect_filled(row, CornerRadius::ZERO, Color32::from_white_alpha(8)); }
-                        let (_icon, color) = match *kind {
-                            "keyword" => ("K", Color32::from_rgb(0xc5, 0x86, 0xc0)),
-                            "macro" => ("M", Color32::from_rgb(0xdc, 0xdc, 0xaa)),
-                            "value" => ("V", Color32::from_rgb(0x4e, 0x94, 0xce)),
-                            _ => ("S", Color32::from_rgb(0x9c, 0xdc, 0xfe)),
+                        let color = match *kind {
+                            "keyword" => Color32::from_rgb(0xc5, 0x86, 0xc0),
+                            "method" | "function" | "constructor" => Color32::from_rgb(0xbb, 0x88, 0xc3),
+                            "class" | "interface" | "struct" | "type-parameter" => Color32::from_rgb(0x4e, 0x94, 0xce),
+                            "enum" | "enum-member" => Color32::from_rgb(0xd7, 0x9b, 0x6c),
+                            "constant" => Color32::from_rgb(0x4f, 0xc1, 0xb0),
+                            "value" | "variable" | "field" | "property" => Color32::from_rgb(0x9c, 0xdc, 0xfe),
+                            "snippet" => Color32::from_rgb(0xd4, 0xd4, 0xd4),
+                            _ => Color32::from_rgb(0x9c, 0xdc, 0xfe),
                         };
                         let glyph = match *kind {
                             "keyword" => icons::SYMBOL_KEYWORD,
-                            "macro" => icons::SYMBOL_METHOD,
-                            "value" => icons::SYMBOL_VARIABLE,
+                            "method" | "function" | "constructor" => icons::SYMBOL_METHOD,
+                            "value" | "variable" => icons::SYMBOL_VARIABLE,
+                            "class" => icons::SYMBOL_CLASS,
+                            "interface" => icons::SYMBOL_INTERFACE,
+                            "field" => icons::SYMBOL_FIELD,
+                            "property" => icons::SYMBOL_PROPERTY,
+                            "enum" => icons::SYMBOL_ENUM,
+                            "enum-member" => icons::SYMBOL_ENUM_MEMBER,
+                            "constant" => icons::SYMBOL_CONSTANT,
+                            "struct" => icons::SYMBOL_STRUCT,
+                            "module" => icons::SYMBOL_MODULE,
                             _ => icons::SYMBOL_SNIPPET,
                         };
                         p.text(row.left_center() + Vec2::new(12.0, 0.0), Align2::CENTER_CENTER, glyph.to_string(), font(13.0), color);
@@ -6927,9 +6961,26 @@ impl VSCodeClone {
                     for item in list {
                         let Some(label) = item.get("label").and_then(serde_json::Value::as_str) else { continue; };
                         let kind = match item.get("kind").and_then(serde_json::Value::as_u64).unwrap_or(6) {
-                            2 | 3 => "value",
+                            2 => "method",
+                            3 => "function",
+                            4 => "constructor",
+                            5 => "field",
+                            6 => "variable",
+                            7 => "class",
+                            8 => "interface",
+                            9 => "module",
+                            10 => "property",
+                            12 => "value",
+                            13 => "enum",
                             14 => "keyword",
-                            15 => "macro",
+                            15 => "snippet",
+                            17 => "file",
+                            20 => "enum-member",
+                            21 => "constant",
+                            22 => "struct",
+                            23 => "event",
+                            24 => "operator",
+                            25 => "type-parameter",
                             _ => "symbol",
                         };
                         let insert_text = item.get("textEdit").and_then(|edit| edit.get("newText")).and_then(serde_json::Value::as_str)

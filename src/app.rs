@@ -792,6 +792,7 @@ pub struct VSCodeClone {
     language_menu_open: bool,
     explorer_clipboard: Option<(PathBuf, bool)>,
     folder_dialog_open: bool,
+    about_open: bool,
     folder_path_input: String,
     pending_workspace: Option<PathBuf>,
     folder_picker_rx: Option<std::sync::mpsc::Receiver<String>>,
@@ -1059,6 +1060,7 @@ impl VSCodeClone {
             language_menu_open: false,
             explorer_clipboard: None,
             folder_dialog_open: false,
+            about_open: false,
             folder_path_input: String::new(),
             pending_workspace: None,
             folder_picker_rx: None,
@@ -2561,6 +2563,7 @@ impl VSCodeClone {
         self.draw_breadcrumb_file_menu(ui, rect);
         self.draw_tab_menu(ui, rect);
         self.draw_folder_dialog(ui, rect);
+        self.draw_about_dialog(ui, rect);
         self.draw_trust_dialog(ui, rect);
         self.draw_language_menu(ui, rect);
         self.draw_task_picker(ui, rect);
@@ -6816,6 +6819,7 @@ impl VSCodeClone {
                 "Open Recent..." => { self.command_palette = true; self.command_query.clear(); self.command_selected = 0; }
                 "New File..." => { self.creating_file = true; self.creating_folder = false; self.new_file_name.clear(); self.sidebar_visible = true; self.activity = Activity::Explorer; }
                 "Settings" => self.open_settings(),
+                "About" => self.about_open = true,
                 "Keyboard Shortcuts" => self.open_keybindings(),
                 "Chat" => self.chat_visible = !self.chat_visible,
                 "Terminal" => { self.panel_visible = true; self.bottom_tab = 3; }
@@ -7466,6 +7470,37 @@ impl VSCodeClone {
             if response.clicked() { close_index = Some(index); }
         }
         if let Some(index) = close_index { self.notifications.remove(index); }
+    }
+
+    fn draw_about_dialog(&mut self, ui: &mut Ui, root: Rect) {
+        if !self.about_open { return; }
+        let t = ui.ctx().animate_bool(ui.id().with("about-dialog"), true);
+        let rect = Rect::from_center_size(root.center() + Vec2::new(0.0, (1.0 - t) * 8.0), Vec2::new(410.0, 250.0) * (0.96 + 0.04 * t));
+        let p = ui.painter().clone();
+        p.rect_filled(root, CornerRadius::ZERO, Color32::from_black_alpha((70.0 * t) as u8));
+        p.rect_filled(rect, CornerRadius::same(6), PANEL_ALT);
+        p.rect_stroke(rect, CornerRadius::same(6), Stroke::new(1.0, BORDER), StrokeKind::Inside);
+        p.text(Pos2::new(rect.center().x, rect.top() + 45.0), Align2::CENTER_CENTER, icons::VSCODE.to_string(), font(42.0), ACCENT);
+        p.text(Pos2::new(rect.center().x, rect.top() + 91.0), Align2::CENTER_CENTER, "rust-code", bold(17.0), FG_BRIGHT);
+        let version = option_env!("RUST_CODE_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"));
+        let lines = [
+            format!("Version: {version}"),
+            format!("OS: {} {} {}", std::env::consts::OS, std::env::consts::ARCH, std::env::consts::FAMILY),
+            "UI: egui/eframe (Rust)".to_string(),
+            "A work-in-progress Visual Studio Code-compatible workbench".to_string(),
+        ];
+        for (index, line) in lines.iter().enumerate() {
+            p.text(Pos2::new(rect.center().x, rect.top() + 126.0 + index as f32 * 20.0), Align2::CENTER_CENTER, line, font(11.0), if index == 3 { FG_DIM } else { FG });
+        }
+        let close = Rect::from_center_size(rect.right_top() + Vec2::new(-22.0, 22.0), Vec2::splat(28.0));
+        if Self::draw_icon_button(ui, close, icons::CLOSE, "about-close", false) || ui.input(|i| i.key_pressed(Key::Escape) || i.key_pressed(Key::Enter)) {
+            self.about_open = false;
+        }
+        if ui.input(|i| i.pointer.any_click()) {
+            if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
+                if !rect.contains(pos) { self.about_open = false; }
+            }
+        }
     }
 
     fn draw_trust_dialog(&mut self, ui: &mut Ui, root: Rect) {

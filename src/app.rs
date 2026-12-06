@@ -908,8 +908,7 @@ fn terminal_find_count(screen: &vt100::Screen, rows: u16, cols: u16, query: &str
     (0..rows).map(|row| terminal_line_text(screen, row, cols).to_lowercase().match_indices(&needle).count()).sum()
 }
 
-fn paint_terminal_surface(p: &egui::Painter, parser: &std::sync::Arc<std::sync::Mutex<vt100::Parser>>, rect: Rect, focused: bool, blinking: bool, selection: Option<((usize, usize), (usize, usize))>, find: Option<(&str, usize)>, commands: &[(u16, i32, String)]) {
-    let char_w = 7.0;
+fn paint_terminal_surface(p: &egui::Painter, char_w: f32, parser: &std::sync::Arc<std::sync::Mutex<vt100::Parser>>, rect: Rect, focused: bool, blinking: bool, selection: Option<((usize, usize), (usize, usize))>, find: Option<(&str, usize)>, commands: &[(u16, i32, String)]) {
     let row_h = 16.0;
     let rows = ((rect.height() - 9.0) / row_h).floor().max(1.0) as u16;
     let cols = ((rect.width() - 24.0) / char_w).floor().max(1.0) as u16;
@@ -11478,7 +11477,7 @@ impl VSCodeClone {
     fn handle_terminal_input(&mut self, ui: &mut Ui, body: Rect) {
         let response = ui.interact(body, ui.id().with("terminal-input-area"), Sense::click_and_drag());
         let grid_pos = |pos: Pos2| {
-            let col = ((pos.x - body.left() - 12.0) / 7.0).floor().max(0.0) as usize;
+            let col = ((pos.x - body.left() - 12.0) / ui.fonts_mut(|f| f.glyph_width(&editor_mono(), 'm'))).floor().max(0.0) as usize;
             let row = ((pos.y - body.top() - 5.0) / 16.0).floor().max(0.0) as usize;
             (row, col)
         };
@@ -11883,7 +11882,7 @@ impl VSCodeClone {
                 if hit.clicked() { self.switch_terminal(other); }
                 (active_rect, Some(other_rect))
             } else { (terminal_body, None) };
-            let char_w = 7.0;
+            let char_w = ui.fonts_mut(|f| f.glyph_width(&editor_mono(), 'm'));
             let row_h = 16.0;
             let rows = ((active_terminal_body.height() - 9.0) / row_h).floor().max(1.0) as u16;
             let cols = ((active_terminal_body.width() - 24.0) / char_w).floor().max(1.0) as u16;
@@ -11983,7 +11982,8 @@ impl VSCodeClone {
                     }
                 }
                 self.terminal_commands.retain(|entry| verified.iter().any(|v| v.0 == entry.0 && v.2 == entry.2));
-                paint_terminal_surface(&p, &self.terminal_parser, active_terminal_body, self.terminal_focused, cursor_blinking, self.terminal_selection, self.terminal_find_visible.then_some((self.terminal_find_query.as_str(), self.terminal_find_match)), &self.terminal_commands);
+                let terminal_char_w = ui.fonts_mut(|f| f.glyph_width(&editor_mono(), 'm'));
+                paint_terminal_surface(&p, terminal_char_w, &self.terminal_parser, active_terminal_body, self.terminal_focused, cursor_blinking, self.terminal_selection, self.terminal_find_visible.then_some((self.terminal_find_query.as_str(), self.terminal_find_match)), &self.terminal_commands);
                 if let Ok(mut parser) = self.terminal_parser.lock() {
                     let saved = parser.screen().scrollback();
                     parser.set_scrollback(usize::MAX / 2);
@@ -12090,7 +12090,8 @@ impl VSCodeClone {
                             let _ = master.resize(portable_pty::PtySize { rows, cols, pixel_width: 0, pixel_height: 0 });
                         }
                     }
-                    paint_terminal_surface(&p, &stored.parser, other_rect, false, cursor_blinking, None, None, &stored.commands);
+                    let inactive_char_w = ui.fonts_mut(|f| f.glyph_width(&editor_mono(), 'm'));
+                    paint_terminal_surface(&p, inactive_char_w, &stored.parser, other_rect, false, cursor_blinking, None, None, &stored.commands);
                 }
             }
             let list = Rect::from_min_max(Pos2::new(body.right() - terminal_list_width, body.top()), body.max);

@@ -225,3 +225,9 @@ impl LspClient {
         })).ok()
     }
 }
+
+impl Drop for LspClient {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+    }
+}

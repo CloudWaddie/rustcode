@@ -468,6 +468,10 @@ pub struct VSCodeClone {
     explorer_menu: Option<(PathBuf, Pos2)>,
     editor_menu: Option<Pos2>,
     explorer_clipboard: Option<(PathBuf, bool)>,
+    folder_dialog_open: bool,
+    folder_path_input: String,
+    pending_workspace: Option<PathBuf>,
+    folder_picker_rx: Option<std::sync::mpsc::Receiver<String>>,
     renaming_path: Option<PathBuf>,
     rename_name: String,
     outline_expanded: bool,
@@ -642,6 +646,10 @@ impl VSCodeClone {
             explorer_menu: None,
             editor_menu: None,
             explorer_clipboard: None,
+            folder_dialog_open: false,
+            folder_path_input: String::new(),
+            pending_workspace: None,
+            folder_picker_rx: None,
             renaming_path: None,
             rename_name: String::new(),
             outline_expanded: false,
@@ -1303,6 +1311,7 @@ impl VSCodeClone {
         self.draw_symbol_rename(ui, rect);
         self.draw_code_actions(ui, rect);
         self.draw_editor_menu(ui, rect);
+        self.draw_folder_dialog(ui, rect);
     }
 
     fn draw_titlebar(&mut self, ui: &mut Ui, rect: Rect) {
@@ -2512,11 +2521,12 @@ impl VSCodeClone {
                 self.tabs.push(EditorTab::untitled(self.untitled_count));
                 self.active_tab = self.tabs.len() - 1;
             }
-            Some(1) | Some(2) => {
+            Some(1) => {
                 self.command_palette = true;
                 self.command_query.clear();
                 self.command_selected = 0;
             }
+            Some(2) => self.open_folder_picker(),
             _ => {}
         }
         y += 10.0;
@@ -4162,6 +4172,54 @@ Log (Extension Host): No extension host running".to_string(),
         if ui.input(|i| i.key_pressed(Key::Escape)) { self.renaming_path = None; }
     }
 
+    fn open_folder_picker(&mut self) {
+        #[cfg(target_os = "linux")]
+        if std::process::Command::new("kdialog").arg("--version").output().is_ok() {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let start = self.workspace.clone();
+            std::thread::spawn(move || {
+                if let Ok(output) = std::process::Command::new("kdialog")
+                    .arg("--getexistingdirectory")
+                    .arg(start)
+                    .output()
+                {
+                    if output.status.success() {
+                        let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                        if !path.is_empty() { let _ = tx.send(path); }
+                    }
+                }
+            });
+            self.folder_picker_rx = Some(rx);
+            return;
+        }
+        self.folder_dialog_open = true;
+        self.folder_path_input = self.workspace.to_string_lossy().to_string();
+    }
+
+    fn draw_folder_dialog(&mut self, ui: &mut Ui, root: Rect) {
+        if !self.folder_dialog_open { return; }
+        let rect = Rect::from_center_size(root.center(), Vec2::new(500.0, 132.0));
+        let p = ui.painter().clone();
+        p.rect_filled(root, CornerRadius::ZERO, Color32::from_black_alpha(60));
+        p.rect_filled(rect, CornerRadius::same(5), PANEL_ALT);
+        p.rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, BORDER), StrokeKind::Inside);
+        p.text(rect.left_top() + Vec2::new(20.0, 26.0), Align2::LEFT_CENTER, "Open Folder", bold(12.5), FG);
+        let input = Rect::from_min_size(Pos2::new(rect.left() + 20.0, rect.top() + 46.0), Vec2::new(rect.width() - 40.0, 27.0));
+        p.rect_stroke(input, CornerRadius::same(2), Stroke::new(1.0, ACCENT), StrokeKind::Inside);
+        ui.scope_builder(UiBuilder::new().max_rect(input.shrink2(Vec2::new(8.0, 3.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
+            let out = ui.add(egui::TextEdit::singleline(&mut self.folder_path_input).frame(Frame::NONE).margin(Margin::ZERO).font(font(11.5)).text_color(FG).hint_text("/path/to/folder").desired_width(input.width()));
+            ui.memory_mut(|memory| memory.request_focus(out.id));
+        });
+        let open_rect = Rect::from_min_size(Pos2::new(rect.right() - 98.0, rect.bottom() - 42.0), Vec2::new(78.0, 28.0));
+        let confirmed = Self::text_button(ui, open_rect, "Open", "open-folder-confirm", true) || ui.input(|i| i.key_pressed(Key::Enter));
+        if confirmed {
+            let path = PathBuf::from(self.folder_path_input.trim());
+            if path.is_dir() { self.pending_workspace = Some(path); }
+            self.folder_dialog_open = false;
+        }
+        if ui.input(|i| i.key_pressed(Key::Escape)) { self.folder_dialog_open = false; }
+    }
+
     fn draw_confirm_close(&mut self, ui: &mut Ui, root: Rect) {
         let Some(index) = self.confirm_close else { return; };
         let Some(tab) = self.tabs.get(index) else { self.confirm_close = None; return; };
@@ -4325,6 +4383,7 @@ Log (Extension Host): No extension host running".to_string(),
                 ("File: Save", "save"),
                 ("File: Save All", "save-all"),
                 ("File: New File", "new"),
+                ("File: Open Folder...", "open-folder"),
                 ("File: Close Editor", "close"),
                 ("File: Revert File", "revert"),
                 ("View: Toggle Primary Side Bar", "sidebar"),
@@ -4411,7 +4470,8 @@ Log (Extension Host): No extension host running".to_string(),
                 }
             }
         }
-        let filtered: Vec<_> = entries.iter().collect();
+        let lowered_query = query.to_lowercase();
+        let filtered: Vec<_> = entries.iter().filter(|(label, _)| !command_mode || lowered_query.is_empty() || label.to_lowercase().contains(&lowered_query)).collect();
         if self.command_selected >= filtered.len() { self.command_selected = filtered.len().saturating_sub(1); }
         let height = 34.0 + filtered.len().min(11) as f32 * 22.0 + 8.0;
         let rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(width, height));
@@ -4494,6 +4554,7 @@ Log (Extension Host): No extension host running".to_string(),
                 "move-line-up" => self.move_active_line(-1),
                 "split-editor" => self.toggle_editor_split(),
                 "new" => { self.creating_file = true; self.sidebar_visible = true; self.activity = Activity::Explorer; }
+                "open-folder" => self.open_folder_picker(),
                 "sidebar" => self.sidebar_visible = !self.sidebar_visible,
                 "panel" => self.panel_visible = !self.panel_visible,
                 "chat" => self.chat_visible = !self.chat_visible,
@@ -4604,6 +4665,16 @@ impl eframe::App for VSCodeClone {
     fn ui(&mut self, root_ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = root_ui.ctx().clone();
         let ctx = &ctx;
+        if let Some(rx) = &self.folder_picker_rx {
+            if let Ok(path) = rx.try_recv() {
+                let path = PathBuf::from(path);
+                if path.is_dir() { self.pending_workspace = Some(path); }
+                self.folder_picker_rx = None;
+            }
+        }
+        if let Some(path) = self.pending_workspace.take() {
+            *self = VSCodeClone::new(path);
+        }
         let focus_right = self.editor_split && self.focused_editor_group == 1;
         if focus_right { self.swap_editor_groups(); }
         self.handle_keys(ctx);

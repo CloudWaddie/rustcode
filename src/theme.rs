@@ -55,7 +55,7 @@ pub struct WorkbenchTheme {
 pub const THEME_2026_DARK: WorkbenchTheme = WorkbenchTheme {
     status_bar_background: BG,
     status_bar_foreground: FG,
-    status_bar_debugging_background: Color32::from_rgb(0x9f, 0x5f, 0x28),
+    status_bar_debugging_background: Color32::from_rgb(0x39, 0x94, 0xbc),
     status_bar_item_hover_background: HOVER,
     editor_background: EDITOR_BG,
     editor_foreground: EDITOR_FG,
@@ -75,7 +75,9 @@ pub const INFO_H: f32 = 26.0;
 pub const STATUS_H: f32 = STATUS_BAR_HEIGHT + STATUS_BAR_FLOATING_BOTTOM_PADDING;
 pub const ACTIVITY_W: f32 = 48.0;
 pub const SIDEBAR_W: f32 = 300.0;
-pub const CHAT_W: f32 = 290.0;
+pub const CHAT_W: f32 = 300.0;
 pub const TAB_H: f32 = 32.0;
 pub const CRUMB_H: f32 = 23.0;
 pub const LINE_H: f32 = 19.0;
+pub const FLOATING_PANEL_MARGIN: f32 = 4.0;
+pub const FLOATING_PANEL_RADIUS: u8 = 8;

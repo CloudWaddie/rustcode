@@ -2615,6 +2615,7 @@ impl VSCodeClone {
         self.panel_visible = value.get("panelVisible").and_then(serde_json::Value::as_bool).unwrap_or(self.panel_visible);
         self.sidebar_width = value.get("sidebarWidth").and_then(serde_json::Value::as_f64).unwrap_or(self.sidebar_width as f64) as f32;
         self.chat_width = value.get("chatWidth").and_then(serde_json::Value::as_f64).unwrap_or(self.chat_width as f64) as f32;
+        if (self.chat_width - 290.0).abs() < f32::EPSILON { self.chat_width = CHAT_W; }
         self.panel_height = value.get("panelHeight").and_then(serde_json::Value::as_f64).unwrap_or(self.panel_height as f64) as f32;
         self.workspace_trusted = value.get("workspaceTrusted").and_then(serde_json::Value::as_bool).unwrap_or(false);
         self.launch_configuration_selected = value.get("launchConfigurationSelected").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
@@ -4643,7 +4644,8 @@ impl VSCodeClone {
 
     fn draw_root(&mut self, ui: &mut Ui, rect: Rect) {
         let painter = ui.painter().clone();
-        painter.rect_filled(rect, CornerRadius::ZERO, BG);
+        let window_focused = ui.input(|i| i.viewport().focused).unwrap_or(true);
+        painter.rect_filled(rect, CornerRadius::ZERO, if window_focused { BG } else { EDITOR_BG });
 
         self.draw_titlebar(ui, Rect::from_min_size(rect.min, Vec2::new(rect.width(), TITLE_H)));
         let mut y = rect.top() + TITLE_H;
@@ -4775,7 +4777,8 @@ impl VSCodeClone {
 
     fn draw_titlebar(&mut self, ui: &mut Ui, rect: Rect) {
         let p = ui.painter().clone();
-        p.rect_filled(rect, CornerRadius::ZERO, BG);
+        let focused = ui.input(|i| i.viewport().focused).unwrap_or(true);
+        p.rect_filled(rect, CornerRadius::ZERO, if focused { BG } else { EDITOR_BG });
 
         let drag = ui.interact(rect, ui.id().with("title-drag"), Sense::click_and_drag());
         if drag.drag_started() {
@@ -4947,8 +4950,10 @@ impl VSCodeClone {
 
     fn draw_workbench(&mut self, ui: &mut Ui, rect: Rect) {
         let mut x = rect.left();
+        let gap = FLOATING_PANEL_MARGIN;
+        let surface_bottom = rect.bottom() - gap;
         if !self.zen_mode {
-            let activity_rect = Rect::from_min_size(rect.min, Vec2::new(ACTIVITY_W, rect.height()));
+            let activity_rect = Rect::from_min_size(rect.min, Vec2::new(ACTIVITY_W, surface_bottom - rect.top()));
             self.draw_activity_bar(ui, activity_rect);
             x += ACTIVITY_W;
         }
@@ -4956,23 +4961,27 @@ impl VSCodeClone {
         let sidebar_t = ui.ctx().animate_bool(ui.id().with("sidebar-visible"), self.sidebar_visible && !self.zen_mode);
         let sidebar_w = self.sidebar_width * sidebar_t;
         if sidebar_w > 0.5 {
-            let side_rect = Rect::from_min_size(Pos2::new(x, rect.top()), Vec2::new(self.sidebar_width, rect.height()));
+            let side_rect = Rect::from_min_size(Pos2::new(x, rect.top()), Vec2::new(self.sidebar_width, surface_bottom - rect.top()));
             if sidebar_t > 0.92 {
                 self.draw_sidebar(ui, side_rect);
             } else {
                 ui.painter().rect_filled(Rect::from_min_size(side_rect.min, Vec2::new(sidebar_w, side_rect.height())), CornerRadius::ZERO, BG);
             }
-            x += sidebar_w;
+            x += sidebar_w + gap;
         }
 
         let chat_t = ui.ctx().animate_bool(ui.id().with("chat-visible"), self.chat_visible && !self.zen_mode);
         let chat_w = self.chat_width * chat_t;
-        let chat_rect = Rect::from_min_max(Pos2::new(rect.right() - chat_w, rect.top()), rect.max);
         if chat_w > 0.5 {
+            let visual_width = (chat_w - 2.0 * gap).max(0.0);
+            let chat_rect = Rect::from_min_max(
+                Pos2::new(rect.right() - chat_w + gap, rect.top()),
+                Pos2::new(rect.right() - gap, surface_bottom),
+            );
             if chat_t > 0.92 {
-                self.draw_chat(ui, Rect::from_min_max(Pos2::new(rect.right() - self.chat_width, rect.top()), rect.max));
+                self.draw_chat(ui, chat_rect);
             } else {
-                ui.painter().rect_filled(chat_rect, CornerRadius::ZERO, BG);
+                ui.painter().rect_filled(Rect::from_min_size(chat_rect.min, Vec2::new(visual_width, chat_rect.height())), CornerRadius::ZERO, BG);
             }
         }
 
@@ -5000,8 +5009,9 @@ impl VSCodeClone {
         let editor_right = rect.right() - chat_w;
         let panel_t = ui.ctx().animate_bool(ui.id().with("panel-visible"), self.panel_visible && !self.zen_mode);
         let bottom_panel_h = self.panel_height * panel_t;
+        let panel_top = surface_bottom - bottom_panel_h;
         if bottom_panel_h > 4.0 {
-            let sash = Rect::from_min_size(Pos2::new(x, rect.bottom() - bottom_panel_h - 2.0), Vec2::new(editor_right - x, 5.0));
+            let sash = Rect::from_min_size(Pos2::new(x, panel_top - gap - 2.0), Vec2::new(editor_right - x, 5.0 + gap));
             let response = ui.interact(sash, ui.id().with("panel-sash"), Sense::drag());
             if response.hovered() || response.dragged() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
@@ -5010,7 +5020,8 @@ impl VSCodeClone {
                 self.panel_height = (self.panel_height - response.drag_delta().y).clamp(110.0, 420.0);
             }
         }
-        let mut editor_rect = Rect::from_min_max(Pos2::new(x, rect.top()), Pos2::new(editor_right, rect.bottom() - bottom_panel_h));
+        let editor_bottom = if bottom_panel_h > 0.5 { panel_top - gap } else { surface_bottom };
+        let mut editor_rect = Rect::from_min_max(Pos2::new(x, rect.top()), Pos2::new(editor_right, editor_bottom));
         if self.centered_layout && editor_rect.width() > 1010.0 {
             let content_width = 980.0;
             let left = editor_rect.center().x - content_width * 0.5;
@@ -5041,7 +5052,7 @@ impl VSCodeClone {
             self.draw_editor_group(ui, editor_rect, self.focused_editor_group);
         }
         if bottom_panel_h > 0.5 {
-            let panel_rect = Rect::from_min_max(Pos2::new(x, editor_rect.bottom()), Pos2::new(editor_right, rect.bottom()));
+            let panel_rect = Rect::from_min_max(Pos2::new(x, panel_top), Pos2::new(editor_right, surface_bottom));
             if panel_t > 0.92 {
                 self.draw_bottom_panel(ui, panel_rect);
             } else {
@@ -5100,8 +5111,9 @@ impl VSCodeClone {
 
     fn draw_sidebar(&mut self, ui: &mut Ui, rect: Rect) {
         let p = ui.painter().clone();
-        p.rect_filled(rect, CornerRadius::ZERO, BG);
-        vline(&p, rect, rect.right() - 0.5, BORDER);
+        let radius = CornerRadius { nw: 0, ne: FLOATING_PANEL_RADIUS, sw: 0, se: FLOATING_PANEL_RADIUS };
+        p.rect_filled(rect, radius, BG);
+        p.rect_stroke(rect, radius, Stroke::new(1.0, BORDER), StrokeKind::Inside);
         match self.activity {
             Activity::Explorer => self.draw_explorer(ui, rect),
             Activity::Search => self.draw_search_sidebar(ui, rect),
@@ -6996,9 +7008,10 @@ impl VSCodeClone {
             }
         }
         let p = ui.painter().clone();
-        p.rect_filled(rect, CornerRadius::ZERO, EDITOR_BG);
+        let card_radius = CornerRadius::same(FLOATING_PANEL_RADIUS);
+        p.rect_filled(rect, card_radius, EDITOR_BG);
         p.rect_filled(Rect::from_min_max(rect.min, Pos2::new(rect.left() + 4.0, rect.bottom())), CornerRadius::ZERO, Color32::from_rgb(0x19, 0x1a, 0x1b));
-        hline(&p, rect, rect.top(), BORDER);
+        p.rect_stroke(rect, card_radius, Stroke::new(1.0, BORDER), StrokeKind::Inside);
         let tabs_rect = Rect::from_min_size(rect.min + Vec2::new(4.0, 1.0), Vec2::new(rect.width() - 4.0, TAB_H - 1.0));
         p.rect_filled(tabs_rect, CornerRadius::ZERO, PANEL_ALT);
         hline(&p, rect, tabs_rect.bottom() + 0.5, BORDER);
@@ -10591,8 +10604,9 @@ impl VSCodeClone {
 
     fn draw_bottom_panel(&mut self, ui: &mut Ui, rect: Rect) {
         let p = ui.painter().clone();
-        p.rect_filled(rect, CornerRadius::ZERO, BG);
-        hline(&p, rect, rect.top(), BORDER);
+        let card_radius = CornerRadius::same(FLOATING_PANEL_RADIUS);
+        p.rect_filled(rect, card_radius, BG);
+        p.rect_stroke(rect, card_radius, Stroke::new(1.0, BORDER), StrokeKind::Inside);
         let tabs = ["Problems", "Output", "Debug Console", "Terminal", "Ports"];
         let mut x = rect.left() + 18.0;
         let mut clicked_tab = None;
@@ -10915,8 +10929,9 @@ impl VSCodeClone {
 
     fn draw_chat(&mut self, ui: &mut Ui, rect: Rect) {
         let p = ui.painter().clone();
-        p.rect_filled(rect, CornerRadius::ZERO, BG);
-        vline(&p, rect, rect.left() + 0.5, BORDER);
+        let card_radius = CornerRadius::same(FLOATING_PANEL_RADIUS);
+        p.rect_filled(rect, card_radius, BG);
+        p.rect_stroke(rect, card_radius, Stroke::new(1.0, BORDER), StrokeKind::Inside);
         let header = Rect::from_min_size(rect.min, Vec2::new(rect.width(), TAB_H));
         let top_radius = CornerRadius { nw: 5, ne: 5, sw: 0, se: 0 };
         p.rect_filled(header, top_radius, PANEL_ALT);
@@ -11013,7 +11028,9 @@ impl VSCodeClone {
 
     fn draw_statusbar(&mut self, ui: &mut Ui, rect: Rect) {
         let p = ui.painter().clone();
-        p.rect_filled(rect, CornerRadius::ZERO, if self.debug_active { THEME_2026_DARK.status_bar_debugging_background } else { THEME_2026_DARK.status_bar_background });
+        let focused = ui.input(|i| i.viewport().focused).unwrap_or(true);
+        let normal_background = if focused { THEME_2026_DARK.status_bar_background } else { EDITOR_BG };
+        p.rect_filled(rect, CornerRadius::ZERO, if self.debug_active { THEME_2026_DARK.status_bar_debugging_background } else { normal_background });
         p.text(Pos2::new(rect.left() + 26.0, rect.center().y - 1.5), Align2::CENTER_CENTER, icons::REMOTE.to_string(), font(12.0), FG);
         if !self.workspace_trusted {
             let pill = Rect::from_min_size(Pos2::new(rect.left() + 36.0, rect.top() + 4.0), Vec2::new(128.0, 24.0));

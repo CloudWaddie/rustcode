@@ -1604,6 +1604,7 @@ impl VSCodeClone {
         let mut rename_symbol = false;
         let mut code_action = false;
         let mut breakpoint_toggle = false;
+        let mut debug_action = 0u8;
         let mut start_debug = false;
         let mut run_without_debug = false;
         let mut build_task = false;
@@ -1758,6 +1759,14 @@ impl VSCodeClone {
             self.command_palette = true;
             self.command_query = "@".into();
             self.command_selected = 0;
+        }
+        match debug_action {
+            1 if self.debug_active => self.terminal_write_line("next"),
+            2 if self.debug_active => self.terminal_write_line("step"),
+            3 if self.debug_active => self.terminal_write_line("finish"),
+            4 if self.debug_active => self.terminal_write_line("run"),
+            5 if self.debug_active => { self.terminal_write_line("quit"); self.debug_active = false; }
+            _ => {}
         }
         if breakpoint_toggle { self.toggle_breakpoint(); }
         if palette {

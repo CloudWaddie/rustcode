@@ -7349,8 +7349,7 @@ impl VSCodeClone {
                         .and_then(|path| self.lsp_symbols.get(path))
                         .and_then(|symbols| symbols.iter().filter(|(line, _, _, _)| *line <= tab.cursor_line).last().map(|(_, name, _, _)| name.clone()))
                         .or_else(|| fallback_symbol_at(&tab.content, tab.cursor_line))
-                        .map(|name| name)
-                        .unwrap_or_else(|| first_heading(&tab.content))
+                        .unwrap_or_default()
                 };
                 p.text(crumb_rect.left_center() + Vec2::new(chev_x + 39.0, 0.0), Align2::LEFT_CENTER, symbol_text.clone(), font(13.0), FG_DIM);
                 let symbol_w = ui.fonts_mut(|f| f.layout_no_wrap(symbol_text, font(13.0), FG_DIM).size().x);

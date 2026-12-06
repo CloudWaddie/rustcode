@@ -39,7 +39,7 @@ pub const SYN_MD_HEADING: Color32 = Color32::from_rgb(0x79, 0xc0, 0xff);
 
 pub const TITLE_H: f32 = 35.0;
 pub const INFO_H: f32 = 26.0;
-pub const STATUS_H: f32 = 32.0;
+pub const STATUS_H: f32 = 28.0;
 pub const ACTIVITY_W: f32 = 48.0;
 pub const SIDEBAR_W: f32 = 300.0;
 pub const CHAT_W: f32 = 290.0;

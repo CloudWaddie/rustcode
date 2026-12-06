@@ -11014,7 +11014,7 @@ impl VSCodeClone {
     fn draw_statusbar(&mut self, ui: &mut Ui, rect: Rect) {
         let p = ui.painter().clone();
         p.rect_filled(rect, CornerRadius::ZERO, if self.debug_active { Color32::from_rgb(0x9f, 0x5f, 0x28) } else { BG });
-        p.text(rect.left_center() + Vec2::new(15.0, 0.0), Align2::CENTER_CENTER, icons::REMOTE.to_string(), font(12.0), FG);
+        p.text(Pos2::new(rect.left() + 26.0, rect.center().y - 1.5), Align2::CENTER_CENTER, icons::REMOTE.to_string(), font(12.0), FG);
         if !self.workspace_trusted {
             let pill = Rect::from_min_size(Pos2::new(rect.left() + 36.0, rect.top() + 4.0), Vec2::new(128.0, 24.0));
             p.rect_filled(pill, CornerRadius::same(3), ACCENT);
@@ -11025,7 +11025,7 @@ impl VSCodeClone {
         let warning_count = self.active_diagnostics().iter().filter(|diagnostic| diagnostic.5 == 2).count();
         let _ = self.git_status();
         let branch = self.git_branch_cache.clone();
-        let mut status_x = 177.0;
+        let mut status_x = if self.workspace_trusted { 48.0 } else { 177.0 };
         if !branch.is_empty() {
             let branch_rect = Rect::from_min_size(Pos2::new(rect.left() + status_x - 4.0, rect.top() + 3.0), Vec2::new(34.0 + branch.len() as f32 * 6.5, rect.height() - 6.0));
             let branch_response = Self::hover_response(ui, branch_rect, "status-branch");
@@ -11098,11 +11098,11 @@ impl VSCodeClone {
         if Self::draw_icon_button(ui, bell, icons::BELL, "status-bell", false) {
             self.notification_center_open = !self.notification_center_open;
         }
-        let copilot_rect = Rect::from_center_size(rect.right_center() + Vec2::new(-57.0, 0.0), Vec2::splat(25.0));
+        let copilot_rect = Rect::from_center_size(rect.right_center() + Vec2::new(-57.0, -1.5), Vec2::splat(25.0));
         let copilot_response = Self::hover_response(ui, copilot_rect, "status-copilot");
         Self::paint_hover(ui, &copilot_response, copilot_rect, 3, 0x14);
         if copilot_response.clicked() { self.chat_visible = !self.chat_visible; }
-        p.text(rect.right_center() + Vec2::new(-57.0, 0.0), Align2::CENTER_CENTER, icons::COPILOT.to_string(), font(12.0), FG_DIM);
+        p.text(rect.right_center() + Vec2::new(-57.0, -1.5), Align2::CENTER_CENTER, icons::COPILOT.to_string(), font(12.0), FG_DIM);
         if !lang.is_empty() {
             let base = rect.right();
             let position_rect = Rect::from_min_size(Pos2::new(base - 402.0, rect.top() + 3.0), Vec2::new(112.0, rect.height() - 6.0));

@@ -3837,6 +3837,8 @@ impl VSCodeClone {
                 self.draw_code_editor(ui, left);
                 vline(&p, editor_body, right.left(), BORDER);
                 self.draw_markdown_preview(ui, right);
+            } else if self.tabs.get(self.active_tab).is_some_and(|tab| Self::syntax_extension_for(tab) == "diff" && editor_body.width() > 430.0) {
+                self.draw_side_by_side_diff(ui, editor_body);
             } else {
                 self.draw_code_editor(ui, editor_body);
             }
@@ -4273,6 +4275,40 @@ impl VSCodeClone {
             }
         }
         flush_paragraph(&p, &mut paragraph, &mut y);
+    }
+
+    fn draw_side_by_side_diff(&mut self, ui: &mut Ui, rect: Rect) {
+        let mut p = ui.painter().clone();
+        p.rect_filled(rect, CornerRadius::ZERO, EDITOR_BG);
+        let Some(tab) = self.tabs.get(self.active_tab) else { return; };
+        let rows = aligned_diff_rows(&tab.content);
+        let half = rect.width() * 0.5;
+        let left = Rect::from_min_max(rect.min, Pos2::new(rect.left() + half, rect.bottom()));
+        let right = Rect::from_min_max(Pos2::new(left.right(), rect.top()), rect.max);
+        vline(&p, rect, left.right(), BORDER);
+        p.set_clip_rect(rect);
+        let first = (self.editor_scroll / LINE_H).floor().max(0.0) as usize;
+        let visible = (rect.height() / LINE_H).ceil() as usize + 2;
+        for (index, (old_number, old_text, new_number, new_text, kind)) in rows.iter().skip(first).take(visible).enumerate() {
+            let line_index = first + index;
+            let y = rect.top() + line_index as f32 * LINE_H - self.editor_scroll + LINE_H * 0.5;
+            let row_rect = Rect::from_min_size(Pos2::new(rect.left(), y - LINE_H * 0.5), Vec2::new(rect.width(), LINE_H));
+            if matches!(kind, '-' | '~') {
+                p.rect_filled(Rect::from_min_max(row_rect.min, Pos2::new(left.right(), row_rect.bottom())), CornerRadius::ZERO, Color32::from_rgba_unmultiplied(0x8b, 0x2c, 0x2c, 38));
+            }
+            if matches!(kind, '+' | '~') {
+                p.rect_filled(Rect::from_min_max(Pos2::new(left.right(), row_rect.top()), row_rect.max), CornerRadius::ZERO, Color32::from_rgba_unmultiplied(0x2d, 0x6f, 0x43, 38));
+            }
+            for (side, number, text) in [(left, *old_number, old_text), (right, *new_number, new_text)] {
+                let gutter = 42.0;
+                if let Some(number) = number {
+                    p.text(Pos2::new(side.left() + gutter - 9.0, y), Align2::RIGHT_CENTER, number.to_string(), mono(11.5), FG_DIM);
+                }
+                if !text.is_empty() {
+                    p.text(Pos2::new(side.left() + gutter + 8.0, y), Align2::LEFT_CENTER, text.chars().take((side.width() / 7.0) as usize).collect::<String>(), mono(13.0), EDITOR_FG);
+                }
+            }
+        }
     }
 
     fn draw_code_editor(&mut self, ui: &mut Ui, rect: Rect) {
@@ -7429,6 +7465,51 @@ impl VSCodeClone {
             self.command_query.clear();
         }
     }
+}
+
+fn aligned_diff_rows(text: &str) -> Vec<(Option<usize>, String, Option<usize>, String, char)> {
+    let mut rows = Vec::new();
+    let mut old_line = 0usize;
+    let mut new_line = 0usize;
+    let mut pending_old: Vec<(usize, String)> = Vec::new();
+    let mut pending_new: Vec<(usize, String)> = Vec::new();
+    let mut flush = |rows: &mut Vec<(Option<usize>, String, Option<usize>, String, char)>, pending_old: &mut Vec<(usize, String)>, pending_new: &mut Vec<(usize, String)>| {
+        let count = pending_old.len().max(pending_new.len());
+        for index in 0..count {
+            let old = pending_old.get(index).cloned();
+            let new = pending_new.get(index).cloned();
+            let kind = if old.is_some() && new.is_some() { '~' } else if old.is_some() { '-' } else { '+' };
+            rows.push((old.as_ref().map(|(line, _)| *line), old.as_ref().map(|(_, text)| text.clone()).unwrap_or_default(), new.as_ref().map(|(line, _)| *line), new.as_ref().map(|(_, text)| text.clone()).unwrap_or_default(), kind));
+        }
+        pending_old.clear();
+        pending_new.clear();
+    };
+    for line in text.lines() {
+        if line.starts_with("@@") {
+            flush(&mut rows, &mut pending_old, &mut pending_new);
+            let mut parts = line.split_whitespace();
+            let old_spec = parts.nth(1).unwrap_or("-0");
+            let new_spec = parts.next().unwrap_or("+0");
+            old_line = old_spec.trim_start_matches('-').split(',').next().and_then(|value| value.parse().ok()).unwrap_or(0);
+            new_line = new_spec.trim_start_matches('+').split(',').next().and_then(|value| value.parse().ok()).unwrap_or(0);
+        } else if line.starts_with("diff ") || line.starts_with("index ") || line.starts_with("---") || line.starts_with("+++") {
+            continue;
+        } else if let Some(text_line) = line.strip_prefix('-') {
+            pending_old.push((old_line, text_line.to_string()));
+            old_line += 1;
+        } else if let Some(text_line) = line.strip_prefix('+') {
+            pending_new.push((new_line, text_line.to_string()));
+            new_line += 1;
+        } else if !line.trim().is_empty() {
+            flush(&mut rows, &mut pending_old, &mut pending_new);
+            let text_line = line.strip_prefix(' ').unwrap_or(line);
+            rows.push((Some(old_line), text_line.to_string(), Some(new_line), text_line.to_string(), ' '));
+            old_line += 1;
+            new_line += 1;
+        }
+    }
+    flush(&mut rows, &mut pending_old, &mut pending_new);
+    rows
 }
 
 fn markdown_plain(text: &str) -> String {

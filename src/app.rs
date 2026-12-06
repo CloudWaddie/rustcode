@@ -2491,15 +2491,33 @@ impl VSCodeClone {
         let mut y = top + 88.0;
         p.text(Pos2::new(cx, y), Align2::LEFT_CENTER, "Start", bold(14.0), FG);
         y += 26.0;
-        for (icon, label) in [
+        let mut welcome_action = None;
+        for (index, (icon, label)) in [
             (icons::NEW_FILE, "New File..."),
             (icons::GO_TO_FILE, "Open File..."),
             (icons::FOLDER_OPENED, "Open Folder..."),
             (icons::REMOTE, "Connect to..."),
-        ] {
+        ].iter().enumerate() {
+            let row = Rect::from_min_size(Pos2::new(cx - 5.0, y - 13.0), Vec2::new(175.0, 27.0));
+            let response = Self::hover_response(ui, row, &format!("welcome-start-{index}"));
+            Self::paint_hover(ui, &response, row, 3, 0x10);
             p.text(Pos2::new(cx, y), Align2::CENTER_CENTER, icon.to_string(), font(14.0), Color32::from_rgb(0x51,0x9a,0xba));
-            p.text(Pos2::new(cx + 22.0, y), Align2::LEFT_CENTER, label, font(12.5), LINK);
+            p.text(Pos2::new(cx + 22.0, y), Align2::LEFT_CENTER, *label, font(12.5), LINK);
+            if response.clicked() { welcome_action = Some(index); }
             y += 33.0;
+        }
+        match welcome_action {
+            Some(0) => {
+                self.untitled_count += 1;
+                self.tabs.push(EditorTab::untitled(self.untitled_count));
+                self.active_tab = self.tabs.len() - 1;
+            }
+            Some(1) | Some(2) => {
+                self.command_palette = true;
+                self.command_query.clear();
+                self.command_selected = 0;
+            }
+            _ => {}
         }
         y += 10.0;
         p.text(Pos2::new(cx, y), Align2::LEFT_CENTER, "Recent", bold(14.0), FG);

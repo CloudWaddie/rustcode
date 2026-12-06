@@ -4085,12 +4085,12 @@ impl VSCodeClone {
         for (index, configuration) in configurations.iter().enumerate() {
             let Some(program) = configuration.get("program").or_else(|| configuration.get("runtimeExecutable")).and_then(serde_json::Value::as_str) else { continue; };
             let args = configuration.get("args").and_then(serde_json::Value::as_array)
-                .map(|args| args.iter().filter_map(serde_json::Value::as_str).map(|arg| workspace_substitute(arg, &self.workspace)).collect())
+                .map(|args| args.iter().filter_map(serde_json::Value::as_str).map(|arg| self.substitute_variables(arg)).collect())
                 .unwrap_or_default();
             let name = configuration.get("name").and_then(serde_json::Value::as_str).unwrap_or("Debug").to_string();
             let pre_launch = configuration.get("preLaunchTask").and_then(serde_json::Value::as_str).unwrap_or("").to_string();
-            let cwd = configuration.get("cwd").and_then(serde_json::Value::as_str).map(|cwd| workspace_substitute(cwd, &self.workspace)).unwrap_or_else(|| self.workspace.to_string_lossy().to_string());
-            out.push((if name.is_empty() { format!("Configuration {}", index + 1) } else { name }, workspace_substitute(program, &self.workspace), args, pre_launch, cwd));
+            let cwd = configuration.get("cwd").and_then(serde_json::Value::as_str).map(|cwd| self.substitute_variables(cwd)).unwrap_or_else(|| self.workspace.to_string_lossy().to_string());
+            out.push((if name.is_empty() { format!("Configuration {}", index + 1) } else { name }, self.substitute_variables(program), args, pre_launch, cwd));
         }
         out
     }
@@ -4132,6 +4132,38 @@ impl VSCodeClone {
         }
         self.refresh_files();
         if launch_path.is_file() { self.open_file(launch_path); }
+    }
+
+    fn substitute_variables(&self, text: &str) -> String {
+        let mut out = workspace_substitute(text, &self.workspace)
+            .replace("${workspaceFolderBasename}", &self.workspace_name);
+        if let Some(path) = self.tabs.get(self.active_tab).and_then(|tab| tab.path.clone()) {
+            let file = path.to_string_lossy().to_string();
+            let basename = path.file_name().unwrap_or_default().to_string_lossy().to_string();
+            let stem = path.file_stem().unwrap_or_default().to_string_lossy().to_string();
+            let extension = path.extension().map(|value| format!(".{}", value.to_string_lossy())).unwrap_or_default();
+            let dirname = path.parent().unwrap_or(&self.workspace).to_string_lossy().to_string();
+            let relative = path.strip_prefix(&self.workspace).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+            let relative_dirname = Path::new(&relative).parent().map(|value| value.to_string_lossy().replace('\\', "/")).unwrap_or_default();
+            out = out.replace("${fileBasenameNoExtension}", &stem)
+                .replace("${fileBasename}", &basename)
+                .replace("${fileDirname}", &dirname)
+                .replace("${fileExtname}", &extension)
+                .replace("${relativeFileDirname}", &relative_dirname)
+                .replace("${relativeFile}", &relative)
+                .replace("${file}", &file);
+        }
+        if let Some(tab) = self.tabs.get(self.active_tab) {
+            out = out.replace("${lineNumber}", &(tab.cursor_line + 1).to_string())
+                .replace("${columnNumber}", &(tab.cursor_col + 1).to_string());
+        }
+        while let Some(start) = out.find("${env:") {
+            let Some(end) = out[start + 6..].find('}').map(|index| start + 6 + index) else { break; };
+            let name = out[start + 6..end].to_string();
+            let value = std::env::var(&name).unwrap_or_default();
+            out.replace_range(start..=end, &value);
+        }
+        out
     }
 
     fn launch_configuration(&self) -> Option<(String, Vec<String>, String, String)> {
@@ -4191,9 +4223,9 @@ impl VSCodeClone {
         let mut out = Vec::new();
         for (index, task) in tasks.iter().enumerate() {
             let Some(command) = task.get("command").and_then(serde_json::Value::as_str) else { continue; };
-            let mut parts = vec![workspace_substitute(command, &self.workspace)];
+            let mut parts = vec![self.substitute_variables(command)];
             if let Some(args) = task.get("args").and_then(serde_json::Value::as_array) {
-                parts.extend(args.iter().filter_map(serde_json::Value::as_str).map(|arg| shlex_quote(&workspace_substitute(arg, &self.workspace))));
+                parts.extend(args.iter().filter_map(serde_json::Value::as_str).map(|arg| shlex_quote(&self.substitute_variables(arg))));
             }
             let label = task.get("label").and_then(serde_json::Value::as_str).unwrap_or("task").to_string();
             out.push((if label.is_empty() { format!("Task {}", index + 1) } else { label }, parts.join(" ")));
@@ -4229,9 +4261,9 @@ impl VSCodeClone {
             matches_group(task) && task.get("group").and_then(|group| group.get("isDefault")).and_then(serde_json::Value::as_bool).unwrap_or(false)
         }).or_else(|| tasks.iter().find(|task| matches_group(task))).or_else(|| tasks.first())?;
         let command = task.get("command").and_then(serde_json::Value::as_str)?;
-        let mut parts = vec![workspace_substitute(command, &self.workspace)];
+        let mut parts = vec![self.substitute_variables(command)];
         if let Some(args) = task.get("args").and_then(serde_json::Value::as_array) {
-            parts.extend(args.iter().filter_map(serde_json::Value::as_str).map(|arg| shlex_quote(&workspace_substitute(arg, &self.workspace))));
+            parts.extend(args.iter().filter_map(serde_json::Value::as_str).map(|arg| shlex_quote(&self.substitute_variables(arg))));
         }
         Some(parts.join(" "))
     }

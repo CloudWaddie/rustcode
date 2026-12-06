@@ -440,6 +440,8 @@ pub struct VSCodeClone {
     chat_visible: bool,
     panel_visible: bool,
     info_visible: bool,
+    workspace_trusted: bool,
+    trust_dialog_open: bool,
     tabs: Vec<EditorTab>,
     active_tab: usize,
     open_menu: Option<&'static str>,
@@ -625,6 +627,8 @@ impl VSCodeClone {
             chat_visible: true,
             panel_visible: false,
             info_visible: true,
+            workspace_trusted: false,
+            trust_dialog_open: false,
             tabs: vec![EditorTab::welcome()],
             active_tab: 0,
             open_menu: None,
@@ -809,6 +813,7 @@ impl VSCodeClone {
         self.sidebar_width = value.get("sidebarWidth").and_then(serde_json::Value::as_f64).unwrap_or(self.sidebar_width as f64) as f32;
         self.chat_width = value.get("chatWidth").and_then(serde_json::Value::as_f64).unwrap_or(self.chat_width as f64) as f32;
         self.panel_height = value.get("panelHeight").and_then(serde_json::Value::as_f64).unwrap_or(self.panel_height as f64) as f32;
+        self.workspace_trusted = value.get("workspaceTrusted").and_then(serde_json::Value::as_bool).unwrap_or(false);
         self.activity = match value.get("activity").and_then(serde_json::Value::as_str).unwrap_or("explorer") {
             "search" => Activity::Search,
             "source-control" => Activity::SourceControl,
@@ -886,6 +891,7 @@ impl VSCodeClone {
             "files": files,
             "activeFile": active_file,
             "welcomeVisible": self.tabs.iter().any(|tab| tab.welcome),
+            "workspaceTrusted": self.workspace_trusted,
             "breakpoints": breakpoints,
         });
         if let Ok(text) = serde_json::to_string_pretty(&value) { let _ = fs::write(file, text); }
@@ -1404,7 +1410,7 @@ impl VSCodeClone {
 
         self.draw_titlebar(ui, Rect::from_min_size(rect.min, Vec2::new(rect.width(), TITLE_H)));
         let mut y = rect.top() + TITLE_H;
-        if self.info_visible {
+        if self.info_visible && !self.workspace_trusted {
             self.draw_info_bar(ui, Rect::from_min_size(Pos2::new(rect.left(), y), Vec2::new(rect.width(), INFO_H)));
             y += INFO_H;
         }
@@ -1421,6 +1427,7 @@ impl VSCodeClone {
         self.draw_editor_menu(ui, rect);
         self.draw_tab_menu(ui, rect);
         self.draw_folder_dialog(ui, rect);
+        self.draw_trust_dialog(ui, rect);
         self.draw_notifications(ui, rect);
     }
 
@@ -1560,6 +1567,16 @@ impl VSCodeClone {
         p.rect_filled(rect, CornerRadius::ZERO, Color32::from_rgb(0x36, 0x37, 0x38));
         p.text(rect.left_center() + Vec2::new(17.0, 0.0), Align2::CENTER_CENTER, icons::CIRCLE_SLASH.to_string(), font(13.0), ACCENT);
         p.text(rect.left_center() + Vec2::new(32.0, -1.5), Align2::LEFT_CENTER, "Restricted Mode is intended for safe code browsing. Trust this folder to enable all features.", font(12.0), FG);
+        let manage_rect = Rect::from_min_size(Pos2::new(rect.left() + 586.0, rect.top() + 4.0), Vec2::new(58.0, rect.height() - 8.0));
+        let manage_response = Self::hover_response(ui, manage_rect, "trust-manage");
+        Self::paint_hover(ui, &manage_response, manage_rect, 2, 0x10);
+        if manage_response.clicked() { self.trust_dialog_open = true; }
+        let learn_rect = Rect::from_min_size(Pos2::new(rect.left() + 652.0, rect.top() + 4.0), Vec2::new(78.0, rect.height() - 8.0));
+        let learn_response = Self::hover_response(ui, learn_rect, "trust-learn-more");
+        Self::paint_hover(ui, &learn_response, learn_rect, 2, 0x10);
+        if learn_response.clicked() {
+            let _ = std::process::Command::new("xdg-open").arg("https://code.visualstudio.com/docs/editor/workspace-trust").spawn();
+        }
         p.text(rect.left_center() + Vec2::new(591.0, -1.5), Align2::LEFT_CENTER, "Manage", font(12.0), FG_BRIGHT);
         p.text(rect.left_center() + Vec2::new(657.0, -1.5), Align2::LEFT_CENTER, "Learn More", font(12.0), FG_BRIGHT);
         p.line_segment([Pos2::new(rect.left() + 591.0, rect.top() + 18.0), Pos2::new(rect.left() + 638.0, rect.top() + 18.0)], Stroke::new(1.0, FG_BRIGHT));
@@ -4067,10 +4084,12 @@ Log (Extension Host): No extension host running".to_string(),
         let p = ui.painter().clone();
         p.rect_filled(rect, CornerRadius::ZERO, BG);
         p.text(rect.left_center() + Vec2::new(15.0, 0.0), Align2::CENTER_CENTER, icons::REMOTE.to_string(), font(12.0), FG);
-        let pill = Rect::from_min_size(Pos2::new(rect.left() + 36.0, rect.top() + 4.0), Vec2::new(128.0, 24.0));
-        p.rect_filled(pill, CornerRadius::same(3), ACCENT);
-        p.text(pill.left_center() + Vec2::new(17.0, 0.0), Align2::CENTER_CENTER, icons::SHIELD.to_string(), font(13.0), Color32::WHITE);
-        p.text(pill.left_center() + Vec2::new(31.0, 0.0), Align2::LEFT_CENTER, "Restricted Mode", font(11.0), Color32::WHITE);
+        if !self.workspace_trusted {
+            let pill = Rect::from_min_size(Pos2::new(rect.left() + 36.0, rect.top() + 4.0), Vec2::new(128.0, 24.0));
+            p.rect_filled(pill, CornerRadius::same(3), ACCENT);
+            p.text(pill.left_center() + Vec2::new(17.0, 0.0), Align2::CENTER_CENTER, icons::SHIELD.to_string(), font(13.0), Color32::WHITE);
+            p.text(pill.left_center() + Vec2::new(31.0, 0.0), Align2::LEFT_CENTER, "Restricted Mode", font(11.0), Color32::WHITE);
+        }
         let problem_count = self.active_diagnostics().iter().filter(|diagnostic| diagnostic.5 == 1).count();
         let _ = self.git_status();
         let branch = self.git_branch_cache.clone();
@@ -4550,6 +4569,31 @@ Log (Extension Host): No extension host running".to_string(),
             if response.clicked() { close_index = Some(index); }
         }
         if let Some(index) = close_index { self.notifications.remove(index); }
+    }
+
+    fn draw_trust_dialog(&mut self, ui: &mut Ui, root: Rect) {
+        if !self.trust_dialog_open { return; }
+        let rect = Rect::from_center_size(root.center(), Vec2::new(510.0, 205.0));
+        let p = ui.painter().clone();
+        p.rect_filled(root, CornerRadius::ZERO, Color32::from_black_alpha(70));
+        p.rect_filled(rect, CornerRadius::same(6), PANEL_ALT);
+        p.rect_stroke(rect, CornerRadius::same(6), Stroke::new(1.0, BORDER), StrokeKind::Inside);
+        p.text(rect.left_top() + Vec2::new(22.0, 30.0), Align2::LEFT_CENTER, "Do you trust the authors of the files in this folder?", bold(13.0), FG);
+        p.text(rect.left_top() + Vec2::new(22.0, 65.0), Align2::LEFT_CENTER, self.workspace.to_string_lossy().chars().take(72).collect::<String>(), font(11.5), FG_DIM);
+        p.text(rect.left_top() + Vec2::new(22.0, 98.0), Align2::LEFT_CENTER, "Trusting this workspace enables all rust-code features, including", font(11.5), FG);
+        p.text(rect.left_top() + Vec2::new(22.0, 118.0), Align2::LEFT_CENTER, "tasks, debugging, terminal commands, and language intelligence.", font(11.5), FG);
+        let trust = Rect::from_min_size(Pos2::new(rect.right() - 180.0, rect.bottom() - 47.0), Vec2::new(78.0, 29.0));
+        let cancel = Rect::from_min_size(Pos2::new(rect.right() - 91.0, rect.bottom() - 47.0), Vec2::new(70.0, 29.0));
+        if Self::text_button(ui, trust, "Trust", "trust-workspace", true) {
+            self.workspace_trusted = true;
+            self.info_visible = false;
+            self.trust_dialog_open = false;
+            self.notify("Workspace trusted");
+            self.save_workspace_state();
+        }
+        if Self::text_button(ui, cancel, "Cancel", "trust-cancel", false) || ui.input(|i| i.key_pressed(Key::Escape)) {
+            self.trust_dialog_open = false;
+        }
     }
 
     fn draw_folder_dialog(&mut self, ui: &mut Ui, root: Rect) {

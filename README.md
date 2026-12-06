@@ -70,7 +70,7 @@ Development executables under Cargo's `target/` directory are not overwritten. S
 
 ## Implemented workbench features
 
-- Undecorated 1440×900 desktop workbench with VS Code-style titlebar, menu bar, command center, infobar, activity bar, primary sidebar, editor area, chat panel, bottom panel, and statusbar. Per-workspace sessions restore open file tabs, the Welcome tab, layout visibility/dimensions, activity selection, cursor positions, and breakpoints.
+- Undecorated 1440×900 desktop workbench with persistent Workspace Trust state with VS Code-style titlebar, menu bar, command center, infobar, activity bar, primary sidebar, editor area, chat panel, bottom panel, and statusbar. Per-workspace sessions restore open file tabs, the Welcome tab, layout visibility/dimensions, activity selection, cursor positions, and breakpoints.
 - Animated sidebar, chat, panel, activity-state, and hover transitions.
 - Explorer tree with expansion, file-type icons, selection, new file/folder creation, rename, delete, cut/copy/paste, context menu, drag-and-drop file opening, refresh, collapse-all, and native workspace folder switching, native file opening, and native Save As dialogs (through `kdialog` when available, with in-app fallbacks).
 - Multi-tab editor with tab context menu, close/reorder, numbered tab shortcuts, dirty-state confirmation, save/save-all/save-as, close-all/other/right editor commands, untitled-file save behavior, cursor-line highlight, line numbers, indentation guides, minimap, viewport scrollbar, and editor scrolling.

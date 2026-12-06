@@ -5527,6 +5527,23 @@ impl VSCodeClone {
                     self.lsp_startup = Some(rx);
                 }
             }
+            let clicked_details = response.clicked() && ui.input(|input| input.pointer.interact_pos()).is_none_or(|pos| !action_rect.contains(pos));
+            if clicked_details {
+                let title = format!("Extension: {name}");
+                if let Some(index) = self.tabs.iter().position(|tab| tab.title == title) {
+                    self.active_tab = index;
+                } else {
+                    self.untitled_count += 1;
+                    let mut tab = EditorTab::untitled(self.untitled_count);
+                    tab.title = title;
+                    tab.content = format!("# {name}\n\n`{id}`\n\n{description}\n\n**Status:** {}\n\n**Marketplace:** https://marketplace.visualstudio.com/items?itemName={id}\n", if installed { "Installed" } else { "Not installed" });
+                    tab.saved = tab.content.clone();
+                    tab.language_override = Some("Markdown".into());
+                    tab.read_only = true;
+                    self.tabs.push(tab);
+                    self.active_tab = self.tabs.len() - 1;
+                }
+            }
             y += 62.0;
         }
     }

@@ -4396,6 +4396,16 @@ Log (Extension Host): No extension host running".to_string(),
         p.text(rect.left_center() + Vec2::new(status_x, 0.0), Align2::LEFT_CENTER, format!("{} {}   {} 0", icons::ERROR, problem_count, icons::WARNING), font(13.0), FG_DIM);
         if let Ok(update) = self.update_state.lock() {
             if update.update_ready {
+                let update_rect = Rect::from_min_size(Pos2::new(rect.left() + 252.0, rect.top() + 3.0), Vec2::new(190.0, rect.height() - 6.0));
+                let response = Self::hover_response(ui, update_rect, "status-update-restart");
+                Self::paint_hover(ui, &response, update_rect, 3, 0x14);
+                if response.clicked() && update.restart_required {
+                    if let Ok(exe) = std::env::current_exe() {
+                        if std::process::Command::new(exe).arg(&self.workspace).spawn().is_ok() {
+                            ui.ctx().send_viewport_cmd(ViewportCommand::Close);
+                        }
+                    }
+                }
                 p.text(rect.left_center() + Vec2::new(256.0, 0.0), Align2::LEFT_CENTER, update.detail.clone(), font(11.0), ACCENT);
             }
         }

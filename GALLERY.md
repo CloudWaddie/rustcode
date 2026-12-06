@@ -11,7 +11,7 @@ python3 scripts/capture_gallery.py
 python3 scripts/update_gallery.py
 ```
 
-Currently indexed comparisons: **28**
+Currently indexed comparisons: **59**
 
 ## Workbench and navigation
 
@@ -56,6 +56,30 @@ Comparison key: `editor-context-menu`
 ![Language mode selector](docs/gallery/language-menu.png)
 
 Comparison key: `language-menu`
+
+### Command center open
+
+![Command center open](docs/gallery/command-center.png)
+
+Comparison key: `command-center`
+
+### Notification center
+
+![Notification center](docs/gallery/notification-center.png)
+
+Comparison key: `notification-center`
+
+### Color theme picker
+
+![Color theme picker](docs/gallery/color-theme-picker.png)
+
+Comparison key: `color-theme-picker`
+
+### Zen mode layout
+
+![Zen mode layout](docs/gallery/zen-mode.png)
+
+Comparison key: `zen-mode`
 
 ## Editor and language intelligence
 
@@ -119,6 +143,66 @@ Comparison key: `markdown-preview`
 
 Comparison key: `autocomplete`
 
+### Editor selection and line highlight
+
+![Editor selection and line highlight](docs/gallery/editor-selection.png)
+
+Comparison key: `editor-selection`
+
+### Multiple cursors and occurrence selection
+
+![Multiple cursors and occurrence selection](docs/gallery/multi-cursor.png)
+
+Comparison key: `multi-cursor`
+
+### Editor hover information
+
+![Editor hover information](docs/gallery/hover-info.png)
+
+Comparison key: `hover-info`
+
+### Signature help popup
+
+![Signature help popup](docs/gallery/signature-help.png)
+
+Comparison key: `signature-help`
+
+### Document symbol picker
+
+![Document symbol picker](docs/gallery/document-symbols.png)
+
+Comparison key: `document-symbols`
+
+### Workspace symbol picker
+
+![Workspace symbol picker](docs/gallery/workspace-symbols.png)
+
+Comparison key: `workspace-symbols`
+
+### Rename symbol input
+
+![Rename symbol input](docs/gallery/rename-symbol.png)
+
+Comparison key: `rename-symbol`
+
+### References peek view
+
+![References peek view](docs/gallery/references-peek.png)
+
+Comparison key: `references-peek`
+
+### Definition peek view
+
+![Definition peek view](docs/gallery/definition-peek.png)
+
+Comparison key: `definition-peek`
+
+### Code action quick fix menu
+
+![Code action quick fix menu](docs/gallery/code-action.png)
+
+Comparison key: `code-action`
+
 ## Workbench editors and settings
 
 ### Settings editor
@@ -132,6 +216,36 @@ Comparison key: `settings-editor`
 ![Keyboard Shortcuts editor](docs/gallery/keyboard-shortcuts.png)
 
 Comparison key: `keyboard-shortcuts`
+
+### Editor tab context menu
+
+![Editor tab context menu](docs/gallery/tab-context-menu.png)
+
+Comparison key: `tab-context-menu`
+
+### Indentation status menu
+
+![Indentation status menu](docs/gallery/indentation-menu.png)
+
+Comparison key: `indentation-menu`
+
+### Encoding status menu
+
+![Encoding status menu](docs/gallery/encoding-menu.png)
+
+Comparison key: `encoding-menu`
+
+### Line ending status menu
+
+![Line ending status menu](docs/gallery/eol-menu.png)
+
+Comparison key: `eol-menu`
+
+### Settings control states
+
+![Settings control states](docs/gallery/settings-control.png)
+
+Comparison key: `settings-control`
 
 ## Sidebars and source control
 
@@ -159,6 +273,12 @@ Comparison key: `source-control-sidebar`
 
 Comparison key: `extensions-sidebar`
 
+### Explorer file context menu
+
+![Explorer file context menu](docs/gallery/explorer-context-menu.png)
+
+Comparison key: `explorer-context-menu`
+
 ## Panels, terminal, and debugging
 
 ### Integrated terminal
@@ -185,11 +305,79 @@ Comparison key: `output-panel`
 
 Comparison key: `debug-console`
 
+### Terminal command output
+
+![Terminal command output](docs/gallery/terminal-output.png)
+
+Comparison key: `terminal-output`
+
 ### Python debug stopped state
 
 ![Python debug stopped state](docs/gallery/debug-python.png)
 
 Comparison key: `debug-python`
+
+### Python debug stepped into frame
+
+![Python debug stepped into frame](docs/gallery/debug-stepped.png)
+
+Comparison key: `debug-stepped`
+
+### Debug variables and watch
+
+![Debug variables and watch](docs/gallery/debug-variables.png)
+
+Comparison key: `debug-variables`
+
+### Debug call stack and toolbar
+
+![Debug call stack and toolbar](docs/gallery/debug-call-stack.png)
+
+Comparison key: `debug-call-stack`
+
+## File and workspace state
+
+### Git clean source control state
+
+![Git clean source control state](docs/gallery/git-clean.png)
+
+Comparison key: `git-clean`
+
+### Git dirty file state
+
+![Git dirty file state](docs/gallery/git-dirty.png)
+
+Comparison key: `git-dirty`
+
+### Git staged change state
+
+![Git staged change state](docs/gallery/git-staged.png)
+
+Comparison key: `git-staged`
+
+### Git ahead outgoing commit state
+
+![Git ahead outgoing commit state](docs/gallery/git-ahead.png)
+
+Comparison key: `git-ahead`
+
+### Git pull available state
+
+![Git pull available state](docs/gallery/git-pull-available.png)
+
+Comparison key: `git-pull-available`
+
+### Git merge conflict state
+
+![Git merge conflict state](docs/gallery/git-merge-conflict.png)
+
+Comparison key: `git-merge-conflict`
+
+### Native file open dialog
+
+![Native file open dialog](docs/gallery/file-picker.png)
+
+Comparison key: `file-picker`
 
 ## Coverage expansion checklist
 

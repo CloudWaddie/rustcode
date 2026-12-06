@@ -14,6 +14,12 @@ keyboard-shortcuts	Keyboard Shortcuts editor	docs/gallery/keyboard-shortcuts.png
 explorer-sidebar	Explorer sidebar	docs/gallery/explorer-sidebar.png
 search-sidebar	Search sidebar	docs/gallery/search-sidebar.png
 source-control-sidebar	Source Control sidebar	docs/gallery/source-control-sidebar.png
+git-clean	Git clean source control state	docs/gallery/git-clean.png
+git-dirty	Git dirty file state	docs/gallery/git-dirty.png
+git-staged	Git staged change state	docs/gallery/git-staged.png
+git-ahead	Git ahead outgoing commit state	docs/gallery/git-ahead.png
+git-pull-available	Git pull available state	docs/gallery/git-pull-available.png
+git-merge-conflict	Git merge conflict state	docs/gallery/git-merge-conflict.png
 extensions-sidebar	Extensions sidebar	docs/gallery/extensions-sidebar.png
 terminal-panel	Integrated terminal	docs/gallery/terminal-panel.png
 problems-panel	Problems panel	docs/gallery/problems-panel.png
@@ -25,4 +31,29 @@ autocomplete	IntelliSense completion popup	docs/gallery/autocomplete.png
 file-menu	File menu dropdown	docs/gallery/file-menu.png
 editor-context-menu	Editor context menu	docs/gallery/editor-context-menu.png
 language-menu	Language mode selector	docs/gallery/language-menu.png
+editor-selection	Editor selection and line highlight	docs/gallery/editor-selection.png
+multi-cursor	Multiple cursors and occurrence selection	docs/gallery/multi-cursor.png
+hover-info	Editor hover information	docs/gallery/hover-info.png
+signature-help	Signature help popup	docs/gallery/signature-help.png
+document-symbols	Document symbol picker	docs/gallery/document-symbols.png
+workspace-symbols	Workspace symbol picker	docs/gallery/workspace-symbols.png
+rename-symbol	Rename symbol input	docs/gallery/rename-symbol.png
+references-peek	References peek view	docs/gallery/references-peek.png
+definition-peek	Definition peek view	docs/gallery/definition-peek.png
+code-action	Code action quick fix menu	docs/gallery/code-action.png
+tab-context-menu	Editor tab context menu	docs/gallery/tab-context-menu.png
+explorer-context-menu	Explorer file context menu	docs/gallery/explorer-context-menu.png
+command-center	Command center open	docs/gallery/command-center.png
+notification-center	Notification center	docs/gallery/notification-center.png
+indentation-menu	Indentation status menu	docs/gallery/indentation-menu.png
+encoding-menu	Encoding status menu	docs/gallery/encoding-menu.png
+eol-menu	Line ending status menu	docs/gallery/eol-menu.png
+file-picker	Native file open dialog	docs/gallery/file-picker.png
+terminal-output	Terminal command output	docs/gallery/terminal-output.png
+settings-control	Settings control states	docs/gallery/settings-control.png
+color-theme-picker	Color theme picker	docs/gallery/color-theme-picker.png
+zen-mode	Zen mode layout	docs/gallery/zen-mode.png
 debug-python	Python debug stopped state	docs/gallery/debug-python.png
+debug-stepped	Python debug stepped into frame	docs/gallery/debug-stepped.png
+debug-variables	Debug variables and watch	docs/gallery/debug-variables.png
+debug-call-stack	Debug call stack and toolbar	docs/gallery/debug-call-stack.png

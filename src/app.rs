@@ -1520,6 +1520,7 @@ impl VSCodeClone {
         let mut run_without_debug = false;
         let mut build_task = false;
         let mut workspace_symbols = false;
+        let mut markdown_preview = false;
         let mut document_symbols = false;
         ctx.input(|input| {
             for event in &input.events {
@@ -1567,6 +1568,7 @@ impl VSCodeClone {
                     if modifiers.ctrl && modifiers.shift && *key == Key::M { bottom_panel_tab = Some(0); }
                     if modifiers.ctrl && modifiers.shift && *key == Key::U { bottom_panel_tab = Some(1); }
                     if modifiers.ctrl && modifiers.shift && *key == Key::Y { bottom_panel_tab = Some(2); }
+                    if modifiers.ctrl && modifiers.shift && *key == Key::V { markdown_preview = true; }
                     if modifiers.ctrl && *key == Key::Slash { toggle_comment = true; }
                     if modifiers.ctrl && modifiers.shift && *key == Key::K { delete_line = true; }
                     if modifiers.ctrl && !modifiers.shift && *key == Key::CloseBracket { indent_line = true; }

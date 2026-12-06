@@ -2197,7 +2197,11 @@ impl VSCodeClone {
         if extensions { self.activity = Activity::Extensions; self.sidebar_visible = true; }
         if source_control { self.activity = Activity::SourceControl; self.sidebar_visible = true; }
         if run_view { self.activity = Activity::Run; self.sidebar_visible = true; }
-        if terminal_toggle { self.panel_visible = !self.panel_visible; self.bottom_tab = 3; }
+        if terminal_toggle {
+            self.panel_visible = !self.panel_visible;
+            self.bottom_tab = 3;
+            self.terminal_focused = self.panel_visible;
+        }
         if let Some(tab) = bottom_panel_tab { self.panel_visible = true; self.bottom_tab = tab; }
         if next_tab && !self.tabs.is_empty() { self.active_tab = (self.active_tab + 1) % self.tabs.len(); }
         if previous_tab && !self.tabs.is_empty() { self.active_tab = (self.active_tab + self.tabs.len() - 1) % self.tabs.len(); }
@@ -5349,6 +5353,7 @@ impl VSCodeClone {
     }
 
     fn create_terminal(&mut self) {
+        self.terminal_focused = true;
         self.store_active_terminal();
         self.clear_active_terminal_state();
         self.active_terminal = self.terminal_sessions.len();
@@ -5364,6 +5369,7 @@ impl VSCodeClone {
         if let Some(stored) = self.terminal_sessions.get_mut(index).and_then(Option::take) {
             self.restore_terminal(stored);
         }
+        self.terminal_focused = true;
         self.ensure_terminal();
     }
 

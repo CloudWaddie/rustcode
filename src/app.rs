@@ -412,7 +412,7 @@ fn fuzzy_completion_match(candidate: &str, query: &str) -> bool {
     query.chars().flat_map(char::to_lowercase).all(|needle| chars.any(|ch| ch == needle))
 }
 
-fn completion_items(content: &str, prefix: &str, extension: &str) -> Vec<(String, &'static str)> {
+fn completion_items(content: &str, prefix: &str, extension: &str, include_words: bool) -> Vec<(String, &'static str)> {
     let lower = prefix.to_lowercase();
     let mut out: Vec<(String, &'static str)> = Vec::new();
     fn push(out: &mut Vec<(String, &'static str)>, name: &str, kind: &'static str, lower: &str) {
@@ -424,9 +424,11 @@ fn completion_items(content: &str, prefix: &str, extension: &str) -> Vec<(String
         for keyword in ["fn", "let", "mut", "impl", "struct", "enum", "match", "if", "else", "for", "while", "loop", "return", "pub", "use", "mod", "crate", "self", "Self", "super", "where", "trait", "const", "static", "async", "await", "move", "ref", "in"] { push(&mut out, keyword, "keyword", &lower); }
         for item in ["println!", "format!", "vec!", "String::new", "Some", "None", "Ok", "Err", "Result", "Option", "Vec", "HashMap"] { push(&mut out, item, if item.contains('!') { "macro" } else { "value" }, &lower); }
     }
-    for token in content.split(|ch: char| !(ch.is_alphanumeric() || ch == '_')) {
-        if token.len() >= 2 { push(&mut out, token, "symbol", &lower); }
-        if out.len() >= 32 { break; }
+    if include_words {
+        for token in content.split(|ch: char| !(ch.is_alphanumeric() || ch == '_')) {
+            if token.len() >= 2 { push(&mut out, token, "symbol", &lower); }
+            if out.len() >= 32 { break; }
+        }
     }
     out.truncate(9);
     out
@@ -2297,7 +2299,9 @@ impl VSCodeClone {
         if keyboard_hover {
             if let Some(tab) = self.tabs.get(self.active_tab) {
                 if let Some(path) = tab.path.clone().filter(|path| path.extension().is_some_and(|extension| extension == "rs")) {
-                    self.pending_lsp_hover = Some((path, tab.cursor_line, tab.cursor_col));
+                    if self.custom_setting("editor.hover.enabled", true) {
+                        self.pending_lsp_hover = Some((path, tab.cursor_line, tab.cursor_col));
+                    }
                     self.keyboard_hover_until = Some(std::time::Instant::now() + std::time::Duration::from_secs(4));
                     self.ctrl_k_at = None;
                 }
@@ -4517,7 +4521,7 @@ impl VSCodeClone {
                 self.completion_open = true;
                 self.completion_explicit = true;
                 self.completion_selected = 0;
-            } else if typed_identifier && !prefix.is_empty() {
+            } else if typed_identifier && !prefix.is_empty() && self.custom_setting("editor.quickSuggestions", true) {
                 self.completion_open = true;
                 self.completion_explicit = false;
             }
@@ -4526,7 +4530,7 @@ impl VSCodeClone {
                 self.completion_explicit = true;
                 self.completion_selected = 0;
             }
-            let mut items = completion_items(&content, &prefix, &extension);
+            let mut items = completion_items(&content, &prefix, &extension, self.custom_setting("editor.suggest.showWords", true));
             for (label, kind) in self.lsp_completions.iter().rev() {
                 if fuzzy_completion_match(label, &prefix) && !items.iter().any(|(existing, _)| existing == label) {
                     items.insert(0, (label.clone(), kind));
@@ -4584,6 +4588,7 @@ impl VSCodeClone {
                 }
             }
         }
+        let parameter_hints_enabled = self.custom_setting("editor.parameterHints.enabled", true);
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
             let extension = Self::syntax_extension_for(tab);
             let is_rust_file = extension == "rs";
@@ -4776,7 +4781,9 @@ impl VSCodeClone {
                                         }
                                     }
                                     if self.lsp_signature_last.as_ref().is_none_or(|last| *last != key) {
-                                        self.pending_lsp_signature = Some(key);
+                                        if parameter_hints_enabled {
+                                            self.pending_lsp_signature = Some(key);
+                                        }
                                     }
                                 }
                             }

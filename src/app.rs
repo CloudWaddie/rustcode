@@ -9037,20 +9037,29 @@ impl VSCodeClone {
 
     fn draw_notifications(&mut self, ui: &mut Ui, root: Rect) {
         self.notifications.retain(|(_, at)| at.elapsed() < std::time::Duration::from_secs(5));
+        if !self.notifications.is_empty() { ui.ctx().request_repaint(); }
         let p = ui.painter().clone();
         let mut close_index = None;
-        for (index, (message, _)) in self.notifications.iter().enumerate() {
+        fn faded(color: Color32, opacity: f32) -> Color32 {
+            Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), (color.a() as f32 * opacity).round() as u8)
+        }
+        for (index, (message, at)) in self.notifications.iter().enumerate() {
+            let elapsed = at.elapsed().as_secs_f32();
+            let enter = (elapsed / 0.18).clamp(0.0, 1.0);
+            let exit = ((5.0 - elapsed) / 0.35).clamp(0.0, 1.0);
+            let opacity = enter * exit;
             let width = 285.0;
             let height = 48.0;
-            let rect = Rect::from_min_size(Pos2::new(root.right() - width - 18.0, root.bottom() - 42.0 - (index + 1) as f32 * 56.0), Vec2::new(width, height));
-            p.rect_filled(rect, CornerRadius::same(5), PANEL_ALT);
-            p.rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, BORDER), StrokeKind::Inside);
-            p.text(rect.left_center() + Vec2::new(14.0, -9.0), Align2::LEFT_CENTER, message.chars().take(48).collect::<String>(), font(11.0), FG);
-            p.text(rect.left_center() + Vec2::new(14.0, 10.0), Align2::LEFT_CENTER, "rust-code", font(9.5), FG_DIM);
+            let slide = (1.0 - enter) * 26.0;
+            let rect = Rect::from_min_size(Pos2::new(root.right() - width - 18.0 + slide, root.bottom() - 42.0 - (index + 1) as f32 * 56.0), Vec2::new(width, height));
+            p.rect_filled(rect, CornerRadius::same(5), faded(PANEL_ALT, opacity));
+            p.rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, faded(BORDER, opacity)), StrokeKind::Inside);
+            p.text(rect.left_center() + Vec2::new(14.0, -9.0), Align2::LEFT_CENTER, message.chars().take(48).collect::<String>(), font(11.0), faded(FG, opacity));
+            p.text(rect.left_center() + Vec2::new(14.0, 10.0), Align2::LEFT_CENTER, "rust-code", font(9.5), faded(FG_DIM, opacity));
             let close = Rect::from_center_size(rect.right_center() + Vec2::new(-15.0, -11.0), Vec2::splat(18.0));
             let response = Self::hover_response(ui, close, &format!("notification-close-{index}"));
-            Self::paint_hover(ui, &response, close, 3, 0x18);
-            p.text(close.center(), Align2::CENTER_CENTER, icons::CLOSE.to_string(), font(10.0), FG_DIM);
+            if opacity > 0.95 { Self::paint_hover(ui, &response, close, 3, 0x18); }
+            p.text(close.center(), Align2::CENTER_CENTER, icons::CLOSE.to_string(), font(10.0), faded(FG_DIM, opacity));
             if response.clicked() { close_index = Some(index); }
         }
         if let Some(index) = close_index { self.notifications.remove(index); }

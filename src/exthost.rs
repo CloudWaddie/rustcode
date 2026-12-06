@@ -32,9 +32,20 @@ class Uri {
   toString() { return this.scheme === 'file' ? 'file://' + this.fsPath : this.scheme + '://' + this.fsPath; }
 }
 const registeredCommands = new Map();
+const pendingCommands = [];
 function runCommand(command, args) {
   const callback = registeredCommands.get(command);
-  if (!callback) return Promise.resolve(undefined);
+  if (!callback) {
+    pendingCommands.push([command, args || []]);
+    setTimeout(() => {
+      const index = pendingCommands.findIndex(([pending]) => pending === command);
+      if (index >= 0 && registeredCommands.has(command)) {
+        pendingCommands.splice(index, 1);
+        runCommand(command, args || []);
+      }
+    }, 250);
+    return Promise.resolve(undefined);
+  }
   try { return Promise.resolve(callback(...(args || []))).catch((error) => send({ type: 'error', message: String(error && error.stack || error) })); }
   catch (error) { send({ type: 'error', message: String(error && error.stack || error) }); return Promise.resolve(undefined); }
 }
@@ -144,7 +155,10 @@ try {
     logPath: extensionRoot
   };
   if (!extension || typeof extension.activate !== 'function') throw new Error('extension has no activate() function');
-  Promise.resolve(extension.activate(context)).then(() => send({ type: 'activated' })).catch((error) => send({ type: 'error', message: String(error && error.stack || error) }));
+  Promise.resolve(extension.activate(context)).then(() => {
+    send({ type: 'activated' });
+    for (const [command, args] of pendingCommands.splice(0)) if (registeredCommands.has(command)) runCommand(command, args);
+  }).catch((error) => send({ type: 'error', message: String(error && error.stack || error) }));
 } catch (error) {
   send({ type: 'error', message: String(error && error.stack || error) });
 }

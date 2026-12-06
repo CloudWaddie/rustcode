@@ -1929,6 +1929,8 @@ pub struct VSCodeClone {
     git_ahead: usize,
     git_incoming_commits: Vec<(String, String)>,
     git_outgoing_commits: Vec<(String, String)>,
+    git_graph_cache: Vec<(String, String, String)>,
+    git_graph_expanded: bool,
     git_has_upstream: bool,
     git_behind: usize,
     last_git_fetch: Option<std::time::Instant>,
@@ -2397,6 +2399,8 @@ impl VSCodeClone {
             git_ahead: 0,
             git_incoming_commits: Vec::new(),
             git_outgoing_commits: Vec::new(),
+            git_graph_cache: Vec::new(),
+            git_graph_expanded: true,
             git_has_upstream: false,
             git_behind: 0,
             last_git_fetch: None,
@@ -6688,6 +6692,7 @@ impl VSCodeClone {
                     .map(|output| String::from_utf8_lossy(&output.stdout).lines().filter_map(|line| line.split_once('\0').map(|(hash, subject)| (hash.to_string(), subject.to_string()))).collect())
                     .unwrap_or_default()
             };
+            self.git_graph_cache.clear();
             self.git_outgoing_commits = if self.git_has_upstream && self.git_ahead > 0 { log_commits("@{upstream}..HEAD") } else { Vec::new() };
             self.git_incoming_commits = if self.git_has_upstream && self.git_behind > 0 { log_commits("HEAD..@{upstream}") } else { Vec::new() };
             self.git_diff_cache.clear();
@@ -6842,7 +6847,9 @@ impl VSCodeClone {
             let response = Self::hover_response(ui, row, &format!("git-{staged_section}-{line}"));
             Self::paint_hover(ui, &response, row, 3, 0x12);
             let status_color = if line.starts_with(" M") || line.starts_with("M") { Color32::from_rgb(0xd7,0xba,0x7d) } else { Color32::from_rgb(0x7d,0xb5,0x88) };
-            p.text(row.left_center() + Vec2::new(12.0, 0.0), Align2::LEFT_CENTER, path_text.to_string(), font(11.0), FG());
+            let (file_glyph, file_color) = file_icon(path_text);
+            p.text(row.left_center() + Vec2::new(14.0, 0.0), Align2::CENTER_CENTER, file_glyph.to_string(), seti_font(12.0), file_color);
+            p.text(row.left_center() + Vec2::new(26.0, 0.0), Align2::LEFT_CENTER, path_text.to_string(), font(11.0), FG());
             p.text(row.right_center() + Vec2::new(-10.0, 0.0), Align2::RIGHT_CENTER, line.chars().take(2).collect::<String>().trim().to_string(), font(10.0), status_color);
             let discard_rect = Rect::from_center_size(row.right_center() + Vec2::new(-52.0, 0.0), Vec2::splat(17.0));
             let discard_response = Self::hover_response(ui, discard_rect, &format!("git-discard-{staged_section}-{line}"));
@@ -6877,6 +6884,48 @@ impl VSCodeClone {
                 p.text(row.left_center() + Vec2::new(12.0, 0.0), Align2::LEFT_CENTER, subject, font(11.0), FG());
                 p.text(row.right_center() + Vec2::new(-10.0, 0.0), Align2::RIGHT_CENTER, hash, font(10.0), FG_DIM());
                 y += 21.0;
+            }
+        }
+        y += 10.0;
+        let graph_header = Rect::from_min_size(Pos2::new(rect.left() + 4.0, y - 10.0), Vec2::new(rect.width() - 8.0, 20.0));
+        let graph_response = Self::hover_response(ui, graph_header, "git-graph-header");
+        Self::paint_hover(ui, &graph_response, graph_header, 3, 0x10);
+        if graph_response.clicked() {
+            self.git_graph_expanded = !self.git_graph_expanded;
+        }
+        p.text(graph_header.left_center() + Vec2::new(10.0, 0.0), Align2::CENTER_CENTER, if self.git_graph_expanded { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT }.to_string(), font(10.0), FG_DIM());
+        p.text(graph_header.left_center() + Vec2::new(22.0, 0.0), Align2::LEFT_CENTER, "Graph", font(10.5), FG_DIM());
+        if self.git_graph_expanded {
+            if self.git_graph_cache.is_empty() {
+                self.git_graph_cache = crate::quiet_command("git").args(["log", "-20", "--pretty=format:%h%x00%an%x00%s"]).current_dir(&self.workspace).output().ok()
+                    .filter(|output| output.status.success())
+                    .map(|output| String::from_utf8_lossy(&output.stdout).lines().filter_map(|line| {
+                        let mut parts = line.split('\0');
+                        let hash = parts.next()?.to_string();
+                        let author = parts.next().unwrap_or("").to_string();
+                        let subject = parts.next().unwrap_or("").to_string();
+                        Some((hash, author, subject))
+                    }).collect())
+                    .unwrap_or_default();
+            }
+            let line_x = rect.left() + 22.0;
+            let row_h = 21.0;
+            let count = self.git_graph_cache.len().min(10);
+            for index in 0..count {
+                let Some((hash, _author, subject)) = self.git_graph_cache.get(index).cloned() else { continue; };
+                if y + row_h > rect.bottom() - 4.0 { break; }
+                let row = Rect::from_min_size(Pos2::new(rect.left() + 8.0, y), Vec2::new(rect.width() - 16.0, row_h));
+                let response = Self::hover_response(ui, row, &format!("git-graph-{hash}"));
+                Self::paint_hover(ui, &response, row, 3, 0x12);
+                if index + 1 < count {
+                    p.line_segment([Pos2::new(line_x, row.center().y + 5.0), Pos2::new(line_x, row.center().y + row_h + 5.0)], Stroke::new(1.0, Color32::from_rgb(0x3f, 0x55, 0x66)));
+                }
+                let dot_color = if index == 0 { Color32::from_rgb(0x4e, 0x94, 0xce) } else { Color32::from_rgb(0x85, 0x88, 0x89) };
+                p.circle_filled(Pos2::new(line_x, row.center().y), 3.5, dot_color);
+                if index == 0 { p.circle_stroke(Pos2::new(line_x, row.center().y), 5.5, Stroke::new(1.0, dot_color)); }
+                p.text(row.left_center() + Vec2::new(24.0, 0.0), Align2::LEFT_CENTER, subject.chars().take(42).collect::<String>(), font(11.0), FG());
+                p.text(row.right_center() + Vec2::new(-10.0, 0.0), Align2::RIGHT_CENTER, hash, font(9.5), FG_DIM());
+                y += row_h;
             }
         }
     }

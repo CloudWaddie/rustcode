@@ -5269,8 +5269,7 @@ impl VSCodeClone {
                     if id == "rust-lang.rust-analyzer" {
                         self.lsp = None;
                         self.lsp_startup = None;
-                        self.lsp_diagnostics.clear();
-                        self.lsp_completions.clear();
+                                        self.lsp_completions.clear();
                     }
                 } else if !download_url.is_empty() {
                     let (tx, rx) = std::sync::mpsc::channel();
@@ -7478,7 +7477,6 @@ impl VSCodeClone {
     }
 
     fn clear_lsp_session_state(&mut self) {
-        self.lsp_versions.clear();
         self.lsp_completion_request = None;
         self.lsp_last_completion = None;
         self.lsp_completions.clear();
@@ -7506,19 +7504,11 @@ impl VSCodeClone {
         self.lsp_code_actions.clear();
         self.lsp_inlay_request = None;
         self.lsp_inlay_last = None;
-        self.lsp_inlay_hints.clear();
         self.lsp_semantic_request = None;
-        self.lsp_semantic_requested.clear();
-        self.lsp_semantic_tokens.clear();
-        self.lsp_folding_ranges.clear();
-        self.lsp_document_highlights.clear();
         self.lsp_document_highlight_request = None;
         self.lsp_document_highlight_last = None;
         self.lsp_folding_request = None;
-        self.lsp_folding_requested.clear();
         self.lsp_symbols_request = None;
-        self.lsp_symbols_requested.clear();
-        self.lsp_symbols.clear();
         self.lsp_workspace_symbol_request = None;
         self.lsp_workspace_symbols.clear();
         self.pending_lsp_signature = None;
@@ -7573,7 +7563,6 @@ impl VSCodeClone {
                     }
                 }
                 self.lsp_startup = None;
-                self.lsp_versions.clear();
             }
         }
         if self.lsp.is_none() { return; }

@@ -155,6 +155,12 @@ const vscode = {
   tasks: { registerTaskProvider() { return makeDisposable(() => {}); } },
   extensions: { all: [], getExtension() { return undefined; } },
   env: { machineId: 'rust-code', sessionId: String(process.pid), language: 'en', appName: 'rust-code', clipboard: { writeText(text) { send({ type: 'clipboardWrite', text: String(text) }); return Promise.resolve(); }, readText() { const id = nextClipboardId++; send({ type: 'clipboardRead', id }); return new Promise((resolve) => pendingClipboardReads.set(id, resolve)); } } },
+  Disposable: class Disposable { constructor(dispose) { this.dispose = dispose || (() => {}); } static from(...items) { return new vscode.Disposable(() => items.forEach((item) => item && item.dispose && item.dispose())); } },
+  CancellationTokenSource: class CancellationTokenSource {
+    constructor() { const emitter = new EventEmitter(); this.token = { isCancellationRequested: false, onCancellationRequested: emitter.event }; this._emitter = emitter; }
+    cancel() { this.token.isCancellationRequested = true; this._emitter.fire(); }
+    dispose() { this._emitter.dispose(); }
+  },
   Position: class Position { constructor(line, character) { this.line = line; this.character = character; } },
   Range: class Range { constructor(startLine, startCharacter, endLine, endCharacter) { if (typeof startLine === 'object') { this.start = startLine; this.end = startCharacter; } else { this.start = new vscode.Position(startLine, startCharacter); this.end = new vscode.Position(endLine, endCharacter); } } },
   ThemeColor: class ThemeColor { constructor(id) { this.id = id; } },

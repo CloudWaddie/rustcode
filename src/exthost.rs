@@ -45,6 +45,7 @@ const documentSymbolProviders = new Map();
 const definitionProviders = new Map();
 const referenceProviders = new Map();
 const renameProviders = new Map();
+const codeActionProviders = new Map();
 let nextStatusBarItemId = 1;
 const activeEditorEmitter = new EventEmitter();
 const textDocumentEmitter = new EventEmitter();
@@ -290,6 +291,14 @@ const vscode = {
       send({ type: 'registerCompletionProvider', id, languages });
       return makeDisposable(() => { completionProviders.delete(id); send({ type: 'unregisterCompletionProvider', id }); });
     },
+    registerCodeActionsProvider(selector, provider) {
+      const id = nextProviderId++;
+      const selectors = Array.isArray(selector) ? selector : [selector];
+      const languages = selectors.map((item) => typeof item === 'string' ? item : (item && item.language || '*')).filter(Boolean);
+      codeActionProviders.set(id, { provider, languages });
+      send({ type: 'registerCodeActionProvider', id, languages });
+      return makeDisposable(() => { codeActionProviders.delete(id); send({ type: 'unregisterCodeActionProvider', id }); });
+    },
     registerRenameProvider(selector, provider) {
       const id = nextProviderId++;
       const selectors = Array.isArray(selector) ? selector : [selector];
@@ -410,6 +419,26 @@ pendingLines.on('line', (line) => {
     const contentChanges = oldText === undefined || oldText === text ? [] : documentContentChange(oldText, text);
     activeEditorEmitter.fire(activeEditor);
     textDocumentEmitter.fire({ document, contentChanges });
+  }
+  if (message.type === 'codeActionRequest') {
+    const entry = codeActionProviders.get(message.providerId);
+    if (!entry || !entry.provider || typeof entry.provider.provideCodeActions !== 'function') {
+      send({ type: 'codeActionResult', requestId: message.requestId, actions: [] });
+    } else {
+      const text = message.text || '';
+      const document = { fileName: message.file || '', uri: Uri.file(message.file || ''), languageId: message.language || 'plaintext', getText() { return text; } };
+      const range = rangeValue(message.range || { start: { line: message.line || 0, character: message.character || 0 }, end: { line: message.line || 0, character: message.character || 0 } });
+      const token = { isCancellationRequested: false, onCancellationRequested() { return makeDisposable(() => {}); } };
+      const context = { diagnostics: message.diagnostics || [], triggerKind: message.triggerKind || 1, only: message.only };
+      const serializeAction = (action) => ({
+        title: action.title || '', kind: action.kind && action.kind.value || action.kind || '',
+        entries: action.edit && typeof action.edit.entries === 'function' ? action.edit.entries() : [],
+        command: typeof action.command === 'object' && action.command ? { command: action.command.command || '', arguments: action.command.arguments || [] } : (typeof action.command === 'string' ? { command: action.command, arguments: [] } : null)
+      });
+      Promise.resolve(entry.provider.provideCodeActions(document, range, context, token)).then((result) => {
+        send({ type: 'codeActionResult', requestId: message.requestId, actions: (Array.isArray(result) ? result : []).map(serializeAction) });
+      }).catch(() => send({ type: 'codeActionResult', requestId: message.requestId, actions: [] }));
+    }
   }
   if (message.type === 'renameRequest') {
     const entry = renameProviders.get(message.providerId);

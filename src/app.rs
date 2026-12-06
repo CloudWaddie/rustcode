@@ -1695,6 +1695,8 @@ pub struct VSCodeClone {
     extension_hover_text: Option<(PathBuf, usize, usize, String)>,
     extension_hover_request: Option<u64>,
     extension_hover_position: Option<(PathBuf, usize, usize)>,
+    extension_code_action_providers: Vec<(String, u64, Vec<String>)>,
+    extension_code_action_request: Option<u64>,
     extension_rename_providers: Vec<(String, u64, Vec<String>)>,
     extension_rename_request: Option<u64>,
     extension_reference_providers: Vec<(String, u64, Vec<String>)>,
@@ -2130,6 +2132,8 @@ impl VSCodeClone {
             extension_hover_text: None,
             extension_hover_request: None,
             extension_hover_position: None,
+            extension_code_action_providers: Vec::new(),
+            extension_code_action_request: None,
             extension_rename_providers: Vec::new(),
             extension_rename_request: None,
             extension_reference_providers: Vec::new(),
@@ -9526,7 +9530,9 @@ impl VSCodeClone {
                     }
                     if actions.len() >= 8 { break; }
                 }
-                self.lsp_code_actions = actions;
+                for action in actions {
+                    if !self.lsp_code_actions.iter().any(|(title, _)| title == &action.0) { self.lsp_code_actions.push(action); }
+                }
                 self.lsp_code_action_request = None;
             }
             if self.lsp_rename_request.is_some() && self.lsp_rename_request == id {
@@ -10962,20 +10968,49 @@ impl VSCodeClone {
     }
 
     fn request_code_actions(&mut self) {
-        let Some(tab) = self.tabs.get(self.active_tab) else { return; };
-        if !tab.path.as_ref().and_then(|path| path_lsp_language(path)).is_some() { return; }
-        let Some(path) = tab.path.clone() else { return; };
-        let line = tab.cursor_line;
-        let col = tab.cursor_col;
+        let Some((content, path, line, col)) = self.tabs.get(self.active_tab).map(|tab| (tab.content.clone(), tab.path.clone(), tab.cursor_line, tab.cursor_col)) else { return; };
+        let Some(path) = path else { return; };
         let diagnostics = self.active_diagnostics().into_iter().filter(|diagnostic| diagnostic.0 == line).map(|(start_line, start_col, end_line, end_col, message, severity)| {
             serde_json::json!({"range": {"start": {"line": start_line, "character": start_col}, "end": {"line": end_line, "character": end_col}}, "message": message, "severity": severity})
-        }).collect();
-        if let Some(lsp) = &mut self.lsp {
-            if let Some(id) = lsp.code_action(&path, line, col, diagnostics) {
-                self.lsp_code_action_request = Some(id);
-                self.lsp_code_actions.clear();
-                self.code_action_open = true;
+        }).collect::<Vec<_>>();
+        let mut requested = false;
+        if path_lsp_language(&path).is_some() {
+            if let Some(lsp) = &mut self.lsp {
+                if let Some(id) = lsp.code_action(&path, line, col, diagnostics.clone()) {
+                    self.lsp_code_action_request = Some(id);
+                    requested = true;
+                }
             }
+        }
+        let language = path_lsp_language(&path).unwrap_or("plaintext").to_string();
+        let providers: Vec<(String, u64)> = self.extension_code_action_providers.iter()
+            .filter(|(_, _, languages)| languages.iter().any(|item| item == "*" || item == &language))
+            .map(|(extension, provider, _)| (extension.clone(), *provider))
+            .collect();
+        if !providers.is_empty() {
+            self.extension_completion_sequence += 1;
+            let request_id = self.extension_completion_sequence;
+            self.extension_code_action_request = Some(request_id);
+            for (extension, provider_id) in providers {
+                self.extension_host.send_to(&extension, &serde_json::json!({
+                    "type":"codeActionRequest",
+                    "requestId":request_id,
+                    "providerId":provider_id,
+                    "file":path.to_string_lossy(),
+                    "language":language,
+                    "text":content,
+                    "line":line,
+                    "character":col,
+                    "range":{"start":{"line":line,"character":col},"end":{"line":line,"character":col}},
+                    "diagnostics":diagnostics,
+                    "triggerKind":1
+                }));
+            }
+            requested = true;
+        }
+        if requested {
+            self.lsp_code_actions.clear();
+            self.code_action_open = true;
         }
     }
 
@@ -11003,7 +11038,11 @@ impl VSCodeClone {
         }
         if let Some(index) = apply_index {
             if let Some((_, payload)) = self.lsp_code_actions.get(index).cloned() {
-                if let Some(edit) = payload.get("edit") {
+                if let Some(entries) = payload.get("editEntries") {
+                    self.apply_extension_workspace_edit(&serde_json::json!({"entries":entries.clone()}));
+                } else if let Some(command) = payload.get("extensionCommand").and_then(serde_json::Value::as_str) {
+                    self.extension_host.execute_command(command);
+                } else if let Some(edit) = payload.get("edit") {
                     self.apply_rename_workspace_edit(edit);
                 } else if let Some(command) = payload.get("command") {
                     let name = command.get("command").and_then(serde_json::Value::as_str).unwrap_or("");
@@ -13118,6 +13157,27 @@ impl eframe::App for VSCodeClone {
                 "statusBarItemDisposed" => {
                     let id = event.value.get("id").and_then(serde_json::Value::as_u64).unwrap_or(0);
                     self.extension_status_items.remove(&format!("{}:{id}", event.extension));
+                }
+                "registerCodeActionProvider" => {
+                    let id = event.value.get("id").and_then(serde_json::Value::as_u64).unwrap_or(0);
+                    let languages = event.value.get("languages").and_then(serde_json::Value::as_array).map(|items| items.iter().filter_map(|item| item.as_str().map(str::to_string)).collect()).unwrap_or_default();
+                    self.extension_code_action_providers.push((event.extension.clone(), id, languages));
+                }
+                "unregisterCodeActionProvider" => {
+                    let id = event.value.get("id").and_then(serde_json::Value::as_u64).unwrap_or(0);
+                    self.extension_code_action_providers.retain(|(extension, provider, _)| !(extension == &event.extension && *provider == id));
+                }
+                "codeActionResult" => {
+                    if Some(event.value.get("requestId").and_then(serde_json::Value::as_u64).unwrap_or(0)) == self.extension_code_action_request {
+                        self.extension_code_action_request = None;
+                        for action in event.value.get("actions").and_then(serde_json::Value::as_array).into_iter().flatten() {
+                            let title = action.get("title").and_then(serde_json::Value::as_str).unwrap_or_default().to_string();
+                            if title.is_empty() || self.lsp_code_actions.iter().any(|(existing, _)| existing == &title) { continue; }
+                            let entries = action.get("entries").cloned().unwrap_or(serde_json::Value::Null);
+                            let command = action.get("command").and_then(|command| command.get("command")).and_then(serde_json::Value::as_str).unwrap_or_default();
+                            self.lsp_code_actions.push((title, serde_json::json!({"editEntries":entries,"extensionCommand":command})));
+                        }
+                    }
                 }
                 "registerRenameProvider" => {
                     let id = event.value.get("id").and_then(serde_json::Value::as_u64).unwrap_or(0);

@@ -9442,10 +9442,12 @@ impl VSCodeClone {
         }
         if let Some(tab) = clicked_tab { self.bottom_tab = tab; }
         if self.bottom_tab == 3 {
-            let new_terminal = Rect::from_center_size(Pos2::new(rect.right() - 143.0, rect.top() + 19.0), Vec2::splat(24.0));
+            let new_terminal = Rect::from_center_size(Pos2::new(rect.right() - 164.0, rect.top() + 19.0), Vec2::splat(24.0));
             let new_response = ui.interact(new_terminal, ui.id().with("terminal-new-hit"), Sense::click());
             if Self::draw_icon_button(ui, new_terminal, icons::ADD, "terminal-new", false) { self.create_terminal(); }
             if new_response.secondary_clicked() { self.terminal_profile_menu_open = !self.terminal_profile_menu_open; }
+            let profile_button = Rect::from_center_size(Pos2::new(rect.right() - 136.0, rect.top() + 19.0), Vec2::splat(24.0));
+            if Self::draw_icon_button(ui, profile_button, icons::CHEVRON_DOWN, "terminal-profile-open", false) { self.terminal_profile_menu_open = !self.terminal_profile_menu_open; }
             if self.terminal_profile_menu_open {
                 let profiles = available_terminal_profiles();
                 let menu = Rect::from_min_size(Pos2::new(new_terminal.left() - 110.0, rect.top() + 39.0), Vec2::new(170.0, profiles.len() as f32 * 24.0 + 9.0));
@@ -9463,7 +9465,7 @@ impl VSCodeClone {
                 }
                 if ui.input(|i| i.key_pressed(Key::Escape)) { self.terminal_profile_menu_open = false; }
             }
-            let split_terminal = Rect::from_center_size(Pos2::new(rect.right() - 113.0, rect.top() + 19.0), Vec2::splat(24.0));
+            let split_terminal = Rect::from_center_size(Pos2::new(rect.right() - 106.0, rect.top() + 19.0), Vec2::splat(24.0));
             if Self::draw_icon_button(ui, split_terminal, icons::SPLIT_HORIZONTAL, "terminal-split", self.terminal_split) {
                 if self.terminal_sessions.iter().filter(|stored| stored.is_some()).count() == 0 && self.terminal_sessions.len() <= 1 {
                     self.create_terminal();
@@ -9472,7 +9474,7 @@ impl VSCodeClone {
                     self.terminal_split = !self.terminal_split;
                 }
             }
-            let clear_terminal = Rect::from_center_size(Pos2::new(rect.right() - 83.0, rect.top() + 19.0), Vec2::splat(24.0));
+            let clear_terminal = Rect::from_center_size(Pos2::new(rect.right() - 76.0, rect.top() + 19.0), Vec2::splat(24.0));
             if Self::draw_icon_button(ui, clear_terminal, icons::CLEAR_ALL, "terminal-clear", false) {
                 if let Ok(mut parser) = self.terminal_parser.lock() { parser.process(b"\x1b[2J\x1b[H"); }
                 self.terminal_write_bytes(b"\x0c");

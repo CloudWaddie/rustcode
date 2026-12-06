@@ -3053,6 +3053,7 @@ impl VSCodeClone {
         ui.ctx().animate_bool(ui.id().with("folder-dialog"), self.folder_dialog_open);
         ui.ctx().animate_bool(ui.id().with("about-dialog"), self.about_open);
         ui.ctx().animate_bool(ui.id().with("trust-dialog"), self.trust_dialog_open);
+        ui.ctx().animate_bool(ui.id().with("keybinding-edit-dialog"), self.keybinding_edit.is_some());
         self.draw_rename_dialog(ui, rect);
         self.draw_symbol_rename(ui, rect);
         self.draw_code_actions(ui, rect);
@@ -4717,9 +4718,10 @@ impl VSCodeClone {
 
     fn draw_keybinding_edit_modal(&mut self, ui: &mut Ui, root: Rect) {
         let Some((command, label, previous_key)) = self.keybinding_edit.clone() else { return; };
-        let rect = Rect::from_center_size(root.center(), Vec2::new(430.0, 178.0));
+        let t = ui.ctx().animate_bool(ui.id().with("keybinding-edit-dialog"), true);
+        let rect = Rect::from_center_size(root.center() + Vec2::new(0.0, (1.0 - t) * 8.0), Vec2::new(430.0, 178.0) * (0.96 + 0.04 * t));
         let p = ui.painter().clone();
-        p.rect_filled(root, CornerRadius::ZERO, Color32::from_black_alpha(60));
+        p.rect_filled(root, CornerRadius::ZERO, Color32::from_black_alpha((60.0 * t) as u8));
         p.rect_filled(rect, CornerRadius::same(5), PANEL_ALT);
         p.rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, BORDER), StrokeKind::Inside);
         p.text(rect.left_top() + Vec2::new(20.0, 27.0), Align2::LEFT_CENTER, format!("Change Keybinding for {label}"), bold(12.5), FG);

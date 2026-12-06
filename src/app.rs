@@ -465,6 +465,16 @@ fn completion_items(content: &str, prefix: &str, extension: &str, include_words:
     if extension == "rs" {
         for keyword in ["fn", "let", "mut", "impl", "struct", "enum", "match", "if", "else", "for", "while", "loop", "return", "pub", "use", "mod", "crate", "self", "Self", "super", "where", "trait", "const", "static", "async", "await", "move", "ref", "in"] { push(&mut out, keyword, "keyword", &lower); }
         for item in ["println!", "format!", "vec!", "String::new", "Some", "None", "Ok", "Err", "Result", "Option", "Vec", "HashMap"] { push(&mut out, item, if item.contains('!') { "macro" } else { "value" }, &lower); }
+    } else if matches!(extension, "css" | "scss" | "less") {
+        for property in ["align-items", "background", "background-color", "border", "border-radius", "color", "display", "flex", "flex-direction", "font", "font-family", "font-size", "gap", "grid", "height", "justify-content", "line-height", "margin", "padding", "position", "width"] { push(&mut out, property, "property", &lower); }
+    } else if matches!(extension, "html" | "xml") {
+        for tag in ["a", "body", "button", "div", "head", "html", "img", "input", "link", "meta", "script", "span", "style", "title"] { push(&mut out, tag, "element", &lower); }
+    } else if matches!(extension, "js" | "ts" | "tsx" | "jsx") {
+        for item in ["console.log", "document", "window", "Promise", "Array", "Object", "JSON.parse", "JSON.stringify", "setTimeout", "fetch", "async", "await", "function", "const", "let", "return"] { push(&mut out, item, if item.chars().next().is_some_and(|ch| ch.is_uppercase()) { "class" } else { "function" }, &lower); }
+    } else if extension == "py" {
+        for item in ["print", "len", "range", "str", "int", "list", "dict", "set", "tuple", "open", "isinstance", "self", "def", "class", "return", "import"] { push(&mut out, item, "function", &lower); }
+    } else if matches!(extension, "json" | "jsonc") {
+        for item in ["true", "false", "null"] { push(&mut out, item, "value", &lower); }
     }
     if include_words {
         for token in content.split(|ch: char| !(ch.is_alphanumeric() || ch == '_')) {

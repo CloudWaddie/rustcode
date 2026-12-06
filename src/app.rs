@@ -7915,7 +7915,7 @@ impl VSCodeClone {
         p.rect_filled(rect, CornerRadius::ZERO, EDITOR_BG());
         let x = rect.left() + 32.0;
         p.text(Pos2::new(x, rect.top() + 28.0), Align2::LEFT_CENTER, "Settings", bold(19.0), FG());
-        let search = Rect::from_min_size(Pos2::new(x, rect.top() + 51.0), Vec2::new(430.0, 28.0));
+        let search = Rect::from_min_size(Pos2::new(x, rect.top() + 51.0), Vec2::new((rect.width() - 96.0).max(430.0), 28.0));
         p.rect_filled(search, CornerRadius::same(2), BG());
         p.rect_stroke(search, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER()), StrokeKind::Inside);
         ui.scope_builder(UiBuilder::new().max_rect(search.shrink2(Vec2::new(9.0, 4.0))).layout(Layout::left_to_right(Align::Center)), |ui| {

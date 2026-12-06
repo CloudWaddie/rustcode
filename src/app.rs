@@ -4066,6 +4066,45 @@ impl VSCodeClone {
         out
     }
 
+    fn create_or_open_launch_json(&mut self) {
+        let vscode_dir = self.workspace.join(".vscode");
+        let launch_path = vscode_dir.join("launch.json");
+        if !launch_path.exists() {
+            let _ = fs::create_dir_all(&vscode_dir);
+            let target = self.debug_target().unwrap_or_else(|| "target/debug/app".to_string());
+            let name = target.rsplit('/').next().unwrap_or("app");
+            let launch = serde_json::json!({
+                "version": "0.2.0",
+                "configurations": [{
+                    "name": format!("Debug {name}"),
+                    "type": "gdb",
+                    "request": "launch",
+                    "program": format!("${{workspaceFolder}}/{target}"),
+                    "args": [],
+                    "cwd": "${workspaceFolder}",
+                    "preLaunchTask": "cargo build"
+                }]
+            });
+            let _ = fs::write(&launch_path, format!("{}\n", serde_json::to_string_pretty(&launch).unwrap_or_default()));
+        }
+        let tasks_path = vscode_dir.join("tasks.json");
+        if !tasks_path.exists() {
+            let tasks = serde_json::json!({
+                "version": "2.0.0",
+                "tasks": [{
+                    "label": "cargo build",
+                    "type": "shell",
+                    "command": "cargo build",
+                    "group": "build",
+                    "problemMatcher": ["$rustc"]
+                }]
+            });
+            let _ = fs::write(&tasks_path, format!("{}\n", serde_json::to_string_pretty(&tasks).unwrap_or_default()));
+        }
+        self.refresh_files();
+        if launch_path.is_file() { self.open_file(launch_path); }
+    }
+
     fn launch_configuration(&self) -> Option<(String, Vec<String>, String, String)> {
         let configurations = self.launch_configurations();
         configurations.get(self.launch_configuration_selected.min(configurations.len().saturating_sub(1)))
@@ -4495,7 +4534,11 @@ impl VSCodeClone {
         }
         let help_top = if configurations.is_empty() { 91.0 } else { 111.0 };
         p.text(Pos2::new(rect.left() + 16.0, rect.top() + help_top), Align2::LEFT_CENTER, "To customize Run and Debug,", font(11.0), FG_DIM);
-        p.text(Pos2::new(rect.left() + 16.0, rect.top() + help_top + 17.0), Align2::LEFT_CENTER, "create a launch.json file.", font(11.0), FG_DIM);
+        let create_link = Rect::from_min_size(Pos2::new(rect.left() + 14.0, rect.top() + help_top + 9.0), Vec2::new(150.0, 18.0));
+        let create_response = Self::hover_response(ui, create_link, "create-launch-json");
+        Self::paint_hover(ui, &create_response, create_link, 2, 0x10);
+        p.text(Pos2::new(rect.left() + 16.0, rect.top() + help_top + 17.0), Align2::LEFT_CENTER, "create a launch.json file.", font(11.0), LINK);
+        if create_response.clicked() { self.create_or_open_launch_json(); }
         let mut y = rect.top() + 145.0;
         for section in ["Variables", "Watch", "Call Stack", "Breakpoints"] {
             let expanded = (section == "Breakpoints" && (!self.breakpoints.is_empty() || !self.function_breakpoints.is_empty() || self.function_breakpoint_input_open))

@@ -173,6 +173,11 @@ fn path_lsp_language(path: &Path) -> Option<&'static str> {
         || lower.ends_with(".js") || lower.ends_with(".jsx") || lower.ends_with(".mjs") || lower.ends_with(".cjs") {
         return Some("typescript");
     }
+    if lower.ends_with(".py") || lower.ends_with(".pyi") { return Some("python"); }
+    if lower.ends_with(".html") || lower.ends_with(".htm") { return Some("html"); }
+    if lower.ends_with(".css") || lower.ends_with(".scss") || lower.ends_with(".less") { return Some("css"); }
+    if lower.ends_with(".json") || lower.ends_with(".jsonc") { return Some("json"); }
+    if lower.ends_with(".md") || lower.ends_with(".markdown") { return Some("markdown"); }
     None
 }
 
@@ -180,25 +185,46 @@ fn typescript_server_script() -> Option<PathBuf> {
     config_dir().map(|path| path.join("node-tools/node_modules/typescript-language-server/lib/cli.mjs"))
 }
 
-fn ensure_typescript_server() -> Result<PathBuf, String> {
-    let Some(script) = typescript_server_script() else { return Err("configuration directory unavailable".into()); };
-    if script.is_file() { return Ok(script); }
-    let Some(root) = config_dir().map(|path| path.join("node-tools")) else { return Err("configuration directory unavailable".into()); };
-    fs::create_dir_all(&root).map_err(|error| error.to_string())?;
+fn install_node_language_tools(root: &Path) -> Result<(), String> {
+    fs::create_dir_all(root).map_err(|error| error.to_string())?;
     #[cfg(windows)]
     let npm_program = "npm.cmd";
     #[cfg(not(windows))]
     let npm_program = "npm";
     let output = crate::quiet_command(npm_program)
         .args(["install", "--silent", "--prefix"])
-        .arg(&root)
-        .args(["typescript-language-server@4.4.1", "typescript@5.9.3"])
+        .arg(root)
+        .args(["typescript-language-server@4.4.1", "typescript@5.9.3", "pyright@1.1.414", "vscode-langservers-extracted@4.10.0"])
         .output()
         .map_err(|error| format!("failed to run npm: {error}"))?;
     if !output.status.success() {
-        return Err(format!("failed to install TypeScript language server: {}", String::from_utf8_lossy(&output.stderr).trim()));
+        return Err(format!("failed to install language servers: {}", String::from_utf8_lossy(&output.stderr).trim()));
     }
+    Ok(())
+}
+
+fn ensure_typescript_server() -> Result<PathBuf, String> {
+    let Some(script) = typescript_server_script() else { return Err("configuration directory unavailable".into()); };
+    if script.is_file() { return Ok(script); }
+    let Some(root) = config_dir().map(|path| path.join("node-tools")) else { return Err("configuration directory unavailable".into()); };
+    install_node_language_tools(&root)?;
     if script.is_file() { Ok(script) } else { Err("TypeScript language server installation did not produce cli.mjs".into()) }
+}
+
+fn ensure_pyright_server() -> Result<PathBuf, String> {
+    let Some(root) = config_dir().map(|path| path.join("node-tools")) else { return Err("configuration directory unavailable".into()); };
+    let script = root.join("node_modules/pyright/langserver.index.js");
+    if script.is_file() { return Ok(script); }
+    install_node_language_tools(&root)?;
+    if script.is_file() { Ok(script) } else { Err("Pyright installation did not produce langserver.index.js".into()) }
+}
+
+fn ensure_extracted_server(language: &str) -> Result<PathBuf, String> {
+    let Some(root) = config_dir().map(|path| path.join("node-tools")) else { return Err("configuration directory unavailable".into()); };
+    let script = root.join(format!("node_modules/vscode-langservers-extracted/bin/vscode-{language}-language-server"));
+    if script.is_file() { return Ok(script); }
+    install_node_language_tools(&root)?;
+    if script.is_file() { Ok(script) } else { Err(format!("{language} language server installation did not produce its launcher")) }
 }
 
 fn spawn_language_server(workspace: &Path, language: &str) -> Result<LspClient, String> {
@@ -207,6 +233,14 @@ fn spawn_language_server(workspace: &Path, language: &str) -> Result<LspClient, 
         "typescript" => {
             let script = ensure_typescript_server()?;
             LspClient::spawn_typescript(workspace, &script)
+        }
+        "python" => {
+            let script = ensure_pyright_server()?;
+            LspClient::spawn_pyright(workspace, &script)
+        }
+        "html" | "css" | "json" | "markdown" => {
+            let script = ensure_extracted_server(language)?;
+            LspClient::spawn_node_server(workspace, &script, &format!("vscode-{language}-language-server"))
         }
         _ => Err(format!("unsupported language server: {language}")),
     }

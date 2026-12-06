@@ -119,7 +119,7 @@ impl LspClient {
         Self::spawn_initialized(workspace, child, "rust-analyzer")
     }
 
-    pub fn spawn_typescript(workspace: &Path, server_script: &Path) -> Result<Self, String> {
+    pub fn spawn_node_server(workspace: &Path, server_script: &Path, server_name: &str) -> Result<Self, String> {
         let child = crate::quiet_command("node")
             .arg(server_script)
             .arg("--stdio")
@@ -128,8 +128,16 @@ impl LspClient {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
-            .map_err(|error| format!("failed to start typescript-language-server: {error}"))?;
-        Self::spawn_initialized(workspace, child, "typescript-language-server")
+            .map_err(|error| format!("failed to start {server_name}: {error}"))?;
+        Self::spawn_initialized(workspace, child, server_name)
+    }
+
+    pub fn spawn_typescript(workspace: &Path, server_script: &Path) -> Result<Self, String> {
+        Self::spawn_node_server(workspace, server_script, "typescript-language-server")
+    }
+
+    pub fn spawn_pyright(workspace: &Path, server_script: &Path) -> Result<Self, String> {
+        Self::spawn_node_server(workspace, server_script, "pyright")
     }
 
     fn write_message(&mut self, value: &Value) -> Result<(), String> {
@@ -169,6 +177,13 @@ impl LspClient {
             else if lower.ends_with(".jsx") { "javascriptreact" }
             else if lower.ends_with(".ts") || lower.ends_with(".mts") || lower.ends_with(".cts") { "typescript" }
             else if lower.ends_with(".js") || lower.ends_with(".mjs") || lower.ends_with(".cjs") { "javascript" }
+            else if lower.ends_with(".py") || lower.ends_with(".pyi") { "python" }
+            else if lower.ends_with(".html") || lower.ends_with(".htm") { "html" }
+            else if lower.ends_with(".css") { "css" }
+            else if lower.ends_with(".scss") { "scss" }
+            else if lower.ends_with(".less") { "less" }
+            else if lower.ends_with(".json") || lower.ends_with(".jsonc") { "json" }
+            else if lower.ends_with(".md") || lower.ends_with(".markdown") { "markdown" }
             else { "rust" };
         let _ = self.notify("textDocument/didOpen", json!({"textDocument": {"uri": uri, "languageId": language_id, "version": 1, "text": text}}));
     }
@@ -452,6 +467,58 @@ mod tests {
         let formatting_id = client.formatting(&file, 4, true).unwrap();
         let formatting = wait_response(&mut client, formatting_id, 3).unwrap();
         assert!(formatting.get("result").and_then(Value::as_array).is_some(), "expected TypeScript formatting edits");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn pyright_completion_and_hover_respond() {
+        let script = std::path::PathBuf::from("/tmp/pyright-test/node_modules/pyright/langserver.index.js");
+        if !script.is_file() || crate::quiet_command("node").arg("--version").output().is_err() { return; }
+        let root = std::env::temp_dir().join(format!("rust-code-pyright-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let source = "def target_function(value: int) -> int:
+    return value + 1
+
+result = target_function(2)
+print(result)
+targ
+";
+        let file = root.join("main.py");
+        fs::write(&file, source).unwrap();
+        let mut client = LspClient::spawn_pyright(&root, &script).unwrap();
+        client.did_open(&file, source);
+
+        let completion_id = client.completion(&file, 5, 4).unwrap();
+        let completion = wait_response(&mut client, completion_id, 5).unwrap();
+        let result = completion.get("result").cloned().unwrap_or(Value::Null);
+        let completion_count = result.get("items").and_then(Value::as_array).map(Vec::len).or_else(|| result.as_array().map(Vec::len)).unwrap_or(0);
+        assert!(completion_count > 0, "expected Pyright completion items");
+
+        let hover_id = client.hover(&file, 3, 16).unwrap();
+        let hover = wait_response(&mut client, hover_id, 3).unwrap();
+        assert!(hover.get("result").is_some_and(|result| !result.is_null()), "expected Pyright hover documentation");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn html_language_server_completion_responds() {
+        let script = std::path::PathBuf::from("/tmp/vls-test/node_modules/vscode-langservers-extracted/bin/vscode-html-language-server");
+        if !script.is_file() || crate::quiet_command("node").arg("--version").output().is_err() { return; }
+        let root = std::env::temp_dir().join(format!("rust-code-html-lsp-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let source = "<htm
+";
+        let file = root.join("index.html");
+        fs::write(&file, source).unwrap();
+        let mut client = LspClient::spawn_node_server(&root, &script, "vscode-html-language-server").unwrap();
+        client.did_open(&file, source);
+        let completion_id = client.completion(&file, 0, 4).unwrap();
+        let completion = wait_response(&mut client, completion_id, 5).unwrap();
+        let result = completion.get("result").cloned().unwrap_or(Value::Null);
+        let completion_count = result.get("items").and_then(Value::as_array).map(Vec::len).or_else(|| result.as_array().map(Vec::len)).unwrap_or(0);
+        assert!(completion_count > 0, "expected HTML completion items");
         let _ = fs::remove_dir_all(&root);
     }
 }

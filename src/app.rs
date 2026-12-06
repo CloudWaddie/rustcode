@@ -541,6 +541,7 @@ pub struct VSCodeClone {
     untitled_count: usize,
     editor_scroll: f32,
     editor_scroll_target: Option<f32>,
+    editor_selection_len: usize,
     navigation_history: Vec<(PathBuf, usize, usize)>,
     recent_files: Vec<PathBuf>,
     navigation_index: isize,
@@ -759,6 +760,7 @@ impl VSCodeClone {
             untitled_count: 0,
             editor_scroll: 0.0,
             editor_scroll_target: None,
+            editor_selection_len: 0,
             navigation_history: Vec::new(),
             recent_files: Vec::new(),
             navigation_index: -1,
@@ -3730,6 +3732,8 @@ impl VSCodeClone {
                     self.editor_menu = ui.input(|i| i.pointer.interact_pos());
                 }
                 if let Some(cursor) = output.cursor_range {
+                    let [selection_start, selection_end] = cursor.sorted_cursors();
+                    self.editor_selection_len = selection_end.index.0.saturating_sub(selection_start.index.0);
                     let ccursor = cursor.primary;
                     let before = tab.content.chars().take(ccursor.index.0).collect::<String>();
                     tab.cursor_line = before.matches('\n').count();
@@ -4965,11 +4969,11 @@ impl VSCodeClone {
         p.text(rect.right_center() + Vec2::new(-57.0, 0.0), Align2::CENTER_CENTER, icons::COPILOT.to_string(), font(12.0), FG_DIM);
         if !lang.is_empty() {
             let base = rect.right();
-            let position_rect = Rect::from_min_size(Pos2::new(base - 402.0, rect.top() + 3.0), Vec2::new(78.0, rect.height() - 6.0));
+            let position_rect = Rect::from_min_size(Pos2::new(base - 402.0, rect.top() + 3.0), Vec2::new(112.0, rect.height() - 6.0));
             let position_response = Self::hover_response(ui, position_rect, "status-position");
             Self::paint_hover(ui, &position_response, position_rect, 3, 0x14);
             if position_response.clicked() { self.command_palette = true; self.command_query = ":".into(); self.command_selected = 0; }
-            p.text(Pos2::new(base - 398.0, rect.center().y - 1.5), Align2::LEFT_CENTER, format!("Ln {}, Col {}", line, col), font(12.0), FG_DIM);
+            p.text(Pos2::new(base - 398.0, rect.center().y - 1.5), Align2::LEFT_CENTER, format!("Ln {}, Col {}{}", line, col, if self.editor_selection_len > 0 { format!(" ({} selected)", self.editor_selection_len) } else { String::new() }), font(12.0), FG_DIM);
             let indent_rect = Rect::from_min_size(Pos2::new(base - 322.0, rect.top() + 3.0), Vec2::new(72.0, rect.height() - 6.0));
             let indent_response = Self::hover_response(ui, indent_rect, "status-indentation");
             Self::paint_hover(ui, &indent_response, indent_rect, 3, 0x14);

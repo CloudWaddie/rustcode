@@ -2878,7 +2878,16 @@ impl VSCodeClone {
                 let file_response = Self::hover_response(ui, file_hit, "breadcrumb-file");
                 Self::paint_hover(ui, &file_response, file_hit, 3, 0x10);
                 if file_response.clicked() { self.activity = Activity::Explorer; self.sidebar_visible = true; }
-                let symbol_text = format!("# {}", first_heading(&tab.content));
+                let symbol_text = if Self::syntax_extension_for(tab) == "md" {
+                    format!("# {}", first_heading(&tab.content))
+                } else {
+                    tab.path.as_ref()
+                        .and_then(|path| self.lsp_symbols.get(path))
+                        .and_then(|symbols| symbols.iter().filter(|(line, _, _, _)| *line <= tab.cursor_line).last().map(|(_, name, _, _)| name.clone()))
+                        .or_else(|| fallback_symbol_at(&tab.content, tab.cursor_line))
+                        .map(|name| name)
+                        .unwrap_or_else(|| first_heading(&tab.content))
+                };
                 p.text(crumb_rect.left_center() + Vec2::new(chev_x + 39.0, 0.0), Align2::LEFT_CENTER, symbol_text.clone(), font(13.0), FG_DIM);
                 let symbol_w = ui.fonts_mut(|f| f.layout_no_wrap(symbol_text, font(13.0), FG_DIM).size().x);
                 let symbol_hit = Rect::from_min_size(Pos2::new(crumb_rect.left() + chev_x + 33.0, crumb_rect.top() + 4.0), Vec2::new(symbol_w + 12.0, crumb_rect.height() - 8.0));
@@ -5791,6 +5800,18 @@ fn wrap_text(text: &str, width: usize) -> Vec<String> {
 
 fn shlex_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
+}
+
+fn fallback_symbol_at(content: &str, cursor_line: usize) -> Option<String> {
+    let mut result = None;
+    for (line, text) in content.lines().enumerate().take(cursor_line + 1) {
+        let trimmed = text.trim_start();
+        let name = ["fn ", "pub fn ", "def ", "class ", "function ", "export function ", "struct ", "pub struct ", "enum ", "pub enum ", "trait ", "pub trait ", "impl "]
+            .iter().find_map(|prefix| trimmed.strip_prefix(prefix))
+            .map(|name| name.chars().take_while(|ch| ch.is_alphanumeric() || *ch == '_').collect::<String>());
+        if let Some(name) = name.filter(|name| !name.is_empty()) { result = Some((line, name)); }
+    }
+    result.map(|(_, name)| name)
 }
 
 fn first_heading(text: &str) -> String {

@@ -7683,8 +7683,8 @@ impl VSCodeClone {
         let mut y = rect.top() + 88.0 - self.keybinding_scroll;
         let content_x = x + 12.0;
         let kb_x = content_x + 335.0;
-        let when_x = content_x + 555.0;
-        let src_x = when_x + 210.0;
+        let src_x = (rect.right() - 95.0).max(content_x + 420.0);
+        let when_x = (src_x - 135.0).max(content_x + 300.0);
         p.text(Pos2::new(content_x, y), Align2::LEFT_CENTER, "Command", bold(10.5), FG_DIM());
         p.text(Pos2::new(kb_x, y), Align2::LEFT_CENTER, "Keybinding", bold(10.5), FG_DIM());
         p.text(Pos2::new(when_x, y), Align2::LEFT_CENTER, "When", bold(10.5), FG_DIM());

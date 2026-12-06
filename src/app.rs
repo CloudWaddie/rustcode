@@ -1001,6 +1001,8 @@ pub struct VSCodeClone {
     settings_scroll: f32,
     keybinding_query: String,
     keybinding_scroll: f32,
+    keybinding_edit: Option<(String, String)>,
+    keybinding_capture: String,
     minimap_enabled: bool,
     inlay_hints_enabled: bool,
     line_numbers_enabled: bool,
@@ -1274,6 +1276,8 @@ impl VSCodeClone {
             settings_scroll: 0.0,
             keybinding_scroll: 0.0,
             keybinding_query: String::new(),
+            keybinding_edit: None,
+            keybinding_capture: String::new(),
             minimap_enabled: true,
             inlay_hints_enabled: true,
             line_numbers_enabled: true,
@@ -2829,6 +2833,7 @@ impl VSCodeClone {
         self.draw_breadcrumb_file_menu(ui, rect);
         self.draw_tab_menu(ui, rect);
         self.draw_folder_dialog(ui, rect);
+        self.draw_keybinding_edit_modal(ui, rect);
         self.draw_about_dialog(ui, rect);
         self.draw_trust_dialog(ui, rect);
         self.draw_language_menu(ui, rect);
@@ -4425,6 +4430,53 @@ impl VSCodeClone {
         p.text(Pos2::new(rect.center().x, image_rect.bottom() + 23.0), Align2::CENTER_CENTER, format!("{width} × {height}"), font(11.5), FG_DIM);
     }
 
+    fn update_user_keybinding(command: &str, key: Option<String>) {
+        let Some(path) = keybinding_file() else { return; };
+        if let Some(parent) = path.parent() { let _ = fs::create_dir_all(parent); }
+        let mut entries = fs::read_to_string(&path).ok()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .and_then(|value| value.as_array().cloned())
+            .unwrap_or_default();
+        entries.retain(|entry| entry.get("command").and_then(|value| value.as_str()) != Some(command));
+        if let Some(key) = key.filter(|key| !key.trim().is_empty()) {
+            entries.push(serde_json::json!({"key": key.trim(), "command": command}));
+        }
+        if let Ok(text) = serde_json::to_string_pretty(&serde_json::Value::Array(entries)) { let _ = fs::write(path, format!("{text}\n")); }
+    }
+
+    fn draw_keybinding_edit_modal(&mut self, ui: &mut Ui, root: Rect) {
+        let Some((command, label)) = self.keybinding_edit.clone() else { return; };
+        let rect = Rect::from_center_size(root.center(), Vec2::new(430.0, 178.0));
+        let p = ui.painter().clone();
+        p.rect_filled(root, CornerRadius::ZERO, Color32::from_black_alpha(60));
+        p.rect_filled(rect, CornerRadius::same(5), PANEL_ALT);
+        p.rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, BORDER), StrokeKind::Inside);
+        p.text(rect.left_top() + Vec2::new(20.0, 27.0), Align2::LEFT_CENTER, format!("Change Keybinding for {label}"), bold(12.5), FG);
+        p.text(rect.left_top() + Vec2::new(20.0, 50.0), Align2::LEFT_CENTER, command.chars().take(58).collect::<String>(), font(10.5), FG_DIM);
+        let input = Rect::from_min_size(rect.left_top() + Vec2::new(20.0, 68.0), Vec2::new(390.0, 30.0));
+        p.rect_filled(input, CornerRadius::same(2), BG);
+        p.rect_stroke(input, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER), StrokeKind::Inside);
+        ui.scope_builder(UiBuilder::new().max_rect(input.shrink2(Vec2::new(9.0, 5.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
+            ui.add(egui::TextEdit::singleline(&mut self.keybinding_capture).frame(Frame::NONE).margin(Margin::ZERO).font(font(11.5)).text_color(FG).hint_text("ctrl+shift+p"));
+        });
+        let save_rect = Rect::from_min_size(Pos2::new(rect.right() - 94.0, rect.bottom() - 43.0), Vec2::new(74.0, 28.0));
+        let remove_rect = Rect::from_min_size(Pos2::new(rect.right() - 178.0, rect.bottom() - 43.0), Vec2::new(74.0, 28.0));
+        let cancel_rect = Rect::from_min_size(Pos2::new(rect.right() - 260.0, rect.bottom() - 43.0), Vec2::new(72.0, 28.0));
+        if Self::text_button(ui, save_rect, "Save", "save-keybinding", true) || ui.input(|i| i.key_pressed(Key::Enter)) {
+            Self::update_user_keybinding(&command, Some(self.keybinding_capture.clone()));
+            self.notify("Keybinding saved");
+            self.keybinding_edit = None;
+        }
+        if Self::text_button(ui, remove_rect, "Remove", "remove-keybinding", false) {
+            Self::update_user_keybinding(&command, None);
+            self.notify("Keybinding removed");
+            self.keybinding_edit = None;
+        }
+        if Self::text_button(ui, cancel_rect, "Cancel", "cancel-keybinding", false) || ui.input(|i| i.key_pressed(Key::Escape)) {
+            self.keybinding_edit = None;
+        }
+    }
+
     fn draw_keybindings_editor(&mut self, ui: &mut Ui, rect: Rect) {
         let p = ui.painter().clone();
         p.rect_filled(rect, CornerRadius::ZERO, EDITOR_BG);
@@ -4500,6 +4552,10 @@ impl VSCodeClone {
             let row = Rect::from_min_size(Pos2::new(x, y - 10.0), Vec2::new(rect.width() - 60.0, 22.0));
             let response = Self::hover_response(ui, row, &format!("keybinding-{id}"));
             Self::paint_hover(ui, &response, row, 2, 0x10);
+            if response.clicked() {
+                self.keybinding_edit = Some((id.clone(), command.clone()));
+                self.keybinding_capture = binding.clone();
+            }
             p.text(Pos2::new(content_x, y), Align2::LEFT_CENTER, binding, font(10.5), FG);
             p.text(Pos2::new(content_x + 145.0, y), Align2::LEFT_CENTER, command, font(10.5), FG);
             p.text(Pos2::new(content_x + 500.0, y), Align2::LEFT_CENTER, id, font(10.0), FG_DIM);

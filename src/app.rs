@@ -9196,6 +9196,7 @@ impl VSCodeClone {
             "Go" => &[("Back", "Alt+LeftArrow"), ("Forward", "Alt+RightArrow"), ("Go to File...", "Ctrl+P"), ("Go to Symbol in Editor...", "Ctrl+Shift+O"), ("Go to Symbol in Workspace...", "Ctrl+T"), ("Go to Definition", "F12"), ("Go to References", "Shift+F12")],
             "Run" => &[("Start Debugging", "F5"), ("Run Without Debugging", "Ctrl+F5"), ("Step Over", "F10"), ("Step Into", "F11"), ("Step Out", "Shift+F11"), ("Restart", "Ctrl+Shift+F5"), ("Stop Debugging", "Shift+F5"), ("Run Build Task...", "Ctrl+Shift+B"), ("Toggle Breakpoint", "F9")],
             "gear" => &[("Settings", "Ctrl+,"), ("Extensions", "Ctrl+Shift+X"), ("Keyboard Shortcuts", "Ctrl+K Ctrl+S")],
+            "..." => &[("New Terminal", "Ctrl+Shift+`"), ("Run Build Task...", "Ctrl+Shift+B"), ("Welcome", ""), ("Keyboard Shortcuts", "Ctrl+K Ctrl+S"), ("About", "")],
             _ => &[("Command Palette...", "Ctrl+Shift+P"), ("Settings", ""), ("About", "")],
         };
         let x = if menu == "gear" {
@@ -9272,6 +9273,11 @@ impl VSCodeClone {
                 "Keyboard Shortcuts" => self.open_keybindings(),
                 "Chat" => self.chat_visible = !self.chat_visible,
                 "Terminal" => { self.panel_visible = true; self.bottom_tab = 3; }
+                "New Terminal" => { self.panel_visible = true; self.bottom_tab = 3; self.create_terminal(); }
+                "Welcome" => {
+                    if let Some(index) = self.tabs.iter().position(|tab| tab.welcome) { self.active_tab = index; }
+                    else { self.tabs.push(EditorTab::welcome()); self.active_tab = self.tabs.len() - 1; }
+                }
                 "Word Wrap" => { self.word_wrap = !self.word_wrap; self.save_user_settings(); }
                 "Minimap" => { self.minimap_enabled = !self.minimap_enabled; self.save_user_settings(); }
                 "Split Editor" => self.toggle_editor_split(),

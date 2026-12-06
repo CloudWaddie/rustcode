@@ -65,6 +65,7 @@ impl LspClient {
                     "completion": {"completionItem": {"snippetSupport": false, "documentationFormat": ["plaintext", "markdown"], "resolveSupport": {"properties": ["documentation", "detail", "additionalTextEdits"]}}},
                     "hover": {"contentFormat": ["plaintext", "markdown"]},
                     "documentHighlight": {},
+                    "formatting": {},
                     "documentSymbol": {"hierarchicalDocumentSymbolSupport": true},
                     "inlayHint": {},
                     "publishDiagnostics": {},
@@ -198,6 +199,13 @@ impl LspClient {
 
     pub fn document_symbols(&mut self, path: &Path) -> Option<u64> {
         self.request("textDocument/documentSymbol", json!({"textDocument": {"uri": file_uri(path)}})).ok()
+    }
+
+    pub fn formatting(&mut self, path: &Path, tab_size: usize, insert_spaces: bool) -> Option<u64> {
+        self.request("textDocument/formatting", json!({
+            "textDocument": {"uri": file_uri(path)},
+            "options": {"tabSize": tab_size, "insertSpaces": insert_spaces}
+        })).ok()
     }
 
     pub fn document_highlight(&mut self, path: &Path, line: usize, character: usize) -> Option<u64> {
@@ -441,6 +449,9 @@ mod tests {
         let hover_id = client.hover(&file, 3, 20).unwrap();
         let hover = wait_response(&mut client, hover_id, 3).unwrap();
         assert!(hover.get("result").is_some_and(|result| !result.is_null()), "expected TypeScript hover documentation");
+        let formatting_id = client.formatting(&file, 4, true).unwrap();
+        let formatting = wait_response(&mut client, formatting_id, 3).unwrap();
+        assert!(formatting.get("result").and_then(Value::as_array).is_some(), "expected TypeScript formatting edits");
         let _ = fs::remove_dir_all(&root);
     }
 }

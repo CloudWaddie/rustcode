@@ -1287,6 +1287,7 @@ pub struct VSCodeClone {
     rename_symbol_origin: Option<(PathBuf, usize, usize)>,
     rename_symbol_original: String,
     lsp_rename_request: Option<u64>,
+    lsp_format_request: Option<(u64, PathBuf)>,
     lsp_code_action_request: Option<u64>,
     lsp_code_actions: Vec<(String, serde_json::Value)>,
     lsp_inlay_request: Option<u64>,
@@ -1582,6 +1583,7 @@ impl VSCodeClone {
             rename_symbol_origin: None,
             rename_symbol_original: String::new(),
             lsp_rename_request: None,
+            lsp_format_request: None,
             lsp_code_action_request: None,
             lsp_code_actions: Vec::new(),
             lsp_inlay_request: None,
@@ -6751,6 +6753,7 @@ impl VSCodeClone {
         self.lsp_references_request = None;
         self.reference_results = None;
         self.lsp_rename_request = None;
+        self.lsp_format_request = None;
         self.lsp_code_action_request = None;
         self.lsp_code_actions.clear();
         self.lsp_inlay_request = None;
@@ -7156,6 +7159,32 @@ impl VSCodeClone {
                     self.apply_rename_workspace_edit(&result);
                 }
                 self.lsp_rename_request = None;
+            }
+            if let Some((request_id, path)) = self.lsp_format_request.clone() {
+                if id == Some(request_id) {
+                    let edits = message.get("result").and_then(serde_json::Value::as_array).cloned().unwrap_or_default();
+                    if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.path.as_ref() == Some(&path)) {
+                        let mut replacements = Vec::new();
+                        for edit in &edits {
+                            let Some(range) = edit.get("range") else { continue; };
+                            let Some(new_text) = edit.get("newText").and_then(serde_json::Value::as_str) else { continue; };
+                            let start = range.get("start").cloned().unwrap_or_default();
+                            let end = range.get("end").cloned().unwrap_or_default();
+                            let start_byte = byte_index_at(&tab.content,
+                                start.get("line").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize,
+                                start.get("character").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize);
+                            let end_byte = byte_index_at(&tab.content,
+                                end.get("line").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize,
+                                end.get("character").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize);
+                            replacements.push((start_byte, end_byte, new_text.to_string()));
+                        }
+                        replacements.sort_by_key(|(start, _, _)| usize::MAX.saturating_sub(*start));
+                        for (start, end, new_text) in replacements {
+                            if start <= end && end <= tab.content.len() { tab.content.replace_range(start..end, &new_text); }
+                        }
+                    }
+                    self.lsp_format_request = None;
+                }
             }
             if self.lsp_references_request.is_some() && self.lsp_references_request == id {
                 let mut results = Vec::new();
@@ -9132,6 +9161,16 @@ impl VSCodeClone {
     }
 
     fn format_active_document(&mut self) {
+        if let Some((path, language)) = self.tabs.get(self.active_tab).and_then(|tab| tab.path.clone().and_then(|path| path_lsp_language(&path).map(|language| (path, language)))) {
+            if language == "typescript" {
+                if let Some(lsp) = &mut self.lsp {
+                    if let Some(id) = lsp.formatting(&path, self.tab_size, self.insert_spaces) {
+                        self.lsp_format_request = Some((id, path));
+                    }
+                }
+                return;
+            }
+        }
         let Some(tab) = self.tabs.get_mut(self.active_tab) else { return; };
         let extension = tab.path.as_ref().and_then(|path| path.extension()).map(|extension| extension.to_string_lossy().to_string()).unwrap_or_default();
         if tab.welcome || tab.settings_ui || tab.keybindings_ui { return; }

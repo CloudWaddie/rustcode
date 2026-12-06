@@ -1583,6 +1583,33 @@ fn strip_jsonc(text: &str) -> String {
     out
 }
 
+fn fuzzy_score(query: &str, text: &str) -> Option<usize> {
+    if query.is_empty() { return Some(0); }
+    let query = query.to_lowercase();
+    let text_lower = text.to_lowercase();
+    if let Some(index) = text_lower.find(&query) { return Some(index); }
+    let text_chars: Vec<char> = text_lower.chars().collect();
+    let mut position = 0usize;
+    let mut first = None;
+    let mut last = None;
+    let mut gaps = 0usize;
+    for needle in query.chars() {
+        let mut found = None;
+        for index in position..text_chars.len() {
+            if text_chars[index] == needle {
+                found = Some(index);
+                break;
+            }
+        }
+        let index = found?;
+        if first.is_none() { first = Some(index); }
+        if let Some(previous) = last { gaps += index.saturating_sub(previous + 1); }
+        last = Some(index);
+        position = index + 1;
+    }
+    Some(first.unwrap_or(0) * 4 + gaps + text_chars.len().saturating_sub(query.chars().count()))
+}
+
 fn workspace_substitute(text: &str, workspace: &Path) -> String {
     text.replace("${workspaceFolder}", &workspace.to_string_lossy().to_string())
         .replace("${workspaceRoot}", &workspace.to_string_lossy().to_string())
@@ -10717,7 +10744,7 @@ impl VSCodeClone {
                 ("Go to File...", "quick-open"),
                 ("Help: Welcome", "welcome"),
             ] {
-                if label.to_lowercase().contains(&query.to_lowercase()) {
+                if fuzzy_score(&query, label).is_some() {
                     entries.push((label.to_string(), action.to_string()));
                 }
             }
@@ -10736,7 +10763,7 @@ impl VSCodeClone {
                         }
                         if let Some(symbols) = self.lsp_symbols.get(&path) {
                             for (line, name, kind, depth) in symbols {
-                                if symbol_filter.is_empty() || name.to_lowercase().contains(&symbol_filter) {
+                                if symbol_filter.is_empty() || fuzzy_score(&symbol_filter, name).is_some() {
                                     let kind_label = match kind { 5 | 23 => "Struct", 6 | 12 => "Function", 10 | 22 => "Enum", 11 => "Interface", 14 => "Constant", _ => "Symbol" };
                                     entries.push((format!("{}{name}  —  {kind_label}", "  ".repeat(*depth)), format!("symbol:{line}:0:{}", path.display())));
                                 }
@@ -10787,13 +10814,16 @@ impl VSCodeClone {
             }
             for path in paths {
                 let relative = path.strip_prefix(&self.workspace).unwrap_or(&path).to_string_lossy().to_string();
-                if relative.to_lowercase().contains(&query.to_lowercase()) {
+                if fuzzy_score(&query, &relative).is_some() {
                     entries.push((relative, format!("file:{}", path.display())));
                 }
             }
         }
         let lowered_query = query.to_lowercase();
-        let filtered: Vec<_> = entries.iter().filter(|(label, _)| !command_mode || lowered_query.is_empty() || label.to_lowercase().contains(&lowered_query)).collect();
+        let mut filtered: Vec<_> = entries.iter().filter(|(label, _)| !command_mode || fuzzy_score(&lowered_query, label).is_some()).collect();
+        if !lowered_query.is_empty() && (command_mode || (!query.starts_with('@') && !query.starts_with('#') && !query.starts_with(':'))) {
+            filtered.sort_by_key(|(label, _)| fuzzy_score(&lowered_query, label).unwrap_or(usize::MAX));
+        }
         if self.command_selected >= filtered.len() { self.command_selected = filtered.len().saturating_sub(1); }
         let height = 34.0 + filtered.len().min(11) as f32 * 22.0 + 8.0;
         let rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(width, height));

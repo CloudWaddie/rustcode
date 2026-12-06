@@ -460,6 +460,7 @@ pub struct VSCodeClone {
     creating_file: bool,
     creating_folder: bool,
     explorer_menu: Option<(PathBuf, Pos2)>,
+    editor_menu: Option<Pos2>,
     explorer_clipboard: Option<(PathBuf, bool)>,
     renaming_path: Option<PathBuf>,
     rename_name: String,
@@ -632,6 +633,7 @@ impl VSCodeClone {
             creating_file: false,
             creating_folder: false,
             explorer_menu: None,
+            editor_menu: None,
             explorer_clipboard: None,
             renaming_path: None,
             rename_name: String::new(),
@@ -1272,6 +1274,7 @@ impl VSCodeClone {
         self.draw_rename_dialog(ui, rect);
         self.draw_symbol_rename(ui, rect);
         self.draw_code_actions(ui, rect);
+        self.draw_editor_menu(ui, rect);
     }
 
     fn draw_titlebar(&mut self, ui: &mut Ui, rect: Rect) {
@@ -2849,6 +2852,9 @@ impl VSCodeClone {
                 self.editor_scroll = scroll_output.state.clamped_offset().y;
                 let mut output = scroll_output.inner;
                 if output.response.clicked() && ui.input(|i| i.modifiers.ctrl) { self.pending_go_definition = true; }
+                if output.response.secondary_clicked() {
+                    self.editor_menu = ui.input(|i| i.pointer.interact_pos());
+                }
                 if let Some(cursor) = output.cursor_range {
                     let ccursor = cursor.primary;
                     let before = tab.content.chars().take(ccursor.index.0).collect::<String>();
@@ -4029,6 +4035,53 @@ Log (Extension Host): No extension host running".to_string(),
             }
         }
         true
+    }
+
+    fn draw_editor_menu(&mut self, ui: &mut Ui, _root: Rect) {
+        let Some(pos) = self.editor_menu else { return; };
+        let entries = [
+            ("Go to Definition", "definition", "F12"),
+            ("Find All References", "references", "Shift+F12"),
+            ("Rename Symbol", "rename", "F2"),
+            ("Code Action", "code-action", "Ctrl+."),
+            ("Format Document", "format", "Shift+Alt+F"),
+            ("Toggle Line Comment", "comment", "Ctrl+/"),
+            ("Delete Line", "delete", "Ctrl+Shift+K"),
+        ];
+        let width = 235.0;
+        let height = entries.len() as f32 * 23.0 + 9.0;
+        let rect = Rect::from_min_size(pos, Vec2::new(width, height));
+        let p = ui.painter().clone();
+        p.rect_filled(rect, CornerRadius::same(5), PANEL_ALT);
+        p.rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, BORDER), StrokeKind::Inside);
+        let mut action = None;
+        for (index, (label, id, keybinding)) in entries.iter().enumerate() {
+            let row = Rect::from_min_size(Pos2::new(rect.left() + 2.0, rect.top() + 4.0 + index as f32 * 23.0), Vec2::new(rect.width() - 4.0, 22.0));
+            let response = Self::hover_response(ui, row, &format!("editor-menu-{id}"));
+            Self::paint_hover(ui, &response, row, 3, 0x16);
+            p.text(row.left_center() + Vec2::new(9.0, 0.0), Align2::LEFT_CENTER, *label, font(11.5), FG);
+            p.text(row.right_center() + Vec2::new(-9.0, 0.0), Align2::RIGHT_CENTER, *keybinding, font(9.5), FG_DIM);
+            if response.clicked() { action = Some(*id); }
+        }
+        if ui.input(|i| i.key_pressed(Key::Escape)) { self.editor_menu = None; }
+        if ui.input(|i| i.pointer.any_click()) {
+            if let Some(pointer) = ui.input(|i| i.pointer.interact_pos()) {
+                if !rect.contains(pointer) { self.editor_menu = None; }
+            }
+        }
+        if let Some(action) = action {
+            match action {
+                "definition" => self.go_to_definition(),
+                "references" => self.find_references(),
+                "rename" => self.open_symbol_rename(),
+                "code-action" => self.request_code_actions(),
+                "format" => self.format_active_document(),
+                "comment" => self.toggle_active_line_comment(),
+                "delete" => self.delete_active_line(),
+                _ => {}
+            }
+            self.editor_menu = None;
+        }
     }
 
     fn draw_rename_dialog(&mut self, ui: &mut Ui, root: Rect) {

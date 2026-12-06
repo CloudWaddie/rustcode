@@ -2869,9 +2869,12 @@ impl VSCodeClone {
         let p = ui.painter().clone();
         p.rect_filled(rect, CornerRadius::ZERO, BG);
 
-        let drag = ui.interact(rect, ui.id().with("title-drag"), Sense::drag());
+        let drag = ui.interact(rect, ui.id().with("title-drag"), Sense::click_and_drag());
         if drag.drag_started() {
             ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
+        }
+        if drag.double_clicked() {
+            ui.ctx().send_viewport_cmd(ViewportCommand::Maximized(!ui.input(|i| i.viewport().maximized.unwrap_or(false))));
         }
 
         let icon_rect = Rect::from_center_size(Pos2::new(rect.left() + 18.0, rect.center().y), Vec2::splat(17.0));
@@ -2968,7 +2971,9 @@ impl VSCodeClone {
             }
         }
 
-        for (i, (icon, action)) in [(icons::CHROME_MINIMIZE, 0), (icons::CHROME_MAXIMIZE, 1), (icons::CHROME_CLOSE, 2)].iter().enumerate() {
+        let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
+        let maximize_icon = if maximized { icons::CHROME_RESTORE } else { icons::CHROME_MAXIMIZE };
+        for (i, (icon, action)) in [(icons::CHROME_MINIMIZE, 0), (maximize_icon, 1), (icons::CHROME_CLOSE, 2)].iter().enumerate() {
             let r = Rect::from_min_size(Pos2::new(right + i as f32 * 32.0, rect.top()), Vec2::new(32.0, rect.height() - 1.0));
             let response = Self::hover_response(ui, r, &format!("window-{i}"));
             if response.hovered() {
@@ -2978,7 +2983,10 @@ impl VSCodeClone {
             let c = r.center();
             match action {
                 0 => { p.line_segment([c + Vec2::new(-5.0, 0.0), c + Vec2::new(5.0, 0.0)], Stroke::new(1.0, col)); }
-                1 => { p.rect_stroke(Rect::from_center_size(c, Vec2::splat(9.0)), CornerRadius::ZERO, Stroke::new(1.0, col), StrokeKind::Inside); }
+                1 => {
+                    if maximized { p.text(c + Vec2::new(0.0, 0.5), Align2::CENTER_CENTER, maximize_icon.to_string(), font(11.0), col); }
+                    else { p.rect_stroke(Rect::from_center_size(c, Vec2::splat(9.0)), CornerRadius::ZERO, Stroke::new(1.0, col), StrokeKind::Inside); }
+                }
                 _ => {
                     p.line_segment([c + Vec2::new(-4.5, -4.5), c + Vec2::new(4.5, 4.5)], Stroke::new(1.0, col));
                     p.line_segment([c + Vec2::new(-4.5, 4.5), c + Vec2::new(4.5, -4.5)], Stroke::new(1.0, col));

@@ -11957,6 +11957,22 @@ impl VSCodeClone {
                 }
                 self.terminal_commands.retain(|entry| verified.iter().any(|v| v.0 == entry.0 && v.2 == entry.2));
                 paint_terminal_surface(&p, &self.terminal_parser, active_terminal_body, self.terminal_focused, cursor_blinking, self.terminal_selection, self.terminal_find_visible.then_some((self.terminal_find_query.as_str(), self.terminal_find_match)), &self.terminal_commands);
+                if let Ok(mut parser) = self.terminal_parser.lock() {
+                    let saved = parser.screen().scrollback();
+                    parser.set_scrollback(usize::MAX / 2);
+                    let total = parser.screen().scrollback();
+                    parser.set_scrollback(saved);
+                    if total > 0 {
+                        let rows = ((active_terminal_body.height() - 9.0) / 16.0).floor().max(1.0) as usize;
+                        let visible_frac = rows as f32 / (rows + total) as f32;
+                        let track_h = active_terminal_body.height() - 4.0;
+                        let thumb_h = (track_h * visible_frac).max(14.0);
+                        let scroll_frac = if total > 0 { 1.0 - saved as f32 / total as f32 } else { 1.0 };
+                        let thumb_y = active_terminal_body.top() + 2.0 + (track_h - thumb_h) * scroll_frac;
+                        let thumb = Rect::from_min_size(Pos2::new(active_terminal_body.right() - 7.0, thumb_y), Vec2::new(5.0, thumb_h));
+                        p.rect_filled(thumb, CornerRadius::same(2), Color32::from_rgba_unmultiplied(168, 169, 170, 100));
+                    }
+                }
             }
             if self.terminal_find_visible {
                 let find_rect = Rect::from_min_size(Pos2::new(active_terminal_body.right() - 310.0, active_terminal_body.top() + 4.0), Vec2::new(300.0, 29.0));

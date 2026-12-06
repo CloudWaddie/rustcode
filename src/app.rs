@@ -1854,6 +1854,19 @@ impl VSCodeClone {
         Some(parts.join(" "))
     }
 
+    fn run_test_task(&mut self) {
+        if !self.workspace_trusted {
+            self.notify("Trust this workspace to run test tasks");
+            return;
+        }
+        self.panel_visible = true;
+        self.bottom_tab = 3;
+        let command = self.task_command("test")
+            .or_else(|| self.workspace.join("Cargo.toml").exists().then(|| "cargo test".to_string()))
+            .unwrap_or_else(|| "echo No test task configured".to_string());
+        self.terminal_write_line(&command);
+    }
+
     fn run_build_task(&mut self) {
         if !self.workspace_trusted {
             self.notify("Trust this workspace to run build tasks");
@@ -5012,6 +5025,7 @@ Log (Extension Host): No extension host running".to_string(),
                 ("Run: Start Debugging", "start-debugging"),
                 ("Run: Run Without Debugging", "run-without-debugging"),
                 ("Tasks: Run Build Task", "build-task"),
+                ("Tasks: Run Test Task", "test-task"),
                 ("View: Focus Extensions", "extensions"),
                 ("Format Document", "format-document"),
                 ("Go to Definition", "go-definition"),
@@ -5190,6 +5204,7 @@ Log (Extension Host): No extension host running".to_string(),
                 "start-debugging" => self.start_debugging(),
                 "run-without-debugging" => self.run_without_debugging(),
                 "build-task" => self.run_build_task(),
+                "test-task" => self.run_test_task(),
                 "extensions" => { self.activity = Activity::Extensions; self.sidebar_visible = true; }
                 "settings" => self.open_settings(),
                 "settings-json" => self.open_user_settings_json(),

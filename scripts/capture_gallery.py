@@ -127,6 +127,9 @@ def capture_active(path):
         out = subprocess.run(["xdotool", "getactivewindow"], env={**os.environ, "DISPLAY": DISPLAY}, stdout=subprocess.PIPE, text=True)
         wid = out.stdout.strip()
     if wid:
+        subprocess.run(["wmctrl", "-i", "-r", wid, "-b", "remove,fullscreen,maximized_vert,maximized_horz"], env={**os.environ, "DISPLAY": DISPLAY}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(["wmctrl", "-i", "-r", wid, "-e", "0,560,510,1440,900"], env={**os.environ, "DISPLAY": DISPLAY}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(0.4)
         subprocess.run(["wmctrl", "-i", "-a", wid], env={**os.environ, "DISPLAY": DISPLAY}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         time.sleep(1.5)
         subprocess.run(["timeout", "6s", "import", "-display", DISPLAY, "-window", wid, str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

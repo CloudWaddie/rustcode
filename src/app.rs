@@ -6377,7 +6377,7 @@ impl VSCodeClone {
                             let callee: String = before_cursor[..open_paren].chars().rev().take_while(|ch| ch.is_alphanumeric() || *ch == '_' || *ch == '!').collect::<String>().chars().rev().collect();
                             let active_arg = before_cursor[open_paren + 1..].matches(',').count() + 1;
                             let mut display = completion_documentation(&callee).map(|(signature, documentation)| (signature.to_string(), format!("argument {active_arg} — {documentation}")));
-                            if is_rust_file {
+                            if tab.path.as_ref().and_then(|path| path_lsp_language(path)).is_some() {
                                 if let Some(path) = tab.path.clone() {
                                     let key = (path, tab.cursor_line, tab.cursor_col);
                                     if let Some((cached_path, cached_line, cached_col, signature, info)) = &self.lsp_signature_text {
@@ -6423,7 +6423,7 @@ impl VSCodeClone {
                         let hover_col = ((hover_pos.x - rect.left() - gutter_w) / char_w).floor().max(0.0) as usize;
                         if let Some((word_start, _, word)) = word_span_at(&tab.content, hover_line, hover_col) {
                             let mut hover_lines = None;
-                            if is_rust_file {
+                            if tab.path.as_ref().and_then(|path| path_lsp_language(path)).is_some() {
                                 if let Some(path) = tab.path.clone() {
                                     let key = (path, hover_line, word_start + 1);
                                     if let Some((cached_path, cached_line, cached_col, text)) = &self.lsp_hover_text {

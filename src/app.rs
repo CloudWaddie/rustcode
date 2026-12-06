@@ -6146,7 +6146,16 @@ impl VSCodeClone {
             }
             paint_terminal_surface(&p, &self.terminal_parser, active_terminal_body, self.terminal_focused);
             if let (Some(other), Some(other_rect)) = (other_index, inactive_terminal_body) {
-                if let Some(stored) = self.terminal_sessions.get(other).and_then(|stored| stored.as_ref()) {
+                if let Some(stored) = self.terminal_sessions.get_mut(other).and_then(|stored| stored.as_mut()) {
+                    let rows = ((other_rect.height() - 9.0) / row_h).floor().max(1.0) as u16;
+                    let cols = ((other_rect.width() - 24.0) / char_w).floor().max(1.0) as u16;
+                    if rows > 0 && cols > 0 && stored.size != (rows, cols) {
+                        stored.size = (rows, cols);
+                        if let Ok(mut parser) = stored.parser.lock() { parser.set_size(rows, cols); }
+                        if let Some(master) = &stored.master {
+                            let _ = master.resize(portable_pty::PtySize { rows, cols, pixel_width: 0, pixel_height: 0 });
+                        }
+                    }
                     paint_terminal_surface(&p, &stored.parser, other_rect, false);
                 }
             }

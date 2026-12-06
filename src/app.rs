@@ -1955,6 +1955,9 @@ pub struct VSCodeClone {
     last_state_save: std::time::Instant,
     last_file_watch: std::time::Instant,
     ctrl_k_at: Option<std::time::Instant>,
+    tab_mru: Vec<usize>,
+    ctrl_tab_switcher: bool,
+    ctrl_tab_selected: usize,
     git_commit_message: String,
     new_branch_name: String,
     branch_menu_open: bool,
@@ -2425,6 +2428,9 @@ impl VSCodeClone {
             last_state_save: std::time::Instant::now(),
             last_file_watch: std::time::Instant::now(),
             ctrl_k_at: None,
+            tab_mru: Vec::new(),
+            ctrl_tab_switcher: false,
+            ctrl_tab_selected: 0,
             git_commit_message: String::new(),
             new_branch_name: String::new(),
             branch_menu_open: false,
@@ -2953,6 +2959,41 @@ impl VSCodeClone {
         std::mem::swap(&mut self.active_tab, &mut self.right_active_tab);
         std::mem::swap(&mut self.editor_scroll, &mut self.right_editor_scroll);
         std::mem::swap(&mut self.editor_scroll_target, &mut self.right_editor_scroll_target);
+    }
+
+    fn record_tab_mru(&mut self) {
+        self.tab_mru.retain(|index| *index != self.active_tab);
+        self.tab_mru.insert(0, self.active_tab);
+        self.tab_mru.truncate(30);
+    }
+
+    fn ctrl_tab_advance(&mut self, backward: bool) {
+        if self.tabs.len() < 2 { return; }
+        if !self.ctrl_tab_switcher {
+            self.ctrl_tab_switcher = true;
+            if self.tab_mru.iter().filter(|index| **index < self.tabs.len()).count() < 2 {
+                self.tab_mru = (0..self.tabs.len()).collect();
+                if let Some(position) = self.tab_mru.iter().position(|index| *index == self.active_tab) {
+                    self.tab_mru.remove(position);
+                    self.tab_mru.insert(0, self.active_tab);
+                }
+            } else {
+                self.tab_mru.retain(|index| *index < self.tabs.len());
+                if let Some(position) = self.tab_mru.iter().position(|index| *index == self.active_tab) {
+                    self.tab_mru.remove(position);
+                    self.tab_mru.insert(0, self.active_tab);
+                }
+            }
+            self.ctrl_tab_selected = 1.min(self.tab_mru.len().saturating_sub(1));
+        } else {
+            let len = self.tab_mru.len().min(self.tabs.len());
+            if len == 0 { return; }
+            self.ctrl_tab_selected = if backward {
+                (self.ctrl_tab_selected + len - 1) % len
+            } else {
+                (self.ctrl_tab_selected + 1) % len
+            };
+        }
     }
 
     fn toggle_editor_split(&mut self) {
@@ -4420,8 +4461,12 @@ impl VSCodeClone {
                     if modifiers.alt && !modifiers.ctrl && !modifiers.shift && *key == Key::ArrowUp { move_line = Some(-1); }
                     if modifiers.ctrl && modifiers.shift && *key == Key::Backtick { self.create_terminal(); self.panel_visible = true; self.bottom_tab = 3; }
                     else if modifiers.ctrl && *key == Key::Backtick { terminal_toggle = true; }
-                    if modifiers.ctrl && modifiers.shift && (*key == Key::Tab || *key == Key::PageUp) && !self.terminal_focused { previous_tab = true; }
-                    if modifiers.ctrl && !modifiers.shift && (*key == Key::Tab || *key == Key::PageDown) && !self.terminal_focused { next_tab = true; }
+                    if modifiers.ctrl && modifiers.shift && (*key == Key::Tab || *key == Key::PageUp) && !self.terminal_focused {
+                        if *key == Key::Tab { self.ctrl_tab_advance(true); } else { previous_tab = true; }
+                    }
+                    if modifiers.ctrl && !modifiers.shift && (*key == Key::Tab || *key == Key::PageDown) && !self.terminal_focused {
+                        if *key == Key::Tab { self.ctrl_tab_advance(false); } else { next_tab = true; }
+                    }
                     if modifiers.ctrl && *key == Key::Comma { settings = true; }
                     if modifiers.ctrl && !modifiers.shift && *key == Key::G { go_line = true; }
                     if modifiers.ctrl && !modifiers.shift {
@@ -4720,8 +4765,18 @@ impl VSCodeClone {
             if self.panel_visible { self.terminal_explicitly_closed = false; }
         }
         if let Some(tab) = bottom_panel_tab { self.panel_visible = true; self.bottom_tab = tab; }
-        if next_tab && !self.tabs.is_empty() { self.active_tab = (self.active_tab + 1) % self.tabs.len(); }
-        if previous_tab && !self.tabs.is_empty() { self.active_tab = (self.active_tab + self.tabs.len() - 1) % self.tabs.len(); }
+        if next_tab && !self.tabs.is_empty() { self.active_tab = (self.active_tab + 1) % self.tabs.len(); self.record_tab_mru(); }
+        if previous_tab && !self.tabs.is_empty() { self.active_tab = (self.active_tab + self.tabs.len() - 1) % self.tabs.len(); self.record_tab_mru(); }
+        if self.ctrl_tab_switcher && !ctx.input(|i| i.modifiers.ctrl) {
+            let target = self.ctrl_tab_selected;
+            self.ctrl_tab_switcher = false;
+            if target < self.tabs.len() && target != self.active_tab {
+                self.active_tab = target;
+                self.record_tab_mru();
+                self.editor_focus_request = true;
+            }
+        }
+        self.tab_mru.retain(|index| *index < self.tabs.len());
         if trim_whitespace { self.trim_trailing_whitespace(); }
         if block_comment { self.toggle_block_comment(); }
         if toggle_comment { self.toggle_active_line_comment(); }
@@ -4829,6 +4884,7 @@ impl VSCodeClone {
         self.draw_debug_toolbar(ui, content);
         self.draw_menu_overlay(ui, rect);
         self.draw_command_palette(ui, rect);
+        self.draw_ctrl_tab_switcher(ui, rect);
         self.draw_confirm_close(ui, rect);
         self.draw_confirm_replace_all(ui, rect);
         self.draw_confirm_discard(ui, rect);
@@ -7444,7 +7500,7 @@ impl VSCodeClone {
             }
             x += width;
         }
-        if let Some(index) = activate { self.active_tab = index; }
+        if let Some(index) = activate { self.active_tab = index; self.record_tab_mru(); }
         if let Some((from, to)) = reorder { self.move_tab(from, to); }
         if let Some(index) = close_clicked { self.close_tab(index); }
         if let Some(menu) = tab_menu_clicked { self.tab_menu = Some(menu); self.active_tab = menu.0; }
@@ -13655,6 +13711,36 @@ impl VSCodeClone {
         walk(&self.workspace, &mut out);
         out.sort();
         out
+    }
+
+    fn draw_ctrl_tab_switcher(&mut self, ui: &mut Ui, root: Rect) {
+        if !self.ctrl_tab_switcher || self.tabs.len() < 2 { return; }
+        let p = ui.painter().clone();
+        let order: Vec<usize> = if self.tab_mru.iter().filter(|index| **index < self.tabs.len()).count() >= 2 {
+            self.tab_mru.iter().copied().filter(|index| *index < self.tabs.len()).collect()
+        } else {
+            (0..self.tabs.len()).collect()
+        };
+        let rows = order.len().min(12);
+        let width = 380.0;
+        let height = rows as f32 * 24.0 + 10.0;
+        let popup = Rect::from_center_size(root.center(), Vec2::new(width, height));
+        p.rect_filled(popup, CornerRadius::same(5), Color32::from_rgb(0x25, 0x26, 0x27));
+        p.rect_stroke(popup, CornerRadius::same(5), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
+        for (position, tab_index) in order.iter().take(12).enumerate() {
+            let Some(tab) = self.tabs.get(*tab_index) else { continue; };
+            let row = Rect::from_min_size(Pos2::new(popup.left() + 4.0, popup.top() + 5.0 + position as f32 * 24.0), Vec2::new(width - 8.0, 24.0));
+            if position == self.ctrl_tab_selected {
+                p.rect_filled(row, CornerRadius::same(3), BUTTON());
+            }
+            let (icon, icon_color, icon_font) = if tab.welcome { (icons::VSCODE, FG_DIM(), font(13.0)) } else { let (i, c) = file_icon(&tab.title); (i, c, seti_font(15.0)) };
+            p.text(row.left_center() + Vec2::new(14.0, 0.0), Align2::CENTER_CENTER, icon.to_string(), icon_font, icon_color);
+            p.text(row.left_center() + Vec2::new(30.0, 0.0), Align2::LEFT_CENTER, tab.title.clone(), font(11.5), FG());
+            if let Some(path) = &tab.path {
+                let dir = path.parent().and_then(|parent| parent.strip_prefix(&self.workspace).ok()).map(|parent| parent.to_string_lossy().to_string()).unwrap_or_default();
+                if !dir.is_empty() { p.text(row.right_center() + Vec2::new(-10.0, 0.0), Align2::RIGHT_CENTER, dir, font(10.0), FG_DIM()); }
+            }
+        }
     }
 
     fn draw_command_palette(&mut self, ui: &mut Ui, root: Rect) {

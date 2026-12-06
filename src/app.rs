@@ -6943,7 +6943,7 @@ impl VSCodeClone {
         let Some((tab_index, pos)) = self.tab_menu else { return; };
         if ui.input(|i| i.key_pressed(Key::Escape)) { self.tab_menu = None; return; }
         let pinned = self.tabs.get(tab_index).is_some_and(|tab| tab.pinned);
-        let entries = [("Close", "close"), (if pinned { "Unpin" } else { "Pin" }, "pin"), ("Close Others", "close-others"), ("Close to the Right", "close-right"), ("Close All", "close-all"), ("Copy Path", "copy-path"), ("Reveal in Explorer", "reveal")];
+        let entries = [("Close", "close"), (if pinned { "Unpin" } else { "Pin" }, "pin"), ("Close Others", "close-others"), ("Close to the Right", "close-right"), ("Close All", "close-all"), ("Copy Path", "copy-path"), ("Copy Relative Path", "copy-relative-path"), ("Reveal in Explorer", "reveal")];
         let width = 205.0;
         let height = entries.len() as f32 * 25.0 + 10.0;
         let menu_rect = Rect::from_min_size(Pos2::new(pos.x.min(root.right() - width - 8.0), pos.y.min(root.bottom() - height - 8.0)), Vec2::new(width, height));
@@ -6968,6 +6968,12 @@ impl VSCodeClone {
                 "copy-path" => {
                     if let Some(path) = self.tabs.get(tab_index).and_then(|tab| tab.path.clone()) {
                         ui.ctx().copy_text(path.to_string_lossy().to_string());
+                    }
+                }
+                "copy-relative-path" => {
+                    if let Some(path) = self.tabs.get(tab_index).and_then(|tab| tab.path.clone()) {
+                        let relative = path.strip_prefix(&self.workspace).unwrap_or(&path).to_string_lossy().to_string();
+                        ui.ctx().copy_text(relative);
                     }
                 }
                 "reveal" => {

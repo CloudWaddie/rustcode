@@ -13327,11 +13327,22 @@ impl VSCodeClone {
             };
             if !keybinding.is_empty() {
                 let key_font = font(9.5);
-                let key_w = ui.fonts_mut(|f| f.layout_no_wrap(keybinding.to_string(), key_font.clone(), FG_DIM).size().x) + 12.0;
-                let key_rect = Rect::from_center_size(rr.right_center() + Vec2::new(-8.0 - key_w / 2.0, 0.0), Vec2::new(key_w, 14.0));
-                p.rect_filled(key_rect, CornerRadius::same(3), Color32::from_rgb(0x30, 0x31, 0x32));
-                p.rect_stroke(key_rect, CornerRadius::same(3), Stroke::new(1.0, BORDER), StrokeKind::Inside);
-                p.text(key_rect.center(), Align2::CENTER_CENTER, keybinding, key_font, FG_DIM);
+                let mut caps: Vec<(String, f32)> = Vec::new();
+                let mut total_w = 0.0;
+                for part in keybinding.split(" + ") {
+                    let w = ui.fonts_mut(|f| f.layout_no_wrap(part.to_string(), key_font.clone(), FG_DIM).size().x) + 9.0;
+                    caps.push((part.to_string(), w));
+                    total_w += w + 5.0;
+                }
+                total_w -= 5.0;
+                let mut cap_x = rr.right() - 10.0 - total_w;
+                for (part, w) in caps {
+                    let cap_rect = Rect::from_min_size(Pos2::new(cap_x, rr.center().y - 7.0), Vec2::new(w, 14.0));
+                    p.rect_filled(cap_rect, CornerRadius::same(3), Color32::from_rgb(0x30, 0x31, 0x32));
+                    p.rect_stroke(cap_rect, CornerRadius::same(3), Stroke::new(1.0, BORDER), StrokeKind::Inside);
+                    p.text(cap_rect.center(), Align2::CENTER_CENTER, part, key_font.clone(), FG_DIM);
+                    cap_x += w + 5.0;
+                }
             }
             if response.clicked() { run = Some((*action).to_string()); }
         }

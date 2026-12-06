@@ -11177,7 +11177,7 @@ impl VSCodeClone {
     fn draw_menu_overlay(&mut self, ui: &mut Ui, root: Rect) {
         let Some(menu) = self.open_menu else { return; };
         let menus: &[(&str, &str)] = match menu {
-            "File" => &[("New Text File", "Ctrl+N"), ("New File...", ""), ("New Window", "Ctrl+Shift+N"), ("Open File...", "Ctrl+O"), ("Open Folder...", "Ctrl+K Ctrl+O"), ("Open Recent...", "Ctrl+R"), ("Save", "Ctrl+S"), ("Save As...", "Ctrl+Shift+S"), ("Save All", "Ctrl+K S"), ("Close Editor", "Ctrl+W"), ("Reopen Closed Editor", "Ctrl+Shift+T"), ("Exit", "Alt+F4")],
+            "File" => &[("New Text File", "Ctrl+N"), ("New File...", ""), ("New Window", "Ctrl+Shift+N"), ("New Window with Profile", ">"), ("Open File...", "Ctrl+O"), ("Open Folder...", "Ctrl+K Ctrl+O"), ("Open Workspace from File...", ""), ("Open Recent", ">"), ("-", ""), ("Add Folder to Workspace...", ""), ("Save Workspace As...", ""), ("Duplicate Workspace", ""), ("-", ""), ("Save", "Ctrl+S"), ("Save As...", "Ctrl+Shift+S"), ("Save All", "Ctrl+K S"), ("-", ""), ("Share", ">"), ("Auto Save", ""), ("Preferences", ">"), ("-", ""), ("Revert File", ""), ("Close Editor", "Ctrl+W"), ("Close Folder", "Ctrl+K F"), ("Close Window", "Alt+F4"), ("-", ""), ("Exit", "Ctrl+Q")],
             "Edit" => &[("Undo", "Ctrl+Z"), ("Redo", "Ctrl+Y"), ("Cut", "Ctrl+X"), ("Copy", "Ctrl+C"), ("Paste", "Ctrl+V"), ("Find", "Ctrl+F"), ("Replace", "Ctrl+H")],
             "Selection" => &[("Select All", "Ctrl+A"), ("Copy Line Down", "Shift+Alt+DownArrow"), ("Copy Line Up", "Shift+Alt+UpArrow"), ("Move Line Down", "Alt+DownArrow"), ("Move Line Up", "Alt+UpArrow"), ("Toggle Line Comment", "Ctrl+/"), ("Expand Selection", "Shift+Alt+RightArrow"), ("Shrink Selection", "Shift+Alt+LeftArrow"), ("Add Cursor Above", "Ctrl+Alt+UpArrow"), ("Add Cursor Below", "Ctrl+Alt+DownArrow"), ("Select All Occurrences", "Ctrl+Shift+L")],
             "View" => &[("Command Palette...", "Ctrl+Shift+P"), ("Explorer", "Ctrl+Shift+E"), ("Search", "Ctrl+Shift+F"), ("Terminal", "Ctrl+`"), ("Toggle Side Bar", "Ctrl+B"), ("Toggle Panel", "Ctrl+J"), ("Chat", "Ctrl+Alt+I"), ("Word Wrap", "Alt+Z"), ("Minimap", ""), ("Split Editor", "Ctrl+\\"), ("Zoom In", "Ctrl+="), ("Zoom Out", "Ctrl+-"), ("Reset Zoom", "Ctrl+Shift+0"), ("Toggle Full Screen", "F11")],
@@ -11203,18 +11203,28 @@ impl VSCodeClone {
         };
         let y = if menu == "gear" { root.bottom() - 172.0 } else { root.top() + TITLE_H };
         let width = 250.0;
-        let height = menus.len() as f32 * 27.0 + 12.0;
+        let height = menus.iter().map(|(label, _)| if *label == "-" { 11.0 } else { 23.0 }).sum::<f32>() + 12.0;
         let rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(width, height));
         let p = ui.painter().clone();
         p.rect_filled(rect, CornerRadius::same(4), PANEL_ALT);
         p.rect_stroke(rect, CornerRadius::same(4), Stroke::new(1.0, BORDER), StrokeKind::Inside);
         let mut clicked_action = None;
-        for (i, (label, keys)) in menus.iter().enumerate() {
-            let rr = Rect::from_min_size(Pos2::new(rect.left() + 5.0, rect.top() + 6.0 + i as f32 * 27.0), Vec2::new(width - 10.0, 25.0));
+        let mut item_y = rect.top() + 6.0;
+        for (label, keys) in menus.iter() {
+            let row_h = if *label == "-" { 11.0 } else { 23.0 };
+            let rr = Rect::from_min_size(Pos2::new(rect.left() + 5.0, item_y), Vec2::new(width - 10.0, row_h));
+            item_y += row_h;
+            if *label == "-" {
+                p.line_segment([Pos2::new(rr.left() + 10.0, rr.center().y), Pos2::new(rr.right() - 10.0, rr.center().y)], Stroke::new(1.0, BORDER));
+                continue;
+            }
             let response = Self::hover_response(ui, rr, &format!("menu-item-{label}"));
             Self::paint_hover(ui, &response, rr, 3, 0x16);
+            let auto_save_on = *label == "Auto Save" && self.auto_save;
+            if auto_save_on { p.text(rr.left_center() + Vec2::new(2.0, 0.0), Align2::LEFT_CENTER, icons::CHECK.to_string(), font(10.0), FG); }
             p.text(rr.left_center() + Vec2::new(12.0, 0.0), Align2::LEFT_CENTER, *label, font(11.5), FG);
-            if !keys.is_empty() { p.text(rr.right_center() + Vec2::new(-12.0, 0.0), Align2::RIGHT_CENTER, *keys, font(10.5), FG_DIM); }
+            if *keys == ">" { p.text(rr.right_center() + Vec2::new(-12.0, 0.0), Align2::RIGHT_CENTER, icons::CHEVRON_RIGHT.to_string(), font(10.0), FG_DIM); }
+            else if !keys.is_empty() { p.text(rr.right_center() + Vec2::new(-12.0, 0.0), Align2::RIGHT_CENTER, *keys, font(10.5), FG_DIM); }
             if response.clicked() { clicked_action = Some((*label).to_string()); }
         }
         if let Some(action) = clicked_action {
@@ -11230,7 +11240,15 @@ impl VSCodeClone {
                 "Reopen Closed Editor" => {
                     if let Some(path) = self.closed_files.pop().filter(|path| path.is_file()) { self.open_file(path); }
                 }
-                "Exit" => ui.ctx().send_viewport_cmd(ViewportCommand::Close),
+                "Auto Save" => {
+                    self.auto_save = !self.auto_save;
+                    self.auto_save_mode = if self.auto_save { "afterDelay" } else { "off" }.to_string();
+                    self.save_user_settings();
+                }
+                "Revert File" => {
+                    if let Some(tab) = self.tabs.get_mut(self.active_tab) { tab.content = tab.saved.clone(); }
+                }
+                "Exit" | "Close Window" => ui.ctx().send_viewport_cmd(ViewportCommand::Close),
                 "Search" => { self.activity = Activity::Search; self.sidebar_visible = true; }
                 "Find" => { self.find_visible = true; self.find_needs_focus = true; }
                 "Replace" => { self.find_visible = true; self.find_replace_open = true; self.find_needs_focus = true; }

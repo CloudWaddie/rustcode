@@ -3407,9 +3407,19 @@ impl VSCodeClone {
         let original = crate::quiet_command("git").args(["show", &format!("HEAD:{relative}")]).current_dir(&self.workspace).output()
             .ok().filter(|output| output.status.success()).and_then(|output| String::from_utf8(output.stdout).ok()).unwrap_or_default();
         let current = fs::read_to_string(&path).unwrap_or_default();
+        let title = format!("{} (Working Tree)", path.file_name().unwrap_or_default().to_string_lossy());
+        if let Some(existing) = self.tabs.iter().position(|tab| tab.diff_original.is_some() && tab.title == title) {
+            if let Some(tab) = self.tabs.get_mut(existing) {
+                tab.content = current.clone();
+                tab.saved = current;
+                tab.diff_original = Some(original);
+            }
+            self.active_tab = existing;
+            return;
+        }
         self.untitled_count += 1;
         let mut tab = EditorTab::untitled(self.untitled_count);
-        tab.title = format!("{} (Working Tree)", path.file_name().unwrap_or_default().to_string_lossy());
+        tab.title = title;
         tab.content = current.clone();
         tab.saved = current;
         tab.read_only = true;

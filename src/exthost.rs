@@ -87,15 +87,17 @@ function rangeValue(range) {
   if (!range) return null;
   return { start: positionValue(range.start), end: positionValue(range.end) };
 }
-function applyEditOperations(callback) {
-  const operations = [];
-  const builder = {
+function createEditBuilder(operations) {
+  return {
     insert(position, value) { operations.push({ kind: 'insert', position: positionValue(position), value: String(value) }); },
     replace(range, value) { operations.push({ kind: 'replace', range: rangeValue(range), value: String(value) }); },
     delete(range) { operations.push({ kind: 'delete', range: rangeValue(range) }); },
     setEndOfLine() {}
   };
-  try { callback(builder); } catch (error) { send({ type: 'error', message: String(error && error.stack || error) }); }
+}
+function applyEditOperations(callback) {
+  const operations = [];
+  try { callback(createEditBuilder(operations)); } catch (error) { send({ type: 'error', message: String(error && error.stack || error) }); }
   return operations;
 }
 let userSettings = {};
@@ -158,6 +160,15 @@ const vscode = {
       registeredCommands.set(command, callback);
       send({ type: 'registeredCommand', command });
       return makeDisposable(() => { registeredCommands.delete(command); send({ type: 'unregisteredCommand', command }); });
+    },
+    registerTextEditorCommand(command, callback) {
+      return vscode.commands.registerCommand(command, (...args) => {
+        if (!activeEditor) return undefined;
+        const operations = [];
+        const result = callback(activeEditor, createEditBuilder(operations), ...args);
+        if (operations.length) send({ type: 'editActive', id: nextEditId++, operations });
+        return result;
+      });
     },
     executeCommand(command, ...args) {
       if (registeredCommands.has(command)) return runCommand(command, args);

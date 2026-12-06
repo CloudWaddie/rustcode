@@ -2320,7 +2320,7 @@ impl VSCodeClone {
             if Self::text_button(ui, action_rect, action, &format!("extension-action-{id}"), !installed) {
                 let now_installed = !installed;
                 self.extension_installed.insert(id.to_string(), now_installed);
-                if *id == "rust-lang.rust-analyzer" {
+                if id == "rust-lang.rust-analyzer" {
                     if now_installed && self.lsp.is_none() && self.lsp_startup.is_none() {
                         let (tx, rx) = std::sync::mpsc::channel();
                         let workspace = self.workspace.clone();

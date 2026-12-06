@@ -937,6 +937,7 @@ pub struct VSCodeClone {
     last_file_watch: std::time::Instant,
     ctrl_k_at: Option<std::time::Instant>,
     git_commit_message: String,
+    new_branch_name: String,
     branch_menu_open: bool,
     debug_console_input: String,
     git_status_dirty: bool,
@@ -1210,6 +1211,7 @@ impl VSCodeClone {
             last_file_watch: std::time::Instant::now(),
             ctrl_k_at: None,
             git_commit_message: String::new(),
+            new_branch_name: String::new(),
             branch_menu_open: false,
             debug_console_input: String::new(),
             git_status_dirty: true,
@@ -3861,7 +3863,7 @@ impl VSCodeClone {
         if self.branch_menu_open {
             if let Ok(output) = crate::quiet_command("git").args(["branch", "--format=%(refname:short)"]).current_dir(&self.workspace).output() {
                 let branches = String::from_utf8_lossy(&output.stdout).lines().map(str::to_string).collect::<Vec<_>>();
-                let menu = Rect::from_min_size(branch_button.left_bottom() + Vec2::new(0.0, 2.0), Vec2::new(branch_button.width(), branches.len().min(7) as f32 * 22.0 + 8.0));
+                let menu = Rect::from_min_size(branch_button.left_bottom() + Vec2::new(0.0, 2.0), Vec2::new(branch_button.width(), branches.len().min(7) as f32 * 22.0 + 36.0));
                 p.rect_filled(menu, CornerRadius::same(3), PANEL_ALT);
                 p.rect_stroke(menu, CornerRadius::same(3), Stroke::new(1.0, BORDER), StrokeKind::Inside);
                 for (index, branch) in branches.iter().take(7).enumerate() {
@@ -3875,6 +3877,25 @@ impl VSCodeClone {
                         self.git_status_dirty = true;
                         self.notify(format!("Switched to branch {branch}"));
                     }
+                }
+                let create_y = menu.top() + 4.0 + branches.len().min(7) as f32 * 22.0 + 3.0;
+                let input = Rect::from_min_size(Pos2::new(menu.left() + 5.0, create_y), Vec2::new(menu.width() - 72.0, 21.0));
+                p.rect_filled(input, CornerRadius::same(2), BG);
+                p.rect_stroke(input, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER), StrokeKind::Inside);
+                ui.scope_builder(UiBuilder::new().max_rect(input.shrink2(Vec2::new(5.0, 2.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
+                    ui.add(egui::TextEdit::singleline(&mut self.new_branch_name).frame(Frame::NONE).margin(Margin::ZERO).font(font(10.0)).text_color(FG).hint_text("New branch").desired_width(input.width()));
+                });
+                let create = Rect::from_min_size(Pos2::new(input.right() + 5.0, create_y), Vec2::new(56.0, 21.0));
+                let enter_create = ui.input(|i| i.key_pressed(Key::Enter)) && !self.new_branch_name.trim().is_empty();
+                if (Self::text_button(ui, create, "Create", "create-branch", false) || enter_create) && !self.new_branch_name.trim().is_empty() {
+                    let branch = self.new_branch_name.trim().to_string();
+                    let output = crate::quiet_command("git").args(["checkout", "-b", &branch]).current_dir(&self.workspace).output();
+                    if output.is_ok_and(|output| output.status.success()) {
+                        self.notify(format!("Created branch {branch}"));
+                        self.new_branch_name.clear();
+                        self.branch_menu_open = false;
+                    } else { self.notify(format!("Could not create branch {branch}")); }
+                    self.git_status_dirty = true;
                 }
             }
         }

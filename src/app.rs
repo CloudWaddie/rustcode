@@ -2639,6 +2639,8 @@ impl VSCodeClone {
                 "workbench.action.togglePanel" => panel = true,
                 "workbench.action.splitEditor" => split_editor = true,
                 "workbench.action.terminal.toggleTerminal" => terminal_toggle = true,
+                "workbench.action.terminal.focus" => { self.panel_visible = true; self.bottom_tab = 3; self.terminal_focused = true; }
+                "workbench.action.focusPanel" => self.panel_visible = true,
                 "workbench.action.terminal.new" => { self.create_terminal(); self.panel_visible = true; self.bottom_tab = 3; }
                 "workbench.action.terminal.clear" => { if let Ok(mut parser) = self.terminal_parser.lock() { parser.process(b"\x1b[2J\x1b[H"); } self.terminal_write_bytes(b"\x0c"); }
                 "workbench.action.terminal.restart" => self.restart_terminal(),

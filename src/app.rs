@@ -3187,18 +3187,30 @@ impl VSCodeClone {
                     for line in lines { entries.push((path.clone(), *line)); }
                 }
                 entries.sort();
+                let mut remove_breakpoint = None;
                 for (path, line) in entries.into_iter().take(8) {
                     let row = Rect::from_min_size(Pos2::new(rect.left() + 10.0, y - 10.0), Vec2::new(rect.width() - 20.0, 21.0));
                     let response = Self::hover_response(ui, row, &format!("breakpoint-{path:?}-{line}"));
                     Self::paint_hover(ui, &response, row, 3, 0x12);
                     p.circle_filled(row.left_center() + Vec2::new(15.0, 0.0), 4.0, Color32::from_rgb(0xe5, 0x14, 0x28));
                     p.text(row.left_center() + Vec2::new(28.0, 0.0), Align2::LEFT_CENTER, format!("{}:{line}", path.file_name().unwrap_or_default().to_string_lossy()), font(11.0), FG);
-                    if response.clicked() {
+                    let remove = Rect::from_center_size(row.right_center() + Vec2::new(-12.0, 0.0), Vec2::splat(17.0));
+                    let remove_response = Self::hover_response(ui, remove, &format!("remove-breakpoint-{path:?}-{line}"));
+                    Self::paint_hover(ui, &remove_response, remove, 3, 0x18);
+                    p.text(remove.center(), Align2::CENTER_CENTER, icons::CLOSE.to_string(), font(9.5), FG_DIM);
+                    if remove_response.clicked() { remove_breakpoint = Some((path.clone(), line)); }
+                    else if response.clicked() {
                         self.open_file(path.clone());
                         if let Some(tab) = self.tabs.get_mut(self.active_tab) { tab.cursor_line = line.saturating_sub(1); tab.cursor_col = 0; }
                         self.editor_scroll_target = Some((line.saturating_sub(1) as f32 * LINE_H - 95.0).max(0.0));
                     }
                     y += 21.0;
+                }
+                if let Some((path, line)) = remove_breakpoint {
+                    if let Some(lines) = self.breakpoints.get_mut(&path) {
+                        lines.remove(&line);
+                        if lines.is_empty() { self.breakpoints.remove(&path); }
+                    }
                 }
             }
         }

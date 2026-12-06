@@ -615,23 +615,44 @@ fn user_keybinding_rules() -> Vec<(egui::Modifiers, Key, bool, String, String)> 
     }).collect()
 }
 
-fn keybinding_context_value(name: &str, editor: bool, terminal: bool, quick_open: bool, sidebar: bool, panel: bool) -> bool {
+fn keybinding_context_value(name: &str, editor: bool, terminal: bool, quick_open: bool, sidebar: bool, panel: bool) -> Option<bool> {
     match name {
-        "editorTextFocus" | "editorFocus" => editor,
-        "terminalFocus" => terminal,
-        "inQuickOpen" | "inCommandPalette" => quick_open,
-        "sideBarVisible" => sidebar,
-        "panelVisible" => panel,
-        _ => true,
+        "editorTextFocus" | "editorFocus" => Some(editor),
+        "terminalFocus" => Some(terminal),
+        "inQuickOpen" | "inCommandPalette" => Some(quick_open),
+        "sideBarVisible" => Some(sidebar),
+        "panelVisible" => Some(panel),
+        _ => None,
     }
 }
 
-fn keybinding_when_matches(expression: &str, editor: bool, terminal: bool, quick_open: bool, sidebar: bool, panel: bool) -> bool {
+fn keybinding_when_matches(expression: &str, editor: bool, terminal: bool, quick_open: bool, sidebar: bool, panel: bool, custom: &HashMap<String, serde_json::Value>) -> bool {
     if expression.trim().is_empty() { return true; }
     expression.split("||").any(|or_part| {
         or_part.split("&&").map(str::trim).all(|clause| {
             let (negated, name) = clause.strip_prefix('!').map(|name| (true, name.trim())).unwrap_or((false, clause));
-            keybinding_context_value(name, editor, terminal, quick_open, sidebar, panel) != negated
+            if let Some((left, right)) = name.split_once("==") {
+                let name = left.trim();
+                let expected = right.trim().trim_matches(|ch| ch == '\'' || ch == '"');
+                let matches = custom.get(name).is_some_and(|value| match value {
+                    serde_json::Value::String(actual) => actual == expected,
+                    serde_json::Value::Bool(_) | serde_json::Value::Number(_) => value.to_string() == expected,
+                    _ => false,
+                });
+                return matches != negated;
+            }
+            if let Some((left, right)) = name.split_once("!=") {
+                let name = left.trim();
+                let expected = right.trim().trim_matches(|ch| ch == '\'' || ch == '"');
+                let matches = custom.get(name).is_some_and(|value| match value {
+                    serde_json::Value::String(actual) => actual == expected,
+                    serde_json::Value::Bool(_) | serde_json::Value::Number(_) => value.to_string() == expected,
+                    _ => false,
+                });
+                return matches == negated;
+            }
+            let value = keybinding_context_value(name, editor, terminal, quick_open, sidebar, panel).unwrap_or_else(|| custom.get(name).and_then(|value| value.as_bool()).unwrap_or(false));
+            value != negated
         })
     })
 }
@@ -1636,6 +1657,7 @@ pub struct VSCodeClone {
     notifications: Vec<(String, std::time::Instant)>,
     extension_notifications: Vec<(String, u64, String, Vec<String>, std::time::Instant)>,
     extension_progress: HashMap<u64, (String, String, String)>,
+    extension_context: HashMap<String, serde_json::Value>,
     notification_history: Vec<String>,
     output_log: Vec<String>,
     notification_center_open: bool,
@@ -2061,6 +2083,7 @@ impl VSCodeClone {
             notifications: Vec::new(),
             extension_notifications: Vec::new(),
             extension_progress: HashMap::new(),
+            extension_context: HashMap::new(),
             notification_history: Vec::new(),
             output_log: vec!["rust-code workbench started".into()],
             notification_center_open: false,
@@ -3782,7 +3805,7 @@ impl VSCodeClone {
                 if let egui::Event::Key { key, pressed: true, modifiers, .. } = event {
                     if self.keybinding_edit.is_some() { continue; }
                     if let Some((_, _, _, command, _)) = keybinding_rules.iter().find(|(rule_modifiers, rule_key, chord, _, when)| {
-                        let when_matches = keybinding_when_matches(when, self.editor_focused, self.terminal_focused, self.command_palette, self.sidebar_visible, self.panel_visible);
+                        let when_matches = keybinding_when_matches(when, self.editor_focused, self.terminal_focused, self.command_palette, self.sidebar_visible, self.panel_visible, &self.extension_context);
                         rule_key == key && when_matches && (!chord || self.ctrl_k_at.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2))) && rule_modifiers.ctrl == modifiers.ctrl && rule_modifiers.shift == modifiers.shift && rule_modifiers.alt == modifiers.alt && rule_modifiers.command == modifiers.command
                     }) {
                         if !command.starts_with('-') { custom_commands.push(command.clone()); }
@@ -3796,7 +3819,7 @@ impl VSCodeClone {
                         let chord = second.is_some() && first.eq_ignore_ascii_case("ctrl+k");
                         let effective = if chord { second? } else { key_text.as_str() };
                         let (rule_modifiers, rule_key) = parse_keybinding_key(effective)?;
-                        let when_matches = keybinding_when_matches(when, self.editor_focused, self.terminal_focused, self.command_palette, self.sidebar_visible, self.panel_visible);
+                        let when_matches = keybinding_when_matches(when, self.editor_focused, self.terminal_focused, self.command_palette, self.sidebar_visible, self.panel_visible, &self.extension_context);
                         (rule_key == *key && when_matches && (!chord || self.ctrl_k_at.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2))) && rule_modifiers.ctrl == modifiers.ctrl && rule_modifiers.shift == modifiers.shift && rule_modifiers.alt == modifiers.alt && rule_modifiers.command == modifiers.command).then(|| command.clone())
                     });
                     if let Some(command) = extension_binding {
@@ -12939,6 +12962,13 @@ impl eframe::App for VSCodeClone {
                     let id = event.value.get("id").and_then(serde_json::Value::as_u64).unwrap_or(0);
                     let items = event.value.get("items").and_then(serde_json::Value::as_array).map(|items| items.iter().filter_map(|item| item.as_str().map(str::to_string)).collect()).unwrap_or_default();
                     self.extension_quick_pick = Some((event.extension.clone(), id, items, 0));
+                }
+                "contextChanged" => {
+                    let key = event.value.get("key").and_then(serde_json::Value::as_str).unwrap_or_default().to_string();
+                    if !key.is_empty() {
+                        if event.value.get("value").is_some_and(|value| value.is_null()) { self.extension_context.remove(&key); }
+                        else if let Some(value) = event.value.get("value") { self.extension_context.insert(key, value.clone()); }
+                    }
                 }
                 "configurationChanged" => self.load_user_settings(),
                 "editActive" => self.apply_extension_edit(&event.extension, &event.value),

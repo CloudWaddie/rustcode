@@ -52,6 +52,10 @@ const pendingEdits = new Map();
 const registeredCommands = new Map();
 const pendingCommands = [];
 function runCommand(command, args) {
+  if (command === 'setContext') {
+    send({ type: 'contextChanged', key: args && args[0] || '', value: args && args[1] });
+    return Promise.resolve(args && args[1]);
+  }
   const callback = registeredCommands.get(command);
   if (!callback) {
     pendingCommands.push([command, args || []]);

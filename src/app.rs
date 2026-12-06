@@ -1734,6 +1734,10 @@ impl VSCodeClone {
         self.status_save_flash = 1.0;
     }
 
+    fn custom_setting(&self, id: &str, default: bool) -> bool {
+        *self.custom_settings.get(id).unwrap_or(&default)
+    }
+
     fn save_active(&mut self) {
         if self.format_on_save { self.format_active_document(); }
         if self.insert_spaces {
@@ -1746,11 +1750,20 @@ impl VSCodeClone {
             }
         }
         self.git_status_dirty = true;
+        let trim_trailing = self.custom_setting("files.trimTrailingWhitespace", false);
+        let insert_final = self.custom_setting("files.insertFinalNewline", true);
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
             if tab.path.is_none() && !tab.welcome {
                 let path = self.workspace.join(format!("{}.txt", tab.title));
                 tab.path = Some(path);
                 tab.title = tab.path.as_ref().unwrap().file_name().unwrap_or_default().to_string_lossy().to_string();
+            }
+            if trim_trailing {
+                tab.content = tab.content.lines().map(str::trim_end).collect::<Vec<_>>().join("\n");
+                if tab.saved.ends_with('\n') || tab.content.ends_with('\n') { tab.content.push('\n'); }
+            }
+            if insert_final && !tab.content.is_empty() && !tab.content.ends_with('\n') {
+                tab.content.push('\n');
             }
             if let Some(path) = tab.path.clone() {
                 if fs::write(&path, encoded_line_endings(&tab.content, tab.crlf)).is_ok() {
@@ -2387,10 +2400,11 @@ impl VSCodeClone {
             self.draw_info_bar(ui, Rect::from_min_size(Pos2::new(rect.left(), y), Vec2::new(rect.width(), INFO_H)));
             y += INFO_H;
         }
-        let status_y = rect.bottom() - STATUS_H;
+        let status_visible = self.custom_setting("workbench.statusBar.visible", true);
+        let status_y = if status_visible { rect.bottom() - STATUS_H } else { rect.bottom() };
         let content = Rect::from_min_max(Pos2::new(rect.left(), y), Pos2::new(rect.right(), status_y));
         self.draw_workbench(ui, content);
-        self.draw_statusbar(ui, Rect::from_min_max(Pos2::new(rect.left(), status_y), rect.max));
+        if status_visible { self.draw_statusbar(ui, Rect::from_min_max(Pos2::new(rect.left(), status_y), rect.max)); }
         self.draw_debug_toolbar(ui, content);
         self.draw_menu_overlay(ui, rect);
         self.draw_command_palette(ui, rect);
@@ -4322,7 +4336,7 @@ impl VSCodeClone {
             }
         }
 
-        if first_line > 0 {
+        if first_line > 0 && self.custom_setting("editor.stickyScroll.enabled", true) {
             if let Some(path) = active_file.as_ref() {
                 if let Some(symbols) = self.lsp_symbols.get(path) {
                     let sticky = symbols.iter().enumerate().rev().filter(|(_, (line, _, _, _))| *line <= first_line).find_map(|(index, symbol)| {

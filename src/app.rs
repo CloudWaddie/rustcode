@@ -5952,6 +5952,16 @@ impl VSCodeClone {
             let cols = ((terminal_body.width() - 24.0) / char_w).floor().max(1.0) as u16;
             self.resize_terminal(rows, cols);
             self.handle_terminal_input(ui, terminal_body);
+            if ui.input(|i| i.pointer.hover_pos().is_some_and(|pos| terminal_body.contains(pos))) {
+                let scroll_lines = (ui.input(|i| i.smooth_scroll_delta.y) / 18.0).round() as isize;
+                if scroll_lines != 0 {
+                    if let Ok(mut parser) = self.terminal_parser.lock() {
+                        let current = parser.screen().scrollback();
+                        let next = if scroll_lines > 0 { current + scroll_lines as usize } else { current.saturating_sub((-scroll_lines) as usize) };
+                        parser.set_scrollback(next);
+                    }
+                }
+            }
             let origin = terminal_body.left_top() + Vec2::new(12.0, 5.0);
             if let Ok(parser) = self.terminal_parser.lock() {
                 let screen = parser.screen();

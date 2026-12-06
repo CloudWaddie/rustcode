@@ -1314,6 +1314,7 @@ pub struct VSCodeClone {
     tab_menu: Option<(usize, Pos2)>,
     breadcrumb_file_menu: Option<Pos2>,
     language_menu_open: bool,
+    indentation_menu_open: bool,
     explorer_clipboard: Option<(PathBuf, bool)>,
     folder_dialog_open: bool,
     about_open: bool,
@@ -1617,6 +1618,7 @@ impl VSCodeClone {
             color_picker: None,
             tab_menu: None,
             language_menu_open: false,
+            indentation_menu_open: false,
             explorer_clipboard: None,
             folder_dialog_open: false,
             about_open: false,
@@ -3491,6 +3493,7 @@ impl VSCodeClone {
         self.draw_about_dialog(ui, rect);
         self.draw_trust_dialog(ui, rect);
         self.draw_language_menu(ui, rect);
+        self.draw_indentation_menu(ui, rect);
         self.draw_task_picker(ui, rect);
         self.draw_notifications(ui, rect);
         self.draw_notification_center(ui, rect);
@@ -8626,10 +8629,7 @@ impl VSCodeClone {
             let indent_rect = Rect::from_min_size(Pos2::new(base - 322.0, rect.top() + 3.0), Vec2::new(72.0, rect.height() - 6.0));
             let indent_response = Self::hover_response(ui, indent_rect, "status-indentation");
             Self::paint_hover(ui, &indent_response, indent_rect, 3, 0x14);
-            if indent_response.clicked() {
-                self.tab_size = match self.tab_size { 2 => 4, 4 => 8, _ => 2 };
-                self.save_user_settings();
-            }
+            if indent_response.clicked() { self.indentation_menu_open = true; }
             p.text(Pos2::new(base - 318.0, rect.center().y - 1.5), Align2::LEFT_CENTER, if self.insert_spaces { format!("Spaces: {}", self.tab_size) } else { format!("Tab Size: {}", self.tab_size) }, font(12.0), FG_DIM);
             p.text(Pos2::new(base - 244.0, rect.center().y - 1.5), Align2::LEFT_CENTER, "UTF-8", font(12.0), FG_DIM);
             let line_ending_rect = Rect::from_min_size(Pos2::new(base - 196.0, rect.top() + 3.0), Vec2::new(42.0, rect.height() - 6.0));
@@ -9339,6 +9339,44 @@ impl VSCodeClone {
             self.language_menu_open = false;
         }
         if ui.input(|i| i.key_pressed(Key::Escape)) { self.language_menu_open = false; }
+    }
+
+    fn draw_indentation_menu(&mut self, ui: &mut Ui, root: Rect) {
+        if !self.indentation_menu_open { return; }
+        let options = [
+            ("Indent Using Spaces", "spaces"),
+            ("Indent Using Tabs", "tabs"),
+            ("Convert Indentation to Spaces", "convert-spaces"),
+            ("Convert Indentation to Tabs", "convert-tabs"),
+        ];
+        let width = 250.0;
+        let height = options.len() as f32 * 24.0 + 34.0;
+        let rect = Rect::from_min_size(Pos2::new(root.right() - width - 20.0, root.bottom() - height - 32.0), Vec2::new(width, height));
+        let p = ui.painter().clone();
+        p.rect_filled(rect, CornerRadius::same(5), PANEL_ALT);
+        p.rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, BORDER), StrokeKind::Inside);
+        p.text(rect.left_top() + Vec2::new(13.0, 17.0), Align2::LEFT_CENTER, "Select Indentation", bold(11.5), FG);
+        let mut selected = None;
+        for (index, (label, action)) in options.iter().enumerate() {
+            let row = Rect::from_min_size(Pos2::new(rect.left() + 4.0, rect.top() + 29.0 + index as f32 * 24.0), Vec2::new(width - 8.0, 23.0));
+            let response = Self::hover_response(ui, row, &format!("indentation-option-{action}"));
+            Self::paint_hover(ui, &response, row, 3, 0x14);
+            let current = (*action == "spaces" && self.insert_spaces) || (*action == "tabs" && !self.insert_spaces);
+            if current { p.text(row.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, icons::CHECK.to_string(), font(9.0), ACCENT); }
+            p.text(row.left_center() + Vec2::new(24.0, 0.0), Align2::LEFT_CENTER, *label, font(11.5), FG);
+            if response.clicked() { selected = Some(*action); }
+        }
+        if let Some(action) = selected {
+            match action {
+                "spaces" => self.insert_spaces = true,
+                "tabs" => self.insert_spaces = false,
+                "convert-spaces" => self.convert_indentation(true),
+                _ => self.convert_indentation(false),
+            }
+            self.save_user_settings();
+            self.indentation_menu_open = false;
+        }
+        if ui.input(|i| i.key_pressed(Key::Escape)) { self.indentation_menu_open = false; }
     }
 
     fn draw_notification_center(&mut self, ui: &mut Ui, root: Rect) {

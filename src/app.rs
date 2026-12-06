@@ -1675,12 +1675,22 @@ impl VSCodeClone {
                         if let egui::Event::Key { key: Key::Enter, pressed: true, repeat: false, modifiers, .. } = event {
                             if modifiers.is_none() && enter_edit.is_none() {
                                 let line = tab.content.lines().nth(tab.cursor_line).unwrap_or("");
-                                let mut indent: String = line.chars().take_while(|ch| *ch == ' ').collect();
+                                let base_indent: String = line.chars().take_while(|ch| *ch == ' ').collect();
+                                let mut indent = base_indent.clone();
                                 let before: String = line.chars().take(tab.cursor_col).collect();
-                                if before.trim_end().ends_with(['{', '[', '(']) {
+                                let opener = before.trim_end().chars().last().filter(|ch| matches!(ch, '{' | '[' | '('));
+                                if opener.is_some() {
                                     indent.extend(std::iter::repeat(' ').take(self.tab_size));
                                 }
-                                enter_edit = Some((event_index, format!("\n{indent}")));
+                                let cursor = byte_index_at(&tab.content, tab.cursor_line, tab.cursor_col);
+                                let next = tab.content.as_bytes().get(cursor).copied().unwrap_or(0) as char;
+                                let closes = matches!((opener.unwrap_or('\0'), next), ('{', '}') | ('[', ']') | ('(', ')'));
+                                if closes {
+                                    enter_edit = Some((event_index, format!("\n{indent}\n{base_indent}")));
+                                    self.auto_close_backtrack = base_indent.chars().count() + 1;
+                                } else {
+                                    enter_edit = Some((event_index, format!("\n{indent}")));
+                                }
                             }
                         }
                     }

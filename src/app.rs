@@ -1580,6 +1580,9 @@ impl VSCodeClone {
                     if *key == Key::I && modifiers.ctrl && self.ctrl_k_at.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2)) {
                         keyboard_hover = true;
                     }
+                    if (*key == Key::C || *key == Key::U) && modifiers.ctrl && self.ctrl_k_at.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2)) {
+                        toggle_comment = true;
+                    }
                     if modifiers.ctrl && (*key == Key::Plus || *key == Key::Equals) { zoom_delta = 1; }
                     if modifiers.ctrl && *key == Key::Minus { zoom_delta = -1; }
                     if modifiers.ctrl && modifiers.shift && *key == Key::Num0 { zoom_reset = true; }

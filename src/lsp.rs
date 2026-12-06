@@ -167,6 +167,10 @@ impl LspClient {
         })).ok()
     }
 
+    pub fn workspace_symbols(&mut self, query: &str) -> Option<u64> {
+        self.request("workspace/symbol", json!({"query": query})).ok()
+    }
+
     pub fn document_symbols(&mut self, path: &Path) -> Option<u64> {
         self.request("textDocument/documentSymbol", json!({"textDocument": {"uri": file_uri(path)}})).ok()
     }

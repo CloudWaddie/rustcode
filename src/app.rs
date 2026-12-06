@@ -514,6 +514,9 @@ pub struct VSCodeClone {
     lsp_symbols_request: Option<(u64, PathBuf, u64)>,
     lsp_symbols_requested: HashMap<PathBuf, u64>,
     lsp_symbols: HashMap<PathBuf, Vec<(usize, String, u64, usize)>>,
+    lsp_workspace_symbol_request: Option<(u64, String)>,
+    lsp_workspace_symbol_query: String,
+    lsp_workspace_symbols: Vec<(String, PathBuf, usize, usize, u64)>,
     code_action_open: bool,
     pending_lsp_signature: Option<(PathBuf, usize, usize)>,
     pending_go_definition: bool,
@@ -683,6 +686,9 @@ impl VSCodeClone {
             lsp_symbols_request: None,
             lsp_symbols_requested: HashMap::new(),
             lsp_symbols: HashMap::new(),
+            lsp_workspace_symbol_request: None,
+            lsp_workspace_symbol_query: String::new(),
+            lsp_workspace_symbols: Vec::new(),
             code_action_open: false,
             pending_lsp_signature: None,
             pending_go_definition: false,
@@ -1085,6 +1091,7 @@ impl VSCodeClone {
         let mut breakpoint_toggle = false;
         let mut start_debug = false;
         let mut build_task = false;
+        let mut workspace_symbols = false;
         ctx.input(|input| {
             for event in &input.events {
                 if let egui::Event::Key { key, pressed: true, modifiers, .. } = event {
@@ -1134,6 +1141,7 @@ impl VSCodeClone {
                     if *key == Key::F9 { breakpoint_toggle = true; }
                     if *key == Key::F5 { start_debug = true; }
                     if modifiers.ctrl && modifiers.shift && *key == Key::B { build_task = true; }
+                    if modifiers.ctrl && !modifiers.shift && *key == Key::T { workspace_symbols = true; }
                     if modifiers.alt && modifiers.shift && *key == Key::F { format_document = true; }
                     if *key == Key::Escape && self.find_visible { self.find_visible = false; }
                     else if *key == Key::Escape && self.command_palette { self.command_palette = false; }
@@ -1148,6 +1156,11 @@ impl VSCodeClone {
         if code_action { self.request_code_actions(); }
         if start_debug { self.start_debugging(); }
         if build_task { self.run_build_task(); }
+        if workspace_symbols {
+            self.command_palette = true;
+            self.command_query = "#".into();
+            self.command_selected = 0;
+        }
         if breakpoint_toggle {
             if let Some(tab) = self.tabs.get(self.active_tab) {
                 if let Some(path) = tab.path.clone() {
@@ -3243,6 +3256,25 @@ impl VSCodeClone {
                     self.lsp_signature_request = None;
                 }
             }
+            if let Some((request_id, query)) = self.lsp_workspace_symbol_request.clone() {
+                if id == Some(request_id) {
+                    let mut symbols = Vec::new();
+                    for symbol in message.get("result").and_then(serde_json::Value::as_array).into_iter().flatten() {
+                        let Some(name) = symbol.get("name").and_then(serde_json::Value::as_str) else { continue; };
+                        let Some(uri) = symbol.get("location").and_then(|location| location.get("uri")).and_then(serde_json::Value::as_str) else { continue; };
+                        let Some(path) = path_from_file_uri(uri) else { continue; };
+                        let start = symbol.get("location").and_then(|location| location.get("range")).and_then(|range| range.get("start")).cloned().unwrap_or_default();
+                        let line = start.get("line").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
+                        let col = start.get("character").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
+                        let kind = symbol.get("kind").and_then(serde_json::Value::as_u64).unwrap_or(13);
+                        symbols.push((name.to_string(), path, line, col, kind));
+                        if symbols.len() >= 30 { break; }
+                    }
+                    self.lsp_workspace_symbols = symbols;
+                    self.lsp_workspace_symbol_query = query;
+                    self.lsp_workspace_symbol_request = None;
+                }
+            }
             if let Some((request_id, path, hash)) = self.lsp_symbols_request.clone() {
                 if id == Some(request_id) {
                     let mut symbols = Vec::new();
@@ -4216,6 +4248,20 @@ Log (Extension Host): No extension host running".to_string(),
                     entries.push((label.to_string(), action.to_string()));
                 }
             }
+        } else if query.starts_with('#') {
+            let symbol_query = query.trim_start_matches('#').trim().to_string();
+            if !symbol_query.is_empty() && self.lsp_workspace_symbol_query != symbol_query && self.lsp_workspace_symbol_request.is_none() {
+                if let Some(lsp) = &mut self.lsp {
+                    if let Some(id) = lsp.workspace_symbols(&symbol_query) {
+                        self.lsp_workspace_symbol_request = Some((id, symbol_query.clone()));
+                    }
+                }
+            }
+            for (name, path, line, col, kind) in &self.lsp_workspace_symbols {
+                let relative = path.strip_prefix(&self.workspace).unwrap_or(path).to_string_lossy();
+                let kind_label = match kind { 5 | 23 => "Struct", 6 | 12 => "Function", 10 | 22 => "Enum", 11 => "Interface", 14 => "Constant", _ => "Symbol" };
+                entries.push((format!("{name}  —  {kind_label}  {relative}:{}", line + 1), format!("symbol:{line}:{col}:{}", path.display())));
+            }
         } else if !query.starts_with(':') {
             for path in self.workspace_files() {
                 let relative = path.strip_prefix(&self.workspace).unwrap_or(&path).to_string_lossy().to_string();
@@ -4281,7 +4327,19 @@ Log (Extension Host): No extension host running".to_string(),
             if let Some((_, action)) = filtered.get(self.command_selected) { run = Some((*action).to_string()); }
         }
         if let Some(action) = run {
-            if let Some(path) = action.strip_prefix("file:") {
+            if let Some(symbol) = action.strip_prefix("symbol:") {
+                let mut parts = symbol.splitn(3, ':');
+                let line = parts.next().and_then(|part| part.parse::<usize>().ok()).unwrap_or(0);
+                let col = parts.next().and_then(|part| part.parse::<usize>().ok()).unwrap_or(0);
+                if let Some(path) = parts.next() {
+                    self.open_file(PathBuf::from(path));
+                    if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                        tab.cursor_line = line;
+                        tab.cursor_col = col;
+                    }
+                    self.editor_scroll_target = Some((line as f32 * LINE_H - 95.0).max(0.0));
+                }
+            } else if let Some(path) = action.strip_prefix("file:") {
                 self.open_file(PathBuf::from(path));
             } else {
             match action.as_str() {

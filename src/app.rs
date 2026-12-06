@@ -575,6 +575,7 @@ pub struct VSCodeClone {
     tab_size: usize,
     insert_spaces: bool,
     render_whitespace: bool,
+    word_wrap: bool,
     zoom_level: i32,
     update_state: std::sync::Arc<std::sync::Mutex<updater::UpdateState>>,
     lsp: Option<LspClient>,
@@ -776,6 +777,7 @@ impl VSCodeClone {
             tab_size: 4,
             insert_spaces: true,
             render_whitespace: false,
+            word_wrap: false,
             zoom_level: 0,
             update_state: updater::spawn(),
             lsp: None,
@@ -858,6 +860,7 @@ impl VSCodeClone {
         self.tab_size = value.get("editor.tabSize").and_then(serde_json::Value::as_u64).unwrap_or(self.tab_size as u64).clamp(1, 16) as usize;
         self.insert_spaces = value.get("editor.insertSpaces").and_then(serde_json::Value::as_bool).unwrap_or(self.insert_spaces);
         self.render_whitespace = value.get("editor.renderWhitespace").and_then(serde_json::Value::as_str).map(|value| value != "none").unwrap_or(self.render_whitespace);
+        self.word_wrap = value.get("editor.wordWrap").and_then(serde_json::Value::as_str).map(|value| value != "off").unwrap_or(self.word_wrap);
         self.zoom_level = value.get("window.zoomLevel").and_then(serde_json::Value::as_i64).unwrap_or(self.zoom_level as i64) as i32;
         if let Some(recent) = value.get("workbench.recentWorkspaces").and_then(serde_json::Value::as_array) {
             self.recent_workspaces = recent.iter().filter_map(serde_json::Value::as_str).map(PathBuf::from).collect();
@@ -881,6 +884,7 @@ impl VSCodeClone {
         root.insert("editor.tabSize".into(), serde_json::json!(self.tab_size));
         root.insert("editor.insertSpaces".into(), serde_json::json!(self.insert_spaces));
         root.insert("editor.renderWhitespace".into(), serde_json::json!(if self.render_whitespace { "all" } else { "none" }));
+        root.insert("editor.wordWrap".into(), serde_json::json!(if self.word_wrap { "on" } else { "off" }));
         root.insert("workbench.colorTheme".into(), serde_json::json!("2026 Dark"));
         root.insert("window.zoomLevel".into(), serde_json::json!(self.zoom_level));
         root.insert("extensions.installed".into(), serde_json::json!(self.extension_installed));
@@ -2971,10 +2975,11 @@ impl VSCodeClone {
         p.text(Pos2::new(x, y + 57.0), Align2::LEFT_CENTER, "Files", bold(11.5), FG_DIM);
         p.text(Pos2::new(x, y + 85.0), Align2::LEFT_CENTER, "Workbench", bold(11.5), FG_DIM);
         let query = self.settings_query.to_lowercase();
-        let rows: [(&str, &str, &str); 7] = [
+        let rows: [(&str, &str, &str); 8] = [
             ("editor.minimap.enabled", "Editor: Minimap Enabled", "Controls whether the minimap is shown."),
             ("editor.formatOnSave", "Editor: Format On Save", "Format Rust files automatically when saved."),
             ("editor.renderWhitespace", "Editor: Render Whitespace", "Render spaces and tabs as visible glyphs."),
+            ("editor.wordWrap", "Editor: Word Wrap", "Wrap long lines at the editor viewport."),
             ("editor.inlayHints.enabled", "Editor: Inlay Hints Enabled", "Controls whether editor inlay hints are shown."),
             ("editor.lineNumbers", "Editor: Line Numbers", "Controls the display of line numbers."),
             ("files.autoSave", "Files: Auto Save", "Save dirty editors automatically."),
@@ -2999,6 +3004,7 @@ impl VSCodeClone {
                     "editor.lineNumbers" => self.line_numbers_enabled,
                     "editor.formatOnSave" => self.format_on_save,
                     "editor.renderWhitespace" => self.render_whitespace,
+                    "editor.wordWrap" => self.word_wrap,
                     "editor.inlayHints.enabled" => self.inlay_hints_enabled,
                     _ => self.auto_save,
                 };
@@ -3012,6 +3018,7 @@ impl VSCodeClone {
                         "editor.lineNumbers" => self.line_numbers_enabled = !self.line_numbers_enabled,
                         "editor.formatOnSave" => self.format_on_save = !self.format_on_save,
                         "editor.renderWhitespace" => self.render_whitespace = !self.render_whitespace,
+                        "editor.wordWrap" => self.word_wrap = !self.word_wrap,
                         "editor.inlayHints.enabled" => self.inlay_hints_enabled = !self.inlay_hints_enabled,
                         _ => self.auto_save = !self.auto_save,
                     }
@@ -3467,9 +3474,10 @@ impl VSCodeClone {
                     (start, end, semantic_token_color(kind))
                 }).collect())
                 .unwrap_or_default();
+            let word_wrap = self.word_wrap;
             let mut layouter = move |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap_width: f32| {
                 let mut job = highlight_job_with_tokens(buf.as_str(), &extension, &semantic_ranges);
-                job.wrap.max_width = wrap_width;
+                job.wrap.max_width = if word_wrap { wrap_width } else { f32::INFINITY };
                 ui.fonts_mut(|f| f.layout_job(job))
             };
             ui.scope_builder(UiBuilder::new().max_rect(text_rect).layout(Layout::top_down(Align::Min)), |ui| {
@@ -4960,6 +4968,7 @@ Log (Extension Host): No extension host running".to_string(),
                 "rename" => self.open_symbol_rename(),
                 "code-action" => self.request_code_actions(),
                 "format" => self.format_active_document(),
+                "word-wrap" => { self.word_wrap = !self.word_wrap; self.save_user_settings(); },
                 "indent" => self.indent_active_line(true),
                 "outdent" => self.indent_active_line(false),
                 "comment" => self.toggle_active_line_comment(),

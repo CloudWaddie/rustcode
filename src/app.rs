@@ -2457,6 +2457,14 @@ impl VSCodeClone {
                     if (*key == Key::C || *key == Key::U) && modifiers.ctrl && self.ctrl_k_at.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2)) {
                         toggle_comment = true;
                     }
+                    if *key == Key::Num0 && modifiers.ctrl && self.ctrl_k_at.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2)) {
+                        self.fold_all_regions();
+                        self.ctrl_k_at = None;
+                    }
+                    if *key == Key::J && modifiers.ctrl && self.ctrl_k_at.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2)) {
+                        self.unfold_all_regions();
+                        self.ctrl_k_at = None;
+                    }
                     if *key == Key::X && modifiers.ctrl && !modifiers.shift && self.ctrl_k_at.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2)) {
                         trim_whitespace = true;
                     }

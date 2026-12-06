@@ -9697,6 +9697,11 @@ impl VSCodeClone {
                                     p.line_segment([Pos2::new(x1, underline_y), Pos2::new(x2, underline_y)], Stroke::new(1.0, Color32::from_rgb(0x4e, 0x94, 0xce)));
                                 }
                                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                if ui.input(|i| i.pointer.primary_clicked()) {
+                                    tab.cursor_line = hover_line;
+                                    tab.cursor_col = word_start + 1;
+                                    self.pending_go_definition = true;
+                                }
                             }
                             let mut hover_lines = None;
                             if self.debug_active && self.debug_stopped {

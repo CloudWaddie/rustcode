@@ -2864,16 +2864,16 @@ impl VSCodeClone {
         p.rect_filled(rect, CornerRadius::ZERO, BG);
         vline(&p, rect, rect.right() - 0.5, HOVER);
         let items = [
-            (icons::FILES, Activity::Explorer),
-            (icons::SEARCH, Activity::Search),
-            (icons::SOURCE_CONTROL, Activity::SourceControl),
-            (icons::RUN, Activity::Run),
-            (icons::EXTENSIONS, Activity::Extensions),
+            (icons::FILES, Activity::Explorer, "Explorer (Ctrl+Shift+E)"),
+            (icons::SEARCH, Activity::Search, "Search (Ctrl+Shift+F)"),
+            (icons::SOURCE_CONTROL, Activity::SourceControl, "Source Control (Ctrl+Shift+G)"),
+            (icons::RUN, Activity::Run, "Run and Debug (Ctrl+Shift+D)"),
+            (icons::EXTENSIONS, Activity::Extensions, "Extensions (Ctrl+Shift+X)"),
         ];
-        for (i, (icon, activity)) in items.iter().enumerate() {
+        for (i, (icon, activity, tooltip)) in items.iter().enumerate() {
             let r = Rect::from_min_size(Pos2::new(rect.left() + 6.0, rect.top() + 4.0 + i as f32 * 44.0), Vec2::splat(36.0));
             let active = self.activity == *activity && self.sidebar_visible;
-            let response = Self::hover_response(ui, r, &format!("activity-{i}"));
+            let response = Self::hover_response(ui, r, &format!("activity-{i}")).on_hover_text(*tooltip);
             let t = ui.ctx().animate_bool(response.id.with("activity-active"), active);
             if t > 0.01 {
                 p.rect_filled(r.shrink(2.0).translate(Vec2::new(2.0, 0.0)), CornerRadius::same(7), mix(BG, ACTIVE, t));

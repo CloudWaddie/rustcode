@@ -4420,6 +4420,18 @@ impl VSCodeClone {
         }
     }
 
+    fn restart_terminal(&mut self) {
+        if let Some(child) = &mut self.terminal_child { let _ = child.kill(); }
+        self.terminal_child = None;
+        self.terminal_master = None;
+        self.terminal_stdin = None;
+        self.terminal_rx = None;
+        let (rows, cols) = self.terminal_size;
+        self.terminal_parser = std::sync::Arc::new(std::sync::Mutex::new(vt100::Parser::new(rows.max(1), cols.max(1), 1000)));
+        self.terminal_scrollback = 0;
+        self.ensure_terminal();
+    }
+
     fn terminal_write_bytes(&mut self, bytes: &[u8]) {
         self.ensure_terminal();
         if let Some(stdin) = &mut self.terminal_stdin {
@@ -5789,7 +5801,7 @@ Log (Extension Host): No extension host running".to_string(),
                 "close-all" => self.close_all_editors(),
                 "close-others" => self.close_other_tabs(),
                 "close-right" => self.close_tabs_to_right(),
-                "terminal" => { self.panel_visible = true; self.bottom_tab = 3; }
+                "terminal" => { self.panel_visible = true; self.bottom_tab = 3; self.restart_terminal(); }
                 "explorer" => { self.activity = Activity::Explorer; self.sidebar_visible = true; }
                 "search" => { self.activity = Activity::Search; self.sidebar_visible = true; }
                 "source-control" => { self.activity = Activity::SourceControl; self.sidebar_visible = true; }

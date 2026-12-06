@@ -544,6 +544,7 @@ pub struct VSCodeClone {
     lsp_hover_last: Option<(PathBuf, usize, usize)>,
     lsp_hover_text: Option<(PathBuf, usize, usize, String)>,
     pending_lsp_hover: Option<(PathBuf, usize, usize)>,
+    keyboard_hover_until: Option<std::time::Instant>,
     lsp_definition_request: Option<(u64, std::time::Instant)>,
     lsp_signature_request: Option<(u64, PathBuf, usize, usize)>,
     lsp_signature_last: Option<(PathBuf, usize, usize)>,
@@ -736,6 +737,7 @@ impl VSCodeClone {
             lsp_hover_last: None,
             lsp_hover_text: None,
             pending_lsp_hover: None,
+            keyboard_hover_until: None,
             lsp_definition_request: None,
             lsp_signature_request: None,
             lsp_signature_last: None,
@@ -1231,6 +1233,7 @@ impl VSCodeClone {
         let mut save_as = false;
         let mut keybindings = false;
         let mut zoom_delta = 0;
+        let mut keyboard_hover = false;
         let mut zoom_reset = false;
         let mut chord_k = false;
         let mut palette = false;
@@ -1281,6 +1284,9 @@ impl VSCodeClone {
                     if modifiers.ctrl && !modifiers.shift && *key == Key::O {
                         if self.ctrl_k_at.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2)) { self.open_folder_picker(); self.ctrl_k_at = None; }
                         else { self.open_file_picker(); }
+                    }
+                    if *key == Key::I && modifiers.ctrl && self.ctrl_k_at.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2)) {
+                        keyboard_hover = true;
                     }
                     if modifiers.ctrl && (*key == Key::Plus || *key == Key::Equals) { zoom_delta = 1; }
                     if modifiers.ctrl && *key == Key::Minus { zoom_delta = -1; }
@@ -1382,6 +1388,15 @@ impl VSCodeClone {
         if save_as { self.open_save_as_picker(); }
         if zoom_reset { self.zoom_level = 0; self.save_user_settings(); }
         if zoom_delta != 0 { self.zoom_level = (self.zoom_level + zoom_delta).clamp(-4, 8); self.save_user_settings(); }
+        if keyboard_hover {
+            if let Some(tab) = self.tabs.get(self.active_tab) {
+                if let Some(path) = tab.path.clone().filter(|path| path.extension().is_some_and(|extension| extension == "rs")) {
+                    self.pending_lsp_hover = Some((path, tab.cursor_line, tab.cursor_col));
+                    self.keyboard_hover_until = Some(std::time::Instant::now() + std::time::Duration::from_secs(4));
+                    self.ctrl_k_at = None;
+                }
+            }
+        }
         if sidebar { self.sidebar_visible = !self.sidebar_visible; }
         if panel { self.panel_visible = !self.panel_visible; }
         if close { let ix = self.active_tab; self.close_tab(ix); }
@@ -3330,7 +3345,15 @@ impl VSCodeClone {
                     }
                 }
                 if completion_popup.is_none() {
-                    if let Some(hover_pos) = output.response.hover_pos().or_else(|| ui.ctx().input(|input| input.pointer.hover_pos()).filter(|pos| rect.contains(*pos))) {
+                    let keyboard_hover_pos = self.keyboard_hover_until.filter(|until| until.elapsed() < std::time::Duration::from_secs(4)).map(|_| {
+                        let char_w = ui.fonts_mut(|f| f.glyph_width(&mono(14.0), 'm'));
+                        Pos2::new(
+                            rect.left() + gutter_w + tab.cursor_col as f32 * char_w,
+                            rect.top() + tab.cursor_line as f32 * LINE_H - self.editor_scroll + LINE_H * 0.5,
+                        )
+                    });
+                    if keyboard_hover_pos.is_none() { self.keyboard_hover_until = None; }
+                    if let Some(hover_pos) = output.response.hover_pos().or_else(|| ui.ctx().input(|input| input.pointer.hover_pos()).filter(|pos| rect.contains(*pos))).or(keyboard_hover_pos) {
                         let char_w = ui.fonts_mut(|f| f.glyph_width(&mono(14.0), 'm'));
                         let hover_line = ((hover_pos.y - rect.top() + self.editor_scroll) / LINE_H).floor().max(0.0) as usize;
                         let hover_col = ((hover_pos.x - rect.left() - gutter_w) / char_w).floor().max(0.0) as usize;

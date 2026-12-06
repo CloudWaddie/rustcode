@@ -319,7 +319,7 @@ impl ExtensionHostManager {
     }
 
     pub fn execute_command(&mut self, command: &str) -> bool {
-        let Some(info) = self.infos.iter().find(|info| info.commands.iter().any(|(id, _)| id == command)).cloned() else { return false; };
+        let Some(info) = self.infos.iter().find(|info| info.commands.iter().any(|(id, _)| id == command) || info.keybindings.iter().any(|(_, id, _)| id == command)).cloned() else { return false; };
         if !self.start(&info) { return false; }
         let Some(host) = self.hosts.get_mut(&info.id) else { return false; };
         let line = serde_json::json!({ "type": "execute", "command": command, "args": [] }).to_string();

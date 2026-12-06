@@ -5204,11 +5204,11 @@ impl VSCodeClone {
                 p.text(Pos2::new(row_rect.left() + indent + 15.0, row_rect.center().y), Align2::LEFT_CENTER, row.name.clone(), font(11.5), FG);
             } else {
                 let (icon, icon_color) = file_icon(&row.name);
-                p.text(Pos2::new(row_rect.left() + indent - 6.0, row_rect.center().y), Align2::CENTER_CENTER, icon.to_string(), seti_font(18.0), icon_color);
+                p.text(Pos2::new(row_rect.left() + indent - 3.0, row_rect.center().y), Align2::CENTER_CENTER, icon.to_string(), seti_font(18.0), icon_color);
                 let relative = row.path.strip_prefix(&self.workspace).unwrap_or(&row.path).to_string_lossy().replace('\\', "/");
                 let git_badge = git_badges.get(&relative).copied();
                 let text_color = if selected { FG_BRIGHT } else { git_badge.map(|(_, color)| color).unwrap_or(FG) };
-                p.text(Pos2::new(row_rect.left() + indent + 9.0, row_rect.center().y), Align2::LEFT_CENTER, row.name.clone(), font(11.5), text_color);
+                p.text(Pos2::new(row_rect.left() + indent + 11.0, row_rect.center().y), Align2::LEFT_CENTER, row.name.clone(), font(11.5), text_color);
                 if let Some((badge, color)) = git_badge {
                     p.text(row_rect.right_center() + Vec2::new(-9.0, 0.0), Align2::RIGHT_CENTER, badge.to_string(), bold(9.5), color);
                 }

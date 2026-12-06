@@ -2399,6 +2399,13 @@ impl VSCodeClone {
         Some(parts.join(" "))
     }
 
+    fn package_script(&self, name: &str) -> Option<String> {
+        let text = fs::read_to_string(self.workspace.join("package.json")).ok()?;
+        let value = serde_json::from_str::<serde_json::Value>(&text).ok()?;
+        value.get("scripts")?.get(name)?.as_str()?;
+        Some(format!("npm run {name}"))
+    }
+
     fn run_test_task(&mut self) {
         if !self.workspace_trusted {
             self.notify("Trust this workspace to run test tasks");
@@ -2408,6 +2415,7 @@ impl VSCodeClone {
         self.bottom_tab = 3;
         let command = self.task_command("test")
             .or_else(|| self.workspace.join("Cargo.toml").exists().then(|| "cargo test".to_string()))
+            .or_else(|| self.package_script("test"))
             .unwrap_or_else(|| "echo No test task configured".to_string());
         self.terminal_write_line(&command);
     }
@@ -2421,6 +2429,7 @@ impl VSCodeClone {
         self.bottom_tab = 3;
         let command = self.task_command("build")
             .or_else(|| self.workspace.join("Cargo.toml").exists().then(|| "cargo build".to_string()))
+            .or_else(|| self.package_script("build"))
             .unwrap_or_else(|| "echo No build task configured".to_string());
         self.terminal_write_line(&command);
     }

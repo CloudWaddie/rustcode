@@ -2747,7 +2747,13 @@ impl VSCodeClone {
                 "editor.action.startFindReplaceAction" => { self.find_visible = true; self.find_replace_open = true; self.find_needs_focus = true; }
                 "editor.action.insertLineAfter" => insert_line_below = true,
                 "editor.action.insertLineBefore" => insert_line_above = true,
-                "editor.action.selectHighlights" => select_word = true,
+                "editor.action.addCursorDown" => add_cursor_direction = 1,
+                "editor.action.addCursorUp" => add_cursor_direction = -1,
+                "editor.action.addSelectionToNextFindMatch" => {
+                    if self.editor_selection_len > 0 { self.select_next_occurrence_pending = true; } else { select_word = true; }
+                }
+                "editor.action.selectHighlights" => select_all_occurrences = true,
+                "editor.action.undoCursor" => undo_cursor = true,
                 "editor.action.smartSelect.expand" => expand_selection = true,
                 "editor.action.smartSelect.shrink" => shrink_selection = true,
                 "editor.action.expandLineSelection" => select_line = true,
@@ -4732,6 +4738,11 @@ impl VSCodeClone {
             ("editor.action.deleteLines".to_string(), "Delete Line".to_string(), "Ctrl+Shift+K".to_string()),
             ("editor.action.copyLinesDownAction".to_string(), "Copy Line Down".to_string(), "Shift+Alt+Down".to_string()),
             ("editor.action.copyLinesUpAction".to_string(), "Copy Line Up".to_string(), "Shift+Alt+Up".to_string()),
+            ("editor.action.addCursorDown".to_string(), "Add Cursor Below".to_string(), "Ctrl+Alt+Down".to_string()),
+            ("editor.action.addCursorUp".to_string(), "Add Cursor Above".to_string(), "Ctrl+Alt+Up".to_string()),
+            ("editor.action.addSelectionToNextFindMatch".to_string(), "Add Selection To Next Find Match".to_string(), "Ctrl+D".to_string()),
+            ("editor.action.selectHighlights".to_string(), "Select All Occurrences of Find Match".to_string(), "Ctrl+Shift+L".to_string()),
+            ("editor.action.undoCursor".to_string(), "Undo Cursor".to_string(), "Ctrl+U".to_string()),
             ("editor.action.moveLinesDownAction".to_string(), "Move Line Down".to_string(), "Alt+Down".to_string()),
             ("editor.action.moveLinesUpAction".to_string(), "Move Line Up".to_string(), "Alt+Up".to_string()),
             ("workbench.action.quickOpen".to_string(), "Go to File...".to_string(), "Ctrl+P".to_string()),

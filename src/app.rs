@@ -133,6 +133,11 @@ fn folded_hidden_lines(lines: &[&str], folded: &HashSet<usize>) -> HashSet<usize
     hidden
 }
 
+fn visual_line_index(line: usize, hidden: &HashSet<usize>) -> Option<usize> {
+    if hidden.contains(&line) { return None; }
+    Some(line.saturating_sub(hidden.iter().filter(|hidden_line| **hidden_line < line).count()))
+}
+
 fn apply_folding_to_layout(job: &mut egui::text::LayoutJob, text: &str, lines: &[&str], folded: &HashSet<usize>) {
     if folded.is_empty() { return; }
     let hidden_lines = folded_hidden_lines(lines, folded);
@@ -4935,9 +4940,9 @@ impl VSCodeClone {
         if first_line > 0 && self.custom_setting("editor.stickyScroll.enabled", true) {
             if let Some(path) = active_file.as_ref() {
                 if let Some(symbols) = self.lsp_symbols.get(path) {
-                    let sticky = symbols.iter().enumerate().rev().filter(|(_, (line, _, _, _))| *line <= first_line).find_map(|(index, symbol)| {
+                    let sticky = symbols.iter().enumerate().rev().filter(|(_, (line, _, _, _))| *line <= visible_editor_lines.get(first_line).copied().unwrap_or(first_line)).find_map(|(index, symbol)| {
                         let (_, _, _, depth) = symbol;
-                        let enclosed = symbols.iter().skip(index + 1).find(|(next_line, _, _, next_depth)| next_line > &first_line && next_depth <= depth).is_none();
+                        let enclosed = symbols.iter().skip(index + 1).find(|(next_line, _, _, next_depth)| next_line > &visible_editor_lines.get(first_line).copied().unwrap_or(first_line) && next_depth <= depth).is_none();
                         enclosed.then_some(symbol)
                     });
                     if let Some((symbol_line, name, _, _)) = sticky {
@@ -4949,7 +4954,7 @@ impl VSCodeClone {
                         }
                         let hit = ui.interact(sticky_rect, ui.id().with("sticky-scroll"), Sense::click());
                         if hit.clicked() {
-                            self.editor_scroll_target = Some((*symbol_line as f32 * LINE_H).max(0.0));
+                            self.editor_scroll_target = visual_line_index(*symbol_line, &hidden_editor_lines).map(|visual| visual as f32 * LINE_H);
                         }
                         let _ = name;
                     }
@@ -4968,22 +4973,13 @@ impl VSCodeClone {
             if !lines.remove(&line) { lines.insert(line); }
         }
 
-        if self.find_visible && !self.find_query.is_empty() {
-            let char_w = ui.fonts_mut(|f| f.glyph_width(&mono(14.0), 'm'));
-            for (line_index, column, len) in self.find_matches_detailed() {
-                let x = rect.left() + gutter_w + column as f32 * char_w;
-                let y = rect.top() + line_index as f32 * LINE_H - self.editor_scroll + 2.0;
-                p.rect_filled(Rect::from_min_size(Pos2::new(x, y), Vec2::new(char_w * len as f32, LINE_H - 4.0)), CornerRadius::same(2), Color32::from_rgba_unmultiplied(0xb5, 0x63, 0x18, 105));
-            }
-        }
-
         let mut show_code_actions = false;
         {
             let char_w = ui.fonts_mut(|f| f.glyph_width(&mono(14.0), 'm'));
             let cursor_line = self.tabs.get(self.active_tab).map(|tab| tab.cursor_line).unwrap_or(0);
             let diagnostic_lines: HashSet<usize> = self.active_diagnostics().iter().map(|diagnostic| diagnostic.0).collect();
             if diagnostic_lines.contains(&cursor_line) {
-                let y = rect.top() + cursor_line as f32 * LINE_H - self.editor_scroll + LINE_H * 0.5;
+                let y = rect.top() + cursor_visual_line as f32 * LINE_H - self.editor_scroll + LINE_H * 0.5;
                 if y > rect.top() && y < rect.bottom() {
                     let bulb = Rect::from_center_size(Pos2::new(rect.left() + gutter_w - 8.0, y), Vec2::splat(15.0));
                     let response = Self::hover_response(ui, bulb, "diagnostic-lightbulb");
@@ -4993,9 +4989,10 @@ impl VSCodeClone {
             }
             for (line, col, end_line, end_col, _, severity) in self.active_diagnostics() {
                 if end_line != line { continue; }
+                let Some(visual_line) = visual_line_index(line, &hidden_editor_lines) else { continue; };
                 let width = ((end_col.saturating_sub(col)).max(1) as f32 * char_w).max(12.0);
                 let x = rect.left() + gutter_w + col as f32 * char_w;
-                let y = rect.top() + (line + 1) as f32 * LINE_H - self.editor_scroll - 4.0;
+                let y = rect.top() + (visual_line + 1) as f32 * LINE_H - self.editor_scroll - 4.0;
                 let color = if severity == 1 { Color32::from_rgb(0xf4, 0x87, 0x71) } else { Color32::from_rgb(0xe5, 0xba, 0x7d) };
                 if y > rect.top() && y < rect.bottom() {
                     let segments = (width / 4.0).ceil() as usize;
@@ -5091,7 +5088,7 @@ impl VSCodeClone {
                     }
                     let char_w = ui.fonts_mut(|f| f.glyph_width(&mono(14.0), 'm'));
                     let x = (rect.left() + gutter_w + cursor_col as f32 * char_w).min(rect.right() - 285.0).max(rect.left() + 8.0);
-                    let y = rect.top() + (cursor_line + 1) as f32 * LINE_H - self.editor_scroll + 3.0;
+                    let y = rect.top() + (cursor_visual_line + 1) as f32 * LINE_H - self.editor_scroll + 3.0;
                     let max_y = rect.bottom() - (items.len() as f32 * 22.0 + 10.0);
                     completion_popup = Some((items, Pos2::new(x, y.min(max_y)), prefix_start, cursor_byte));
                 }
@@ -5215,8 +5212,9 @@ impl VSCodeClone {
                         let char_w = ui.fonts_mut(|f| f.glyph_width(&mono(14.0), 'm'));
                         for target in [start_index, matched.unwrap_or(start_index)] {
                             if let Some((line, col)) = positions_of(target) {
+                                let Some(visual_line) = visual_line_index(line, &hidden_editor_lines) else { continue; };
                                 let x = rect.left() + gutter_w + col as f32 * char_w;
-                                let y = rect.top() + line as f32 * LINE_H - self.editor_scroll + 2.0;
+                                let y = rect.top() + visual_line as f32 * LINE_H - self.editor_scroll + 2.0;
                                 if y > rect.top() && y < rect.bottom() {
                                     p.rect_stroke(Rect::from_min_size(Pos2::new(x, y), Vec2::new(char_w, LINE_H - 4.0)), CornerRadius::same(2), Stroke::new(1.0, Color32::from_rgb(0x7d, 0x7d, 0x7d)), StrokeKind::Inside);
                                 }
@@ -5245,42 +5243,21 @@ impl VSCodeClone {
                                 _ => None,
                             };
                             if let Some(depth) = depth {
-                                if line >= first_visible && line < last_visible {
+                                let visual_line = visual_line_index(line, &hidden_editor_lines).unwrap_or(usize::MAX);
+                                if visual_line >= first_visible && visual_line < last_visible {
                                     let x = rect.left() + gutter_w + col as f32 * char_w;
-                                    let y = rect.top() + line as f32 * LINE_H - self.editor_scroll + LINE_H * 0.5;
+                                    let y = rect.top() + visual_line as f32 * LINE_H - self.editor_scroll + LINE_H * 0.5;
                                     p.text(Pos2::new(x, y), Align2::LEFT_CENTER, ch.to_string(), mono(14.0), colors[depth % colors.len()]);
                                 }
                             }
                         }
                     }
                 }
-                if !tab.welcome && !tab.settings_ui && !tab.keybindings_ui {
-                    let char_w = ui.fonts_mut(|f| f.glyph_width(&mono(14.0), 'm'));
-                    for (line, text) in tab.content.lines().enumerate().skip(first_line).take((rect.height() / LINE_H) as usize + 3) {
-                        let chars: Vec<char> = text.chars().collect();
-                        for col in 0..chars.len() {
-                            if chars[col] != '#' { continue; }
-                            let hex_len = if col + 7 <= chars.len() && chars[col + 1..col + 7].iter().all(|ch| ch.is_ascii_hexdigit()) { 6 }
-                                else if col + 4 <= chars.len() && chars[col + 1..col + 4].iter().all(|ch| ch.is_ascii_hexdigit()) { 3 } else { continue; };
-                            let hex: String = chars[col + 1..col + 1 + hex_len].iter().collect();
-                            let parse = |start, len| u8::from_str_radix(&hex[start..start + len], 16).unwrap_or(0);
-                            let (r, g, b) = if hex_len == 6 { (parse(0, 2), parse(2, 2), parse(4, 2)) } else {
-                                (parse(0, 1) * 17, parse(1, 1) * 17, parse(2, 1) * 17)
-                            };
-                            let x = rect.left() + gutter_w + col as f32 * char_w - 10.0;
-                            let y = rect.top() + line as f32 * LINE_H - self.editor_scroll + LINE_H * 0.5;
-                            if y > rect.top() && y < rect.bottom() && x > rect.left() + gutter_w - 2.0 {
-                                let swatch = Rect::from_center_size(Pos2::new(x, y), Vec2::splat(7.0));
-                                p.rect_filled(swatch, CornerRadius::same(1), Color32::from_rgb(r, g, b));
-                                p.rect_stroke(swatch, CornerRadius::same(1), Stroke::new(1.0, BORDER), StrokeKind::Inside);
-                            }
-                        }
-                    }
-                }
                 for (hint_line, hint_col, hint_text) in visible_inlay_hints.iter().take(if self.inlay_hints_enabled { 80 } else { 0 }) {
+                    let Some(visual_hint_line) = visual_line_index(*hint_line, &hidden_editor_lines) else { continue; };
                     let char_w = ui.fonts_mut(|f| f.glyph_width(&mono(14.0), 'm'));
                     let x = rect.left() + gutter_w + *hint_col as f32 * char_w + 2.0;
-                    let y = rect.top() + *hint_line as f32 * LINE_H - self.editor_scroll + LINE_H * 0.5;
+                    let y = rect.top() + visual_hint_line as f32 * LINE_H - self.editor_scroll + LINE_H * 0.5;
                     if y > rect.top() && y < rect.bottom() {
                         p.text(Pos2::new(x, y), Align2::LEFT_CENTER, hint_text, font(10.5), Color32::from_rgb(0x8a, 0x8e, 0x91));
                     }
@@ -5312,7 +5289,7 @@ impl VSCodeClone {
                                 let height = 70.0;
                                 let char_w = ui.fonts_mut(|f| f.glyph_width(&mono(14.0), 'm'));
                                 let x = (rect.left() + gutter_w + tab.cursor_col as f32 * char_w - 24.0).clamp(rect.left() + 8.0, rect.right() - width - 8.0);
-                                let y = (rect.top() + tab.cursor_line as f32 * LINE_H - self.editor_scroll - height - 4.0).max(rect.top() + 4.0);
+                                let y = (rect.top() + cursor_visual_line as f32 * LINE_H - self.editor_scroll - height - 4.0).max(rect.top() + 4.0);
                                 let tip = Rect::from_min_size(Pos2::new(x, y), Vec2::new(width, height));
                                 p.rect_filled(tip, CornerRadius::same(4), Color32::from_rgb(0x25, 0x26, 0x27));
                                 p.rect_stroke(tip, CornerRadius::same(4), Stroke::new(1.0, BORDER), StrokeKind::Inside);
@@ -5327,13 +5304,14 @@ impl VSCodeClone {
                         let char_w = ui.fonts_mut(|f| f.glyph_width(&mono(14.0), 'm'));
                         Pos2::new(
                             rect.left() + gutter_w + tab.cursor_col as f32 * char_w,
-                            rect.top() + tab.cursor_line as f32 * LINE_H - self.editor_scroll + LINE_H * 0.5,
+                            rect.top() + cursor_visual_line as f32 * LINE_H - self.editor_scroll + LINE_H * 0.5,
                         )
                     });
                     if keyboard_hover_pos.is_none() { self.keyboard_hover_until = None; }
                     if let Some(hover_pos) = output.response.hover_pos().or_else(|| ui.ctx().input(|input| input.pointer.hover_pos()).filter(|pos| rect.contains(*pos))).or(keyboard_hover_pos) {
                         let char_w = ui.fonts_mut(|f| f.glyph_width(&mono(14.0), 'm'));
-                        let hover_line = ((hover_pos.y - rect.top() + self.editor_scroll) / LINE_H).floor().max(0.0) as usize;
+                        let hover_visual_line = ((hover_pos.y - rect.top() + self.editor_scroll) / LINE_H).floor().max(0.0) as usize;
+                        let hover_line = visible_editor_lines.get(hover_visual_line).copied().unwrap_or(hover_visual_line);
                         let hover_col = ((hover_pos.x - rect.left() - gutter_w) / char_w).floor().max(0.0) as usize;
                         if let Some((word_start, _, word)) = word_span_at(&tab.content, hover_line, hover_col) {
                             let mut hover_lines = None;

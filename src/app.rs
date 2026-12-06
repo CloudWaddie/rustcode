@@ -468,6 +468,7 @@ pub struct VSCodeClone {
     breakpoints: HashMap<PathBuf, HashSet<usize>>,
     last_state_save: std::time::Instant,
     last_file_watch: std::time::Instant,
+    ctrl_k_at: Option<std::time::Instant>,
     git_commit_message: String,
     git_status_dirty: bool,
     chat_input: String,
@@ -648,6 +649,7 @@ impl VSCodeClone {
             breakpoints: HashMap::new(),
             last_state_save: std::time::Instant::now(),
             last_file_watch: std::time::Instant::now(),
+            ctrl_k_at: None,
             git_commit_message: String::new(),
             git_status_dirty: true,
             chat_input: String::new(),
@@ -1133,6 +1135,9 @@ impl VSCodeClone {
             if path.is_file() { self.open_file(path); }
         }
         let mut save = false;
+        let mut save_all = false;
+        let mut keybindings = false;
+        let mut chord_k = false;
         let mut palette = false;
         let mut palette_command_mode = false;
         let mut sidebar = false;
@@ -1167,7 +1172,12 @@ impl VSCodeClone {
         ctx.input(|input| {
             for event in &input.events {
                 if let egui::Event::Key { key, pressed: true, modifiers, .. } = event {
-                    if modifiers.ctrl && *key == Key::S { save = true; }
+                    if modifiers.ctrl && *key == Key::K && !modifiers.shift { chord_k = true; }
+                    if *key == Key::S && self.ctrl_k_at.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2)) {
+                        if modifiers.ctrl { keybindings = true; } else { save_all = true; }
+                    } else if modifiers.ctrl && *key == Key::S {
+                        save = true;
+                    }
                     if modifiers.ctrl && modifiers.shift && *key == Key::P { palette = true; palette_command_mode = true; }
                     if modifiers.ctrl && !modifiers.shift && *key == Key::O { self.open_file_picker(); }
                     if modifiers.ctrl && !modifiers.shift && *key == Key::P { palette = true; }
@@ -1254,6 +1264,9 @@ impl VSCodeClone {
             self.command_selected = 0;
             self.command_query = if palette_command_mode { ">".into() } else { String::new() };
         }
+        if chord_k { self.ctrl_k_at = Some(std::time::Instant::now()); }
+        if keybindings { self.open_keybindings(); self.ctrl_k_at = None; }
+        if save_all { self.save_all(); self.ctrl_k_at = None; }
         if sidebar { self.sidebar_visible = !self.sidebar_visible; }
         if panel { self.panel_visible = !self.panel_visible; }
         if close { let ix = self.active_tab; self.close_tab(ix); }

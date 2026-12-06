@@ -490,6 +490,7 @@ pub struct VSCodeClone {
     creating_folder: bool,
     explorer_menu: Option<(PathBuf, Pos2)>,
     editor_menu: Option<Pos2>,
+    tab_menu: Option<(usize, Pos2)>,
     explorer_clipboard: Option<(PathBuf, bool)>,
     folder_dialog_open: bool,
     folder_path_input: String,
@@ -674,6 +675,7 @@ impl VSCodeClone {
             creating_folder: false,
             explorer_menu: None,
             editor_menu: None,
+            tab_menu: None,
             explorer_clipboard: None,
             folder_dialog_open: false,
             folder_path_input: String::new(),
@@ -1402,6 +1404,7 @@ impl VSCodeClone {
         self.draw_symbol_rename(ui, rect);
         self.draw_code_actions(ui, rect);
         self.draw_editor_menu(ui, rect);
+        self.draw_tab_menu(ui, rect);
         self.draw_folder_dialog(ui, rect);
         self.draw_notifications(ui, rect);
     }
@@ -2391,6 +2394,7 @@ impl VSCodeClone {
         let mut close_clicked = None;
         let mut activate = None;
         let mut reorder = None;
+        let mut tab_menu_clicked = None;
         for index in 0..self.tabs.len() {
             let width = (self.tabs[index].title.len() as f32 * 7.5 + 72.0).clamp(118.0, 196.0);
             let tr = Rect::from_min_size(Pos2::new(x, rect.top() + 1.0), Vec2::new(width, TAB_H - 1.0));
@@ -2420,6 +2424,9 @@ impl VSCodeClone {
                 if close_response.clicked() { close_clicked = Some(index); }
             }
             if response.clicked() { activate = Some(index); }
+            if response.secondary_clicked() {
+                if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) { tab_menu_clicked = Some((index, pos)); }
+            }
             if response.middle_clicked() { close_clicked = Some(index); }
             if response.drag_stopped() {
                 let steps = (response.drag_delta().x / width).round() as isize;
@@ -2431,6 +2438,7 @@ impl VSCodeClone {
         if let Some(index) = activate { self.active_tab = index; }
         if let Some((from, to)) = reorder { self.move_tab(from, to); }
         if let Some(index) = close_clicked { self.close_tab(index); }
+        if let Some(menu) = tab_menu_clicked { self.tab_menu = Some(menu); self.active_tab = menu.0; }
 
         // Markdown editor title actions: preview-to-side, preview, split editor, overflow.
         for (i, center_x) in [-104.0, -78.0, -52.0, -26.0].iter().enumerate() {
@@ -4275,6 +4283,52 @@ Log (Extension Host): No extension host running".to_string(),
             }
         }
         true
+    }
+
+    fn draw_tab_menu(&mut self, ui: &mut Ui, root: Rect) {
+        let Some((tab_index, pos)) = self.tab_menu else { return; };
+        if ui.input(|i| i.key_pressed(Key::Escape)) { self.tab_menu = None; return; }
+        let entries = [("Close", "close"), ("Close Others", "close-others"), ("Close to the Right", "close-right"), ("Close All", "close-all"), ("Copy Path", "copy-path"), ("Reveal in Explorer", "reveal")];
+        let width = 205.0;
+        let height = entries.len() as f32 * 25.0 + 10.0;
+        let menu_rect = Rect::from_min_size(Pos2::new(pos.x.min(root.right() - width - 8.0), pos.y.min(root.bottom() - height - 8.0)), Vec2::new(width, height));
+        let p = ui.painter().clone();
+        p.rect_filled(menu_rect, CornerRadius::same(4), Color32::from_rgb(0x25, 0x26, 0x27));
+        p.rect_stroke(menu_rect, CornerRadius::same(4), Stroke::new(1.0, BORDER), StrokeKind::Inside);
+        let mut action = None;
+        for (index, (label, id)) in entries.iter().enumerate() {
+            let row = Rect::from_min_size(Pos2::new(menu_rect.left() + 4.0, menu_rect.top() + 5.0 + index as f32 * 25.0), Vec2::new(width - 8.0, 24.0));
+            let response = Self::hover_response(ui, row, &format!("tab-menu-{id}"));
+            Self::paint_hover(ui, &response, row, 3, 0x14);
+            p.text(row.left_center() + Vec2::new(12.0, 0.0), Align2::LEFT_CENTER, *label, font(11.5), FG);
+            if response.clicked() { action = Some(*id); }
+        }
+        if let Some(action) = action {
+            match action {
+                "close" => self.close_tab(tab_index),
+                "close-others" => { self.active_tab = tab_index.min(self.tabs.len().saturating_sub(1)); self.close_other_tabs(); }
+                "close-right" => { self.active_tab = tab_index.min(self.tabs.len().saturating_sub(1)); self.close_tabs_to_right(); }
+                "close-all" => self.close_all_editors(),
+                "copy-path" => {
+                    if let Some(path) = self.tabs.get(tab_index).and_then(|tab| tab.path.clone()) {
+                        ui.ctx().copy_text(path.to_string_lossy().to_string());
+                    }
+                }
+                "reveal" => {
+                    if let Some(path) = self.tabs.get(tab_index).and_then(|tab| tab.path.clone()) {
+                        self.activity = Activity::Explorer;
+                        self.sidebar_visible = true;
+                        self.open_file(path);
+                    }
+                }
+                _ => {}
+            }
+            self.tab_menu = None;
+        } else if ui.input(|i| i.pointer.any_click()) {
+            if let Some(pointer) = ui.input(|i| i.pointer.interact_pos()) {
+                if !menu_rect.contains(pointer) { self.tab_menu = None; }
+            }
+        }
     }
 
     fn draw_editor_menu(&mut self, ui: &mut Ui, _root: Rect) {

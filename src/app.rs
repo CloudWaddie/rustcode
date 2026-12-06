@@ -2322,6 +2322,48 @@ impl VSCodeClone {
         }
     }
 
+    fn join_lines_at_cursor(&mut self) {
+        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            if tab.read_only { return; }
+            let mut lines: Vec<String> = tab.content.lines().map(str::to_string).collect();
+            if tab.cursor_line + 1 >= lines.len() { return; }
+            let next = lines.remove(tab.cursor_line + 1);
+            lines[tab.cursor_line] = format!("{} {}", lines[tab.cursor_line].trim_end(), next.trim_start());
+            tab.content = lines.join("\n");
+        }
+    }
+
+    fn duplicate_selection_or_line(&mut self) {
+        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            if tab.read_only { return; }
+            if self.editor_selection_len > 0 {
+                let mut chars: Vec<char> = tab.content.chars().collect();
+                let start = self.editor_selection_start.min(chars.len());
+                let end = self.editor_selection_end.min(chars.len());
+                if end > start {
+                    let selected: Vec<char> = chars[start..end].to_vec();
+                    chars.splice(end..end, selected);
+                    tab.content = chars.into_iter().collect();
+                }
+            } else {
+                let mut lines: Vec<String> = tab.content.lines().map(str::to_string).collect();
+                if let Some(line) = lines.get(tab.cursor_line).cloned() {
+                    lines.insert(tab.cursor_line + 1, line);
+                    tab.content = lines.join("\n");
+                }
+            }
+        }
+    }
+
+    fn sort_lines(&mut self, ascending: bool) {
+        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            if tab.read_only { return; }
+            let mut lines: Vec<String> = tab.content.lines().map(str::to_string).collect();
+            lines.sort_by(|a, b| if ascending { a.cmp(b) } else { b.cmp(a) });
+            tab.content = lines.join("\n");
+        }
+    }
+
     fn convert_indentation(&mut self, to_spaces: bool) {
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
             let trailing_newline = tab.content.ends_with('\n');
@@ -3136,6 +3178,11 @@ impl VSCodeClone {
                 "editor.action.indentationToTabs" => self.convert_indentation(false),
                 "editor.action.transformToUppercase" => self.transform_selection_case(true),
                 "editor.action.transformToLowercase" => self.transform_selection_case(false),
+                "editor.action.joinLines" => self.join_lines_at_cursor(),
+                "editor.action.duplicateSelection" => self.duplicate_selection_or_line(),
+                "editor.action.sortLinesAscending" => self.sort_lines(true),
+                "editor.action.sortLinesDescending" => self.sort_lines(false),
+                "editor.action.trimTrailingWhitespace" => self.trim_trailing_whitespace(),
                 "editor.action.outdentLines" => outdent_line = true,
                 "editor.action.deleteLines" => delete_line = true,
                 "editor.action.copyLinesDownAction" => copy_line = Some(1),
@@ -5255,6 +5302,11 @@ impl VSCodeClone {
             ("editor.action.indentationToTabs".to_string(), "Convert Indentation to Tabs".to_string(), "".to_string()),
             ("editor.action.transformToUppercase".to_string(), "Transform to Uppercase".to_string(), "".to_string()),
             ("editor.action.transformToLowercase".to_string(), "Transform to Lowercase".to_string(), "".to_string()),
+            ("editor.action.joinLines".to_string(), "Join Lines".to_string(), "".to_string()),
+            ("editor.action.duplicateSelection".to_string(), "Duplicate Selection".to_string(), "".to_string()),
+            ("editor.action.sortLinesAscending".to_string(), "Sort Lines Ascending".to_string(), "".to_string()),
+            ("editor.action.sortLinesDescending".to_string(), "Sort Lines Descending".to_string(), "".to_string()),
+            ("editor.action.trimTrailingWhitespace".to_string(), "Trim Trailing Whitespace".to_string(), "".to_string()),
             ("workbench.action.quickOpen".to_string(), "Go to File...".to_string(), "Ctrl+P".to_string()),
             ("workbench.action.showCommands".to_string(), "Show All Commands".to_string(), "Ctrl+Shift+P".to_string()),
             ("editor.action.startFindAction".to_string(), "Find".to_string(), "Ctrl+F".to_string()),

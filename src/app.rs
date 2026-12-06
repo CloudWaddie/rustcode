@@ -2966,6 +2966,7 @@ impl VSCodeClone {
         let line_scroll_remainder = self.editor_scroll - first_line as f32 * LINE_H;
         let indent_char_w = ui.fonts_mut(|f| f.glyph_width(&mono(14.0), 'm'));
         let editor_lines: Vec<&str> = self.tabs.get(self.active_tab).map(|tab| tab.content.lines().collect()).unwrap_or_default();
+        let cursor_word = self.tabs.get(self.active_tab).map(|tab| word_at(&tab.content, tab.cursor_line, tab.cursor_col)).unwrap_or_default();
         let active_file = self.tabs.get(self.active_tab).and_then(|tab| tab.path.clone());
         let mut toggle_breakpoint = None;
         for visual_line in 0..((rect.height() / LINE_H) as usize + 2) {
@@ -2996,6 +2997,19 @@ impl VSCodeClone {
                 for indent in (4..=spaces).step_by(4) {
                     let x = rect.left() + gutter_w + indent as f32 * indent_char_w;
                     p.line_segment([Pos2::new(x, y - LINE_H * 0.5 + 2.0), Pos2::new(x, y + LINE_H * 0.5 - 2.0)], Stroke::new(1.0, Color32::from_rgb(0x2a, 0x2b, 0x2c)));
+                }
+                if cursor_word.len() > 1 {
+                    for (byte_index, _) in text.match_indices(&cursor_word) {
+                        let before = text[..byte_index].chars().last();
+                        let after = text[byte_index + cursor_word.len()..].chars().next();
+                        let word_char = |ch: Option<char>| ch.map(|ch| ch.is_alphanumeric() || ch == '_').unwrap_or(false);
+                        if word_char(before) || word_char(after) { continue; }
+                        let column = text[..byte_index].chars().count();
+                        let x = rect.left() + gutter_w + column as f32 * indent_char_w;
+                        let occurrence_rect = Rect::from_min_size(Pos2::new(x, y - LINE_H * 0.5 + 2.0), Vec2::new(cursor_word.chars().count() as f32 * indent_char_w, LINE_H - 4.0));
+                        p.rect_filled(occurrence_rect, CornerRadius::same(2), Color32::from_rgba_unmultiplied(0x62, 0x62, 0x62, 48));
+                        p.rect_stroke(occurrence_rect, CornerRadius::same(2), Stroke::new(1.0, Color32::from_rgba_unmultiplied(0x82, 0x82, 0x82, 54)), StrokeKind::Inside);
+                    }
                 }
             }
         }

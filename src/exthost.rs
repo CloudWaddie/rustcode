@@ -46,6 +46,11 @@ const definitionProviders = new Map();
 const referenceProviders = new Map();
 const renameProviders = new Map();
 const codeActionProviders = new Map();
+const treeProviders = new Map();
+const treeElements = new Map();
+const treeElementIds = new WeakMap();
+const treePrimitiveElementIds = new Map();
+let nextTreeNodeId = 1;
 let nextStatusBarItemId = 1;
 const activeEditorEmitter = new EventEmitter();
 const textDocumentEmitter = new EventEmitter();
@@ -56,6 +61,35 @@ const pendingClipboardReads = new Map();
 const pendingEdits = new Map();
 const registeredCommands = new Map();
 const pendingCommands = [];
+function treeNodeId(element) {
+  if (element === undefined || element === null) return 0;
+  if ((typeof element === 'object' || typeof element === 'function')) {
+    if (treeElementIds.has(element)) return treeElementIds.get(element);
+    const id = nextTreeNodeId++;
+    treeElementIds.set(element, id);
+    treeElements.set(id, element);
+    return id;
+  }
+  const key = typeof element + ':' + String(element);
+  if (treePrimitiveElementIds.has(key)) return treePrimitiveElementIds.get(key);
+  const id = nextTreeNodeId++;
+  treePrimitiveElementIds.set(key, id);
+  treeElements.set(id, element);
+  return id;
+}
+function serializeTreeItem(item, element) {
+  const label = typeof item.label === 'string' ? item.label : (item.label && item.label.label || item.resourceUri && item.resourceUri.fsPath.split('/').pop() || '');
+  return {
+    id: treeNodeId(element === undefined ? item : element),
+    label,
+    description: item.description === true ? '' : (item.description || ''),
+    tooltip: item.tooltip && item.tooltip.value || item.tooltip || '',
+    collapsibleState: item.collapsibleState || 0,
+    icon: item.iconPath && item.iconPath.id || '',
+    contextValue: item.contextValue || '',
+    command: item.command && item.command.command || ''
+  };
+}
 function runCommand(command, args) {
   if (command === 'setContext') {
     send({ type: 'contextChanged', key: args && args[0] || '', value: args && args[1] });
@@ -216,7 +250,15 @@ const vscode = {
       send({ type: 'terminal', name });
       return { name, dispose() {}, hide() {}, show() {}, sendText(text) { send({ type: 'terminalText', name, message: String(text) }); } };
     },
-    registerTreeDataProvider() { return makeDisposable(() => {}); },
+    registerTreeDataProvider(viewId, provider) {
+      treeProviders.set(viewId, provider);
+      send({ type: 'registerTreeProvider', viewId });
+      let subscription = null;
+      if (provider && typeof provider.onDidChangeTreeData === 'function') {
+        subscription = provider.onDidChangeTreeData((element) => send({ type: 'treeDataChanged', viewId, nodeId: treeNodeId(element) }));
+      }
+      return makeDisposable(() => { treeProviders.delete(viewId); if (subscription && subscription.dispose) subscription.dispose(); send({ type: 'unregisterTreeProvider', viewId }); });
+    },
     createStatusBarItem() { return new ExtensionStatusBarItem(); },
     withProgress(options, task) {
       const id = nextUiRequestId++;
@@ -364,6 +406,8 @@ const vscode = {
   ThemeColor: class ThemeColor { constructor(id) { this.id = id; } },
   ThemeIcon: class ThemeIcon { constructor(id, color) { this.id = id; this.color = color; } },
   MarkdownString: class MarkdownString { constructor(value) { this.value = value || ''; } appendMarkdown(value) { this.value += value; return this; } appendText(value) { this.value += value; return this; } },
+  TreeItemCollapsibleState: { None: 0, Collapsed: 1, Expanded: 2 },
+  TreeItem: class TreeItem { constructor(label, collapsibleState) { this.label = label; this.collapsibleState = collapsibleState || 0; } },
   CompletionItem: class CompletionItem { constructor(label, kind) { this.label = label; this.kind = kind; } },
   CompletionItemKind: { Text: 0, Method: 1, Function: 2, Constructor: 3, Field: 4, Variable: 5, Class: 6, Interface: 7, Module: 8, Property: 9, Unit: 10, Value: 11, Enum: 12, Keyword: 13, Snippet: 14, Color: 15, File: 16, Reference: 17, Folder: 18, EnumMember: 19, Constant: 20, Struct: 21, Event: 22, Operator: 23, TypeParameter: 24 },
   Hover: class Hover { constructor(contents, range) { this.contents = Array.isArray(contents) ? contents : [contents]; this.range = range; } },
@@ -417,6 +461,29 @@ pendingLines.on('line', (line) => {
     const contentChanges = oldText === undefined || oldText === text ? [] : documentContentChange(oldText, text);
     activeEditorEmitter.fire(activeEditor);
     textDocumentEmitter.fire({ document, contentChanges });
+  }
+  if (message.type === 'treeChildrenRequest') {
+    const provider = treeProviders.get(message.viewId);
+    if (!provider || typeof provider.getChildren !== 'function') {
+      send({ type: 'treeChildrenResult', requestId: message.requestId, viewId: message.viewId, parentId: message.nodeId || 0, items: [] });
+    } else {
+      const parent = message.nodeId ? treeElements.get(message.nodeId) : undefined;
+      Promise.resolve(provider.getChildren(parent)).then(async (children) => {
+        const items = [];
+        for (const child of children || []) {
+          let item = child;
+          if (typeof provider.getTreeItem === 'function') item = await provider.getTreeItem(child);
+          if (item && typeof item === 'object') {
+            items.push(serializeTreeItem(item, child));
+          }
+        }
+        send({ type: 'treeChildrenResult', requestId: message.requestId, viewId: message.viewId, parentId: message.nodeId || 0, items });
+      }).catch(() => send({ type: 'treeChildrenResult', requestId: message.requestId, viewId: message.viewId, parentId: message.nodeId || 0, items: [] }));
+    }
+  }
+  if (message.type === 'executeTreeCommand') {
+    const element = treeElements.get(message.nodeId);
+    runCommand(message.command, element === undefined ? [] : [element]);
   }
   if (message.type === 'codeActionRequest') {
     const entry = codeActionProviders.get(message.providerId);
@@ -639,6 +706,7 @@ pub struct ExtensionInfo {
     pub commands: Vec<(String, String)>,
     pub keybindings: Vec<(String, String, String)>,
     pub activation_events: Vec<String>,
+    pub tree_views: Vec<(String, String, String)>,
 }
 
 pub struct HostEvent {
@@ -799,12 +867,22 @@ pub fn scan_extensions(root: &Path) -> Vec<ExtensionInfo> {
         let activation_events = json.get("activationEvents").and_then(Value::as_array)
             .map(|events| events.iter().filter_map(Value::as_str).map(str::to_string).collect())
             .unwrap_or_default();
+        let tree_views = json.get("contributes").and_then(|value| value.get("views")).and_then(Value::as_object)
+            .map(|containers| containers.iter().flat_map(|(container, views)| {
+                views.as_array().into_iter().flatten().filter_map(|view| {
+                    let id = view.get("id").and_then(Value::as_str)?.to_string();
+                    let name = view.get("name").and_then(Value::as_str).unwrap_or(&id).to_string();
+                    Some((id, name, container.clone()))
+                }).collect::<Vec<_>>()
+            }).collect())
+            .unwrap_or_default();
         out.push(ExtensionInfo {
             id: format!("{publisher}.{name}"),
             root: entry.path(),
             commands,
             keybindings,
             activation_events,
+            tree_views,
         });
     }
     out.sort_by(|a, b| a.id.cmp(&b.id));

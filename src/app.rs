@@ -1029,6 +1029,37 @@ impl FileNode {
     }
 }
 
+fn collect_extension_tree_rows(
+    nodes: &HashMap<(String, String, u64), ExtensionTreeNode>,
+    children: &HashMap<(String, String, u64), Vec<u64>>,
+    collapsed: &HashSet<(String, String, u64)>,
+    extension: &str,
+    view_id: &str,
+    parent: u64,
+    depth: usize,
+    out: &mut Vec<(u64, usize, ExtensionTreeNode)>,
+) {
+    let key = (extension.to_string(), view_id.to_string(), parent);
+    for child in children.get(&key).into_iter().flatten() {
+        let node_key = (extension.to_string(), view_id.to_string(), *child);
+        let Some(node) = nodes.get(&node_key).cloned() else { continue; };
+        out.push((*child, depth, node.clone()));
+        if node.collapsible != 0 && !collapsed.contains(&node_key) {
+            collect_extension_tree_rows(nodes, children, collapsed, extension, view_id, *child, depth + 1, out);
+        }
+    }
+}
+
+#[derive(Clone)]
+struct ExtensionTreeNode {
+    parent: u64,
+    label: String,
+    description: String,
+    collapsible: u64,
+    command: String,
+    icon: String,
+}
+
 #[derive(Clone)]
 struct EditorTab {
     title: String,
@@ -1708,6 +1739,12 @@ pub struct VSCodeClone {
     extension_document_symbol_requested: HashMap<PathBuf, u64>,
     extension_format_providers: Vec<(String, u64, Vec<String>)>,
     extension_format_request: Option<(u64, PathBuf)>,
+    extension_tree_providers: HashSet<(String, String)>,
+    extension_tree_nodes: HashMap<(String, String, u64), ExtensionTreeNode>,
+    extension_tree_children: HashMap<(String, String, u64), Vec<u64>>,
+    extension_tree_pending: HashMap<u64, (String, String, u64)>,
+    extension_tree_collapsed_nodes: HashSet<(String, String, u64)>,
+    extension_tree_collapsed_views: HashSet<(String, String)>,
     extension_status_items: HashMap<String, (String, String, bool, String)>,
     custom_settings: HashMap<String, bool>,
     editor_font_size: f32,
@@ -2145,6 +2182,12 @@ impl VSCodeClone {
             extension_document_symbol_requested: HashMap::new(),
             extension_format_providers: Vec::new(),
             extension_format_request: None,
+            extension_tree_providers: HashSet::new(),
+            extension_tree_nodes: HashMap::new(),
+            extension_tree_children: HashMap::new(),
+            extension_tree_pending: HashMap::new(),
+            extension_tree_collapsed_nodes: HashSet::new(),
+            extension_tree_collapsed_views: HashSet::new(),
             extension_status_items: HashMap::new(),
             custom_settings: HashMap::new(),
             editor_font_size: 14.0,
@@ -2915,6 +2958,25 @@ impl VSCodeClone {
             "selectionEmpty": self.editor_selection_len == 0,
             "language": language
         }));
+    }
+
+    fn request_extension_tree_children(&mut self, extension: &str, view_id: &str, parent: u64) {
+        let key = (extension.to_string(), view_id.to_string(), parent);
+        if self.extension_tree_children.contains_key(&key) || self.extension_tree_pending.values().any(|value| value == &key) { return; }
+        self.extension_completion_sequence += 1;
+        let request_id = self.extension_completion_sequence;
+        self.extension_tree_pending.insert(request_id, key);
+        self.extension_host.send_to(extension, &serde_json::json!({
+            "type":"treeChildrenRequest",
+            "requestId":request_id,
+            "viewId":view_id,
+            "nodeId":parent
+        }));
+    }
+
+    fn activate_extension_tree_view(&mut self, info: &crate::exthost::ExtensionInfo, view_id: &str) {
+        let activation = info.activation_events.iter().any(|event| event == "*" || *event == format!("onView:{view_id}") || event == "onStartupFinished");
+        if activation { self.extension_host.start(info); }
     }
 
     fn request_extension_rename(&mut self, path: &Path, line: usize, character: usize, new_name: &str) -> bool {
@@ -5915,6 +5977,8 @@ impl VSCodeClone {
             y += row_h;
         }
 
+
+        self.draw_extension_tree_views(ui, rect, &p, &mut y);
 
         let mut menu_action = None;
         if let Some((menu_path, menu_pos)) = self.explorer_menu.clone() {
@@ -11812,6 +11876,72 @@ impl VSCodeClone {
         if ui.input(|i| i.key_pressed(Key::Escape)) { self.notification_center_open = false; }
     }
 
+    fn draw_extension_tree_views(&mut self, ui: &mut Ui, rect: Rect, p: &egui::Painter, y: &mut f32) {
+        let views: Vec<(crate::exthost::ExtensionInfo, String, String)> = self.extension_host.infos.iter()
+            .filter(|info| self.extension_installed.get(&info.id).copied().unwrap_or(true))
+            .flat_map(|info| info.tree_views.iter().map(|(view_id, name, _)| (info.clone(), view_id.clone(), name.clone())).collect::<Vec<_>>())
+            .collect();
+        for (info, view_id, name) in views {
+            if *y > rect.bottom() - 34.0 { break; }
+            self.activate_extension_tree_view(&info, &view_id);
+            let key = (info.id.clone(), view_id.clone());
+            let header = Rect::from_min_size(Pos2::new(rect.left() + 6.0, *y), Vec2::new(rect.width() - 12.0, 22.0));
+            let response = Self::hover_response(ui, header, &format!("extension-tree-view-{}-{}", info.id, view_id));
+            Self::paint_hover(ui, &response, header, 3, 0x10);
+            let collapsed_view = self.extension_tree_collapsed_views.contains(&key);
+            p.text(header.left_center() + Vec2::new(10.0, 0.0), Align2::CENTER_CENTER, if collapsed_view { icons::CHEVRON_RIGHT } else { icons::CHEVRON_DOWN }.to_string(), font(10.0), FG_DIM);
+            p.text(header.left_center() + Vec2::new(26.0, 0.0), Align2::LEFT_CENTER, name.to_uppercase(), bold(10.0), FG_DIM);
+            if response.clicked() {
+                if collapsed_view { self.extension_tree_collapsed_views.remove(&key); } else { self.extension_tree_collapsed_views.insert(key.clone()); }
+            }
+            *y += 22.0;
+            if collapsed_view { continue; }
+            if self.extension_tree_providers.contains(&key) {
+                self.request_extension_tree_children(&info.id, &view_id, 0);
+                let mut rows = Vec::new();
+                collect_extension_tree_rows(&self.extension_tree_nodes, &self.extension_tree_children, &self.extension_tree_collapsed_nodes, &info.id, &view_id, 0, 0, &mut rows);
+                if rows.is_empty() {
+                    p.text(Pos2::new(rect.left() + 30.0, *y + 10.0), Align2::LEFT_CENTER, "Loading...", font(11.0), FG_DIM);
+                    *y += 22.0;
+                }
+                for (node_id, depth, node) in rows {
+                    if *y > rect.bottom() - 30.0 { break; }
+                    let row = Rect::from_min_size(Pos2::new(rect.left() + 7.0, *y), Vec2::new(rect.width() - 15.0, 22.0));
+                    let response = Self::hover_response(ui, row, &format!("extension-tree-row-{}-{}-{}", info.id, view_id, node_id));
+                    Self::paint_hover(ui, &response, row, 4, 0x14);
+                    let indent = 22.0 + depth as f32 * 14.0;
+                    if node.collapsible != 0 {
+                        let node_key = (info.id.clone(), view_id.clone(), node_id);
+                        let collapsed = self.extension_tree_collapsed_nodes.contains(&node_key);
+                        p.text(Pos2::new(row.left() + indent, row.center().y), Align2::CENTER_CENTER, if collapsed { icons::CHEVRON_RIGHT } else { icons::CHEVRON_DOWN }.to_string(), font(10.0), FG_DIM);
+                    }
+                    let icon = if node.icon.is_empty() { if node.collapsible == 0 { icons::FILE } else { icons::FOLDER } } else { codicon_markup(&format!("$({})", node.icon)).chars().next().unwrap_or(icons::FILE) };
+                    p.text(Pos2::new(row.left() + indent + 13.0, row.center().y), Align2::CENTER_CENTER, icon.to_string(), font(11.0), FG_DIM);
+                    p.text(Pos2::new(row.left() + indent + 28.0, row.center().y), Align2::LEFT_CENTER, node.label.clone(), font(11.5), FG);
+                    if !node.description.is_empty() {
+                        p.text(row.right_center() + Vec2::new(-9.0, 0.0), Align2::RIGHT_CENTER, node.description.chars().take(18).collect::<String>(), font(10.0), FG_DIM);
+                    }
+                    if response.clicked() {
+                        let node_key = (info.id.clone(), view_id.clone(), node_id);
+                        if node.collapsible != 0 {
+                            if self.extension_tree_collapsed_nodes.contains(&node_key) {
+                                self.extension_tree_collapsed_nodes.remove(&node_key);
+                                self.request_extension_tree_children(&info.id, &view_id, node_id);
+                            } else {
+                                self.extension_tree_collapsed_nodes.insert(node_key);
+                            }
+                        }
+                        if !node.command.is_empty() {
+                            self.extension_host.send_to(&info.id, &serde_json::json!({"type":"executeTreeCommand","command":node.command,"nodeId":node_id}));
+                        }
+                    }
+                    *y += 22.0;
+                }
+            }
+            *y += 6.0;
+        }
+    }
+
     fn draw_notifications(&mut self, ui: &mut Ui, root: Rect) {
         self.notifications.retain(|(_, at)| at.elapsed() < std::time::Duration::from_secs(5));
         self.extension_notifications.retain(|(_, _, _, _, at)| at.elapsed() < std::time::Duration::from_secs(8));
@@ -13157,6 +13287,46 @@ impl eframe::App for VSCodeClone {
                 "statusBarItemDisposed" => {
                     let id = event.value.get("id").and_then(serde_json::Value::as_u64).unwrap_or(0);
                     self.extension_status_items.remove(&format!("{}:{id}", event.extension));
+                }
+                "registerTreeProvider" => {
+                    let view_id = event.value.get("viewId").and_then(serde_json::Value::as_str).unwrap_or_default().to_string();
+                    if !view_id.is_empty() {
+                        self.extension_tree_providers.insert((event.extension.clone(), view_id.clone()));
+                        self.request_extension_tree_children(&event.extension, &view_id, 0);
+                    }
+                }
+                "unregisterTreeProvider" => {
+                    let view_id = event.value.get("viewId").and_then(serde_json::Value::as_str).unwrap_or_default();
+                    self.extension_tree_providers.remove(&(event.extension.clone(), view_id.to_string()));
+                }
+                "treeDataChanged" => {
+                    let view_id = event.value.get("viewId").and_then(serde_json::Value::as_str).unwrap_or_default().to_string();
+                    let keys: Vec<_> = self.extension_tree_nodes.keys().filter(|(extension, view, _)| extension == &event.extension && view == &view_id).cloned().collect();
+                    for key in keys { self.extension_tree_nodes.remove(&key); }
+                    let child_keys: Vec<_> = self.extension_tree_children.keys().filter(|(extension, view, _)| extension == &event.extension && view == &view_id).cloned().collect();
+                    for key in child_keys { self.extension_tree_children.remove(&key); }
+                    if !view_id.is_empty() { self.request_extension_tree_children(&event.extension, &view_id, 0); }
+                }
+                "treeChildrenResult" => {
+                    let request_id = event.value.get("requestId").and_then(serde_json::Value::as_u64).unwrap_or(0);
+                    if let Some((extension, view_id, parent)) = self.extension_tree_pending.remove(&request_id) {
+                        let mut child_ids = Vec::new();
+                        for item in event.value.get("items").and_then(serde_json::Value::as_array).into_iter().flatten() {
+                            let id = item.get("id").and_then(serde_json::Value::as_u64).unwrap_or(0);
+                            if id == 0 { continue; }
+                            let node = ExtensionTreeNode {
+                                parent,
+                                label: item.get("label").and_then(serde_json::Value::as_str).unwrap_or_default().to_string(),
+                                description: item.get("description").and_then(serde_json::Value::as_str).unwrap_or_default().to_string(),
+                                collapsible: item.get("collapsibleState").and_then(serde_json::Value::as_u64).unwrap_or(0),
+                                command: item.get("command").and_then(serde_json::Value::as_str).unwrap_or_default().to_string(),
+                                icon: item.get("icon").and_then(serde_json::Value::as_str).unwrap_or_default().to_string(),
+                            };
+                            self.extension_tree_nodes.insert((extension.clone(), view_id.clone(), id), node);
+                            child_ids.push(id);
+                        }
+                        self.extension_tree_children.insert((extension, view_id, parent), child_ids);
+                    }
                 }
                 "registerCodeActionProvider" => {
                     let id = event.value.get("id").and_then(serde_json::Value::as_u64).unwrap_or(0);

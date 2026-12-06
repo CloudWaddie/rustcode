@@ -1029,6 +1029,18 @@ impl FileNode {
     }
 }
 
+#[derive(Clone)]
+struct LaunchConfiguration {
+    name: String,
+    program: String,
+    args: Vec<String>,
+    pre_launch: String,
+    cwd: String,
+    kind: String,
+    request: String,
+    raw: serde_json::Value,
+}
+
 fn collect_extension_tree_rows(
     nodes: &HashMap<(String, String, u64), ExtensionTreeNode>,
     children: &HashMap<(String, String, u64), Vec<u64>>,
@@ -5070,7 +5082,7 @@ impl VSCodeClone {
         }
     }
 
-    fn launch_configurations(&self) -> Vec<(String, String, Vec<String>, String, String)> {
+    fn launch_configurations(&self) -> Vec<LaunchConfiguration> {
         let Ok(text) = fs::read_to_string(self.workspace.join(".vscode/launch.json")) else { return Vec::new(); };
         let stripped = strip_jsonc(&text);
         let Some(trailing_commas) = regex::Regex::new(r",\s*([}\]])").ok() else { return Vec::new(); };
@@ -5086,7 +5098,16 @@ impl VSCodeClone {
             let name = configuration.get("name").and_then(serde_json::Value::as_str).unwrap_or("Debug").to_string();
             let pre_launch = configuration.get("preLaunchTask").and_then(serde_json::Value::as_str).unwrap_or("").to_string();
             let cwd = configuration.get("cwd").and_then(serde_json::Value::as_str).map(|cwd| self.substitute_variables(cwd)).unwrap_or_else(|| self.workspace.to_string_lossy().to_string());
-            out.push((if name.is_empty() { format!("Configuration {}", index + 1) } else { name }, self.substitute_variables(program), args, pre_launch, cwd));
+            out.push(LaunchConfiguration {
+                name: if name.is_empty() { format!("Configuration {}", index + 1) } else { name },
+                program: self.substitute_variables(program),
+                args,
+                pre_launch,
+                cwd,
+                kind: configuration.get("type").and_then(serde_json::Value::as_str).unwrap_or("").to_string(),
+                request: configuration.get("request").and_then(serde_json::Value::as_str).unwrap_or("launch").to_string(),
+                raw: configuration.clone(),
+            });
         }
         out
     }
@@ -5162,10 +5183,9 @@ impl VSCodeClone {
         out
     }
 
-    fn launch_configuration(&self) -> Option<(String, Vec<String>, String, String)> {
+    fn launch_configuration(&self) -> Option<LaunchConfiguration> {
         let configurations = self.launch_configurations();
-        configurations.get(self.launch_configuration_selected.min(configurations.len().saturating_sub(1)))
-            .map(|(_, program, args, pre_launch, cwd)| (program.clone(), args.clone(), pre_launch.clone(), cwd.clone()))
+        configurations.get(self.launch_configuration_selected.min(configurations.len().saturating_sub(1))).cloned()
     }
 
     fn debug_target(&self) -> Option<String> {
@@ -5178,7 +5198,7 @@ impl VSCodeClone {
 
     fn debug_command(&self) -> String {
         let launch = self.launch_configuration();
-        let Some(target) = launch.as_ref().map(|(program, _, _, _)| program.clone()).or_else(|| self.debug_target()) else { return "echo No Cargo binary target found".to_string(); };
+        let Some(target) = launch.as_ref().map(|configuration| configuration.program.clone()).or_else(|| self.debug_target()) else { return "echo No Cargo binary target found".to_string(); };
         let mut args = vec!["gdb".to_string(), "-q".to_string()];
         for (path, lines) in &self.breakpoints {
             let display_path = path.strip_prefix(&self.workspace).unwrap_or(path);
@@ -5193,10 +5213,10 @@ impl VSCodeClone {
         args.push(shlex_quote(&target));
         let mut pre_launch = String::new();
                 let mut cwd = self.workspace.to_string_lossy().to_string();
-        if let Some((_, program_args, task_name, launch_cwd)) = launch {
-            args.extend(program_args.iter().map(|arg| shlex_quote(arg)));
-            pre_launch = task_name;
-            cwd = launch_cwd;
+        if let Some(configuration) = launch {
+            args.extend(configuration.args.iter().map(|arg| shlex_quote(arg)));
+            pre_launch = configuration.pre_launch;
+            cwd = configuration.cwd;
         }
         let build = if pre_launch.is_empty() {
             if self.workspace.join("Cargo.toml").exists() { "cargo build".to_string() } else { String::new() }
@@ -5333,8 +5353,8 @@ impl VSCodeClone {
         }
         self.panel_visible = true;
         self.bottom_tab = 3;
-        let command = if let Some((program, args, _, cwd)) = self.launch_configuration() {
-            format!("cd {} && {} {}", shlex_quote(&cwd), shlex_quote(&program), args.iter().map(|arg| shlex_quote(arg)).collect::<Vec<_>>().join(" "))
+        let command = if let Some(configuration) = self.launch_configuration() {
+            format!("cd {} && {} {}", shlex_quote(&configuration.cwd), shlex_quote(&configuration.program), configuration.args.iter().map(|arg| shlex_quote(arg)).collect::<Vec<_>>().join(" "))
         } else if self.workspace.join("Cargo.toml").exists() {
             "cargo run".to_string()
         } else {
@@ -5353,14 +5373,14 @@ impl VSCodeClone {
             return;
         }
         let launch = self.launch_configuration();
-        let program_text = launch.as_ref().map(|(program, _, _, _)| program.clone()).or_else(|| self.debug_target());
+        let program_text = launch.as_ref().map(|configuration| configuration.program.clone()).or_else(|| self.debug_target());
         let Some(program_text) = program_text else {
             self.notify("Nothing to debug: create a launch configuration or Cargo binary target");
             return;
         };
-        let cwd = launch.as_ref().map(|(_, _, _, cwd)| PathBuf::from(cwd)).filter(|path| path.is_absolute()).unwrap_or_else(|| self.workspace.clone());
-        let args = launch.as_ref().map(|(_, args, _, _)| args.clone()).unwrap_or_default();
-        let pre_launch = launch.as_ref().map(|(_, _, task, _)| task.clone()).unwrap_or_default();
+        let cwd = launch.as_ref().map(|configuration| PathBuf::from(&configuration.cwd)).filter(|path| path.is_absolute()).unwrap_or_else(|| self.workspace.clone());
+        let args = launch.as_ref().map(|configuration| configuration.args.clone()).unwrap_or_default();
+        let pre_launch = launch.as_ref().map(|configuration| configuration.pre_launch.clone()).unwrap_or_default();
         let program_path = {
             let path = PathBuf::from(program_text);
             if path.is_absolute() { path } else { cwd.join(path) }
@@ -5619,7 +5639,7 @@ impl VSCodeClone {
             p.rect_filled(selector, CornerRadius::same(2), BG);
             p.rect_stroke(selector, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER), StrokeKind::Inside);
             Self::paint_hover(ui, &response, selector, 2, 0x10);
-            let name = &configurations[self.launch_configuration_selected].0;
+            let name = &configurations[self.launch_configuration_selected].name;
             p.text(selector.left_center() + Vec2::new(9.0, 0.0), Align2::LEFT_CENTER, name, font(11.0), FG);
             p.text(selector.right_center() + Vec2::new(-12.0, 0.0), Align2::CENTER_CENTER, icons::CHEVRON_DOWN.to_string(), font(10.0), FG_DIM);
             if response.clicked() {

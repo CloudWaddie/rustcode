@@ -1302,6 +1302,11 @@ pub struct VSCodeClone {
     debug_stack_request: Option<u64>,
     debug_variables_request: Option<u64>,
     debug_eval_requests: HashMap<u64, String>,
+    debug_watch_requests: HashMap<u64, String>,
+    watch_expressions: Vec<String>,
+    watch_values: HashMap<String, String>,
+    watch_input_open: bool,
+    watch_input: String,
     terminal_size: (u16, u16),
     terminal_scrollback: usize,
     terminal_selection: Option<((usize, usize), (usize, usize))>,
@@ -1614,6 +1619,11 @@ impl VSCodeClone {
             debug_stack_request: None,
             debug_variables_request: None,
             debug_eval_requests: HashMap::new(),
+            debug_watch_requests: HashMap::new(),
+            watch_expressions: Vec::new(),
+            watch_values: HashMap::new(),
+            watch_input_open: false,
+            watch_input: String::new(),
             terminal_size: (24, 100),
             terminal_scrollback: 0,
             terminal_selection: None,
@@ -4169,6 +4179,8 @@ impl VSCodeClone {
         self.debug_stack_request = None;
         self.debug_variables_request = None;
         self.debug_eval_requests.clear();
+        self.debug_watch_requests.clear();
+        self.watch_values.clear();
     }
 
     fn debug_control(&mut self, action: &str) {
@@ -4269,6 +4281,10 @@ impl VSCodeClone {
                 if let Some(client) = &mut self.debug_client {
                     self.debug_stack_request = Some(client.stack_frames());
                     self.debug_variables_request = Some(client.variables());
+                    for expression in self.watch_expressions.clone() {
+                        let token = client.evaluate(&expression);
+                        self.debug_watch_requests.insert(token, expression);
+                    }
                 }
             }
             let (token, record) = debug::token_and_class(&line);
@@ -4283,6 +4299,16 @@ impl VSCodeClone {
                 if Some(token) == self.debug_variables_request && record.starts_with("^done") {
                     self.debug_variables = debug::parse_variables(record);
                     self.debug_variables_request = None;
+                }
+                if let Some(expression) = self.debug_watch_requests.get(&token).cloned() {
+                    if record.starts_with("^done") {
+                        let value = debug::result_value(record, "value").unwrap_or_else(|| "<no value>".into());
+                        self.watch_values.insert(expression, value);
+                    } else if record.starts_with("^error") {
+                        let message = debug::result_value(record, "msg").unwrap_or_else(|| "evaluation failed".into());
+                        self.watch_values.insert(expression, format!("error: {message}"));
+                    }
+                    self.debug_watch_requests.remove(&token);
                 }
                 if let Some(expression) = self.debug_eval_requests.get(&token).cloned() {
                     if record.starts_with("^done") {
@@ -4355,8 +4381,52 @@ impl VSCodeClone {
                         }
                     }
                     "Watch" => {
-                        p.text(Pos2::new(rect.left() + 34.0, y + 1.0), Align2::LEFT_CENTER, "Use the Debug Console to evaluate expressions", font(10.5), FG_DIM);
+                        let add_row = Rect::from_min_size(Pos2::new(rect.left() + 10.0, y - 9.0), Vec2::new(rect.width() - 20.0, 20.0));
+                        if self.watch_input_open {
+                            let input_rect = add_row.shrink2(Vec2::new(22.0, 1.0));
+                            p.rect_filled(input_rect, CornerRadius::same(2), BG);
+                            let mut submit = false;
+                            let enter = ui.input(|i| i.key_pressed(Key::Enter));
+                            ui.scope_builder(UiBuilder::new().max_rect(input_rect), |ui| {
+                                let response = ui.add(egui::TextEdit::singleline(&mut self.watch_input).frame(Frame::NONE).margin(Margin::ZERO).font(mono(10.5)).text_color(FG).hint_text("Expression to watch"));
+                                if response.lost_focus() && enter { submit = true; }
+                            });
+                            if ui.input(|i| i.key_pressed(Key::Escape)) { self.watch_input_open = false; self.watch_input.clear(); }
+                            if submit && !self.watch_input.trim().is_empty() {
+                                let expression = self.watch_input.trim().to_string();
+                                if !self.watch_expressions.contains(&expression) {
+                                    if let Some(client) = &mut self.debug_client {
+                                        let token = client.evaluate(&expression);
+                                        self.debug_watch_requests.insert(token, expression.clone());
+                                    }
+                                    self.watch_expressions.push(expression);
+                                }
+                                self.watch_input.clear();
+                                self.watch_input_open = false;
+                            }
+                        } else {
+                            let response = Self::hover_response(ui, add_row, "add-watch-expression");
+                            Self::paint_hover(ui, &response, add_row, 3, 0x12);
+                            p.text(add_row.left_center() + Vec2::new(24.0, 0.0), Align2::LEFT_CENTER, "+ Add watch expression", font(10.5), FG_DIM);
+                            if response.clicked() { self.watch_input_open = true; }
+                        }
                         y += 21.0;
+                        let mut remove_watch = None;
+                        for (index, expression) in self.watch_expressions.iter().enumerate() {
+                            let row = Rect::from_min_size(Pos2::new(rect.left() + 10.0, y - 9.0), Vec2::new(rect.width() - 20.0, 20.0));
+                            let response = Self::hover_response(ui, row, &format!("watch-expression-{index}"));
+                            Self::paint_hover(ui, &response, row, 3, 0x10);
+                            p.text(row.left_center() + Vec2::new(24.0, 0.0), Align2::LEFT_CENTER, expression.chars().take(24).collect::<String>(), font(11.0), FG);
+                            let value = self.watch_values.get(expression).map(String::as_str).unwrap_or("not available");
+                            p.text(row.right_center() + Vec2::new(-22.0, 0.0), Align2::RIGHT_CENTER, value.chars().take(18).collect::<String>(), mono(10.5), FG_DIM);
+                            let remove = Rect::from_center_size(row.right_center() + Vec2::new(-10.0, 0.0), Vec2::splat(16.0));
+                            if Self::draw_icon_button(ui, remove, icons::CLOSE, &format!("remove-watch-{index}"), false) { remove_watch = Some(index); }
+                            y += 20.0;
+                        }
+                        if let Some(index) = remove_watch {
+                            let expression = self.watch_expressions.remove(index);
+                            self.watch_values.remove(&expression);
+                        }
                     }
                     "Call Stack" => {
                         if self.debug_frames.is_empty() {

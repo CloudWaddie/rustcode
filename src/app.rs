@@ -564,6 +564,7 @@ pub struct VSCodeClone {
     workspace_trusted: bool,
     trust_dialog_open: bool,
     task_picker_open: bool,
+    task_picker_selected: usize,
     tabs: Vec<EditorTab>,
     active_tab: usize,
     open_menu: Option<&'static str>,
@@ -885,6 +886,7 @@ impl VSCodeClone {
             status_save_flash: 0.0,
             new_file_name: String::new(),
             creating_file: false,
+            task_picker_selected: 0,
             creating_folder: false,
             explorer_menu: None,
             editor_menu: None,
@@ -6334,13 +6336,21 @@ impl VSCodeClone {
         p.rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, BORDER), StrokeKind::Inside);
         p.text(rect.left_top() + Vec2::new(14.0, 18.0), Align2::LEFT_CENTER, "Select the task to run", bold(11.5), FG);
         let mut selected = None;
+        let count = tasks.len().min(10);
+        if count > 0 {
+            self.task_picker_selected = self.task_picker_selected.min(count - 1);
+            if ui.input(|i| i.key_pressed(Key::ArrowDown)) { self.task_picker_selected = (self.task_picker_selected + 1) % count; }
+            if ui.input(|i| i.key_pressed(Key::ArrowUp)) { self.task_picker_selected = (self.task_picker_selected + count - 1) % count; }
+            if ui.input(|i| i.key_pressed(Key::Enter)) { selected = Some(tasks[self.task_picker_selected].1.clone()); }
+        }
         if tasks.is_empty() {
             p.text(rect.left_top() + Vec2::new(14.0, 48.0), Align2::LEFT_CENTER, "No tasks configured in .vscode/tasks.json", font(11.0), FG_DIM);
         }
         for (index, (label, command)) in tasks.iter().take(10).enumerate() {
             let row = Rect::from_min_size(Pos2::new(rect.left() + 4.0, rect.top() + 32.0 + index as f32 * 24.0), Vec2::new(width - 8.0, 23.0));
             let response = Self::hover_response(ui, row, &format!("task-picker-{index}"));
-            Self::paint_hover(ui, &response, row, 3, 0x14);
+            if index == self.task_picker_selected { p.rect_filled(row, CornerRadius::same(3), Color32::from_rgb(0x04, 0x3f, 0x5e)); }
+            else { Self::paint_hover(ui, &response, row, 3, 0x14); }
             p.text(row.left_center() + Vec2::new(12.0, 0.0), Align2::LEFT_CENTER, label, font(11.5), FG);
             p.text(row.right_center() + Vec2::new(-12.0, 0.0), Align2::RIGHT_CENTER, command.chars().take(28).collect::<String>(), font(9.5), FG_DIM);
             if response.clicked() { selected = Some(command.clone()); }

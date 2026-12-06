@@ -7390,7 +7390,8 @@ impl VSCodeClone {
                 // Active editor tabs merge into the editor: no bottom border across the interior.
                 p.rect_filled(Rect::from_min_max(Pos2::new(active_rect.left() + 2.0, active_rect.bottom() - 2.0), Pos2::new(active_rect.right() - 2.0, active_rect.bottom())), CornerRadius::ZERO, EDITOR_BG());
             }
-            let response = ui.interact(tr, ui.id().with(format!("tab-{index}")), Sense::click_and_drag());
+            let tooltip = self.tabs[index].path.as_ref().map(|path| path.to_string_lossy().to_string()).unwrap_or_else(|| self.tabs[index].title.clone());
+            let response = ui.interact(tr, ui.id().with(format!("tab-{index}")), Sense::click_and_drag()).on_hover_text(tooltip);
             if !active {
                 Self::paint_hover(ui, &response, tr, 0, 0x10);
             }

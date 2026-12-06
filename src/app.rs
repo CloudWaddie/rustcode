@@ -1580,6 +1580,7 @@ impl VSCodeClone {
                     } else if modifiers.ctrl && *key == Key::S {
                         save = true;
                     }
+                    if *key == Key::F1 { palette = true; palette_command_mode = true; }
                     if modifiers.ctrl && modifiers.shift && *key == Key::P { palette = true; palette_command_mode = true; }
                     if modifiers.ctrl && !modifiers.shift && *key == Key::O {
                         if self.ctrl_k_at.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2)) { self.open_folder_picker(); self.ctrl_k_at = None; }

@@ -4355,6 +4355,7 @@ impl VSCodeClone {
         let indent_char_w = ui.fonts_mut(|f| f.glyph_width(&mono(14.0), 'm'));
         let editor_lines: Vec<&str> = self.tabs.get(self.active_tab).map(|tab| tab.content.lines().collect()).unwrap_or_default();
         let cursor_word = self.tabs.get(self.active_tab).map(|tab| word_at(&tab.content, tab.cursor_line, tab.cursor_col)).unwrap_or_default();
+        let find_ranges = if self.find_visible && !self.find_query.is_empty() { self.find_matches_detailed() } else { Vec::new() };
         let active_file = self.tabs.get(self.active_tab).and_then(|tab| tab.path.clone());
         let mut toggle_breakpoint = None;
         for visual_line in 0..((rect.height() / LINE_H) as usize + 2) {
@@ -4384,6 +4385,16 @@ impl VSCodeClone {
                 p.text(Pos2::new(rect.left() + 46.0, y + 1.0), Align2::RIGHT_CENTER, (line + 1).to_string(), mono(12.0), if active { EDITOR_FG } else { Color32::from_rgb(0x85, 0x88, 0x89) });
             }
             if let Some(text) = editor_lines.get(line) {
+                for (match_index, (match_line, match_col, match_len)) in find_ranges.iter().enumerate() {
+                    if *match_line == line {
+                        let x = rect.left() + gutter_w + *match_col as f32 * indent_char_w;
+                        let match_rect = Rect::from_min_size(Pos2::new(x, y - LINE_H * 0.5 + 2.0), Vec2::new(*match_len as f32 * indent_char_w, LINE_H - 4.0));
+                        let current = match_index == self.find_match_index;
+                        let fill = if current { Color32::from_rgba_unmultiplied(0xb5, 0x6a, 0x24, 100) } else { Color32::from_rgba_unmultiplied(0x8f, 0x77, 0x32, 58) };
+                        p.rect_filled(match_rect, CornerRadius::same(2), fill);
+                        p.rect_stroke(match_rect, CornerRadius::same(2), Stroke::new(1.0, Color32::from_rgba_unmultiplied(0xd8, 0x91, 0x3a, if current { 160 } else { 70 })), StrokeKind::Inside);
+                    }
+                }
                 let spaces = text.chars().take_while(|ch| *ch == ' ').count();
                 for indent in (self.tab_size..=spaces).step_by(self.tab_size.max(1)) {
                     let x = rect.left() + gutter_w + indent as f32 * indent_char_w;

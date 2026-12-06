@@ -4,6 +4,8 @@ A work-in-progress Rust desktop clone of Visual Studio Code, built with `eframe`
 
 ![Visual comparison](docs/comparisons/side-by-side.png)
 
+[Full visual comparison gallery](GALLERY.md) with 28 synchronized UI-state comparisons.
+
 ## Current visual parity
 
 Measured on the reference editor screenshot at 1440×900. `MAE` is mean absolute RGB-channel error; `exact` is pixels with zero channel difference; `<=8` is pixels whose every channel differs by no more than 8 levels.

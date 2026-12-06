@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+"""Capture synchronized VS Code/rust-code comparison screenshots.
+
+Requires an X11 desktop, xdotool, ImageMagick import, and both applications
+open on the same workspace. This script intentionally drives the real UIs rather
+than mocking states; output images are inputs for update_gallery.py.
+"""
+import os, re, subprocess, sys, time
+from pathlib import Path
+from PIL import Image, ImageDraw, ImageFont
+
+ROOT = Path(__file__).resolve().parents[1]
+OUT = ROOT / "docs" / "gallery"
+RAW = OUT / "raw"
+DISPLAY = os.environ.get("DISPLAY", ":0")
+REF_WINDOW = os.environ.get("VSCODE_REFERENCE_WINDOW")
+CLONE_WINDOW = os.environ.get("RUST_CODE_WINDOW")
+
+FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+FONT_BOLD = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+
+
+def sh(args, check=True):
+    return subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, check=check)
+
+
+def wmctrl_windows():
+    out = sh(["wmctrl", "-l", "-p"], check=False).stdout
+    rows = []
+    for line in out.splitlines():
+        parts = line.split(None, 4)
+        if len(parts) >= 5 and "Visual Studio Code" in parts[4]:
+            rows.append((parts[0], parts[2], parts[4]))
+    return rows
+
+
+def cmdline(pid):
+    try:
+        return Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\0", b" ").decode(errors="ignore")
+    except Exception:
+        return ""
+
+
+def detect_windows():
+    ref = clone = None
+    for wid, pid, _title in wmctrl_windows():
+        cmd = cmdline(pid)
+        if "vscode-reference-bin/VSCode-linux-x64" in cmd and ref is None:
+            ref = wid
+        if "rust-code" in cmd and clone is None:
+            clone = wid
+    return REF_WINDOW or ref, CLONE_WINDOW or clone
+
+
+def geometry(wid):
+    out = sh(["xdotool", "getwindowgeometry", "--shell", wid]).stdout
+    values = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+    return int(values.get("X", 0)), int(values.get("Y", 0)), int(values.get("WIDTH", 1440)), int(values.get("HEIGHT", 900))
+
+
+def activate(wid):
+    subprocess.run(["xdotool", "windowactivate", wid], env={**os.environ, "DISPLAY": DISPLAY}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    time.sleep(0.12)
+
+
+def perform(wid, actions):
+    x0, y0, _, _ = geometry(wid)
+    for action in actions:
+        activate(wid)
+        kind, value = action[0], action[1]
+        if kind == "key":
+            subprocess.run(["xdotool", "key", value], env={**os.environ, "DISPLAY": DISPLAY}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            time.sleep(0.14)
+        elif kind == "keys":
+            for key in value:
+                subprocess.run(["xdotool", "key", key], env={**os.environ, "DISPLAY": DISPLAY}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                time.sleep(0.13)
+        elif kind == "type":
+            subprocess.run(["xdotool", "type", "--delay", "18", value], env={**os.environ, "DISPLAY": DISPLAY}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            time.sleep(0.18)
+        elif kind == "click":
+            rx, ry = value
+            subprocess.run(["xdotool", "mousemove", str(x0 + rx), str(y0 + ry), "click", "1"], env={**os.environ, "DISPLAY": DISPLAY}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            time.sleep(0.18)
+        elif kind == "rightclick":
+            rx, ry = value
+            subprocess.run(["xdotool", "mousemove", str(x0 + rx), str(y0 + ry), "click", "3"], env={**os.environ, "DISPLAY": DISPLAY}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            time.sleep(0.18)
+        elif kind == "sleep":
+            time.sleep(float(value))
+
+
+def capture(wid, path):
+    activate(wid)
+    time.sleep(0.18)
+    subprocess.run(["timeout", "6s", "import", "-display", DISPLAY, "-window", wid, str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def font(size, bold=False):
+    return ImageFont.truetype(FONT_BOLD if bold else FONT, size)
+
+
+def compose(ref_img, clone_img, output, caption):
+    scale_w, scale_h = 688, 430
+    width, height = 1480, 542
+    page = Image.new("RGB", (width, height), "#FFFFFF")
+    draw = ImageDraw.Draw(page)
+    label_font = font(14)
+    title_font = font(20, True)
+    draw.text((40, 24), caption, fill="#000000", font=title_font)
+    x_positions = [40, 40 + scale_w + 24]
+    for x, label, source in [(x_positions[0], "VS Code reference", ref_img), (x_positions[1], "rust-code", clone_img)]:
+        y = 66
+        draw.text((x, y), label, fill="#000000", font=label_font)
+        y_img = y + 20 + 12
+        img = Image.open(source).convert("RGB").resize((scale_w, scale_h), Image.Resampling.LANCZOS)
+        page.paste(img, (x, y_img))
+        draw.rectangle((x, y_img, x + scale_w - 1, y_img + scale_h - 1), outline=(0, 0, 0), width=1)
+    page.save(output)
+
+
+def open_file(name):
+    return [("key", "ctrl+p"), ("type", name), ("key", "Return"), ("sleep", 0.65)]
+
+SCENARIOS = [
+    ("welcome", "Welcome page and Copilot enrollment", [("key", "ctrl+shift+p"), ("type", "welcome"), ("key", "Return"), ("sleep", 1.0)]),
+    ("markdown-editor", "Markdown typography and syntax", open_file("typography.md")),
+    ("rust-editor", "Rust syntax and editor chrome", open_file("sample.rs")),
+    ("python-editor", "Python syntax and editor chrome", open_file("test.py")),
+    ("javascript-editor", "JavaScript syntax highlighting", open_file("sample.js")),
+    ("json-editor", "JSON syntax highlighting", open_file("sample.json")),
+    ("css-editor", "CSS syntax highlighting", open_file("sample.css")),
+    ("quick-open", "Quick Open file picker", [("key", "ctrl+p"), ("sleep", 0.5)]),
+    ("command-palette", "Command Palette commands", [("key", "ctrl+shift+p"), ("sleep", 0.5)]),
+    ("find-widget", "Editor find widget", open_file("typography.md") + [("key", "ctrl+f"), ("sleep", 0.35)]),
+    ("replace-widget", "Editor replace widget", open_file("typography.md") + [("key", "ctrl+h"), ("sleep", 0.35)]),
+    ("settings-editor", "Settings editor", [("key", "ctrl+comma"), ("sleep", 0.8)]),
+    ("keyboard-shortcuts", "Keyboard Shortcuts editor", [("keys", ("ctrl+k", "ctrl+s")), ("sleep", 0.8)]),
+    ("explorer-sidebar", "Explorer sidebar", [("key", "ctrl+shift+e"), ("sleep", 0.5)]),
+    ("search-sidebar", "Search sidebar", [("key", "ctrl+shift+f"), ("sleep", 0.5)]),
+    ("source-control-sidebar", "Source Control sidebar", [("key", "ctrl+shift+g"), ("sleep", 0.5)]),
+    ("extensions-sidebar", "Extensions sidebar", [("key", "ctrl+shift+x"), ("sleep", 0.5)]),
+    ("terminal-panel", "Integrated terminal", [("key", "ctrl+grave"), ("sleep", 0.9)]),
+    ("problems-panel", "Problems panel", [("key", "ctrl+shift+m"), ("sleep", 0.6)]),
+    ("output-panel", "Output panel", [("key", "ctrl+shift+u"), ("sleep", 0.6)]),
+    ("debug-console", "Debug Console panel", [("key", "ctrl+shift+y"), ("sleep", 0.6)]),
+    ("markdown-preview", "Markdown preview", open_file("typography.md") + [("key", "ctrl+shift+v"), ("sleep", 0.8)]),
+    ("split-editor", "Split editor groups", open_file("sample.rs") + [("key", "ctrl+backslash"), ("sleep", 0.7)]),
+    ("autocomplete", "IntelliSense completion popup", open_file("sample.rs") + [("keys", ("ctrl+End",)), ("key", "ctrl+space"), ("sleep", 0.8)]),
+    ("file-menu", "File menu dropdown", [("click", (54, 18)), ("sleep", 0.4)]),
+    ("editor-context-menu", "Editor context menu", open_file("sample.rs") + [("rightclick", (610, 210)), ("sleep", 0.45)]),
+    ("language-menu", "Language mode selector", [("click", (1320, 888)), ("sleep", 0.45)]),
+    ("debug-python", "Python debug stopped state", open_file("test.py") + [("key", "F5"), ("sleep", 4.0)]),
+]
+
+
+def main():
+    OUT.mkdir(parents=True, exist_ok=True)
+    RAW.mkdir(parents=True, exist_ok=True)
+    ref, clone = detect_windows()
+    if not ref or not clone:
+        raise SystemExit(f"could not detect windows: reference={ref} clone={clone}; set VSCODE_REFERENCE_WINDOW/RUST_CODE_WINDOW")
+    manifest = []
+    only = set(sys.argv[1:])
+    for slug, caption, actions in SCENARIOS:
+        if only and slug not in only:
+            continue
+        # Close transient overlays before constructing the next state.
+        for wid in (ref, clone):
+            perform(wid, [("key", "Escape"), ("key", "Escape")])
+        perform(ref, actions)
+        perform(clone, actions)
+        time.sleep(0.25)
+        ref_png = RAW / f"{slug}-reference.png"
+        clone_png = RAW / f"{slug}-rust-code.png"
+        output = OUT / f"{slug}.png"
+        capture(ref, ref_png)
+        capture(clone, clone_png)
+        if ref_png.exists() and clone_png.exists():
+            compose(ref_png, clone_png, output, caption)
+            manifest.append((slug, caption, output.relative_to(ROOT).as_posix()))
+            print(f"captured {slug}")
+        else:
+            print(f"capture failed {slug}", file=sys.stderr)
+    (OUT / "manifest.tsv").write_text("".join(f"{slug}\t{caption}\t{path}\n" for slug, caption, path in manifest))
+    print(f"wrote {len(manifest)} comparisons to {OUT}")
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,33 @@
+name: Update gallery
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  gallery:
+    if: ${{ !contains(github.event.head_commit.message, '[skip gallery]') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Regenerate gallery index
+        run: python3 scripts/update_gallery.py
+      - name: Commit gallery updates
+        env:
+          GIT_AUTHOR_NAME: github-actions[bot]
+          GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+          GIT_COMMITTER_NAME: github-actions[bot]
+          GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+        run: |
+          set -euo pipefail
+          if git diff --quiet -- GALLERY.md; then
+            echo "Gallery already current"
+          else
+            git add GALLERY.md
+            git commit -m "Update visual gallery [skip gallery]"
+            git push
+          fi

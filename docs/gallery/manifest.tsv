@@ -1,0 +1,28 @@
+welcome	Welcome page and Copilot enrollment	docs/gallery/welcome.png
+markdown-editor	Markdown typography and syntax	docs/gallery/markdown-editor.png
+rust-editor	Rust syntax and editor chrome	docs/gallery/rust-editor.png
+python-editor	Python syntax and editor chrome	docs/gallery/python-editor.png
+javascript-editor	JavaScript syntax highlighting	docs/gallery/javascript-editor.png
+json-editor	JSON syntax highlighting	docs/gallery/json-editor.png
+css-editor	CSS syntax highlighting	docs/gallery/css-editor.png
+quick-open	Quick Open file picker	docs/gallery/quick-open.png
+command-palette	Command Palette commands	docs/gallery/command-palette.png
+find-widget	Editor find widget	docs/gallery/find-widget.png
+replace-widget	Editor replace widget	docs/gallery/replace-widget.png
+settings-editor	Settings editor	docs/gallery/settings-editor.png
+keyboard-shortcuts	Keyboard Shortcuts editor	docs/gallery/keyboard-shortcuts.png
+explorer-sidebar	Explorer sidebar	docs/gallery/explorer-sidebar.png
+search-sidebar	Search sidebar	docs/gallery/search-sidebar.png
+source-control-sidebar	Source Control sidebar	docs/gallery/source-control-sidebar.png
+extensions-sidebar	Extensions sidebar	docs/gallery/extensions-sidebar.png
+terminal-panel	Integrated terminal	docs/gallery/terminal-panel.png
+problems-panel	Problems panel	docs/gallery/problems-panel.png
+output-panel	Output panel	docs/gallery/output-panel.png
+debug-console	Debug Console panel	docs/gallery/debug-console.png
+markdown-preview	Markdown preview	docs/gallery/markdown-preview.png
+split-editor	Split editor groups	docs/gallery/split-editor.png
+autocomplete	IntelliSense completion popup	docs/gallery/autocomplete.png
+file-menu	File menu dropdown	docs/gallery/file-menu.png
+editor-context-menu	Editor context menu	docs/gallery/editor-context-menu.png
+language-menu	Language mode selector	docs/gallery/language-menu.png
+debug-python	Python debug stopped state	docs/gallery/debug-python.png

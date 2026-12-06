@@ -37,9 +37,42 @@ pub const SYN_PROPERTY: Color32 = Color32::from_rgb(0x7e, 0xe7, 0x87);
 pub const SYN_BRACKET: Color32 = Color32::from_rgb(0xd7, 0xba, 0x7d);
 pub const SYN_MD_HEADING: Color32 = Color32::from_rgb(0x79, 0xc0, 0xff);
 
+pub struct WorkbenchTheme {
+    pub status_bar_background: Color32,
+    pub status_bar_foreground: Color32,
+    pub status_bar_debugging_background: Color32,
+    pub status_bar_item_hover_background: Color32,
+    pub editor_background: Color32,
+    pub editor_foreground: Color32,
+    pub side_bar_background: Color32,
+    pub activity_bar_background: Color32,
+    pub panel_background: Color32,
+    pub title_bar_active_background: Color32,
+    pub border: Color32,
+    pub accent: Color32,
+}
+
+pub const THEME_2026_DARK: WorkbenchTheme = WorkbenchTheme {
+    status_bar_background: BG,
+    status_bar_foreground: FG,
+    status_bar_debugging_background: Color32::from_rgb(0x9f, 0x5f, 0x28),
+    status_bar_item_hover_background: HOVER,
+    editor_background: EDITOR_BG,
+    editor_foreground: EDITOR_FG,
+    side_bar_background: BG,
+    activity_bar_background: BG,
+    panel_background: BG,
+    title_bar_active_background: BG,
+    border: BORDER,
+    accent: ACCENT,
+};
+
+pub const STATUS_BAR_HEIGHT: f32 = 22.0;
+pub const STATUS_BAR_FLOATING_BOTTOM_PADDING: f32 = 6.0;
+
 pub const TITLE_H: f32 = 35.0;
 pub const INFO_H: f32 = 26.0;
-pub const STATUS_H: f32 = 28.0;
+pub const STATUS_H: f32 = STATUS_BAR_HEIGHT + STATUS_BAR_FLOATING_BOTTOM_PADDING;
 pub const ACTIVITY_W: f32 = 48.0;
 pub const SIDEBAR_W: f32 = 300.0;
 pub const CHAT_W: f32 = 290.0;

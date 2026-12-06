@@ -11013,7 +11013,7 @@ impl VSCodeClone {
 
     fn draw_statusbar(&mut self, ui: &mut Ui, rect: Rect) {
         let p = ui.painter().clone();
-        p.rect_filled(rect, CornerRadius::ZERO, if self.debug_active { Color32::from_rgb(0x9f, 0x5f, 0x28) } else { BG });
+        p.rect_filled(rect, CornerRadius::ZERO, if self.debug_active { THEME_2026_DARK.status_bar_debugging_background } else { THEME_2026_DARK.status_bar_background });
         p.text(Pos2::new(rect.left() + 26.0, rect.center().y - 1.5), Align2::CENTER_CENTER, icons::REMOTE.to_string(), font(12.0), FG);
         if !self.workspace_trusted {
             let pill = Rect::from_min_size(Pos2::new(rect.left() + 36.0, rect.top() + 4.0), Vec2::new(128.0, 24.0));

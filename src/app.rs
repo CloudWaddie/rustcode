@@ -1425,6 +1425,7 @@ impl VSCodeClone {
                     if modifiers.ctrl && !modifiers.shift && *key == Key::OpenBracket { outdent_line = true; }
                     if modifiers.alt && modifiers.shift && *key == Key::ArrowDown { copy_line = Some(1); }
                     if modifiers.alt && modifiers.shift && *key == Key::ArrowUp { copy_line = Some(-1); }
+                    if modifiers.alt && !modifiers.shift && *key == Key::Z { toggle_word_wrap = true; }
                     if modifiers.alt && !modifiers.shift && *key == Key::ArrowDown { move_line = Some(1); }
                     if modifiers.alt && !modifiers.shift && *key == Key::ArrowUp { move_line = Some(-1); }
                     if modifiers.ctrl && *key == Key::Backtick { terminal_toggle = true; }
@@ -1528,6 +1529,7 @@ impl VSCodeClone {
         if indent_line { self.indent_active_line(true); }
         if outdent_line { self.indent_active_line(false); }
         if let Some(direction) = copy_line { self.copy_active_line(direction); }
+        if toggle_word_wrap { self.word_wrap = !self.word_wrap; self.save_user_settings(); }
         if let Some(direction) = move_line { self.move_active_line(direction); }
         if settings { self.open_settings(); }
         if go_line { self.command_palette = true; self.command_query = ":".into(); self.command_selected = 0; }

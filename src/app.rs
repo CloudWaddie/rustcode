@@ -48,14 +48,41 @@ struct StoredTerminal {
 
 fn file_icon(name: &str) -> (char, Color32) {
     let lower = name.to_lowercase();
-    if lower.starts_with("readme") { (icons::SETI_INFO, Color32::from_rgb(0x51, 0x9a, 0xba)) }
-    else if lower.ends_with(".rs") { (icons::SETI_RUST, Color32::from_rgb(0x6d, 0x80, 0x86)) }
-    else if lower.ends_with(".md") { (icons::SETI_MARKDOWN, Color32::from_rgb(0x51, 0x9a, 0xba)) }
-    else if lower.ends_with(".json") || lower.ends_with(".toml") { (icons::SETI_JSON, Color32::from_rgb(0xcb, 0xcb, 0x41)) }
-    else if lower.ends_with(".py") { (icons::SETI_PYTHON, Color32::from_rgb(0x51, 0x9a, 0xba)) }
-    else if lower.ends_with(".ts") { (icons::SETI_TYPESCRIPT, Color32::from_rgb(0x51, 0x9a, 0xba)) }
-    else if lower.ends_with(".js") { (icons::SETI_JAVASCRIPT, Color32::from_rgb(0xcb, 0xcb, 0x41)) }
-    else { (icons::SETI_FILE, Color32::from_rgb(0xd4, 0xd7, 0xd6)) }
+    let rgb = |r: u8, g: u8, b: u8| Color32::from_rgb(r, g, b);
+    let icon = |glyph: char, color: Color32| (glyph, color);
+    if lower.starts_with("readme") || lower.starts_with("license") { return icon(icons::SETI_INFO, rgb(0x51, 0x9a, 0xba)); }
+    if lower == "dockerfile" || lower.ends_with(".dockerfile") { return icon('\u{e025}', rgb(0x51, 0x9a, 0xba)); }
+    if lower == "makefile" || lower == "cmakelists.txt" { return icon('\u{e05f}', rgb(0xe3, 0x79, 0x33)); }
+    if lower.ends_with(".rs") { icon(icons::SETI_RUST, rgb(0x6d, 0x80, 0x86)) }
+    else if lower.ends_with(".md") || lower.ends_with(".markdown") { icon(icons::SETI_MARKDOWN, rgb(0x51, 0x9a, 0xba)) }
+    else if lower.ends_with(".json") || lower.ends_with(".jsonc") { icon(icons::SETI_JSON, rgb(0xcb, 0xcb, 0x41)) }
+    else if lower.ends_with(".toml") || lower.ends_with(".ini") || lower.ends_with(".conf") { icon('\u{e019}', rgb(0x6d, 0x80, 0x86)) }
+    else if lower.ends_with(".py") { icon(icons::SETI_PYTHON, rgb(0x51, 0x9a, 0xba)) }
+    else if lower.ends_with(".ts") || lower.ends_with(".tsx") { icon(icons::SETI_TYPESCRIPT, rgb(0x51, 0x9a, 0xba)) }
+    else if lower.ends_with(".js") || lower.ends_with(".jsx") || lower.ends_with(".mjs") || lower.ends_with(".cjs") { icon(icons::SETI_JAVASCRIPT, rgb(0xcb, 0xcb, 0x41)) }
+    else if lower.ends_with(".yml") || lower.ends_with(".yaml") { icon('\u{e0a7}', rgb(0xa0, 0x74, 0xc4)) }
+    else if lower.ends_with(".html") || lower.ends_with(".htm") { icon('\u{e048}', rgb(0xe3, 0x79, 0x33)) }
+    else if lower.ends_with(".css") { icon('\u{e01d}', rgb(0x51, 0x9a, 0xba)) }
+    else if lower.ends_with(".scss") || lower.ends_with(".sass") { icon('\u{e084}', rgb(0xf5, 0x53, 0x85)) }
+    else if lower.ends_with(".less") { icon('\u{e059}', rgb(0x51, 0x9a, 0xba)) }
+    else if lower.ends_with(".cpp") || lower.ends_with(".cc") || lower.ends_with(".cxx") || lower.ends_with(".hpp") { icon('\u{e01a}', rgb(0x51, 0x9a, 0xba)) }
+    else if lower.ends_with(".c") || lower.ends_with(".h") { icon('\u{e00c}', rgb(0x51, 0x9a, 0xba)) }
+    else if lower.ends_with(".sh") || lower.ends_with(".bash") || lower.ends_with(".zsh") { icon('\u{e089}', rgb(0x8d, 0xc1, 0x49)) }
+    else if lower.ends_with(".go") { icon('\u{e03a}', rgb(0x51, 0x9a, 0xba)) }
+    else if lower.ends_with(".java") { icon('\u{e050}', rgb(0xcc, 0x3e, 0x44)) }
+    else if lower.ends_with(".xml") || lower.ends_with(".svg") { icon('\u{e0a5}', rgb(0xe3, 0x79, 0x33)) }
+    else if lower.ends_with(".php") { icon('\u{e070}', rgb(0xa0, 0x74, 0xc4)) }
+    else if lower.ends_with(".rb") { icon('\u{e081}', rgb(0xcc, 0x3e, 0x44)) }
+    else if lower.ends_with(".cs") { icon('\u{e00b}', rgb(0x51, 0x9a, 0xba)) }
+    else if lower.ends_with(".swift") { icon('\u{e092}', rgb(0xe3, 0x79, 0x33)) }
+    else if lower.ends_with(".kt") || lower.ends_with(".kts") { icon('\u{e058}', rgb(0xe3, 0x79, 0x33)) }
+    else if lower.ends_with(".lua") { icon('\u{e05e}', rgb(0x51, 0x9a, 0xba)) }
+    else if lower.ends_with(".pl") || lower.ends_with(".pm") { icon('\u{e06e}', rgb(0x51, 0x9a, 0xba)) }
+    else if lower.ends_with(".r") { icon('\u{e001}', rgb(0x51, 0x9a, 0xba)) }
+    else if lower.ends_with(".vue") { icon('\u{e09d}', rgb(0x8d, 0xc1, 0x49)) }
+    else if lower.ends_with(".sql") { icon('\u{e022}', rgb(0xf5, 0x53, 0x85)) }
+    else if lower.ends_with(".png") || lower.ends_with(".jpg") || lower.ends_with(".jpeg") || lower.ends_with(".gif") || lower.ends_with(".bmp") || lower.ends_with(".ico") { icon('\u{e04c}', rgb(0xa0, 0x74, 0xc4)) }
+    else { icon(icons::SETI_FILE, rgb(0xd4, 0xd7, 0xd6)) }
 }
 
 fn overlay_alpha(base: u8, t: f32) -> Color32 {

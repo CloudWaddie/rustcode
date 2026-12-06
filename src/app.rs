@@ -525,6 +525,7 @@ pub struct VSCodeClone {
     open_menu: Option<&'static str>,
     command_palette: bool,
     confirm_close: Option<usize>,
+    confirm_replace_all: bool,
     notifications: Vec<(String, std::time::Instant)>,
     notification_history: Vec<String>,
     output_log: Vec<String>,
@@ -753,6 +754,7 @@ impl VSCodeClone {
             open_menu: None,
             command_palette: false,
             confirm_close: None,
+            confirm_replace_all: false,
             notifications: Vec::new(),
             notification_history: Vec::new(),
             output_log: vec!["rust-code workbench started".into()],
@@ -1906,6 +1908,7 @@ impl VSCodeClone {
         self.draw_menu_overlay(ui, rect);
         self.draw_command_palette(ui, rect);
         self.draw_confirm_close(ui, rect);
+        self.draw_confirm_replace_all(ui, rect);
         self.draw_rename_dialog(ui, rect);
         self.draw_symbol_rename(ui, rect);
         self.draw_code_actions(ui, rect);
@@ -2921,7 +2924,7 @@ impl VSCodeClone {
         });
         let replace_button = Rect::from_min_size(Pos2::new(replace_input.right() + 5.0, replace_input.top()), Vec2::new(71.0, 25.0));
         if Self::text_button(ui, replace_button, "Replace All", "replace-all", false) && !self.search_query.is_empty() {
-            self.replace_all_files();
+            self.confirm_replace_all = true;
         }
         let mut result_y = replace_input.bottom() + 16.0;
         if !self.search_query.is_empty() {
@@ -5930,6 +5933,24 @@ impl VSCodeClone {
             self.folder_dialog_open = false;
         }
         if ui.input(|i| i.key_pressed(Key::Escape)) { self.folder_dialog_open = false; }
+    }
+
+    fn draw_confirm_replace_all(&mut self, ui: &mut Ui, root: Rect) {
+        if !self.confirm_replace_all { return; }
+        let rect = Rect::from_center_size(root.center(), Vec2::new(430.0, 142.0));
+        let p = ui.painter().clone();
+        p.rect_filled(root, CornerRadius::ZERO, Color32::from_black_alpha(80));
+        p.rect_filled(rect, CornerRadius::same(5), PANEL_ALT);
+        p.rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, BORDER), StrokeKind::Inside);
+        p.text(rect.left_top() + Vec2::new(22.0, 30.0), Align2::LEFT_CENTER, "Replace all occurrences?", bold(14.0), FG);
+        p.text(rect.left_top() + Vec2::new(22.0, 59.0), Align2::LEFT_CENTER, format!("This will replace matches for '{}' across the workspace.", self.search_query), font(11.5), FG_DIM);
+        let cancel = Rect::from_min_size(Pos2::new(rect.right() - 104.0, rect.bottom() - 43.0), Vec2::new(82.0, 28.0));
+        let replace = Rect::from_min_size(Pos2::new(cancel.left() - 120.0, cancel.top()), Vec2::new(108.0, 28.0));
+        if Self::text_button(ui, cancel, "Cancel", "cancel-replace-all", false) || ui.input(|i| i.key_pressed(Key::Escape)) { self.confirm_replace_all = false; }
+        if Self::text_button(ui, replace, "Replace All", "confirm-replace-all", true) || (self.confirm_replace_all && ui.input(|i| i.key_pressed(Key::Enter))) {
+            self.replace_all_files();
+            self.confirm_replace_all = false;
+        }
     }
 
     fn draw_confirm_close(&mut self, ui: &mut Ui, root: Rect) {

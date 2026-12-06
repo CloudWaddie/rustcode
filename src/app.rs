@@ -149,6 +149,7 @@ struct EditorTab {
     settings_ui: bool,
     keybindings_ui: bool,
     language_override: Option<String>,
+    crlf: bool,
     modified_time: Option<std::time::SystemTime>,
     cursor_line: usize,
     cursor_col: usize,
@@ -165,6 +166,7 @@ impl EditorTab {
             settings_ui: false,
             keybindings_ui: false,
             language_override: None,
+            crlf: false,
             modified_time: None,
             cursor_line: 0,
             cursor_col: 0,
@@ -172,7 +174,9 @@ impl EditorTab {
     }
 
     fn file(path: PathBuf) -> Self {
-        let content = fs::read_to_string(&path).unwrap_or_default();
+        let raw_content = fs::read_to_string(&path).unwrap_or_default();
+        let crlf = raw_content.contains("\r\n");
+        let content = raw_content.replace("\r\n", "\n");
         let title = path.file_name().unwrap_or_default().to_string_lossy().to_string();
         Self {
             title,
@@ -183,6 +187,7 @@ impl EditorTab {
             settings_ui: false,
             keybindings_ui: false,
             language_override: None,
+            crlf,
             modified_time: fs::metadata(&path).and_then(|metadata| metadata.modified()).ok(),
             cursor_line: 0,
             cursor_col: 0,
@@ -199,6 +204,7 @@ impl EditorTab {
             settings_ui: false,
             keybindings_ui: false,
             language_override: None,
+            crlf: false,
             modified_time: None,
             cursor_line: 0,
             cursor_col: 0,
@@ -215,6 +221,7 @@ impl EditorTab {
             settings_ui: true,
             keybindings_ui: false,
             language_override: None,
+            crlf: false,
             modified_time: None,
             cursor_line: 0,
             cursor_col: 0,
@@ -231,6 +238,7 @@ impl EditorTab {
             settings_ui: false,
             keybindings_ui: true,
             language_override: None,
+            crlf: false,
             modified_time: None,
             cursor_line: 0,
             cursor_col: 0,
@@ -242,6 +250,10 @@ impl EditorTab {
     }
 }
 
+
+fn encoded_line_endings(content: &str, crlf: bool) -> String {
+    if crlf { content.replace('\n', "\r\n") } else { content.to_string() }
+}
 
 fn byte_index_at(text: &str, line: usize, col: usize) -> usize {
     let mut byte = 0;
@@ -1264,7 +1276,7 @@ impl VSCodeClone {
         for tab in &mut self.tabs {
             if !tab.welcome && tab.content != tab.saved {
                 if let Some(path) = &tab.path {
-                    if fs::write(path, &tab.content).is_ok() {
+                    if fs::write(path, encoded_line_endings(&tab.content, tab.crlf)).is_ok() {
                         tab.saved = tab.content.clone();
                     }
                 }
@@ -1292,7 +1304,7 @@ impl VSCodeClone {
                 tab.title = tab.path.as_ref().unwrap().file_name().unwrap_or_default().to_string_lossy().to_string();
             }
             if let Some(path) = tab.path.clone() {
-                if fs::write(&path, &tab.content).is_ok() {
+                if fs::write(&path, encoded_line_endings(&tab.content, tab.crlf)).is_ok() {
                     tab.saved = tab.content.clone();
                     tab.modified_time = fs::metadata(&path).and_then(|metadata| metadata.modified()).ok();
                     self.status_save_flash = 1.0;
@@ -1311,7 +1323,9 @@ impl VSCodeClone {
             if tab.modified_time == Some(modified) { continue; }
             let clean = tab.content == tab.saved;
             if clean {
-                if let Ok(content) = fs::read_to_string(&path) {
+                if let Ok(raw_content) = fs::read_to_string(&path) {
+                    tab.crlf = raw_content.contains("\r\n");
+                    let content = raw_content.replace("\r\n", "\n");
                     tab.content = content.clone();
                     tab.saved = content;
                 }
@@ -4618,7 +4632,14 @@ Log (Extension Host): No extension host running".to_string(),
             }
             p.text(Pos2::new(base - 318.0, rect.center().y - 1.5), Align2::LEFT_CENTER, format!("Spaces: {}", self.tab_size), font(12.0), FG_DIM);
             p.text(Pos2::new(base - 244.0, rect.center().y - 1.5), Align2::LEFT_CENTER, "UTF-8", font(12.0), FG_DIM);
-            p.text(Pos2::new(base - 193.0, rect.center().y - 1.5), Align2::LEFT_CENTER, "LF", font(12.0), FG_DIM);
+            let line_ending_rect = Rect::from_min_size(Pos2::new(base - 196.0, rect.top() + 3.0), Vec2::new(42.0, rect.height() - 6.0));
+            let line_ending_response = Self::hover_response(ui, line_ending_rect, "status-line-ending");
+            Self::paint_hover(ui, &line_ending_response, line_ending_rect, 3, 0x14);
+            let crlf = self.tabs.get(self.active_tab).is_some_and(|tab| tab.crlf);
+            if line_ending_response.clicked() {
+                if let Some(tab) = self.tabs.get_mut(self.active_tab).filter(|tab| !tab.welcome && !tab.settings_ui && !tab.keybindings_ui) { tab.crlf = !tab.crlf; }
+            }
+            p.text(Pos2::new(base - 193.0, rect.center().y - 1.5), Align2::LEFT_CENTER, if crlf { "CRLF" } else { "LF" }, font(12.0), FG_DIM);
             p.text(Pos2::new(base - 162.0, rect.center().y - 1.5), Align2::LEFT_CENTER, "{}", font(12.0), FG_DIM);
             let lang_rect = Rect::from_min_size(Pos2::new(base - 145.0, rect.top() + 3.0), Vec2::new(78.0, rect.height() - 6.0));
             let lang_response = Self::hover_response(ui, lang_rect, "status-language");
@@ -5727,7 +5748,7 @@ impl eframe::App for VSCodeClone {
             if let Ok(path) = rx.try_recv() {
                 let path = PathBuf::from(path);
                 if let Some(tab) = self.tabs.get_mut(self.active_tab).filter(|tab| !tab.welcome && !tab.settings_ui && !tab.keybindings_ui) {
-                    if fs::write(&path, &tab.content).is_ok() {
+                    if fs::write(&path, encoded_line_endings(&tab.content, tab.crlf)).is_ok() {
                         tab.saved = tab.content.clone();
                         tab.title = path.file_name().unwrap_or_default().to_string_lossy().to_string();
                         tab.modified_time = fs::metadata(&path).and_then(|metadata| metadata.modified()).ok();

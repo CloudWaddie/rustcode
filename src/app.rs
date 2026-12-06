@@ -6553,7 +6553,7 @@ impl VSCodeClone {
         Self::draw_icon_button(ui, more, icons::ELLIPSIS, "explorer-more", false);
 
         let section_y = rect.top() + 37.0;
-        p.text(Pos2::new(rect.left() + 17.0, section_y + 10.0), Align2::CENTER_CENTER, icons::CHEVRON_DOWN.to_string(), font(11.0), FG());
+        p.text(Pos2::new(rect.left() + 17.0, section_y + 10.0), Align2::CENTER_CENTER, icons::CHEVRON_DOWN.to_string(), font(13.0), FG());
         p.text(Pos2::new(rect.left() + 33.0, section_y + 10.0), Align2::LEFT_CENTER, self.workspace_name.clone(), bold(11.5), FG());
 
         let toolbar = [icons::NEW_FILE, icons::NEW_FOLDER, icons::REFRESH, icons::COLLAPSE_ALL];
@@ -6596,7 +6596,7 @@ impl VSCodeClone {
                 let edit = egui::TextEdit::singleline(&mut self.new_file_name)
                     .frame(Frame::NONE)
                     .margin(Margin::ZERO)
-                    .font(font(11.5))
+                    .font(font(13.0))
                     .text_color(FG())
                     .desired_width(input_rect.width());
                 let out = ui.add(edit);
@@ -6642,14 +6642,14 @@ impl VSCodeClone {
             if row.is_dir {
                 let expanded = self.expanded.contains(&row.path);
                 p.text(Pos2::new(row_rect.left() + indent, row_rect.center().y), Align2::CENTER_CENTER, if expanded { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT }.to_string(), font(10.5), FG_DIM());
-                p.text(Pos2::new(row_rect.left() + indent + 15.0, row_rect.center().y), Align2::LEFT_CENTER, row.name.clone(), font(11.5), FG());
+                p.text(Pos2::new(row_rect.left() + indent + 15.0, row_rect.center().y), Align2::LEFT_CENTER, row.name.clone(), font(13.0), FG());
             } else {
                 let (icon, icon_color) = file_icon(&row.name);
                 p.text(Pos2::new(row_rect.left() + indent - 3.0, row_rect.center().y), Align2::CENTER_CENTER, icon.to_string(), seti_font(18.0), icon_color);
                 let relative = row.path.strip_prefix(&self.workspace).unwrap_or(&row.path).to_string_lossy().replace('\\', "/");
                 let git_badge = git_badges.get(&relative).copied();
                 let text_color = if selected { FG_BRIGHT() } else { git_badge.map(|(_, color)| color).unwrap_or(FG()) };
-                p.text(Pos2::new(row_rect.left() + indent + 11.0, row_rect.center().y), Align2::LEFT_CENTER, row.name.clone(), font(11.5), text_color);
+                p.text(Pos2::new(row_rect.left() + indent + 11.0, row_rect.center().y), Align2::LEFT_CENTER, row.name.clone(), font(13.0), text_color);
                 if let Some((badge, color)) = git_badge {
                     p.text(row_rect.right_center() + Vec2::new(-9.0, 0.0), Align2::RIGHT_CENTER, badge.to_string(), bold(9.5), color);
                 }
@@ -6688,7 +6688,7 @@ impl VSCodeClone {
                 let item = Rect::from_min_size(Pos2::new(menu_rect.left() + 4.0, menu_rect.top() + 5.0 + i as f32 * 26.0), Vec2::new(menu_rect.width() - 8.0, 24.0));
                 let response = Self::hover_response(ui, item, &format!("explorer-menu-{i}"));
                 Self::paint_hover(ui, &response, item, 3, 0x18);
-                p.text(item.left_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER, *label, font(11.5), FG());
+                p.text(item.left_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER, *label, font(13.0), FG());
                 if response.clicked() { menu_action = Some((menu_path.clone(), *action)); }
             }
             if ui.input(|i| i.pointer.any_click()) {
@@ -6731,7 +6731,7 @@ impl VSCodeClone {
         Self::paint_hover(ui, &response, header, 0, 0x10);
         if response.clicked() { self.outline_expanded = !self.outline_expanded; }
         p.text(header.left_center() + Vec2::new(16.0, 0.0), Align2::CENTER_CENTER, if self.outline_expanded { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT }.to_string(), font(10.5), FG_DIM());
-        p.text(header.left_center() + Vec2::new(33.0, 0.0), Align2::LEFT_CENTER, "Outline", font(11.5), FG_DIM());
+        p.text(header.left_center() + Vec2::new(33.0, 0.0), Align2::LEFT_CENTER, "Outline", font(13.0), FG_DIM());
         if self.outline_expanded {
             let active_symbol_document = self.tabs.get(self.active_tab).and_then(|tab| tab.path.clone()).filter(|path| path_lsp_language(path).is_some());
             if let Some(path) = active_symbol_document.clone() {
@@ -6798,8 +6798,8 @@ impl VSCodeClone {
                         "keyword" => (icons::SYMBOL_KEYWORD, FG_DIM()),
                         _ => (icons::SYMBOL_VARIABLE, Color32::from_rgb(0x9c, 0xdc, 0xfe)),
                     };
-                    p.text(row.left_center() + Vec2::new(indentation - 4.0, 0.0), Align2::CENTER_CENTER, glyph.to_string(), font(11.0), icon_color);
-                    p.text(row.left_center() + Vec2::new(indentation + 9.0, 0.0), Align2::LEFT_CENTER, name, font(11.0), FG());
+                    p.text(row.left_center() + Vec2::new(indentation - 4.0, 0.0), Align2::CENTER_CENTER, glyph.to_string(), font(13.0), icon_color);
+                    p.text(row.left_center() + Vec2::new(indentation + 9.0, 0.0), Align2::LEFT_CENTER, name, font(13.0), FG());
                     if response.clicked() {
                         if let Some(tab) = self.tabs.get_mut(self.active_tab) { tab.cursor_line = line_index; tab.cursor_col = 0; }
                         self.editor_scroll_target = Some((line_index as f32 * editor_line_height() - 95.0).max(0.0));
@@ -6832,7 +6832,7 @@ impl VSCodeClone {
             }
         }
         p.text(timeline_header.left_center() + Vec2::new(16.0, 0.0), Align2::CENTER_CENTER, if self.timeline_expanded { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT }.to_string(), font(10.5), FG_DIM());
-        p.text(timeline_header.left_center() + Vec2::new(33.0, 0.0), Align2::LEFT_CENTER, "Timeline", font(11.5), FG_DIM());
+        p.text(timeline_header.left_center() + Vec2::new(33.0, 0.0), Align2::LEFT_CENTER, "Timeline", font(13.0), FG_DIM());
         if self.timeline_expanded {
             if self.timeline_cache.is_empty() {
                 p.text(Pos2::new(rect.left() + 27.0, timeline_header.bottom() + 18.0), Align2::LEFT_CENTER, "No timeline entries", font(10.5), FG_DIM());
@@ -7014,7 +7014,7 @@ impl VSCodeClone {
         p.text(Pos2::new(rect.left() + 16.0, rect.top() + 18.0), Align2::LEFT_CENTER, "Source Control", bold(12.5), FG());
         let status = self.git_status();
         if status.trim().is_empty() {
-            p.text(Pos2::new(rect.left() + 16.0, rect.top() + 56.0), Align2::LEFT_CENTER, "No source control providers registered.", font(11.5), FG_DIM());
+            p.text(Pos2::new(rect.left() + 16.0, rect.top() + 56.0), Align2::LEFT_CENTER, "No source control providers registered.", font(13.0), FG_DIM());
             return;
         }
         let branch_button = Rect::from_min_size(Pos2::new(rect.left() + 14.0, rect.top() + 36.0), Vec2::new(rect.width() - 28.0, 22.0));
@@ -7068,7 +7068,7 @@ impl VSCodeClone {
         p.rect_filled(input, CornerRadius::same(2), BG());
         p.rect_stroke(input, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER()), StrokeKind::Inside);
         ui.scope_builder(UiBuilder::new().max_rect(input.shrink2(Vec2::new(8.0, 5.0))).layout(Layout::top_down(Align::Min)), |ui| {
-            ui.add(egui::TextEdit::multiline(&mut self.git_commit_message).frame(Frame::NONE).margin(Margin::ZERO).font(font(11.0)).text_color(FG()).hint_text("Message").desired_width(input.width() - 16.0).desired_rows(2));
+            ui.add(egui::TextEdit::multiline(&mut self.git_commit_message).frame(Frame::NONE).margin(Margin::ZERO).font(font(13.0)).text_color(FG()).hint_text("Message").desired_width(input.width() - 16.0).desired_rows(2));
         });
         let commit_rect = Rect::from_min_size(Pos2::new(input.left(), input.bottom() + 7.0), Vec2::new(input.width(), 24.0));
         let ctrl_enter_commit = ui.input(|i| i.events.iter().any(|event| matches!(event, egui::Event::Key { key: Key::Enter, pressed: true, modifiers, .. } if modifiers.ctrl && !modifiers.shift)));
@@ -7135,7 +7135,7 @@ impl VSCodeClone {
             let status_color = if line.starts_with(" M") || line.starts_with("M") { Color32::from_rgb(0xd7,0xba,0x7d) } else { Color32::from_rgb(0x7d,0xb5,0x88) };
             let (file_glyph, file_color) = file_icon(path_text);
             p.text(row.left_center() + Vec2::new(14.0, 0.0), Align2::CENTER_CENTER, file_glyph.to_string(), seti_font(12.0), file_color);
-            p.text(row.left_center() + Vec2::new(26.0, 0.0), Align2::LEFT_CENTER, path_text.to_string(), font(11.0), FG());
+            p.text(row.left_center() + Vec2::new(26.0, 0.0), Align2::LEFT_CENTER, path_text.to_string(), font(13.0), FG());
             p.text(row.right_center() + Vec2::new(-10.0, 0.0), Align2::RIGHT_CENTER, line.chars().take(2).collect::<String>().trim().to_string(), font(10.0), status_color);
             let discard_rect = Rect::from_center_size(row.right_center() + Vec2::new(-52.0, 0.0), Vec2::splat(17.0));
             let discard_response = Self::hover_response(ui, discard_rect, &format!("git-discard-{staged_section}-{line}"));
@@ -7167,7 +7167,7 @@ impl VSCodeClone {
                 let row = Rect::from_min_size(Pos2::new(rect.left() + 8.0, y), Vec2::new(rect.width() - 16.0, 21.0));
                 let response = Self::hover_response(ui, row, &format!("git-commit-{heading}-{hash}"));
                 Self::paint_hover(ui, &response, row, 3, 0x12);
-                p.text(row.left_center() + Vec2::new(12.0, 0.0), Align2::LEFT_CENTER, subject, font(11.0), FG());
+                p.text(row.left_center() + Vec2::new(12.0, 0.0), Align2::LEFT_CENTER, subject, font(13.0), FG());
                 p.text(row.right_center() + Vec2::new(-10.0, 0.0), Align2::RIGHT_CENTER, hash, font(10.0), FG_DIM());
                 y += 21.0;
             }
@@ -7209,7 +7209,7 @@ impl VSCodeClone {
                 let dot_color = if index == 0 { Color32::from_rgb(0x4e, 0x94, 0xce) } else { Color32::from_rgb(0x85, 0x88, 0x89) };
                 p.circle_filled(Pos2::new(line_x, row.center().y), 3.5, dot_color);
                 if index == 0 { p.circle_stroke(Pos2::new(line_x, row.center().y), 5.5, Stroke::new(1.0, dot_color)); }
-                p.text(row.left_center() + Vec2::new(24.0, 0.0), Align2::LEFT_CENTER, subject.chars().take(42).collect::<String>(), font(11.0), FG());
+                p.text(row.left_center() + Vec2::new(24.0, 0.0), Align2::LEFT_CENTER, subject.chars().take(42).collect::<String>(), font(13.0), FG());
                 p.text(row.right_center() + Vec2::new(-10.0, 0.0), Align2::RIGHT_CENTER, hash, font(9.5), FG_DIM());
                 y += row_h;
             }
@@ -7223,7 +7223,7 @@ impl VSCodeClone {
         p.rect_filled(input, CornerRadius::same(2), BG());
         p.rect_stroke(input, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER()), StrokeKind::Inside);
         ui.scope_builder(UiBuilder::new().max_rect(input.shrink2(Vec2::new(6.0, 2.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
-            let response = ui.add(egui::TextEdit::singleline(&mut self.search_query).frame(Frame::NONE).margin(Margin::ZERO).font(font(11.5)).text_color(FG()).hint_text("Search"));
+            let response = ui.add(egui::TextEdit::singleline(&mut self.search_query).frame(Frame::NONE).margin(Margin::ZERO).font(font(13.0)).text_color(FG()).hint_text("Search"));
             if self.search_focus { response.request_focus(); self.search_focus = false; }
         });
         for (i, icon) in [icons::CASE_SENSITIVE, icons::WHOLE_WORD, icons::REGEX].iter().enumerate() {
@@ -7243,7 +7243,7 @@ impl VSCodeClone {
         p.rect_filled(replace_input, CornerRadius::same(2), BG());
         p.rect_stroke(replace_input, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER()), StrokeKind::Inside);
         ui.scope_builder(UiBuilder::new().max_rect(replace_input.shrink2(Vec2::new(6.0, 2.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
-            let response = ui.add(egui::TextEdit::singleline(&mut self.replace_query).frame(Frame::NONE).margin(Margin::ZERO).font(font(11.5)).text_color(FG()).hint_text("Replace"));
+            let response = ui.add(egui::TextEdit::singleline(&mut self.replace_query).frame(Frame::NONE).margin(Margin::ZERO).font(font(13.0)).text_color(FG()).hint_text("Replace"));
             if self.search_replace_focus { response.request_focus(); self.search_replace_focus = false; }
         });
         let replace_button = Rect::from_min_size(Pos2::new(replace_input.right() + 5.0, replace_input.top()), Vec2::new(71.0, 25.0));
@@ -7263,7 +7263,7 @@ impl VSCodeClone {
         let mut result_y = if self.search_replace_open { replace_input.bottom() + 68.0 } else { input.bottom() + 12.0 };
         if !self.search_query.is_empty() {
             let results = self.reference_results.clone().unwrap_or_else(|| self.search_files());
-            p.text(Pos2::new(rect.left() + 16.0, result_y), Align2::LEFT_CENTER, format!("{} results in {} files", results.len(), results.iter().map(|r| r.0.clone()).collect::<HashSet<_>>().len()), font(11.0), FG_DIM());
+            p.text(Pos2::new(rect.left() + 16.0, result_y), Align2::LEFT_CENTER, format!("{} results in {} files", results.len(), results.iter().map(|r| r.0.clone()).collect::<HashSet<_>>().len()), font(13.0), FG_DIM());
             result_y += 21.0;
             let mut current_file: Option<PathBuf> = None;
             let mut shown = 0usize;
@@ -7290,7 +7290,7 @@ impl VSCodeClone {
                 let response = Self::hover_response(ui, rr, &format!("search-result-{path:?}-{line_no}"));
                 Self::paint_hover(ui, &response, rr, 3, 0x14);
                 p.text(rr.left_center() + Vec2::new(48.0, 0.0), Align2::LEFT_CENTER, line_no.to_string(), font(10.0), FG_DIM());
-                p.text(rr.left_center() + Vec2::new(78.0, 0.0), Align2::LEFT_CENTER, line.trim().chars().take(34).collect::<String>(), font(11.0), FG());
+                p.text(rr.left_center() + Vec2::new(78.0, 0.0), Align2::LEFT_CENTER, line.trim().chars().take(34).collect::<String>(), font(13.0), FG());
                 if response.clicked() {
                     self.open_file(path.clone());
                     if let Some(tab) = self.tabs.get_mut(self.active_tab) {
@@ -7392,7 +7392,7 @@ impl VSCodeClone {
         let input = Rect::from_min_size(Pos2::new(rect.left() + 16.0, rect.top() + 38.0), Vec2::new(rect.width() - 32.0, 25.0));
         p.rect_filled(input, CornerRadius::same(3), PANEL_ALT());
         ui.scope_builder(UiBuilder::new().max_rect(input.shrink2(Vec2::new(8.0, 3.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
-            ui.add(egui::TextEdit::singleline(&mut self.extensions_query).frame(Frame::NONE).margin(Margin::ZERO).font(font(11.5)).text_color(FG()).hint_text("Search Extensions in Marketplace").desired_width(input.width()));
+            ui.add(egui::TextEdit::singleline(&mut self.extensions_query).frame(Frame::NONE).margin(Margin::ZERO).font(font(13.0)).text_color(FG()).hint_text("Search Extensions in Marketplace").desired_width(input.width()));
         });
         p.rect_stroke(input, CornerRadius::same(3), Stroke::new(1.0, INPUT_BORDER()), StrokeKind::Inside);
         p.text(Pos2::new(input.right() - 14.0, input.center().y), Align2::CENTER_CENTER, icons::FILTER.to_string(), font(12.0), FG_DIM());
@@ -7531,14 +7531,14 @@ impl VSCodeClone {
                     p.rect_filled(icon_rect, CornerRadius::same(5), Color32::from_rgb(0x2f, 0x79, 0xa5));
                     p.text(icon_rect.center(), Align2::CENTER_CENTER, icons::EXTENSIONS.to_string(), font(16.0), Color32::WHITE);
                 }
-                let name_width = ui.fonts_mut(|fonts| fonts.layout_no_wrap(name.clone(), font(11.5), FG()).size().x);
+                let name_width = ui.fonts_mut(|fonts| fonts.layout_no_wrap(name.clone(), font(13.0), FG()).size().x);
                 let max_name_width = row.width() - 53.0 - 70.0;
                 let display_name = if name_width > max_name_width {
                     let mut truncated = name.clone();
-                    while truncated.len() > 3 && ui.fonts_mut(|fonts| fonts.layout_no_wrap(format!("{truncated}..."), font(11.5), FG()).size().x) > max_name_width { truncated.pop(); }
+                    while truncated.len() > 3 && ui.fonts_mut(|fonts| fonts.layout_no_wrap(format!("{truncated}..."), font(13.0), FG()).size().x) > max_name_width { truncated.pop(); }
                     format!("{truncated}...")
                 } else { name.clone() };
-                p.text(row.left_top() + Vec2::new(53.0, 11.0), Align2::LEFT_CENTER, display_name, font(11.5), FG());
+                p.text(row.left_top() + Vec2::new(53.0, 11.0), Align2::LEFT_CENTER, display_name, font(13.0), FG());
                 let desc_width_max = row.width() - 53.0 - 70.0;
                 let mut desc = description.clone();
                 while desc.len() > 3 && ui.fonts_mut(|fonts| fonts.layout_no_wrap(format!("{desc}..."), font(10.0), FG_DIM()).size().x) > desc_width_max { desc.pop(); }
@@ -7639,7 +7639,7 @@ impl VSCodeClone {
     fn draw_simple_sidebar(&mut self, ui: &mut Ui, rect: Rect, title: &str, body: &str) {
         let p = ui.painter().clone();
         p.text(Pos2::new(rect.left() + 16.0, rect.top() + 18.0), Align2::LEFT_CENTER, title, bold(12.5), FG());
-        p.text(Pos2::new(rect.left() + 16.0, rect.top() + 56.0), Align2::LEFT_CENTER, body, font(11.5), FG_DIM());
+        p.text(Pos2::new(rect.left() + 16.0, rect.top() + 56.0), Align2::LEFT_CENTER, body, font(13.0), FG_DIM());
     }
 
     fn draw_editor_group(&mut self, ui: &mut Ui, rect: Rect, group: usize) {

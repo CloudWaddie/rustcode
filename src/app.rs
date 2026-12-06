@@ -6243,6 +6243,11 @@ impl VSCodeClone {
                 ("Tasks: Run Test Task", "test-task"),
                 ("View: Focus Extensions", "extensions"),
                 ("Format Document", "format-document"),
+                ("Edit: Trim Trailing Whitespace", "trim-whitespace"),
+                ("File: Reopen Closed Editor", "reopen-closed"),
+                ("View: Toggle Word Wrap", "word-wrap"),
+                ("View: Toggle Minimap", "minimap"),
+                ("Selection: Select Line", "select-line"),
                 ("Go to Definition", "go-definition"),
                 ("References: Find All References", "find-references"),
                 ("Rename Symbol", "rename-symbol"),
@@ -6438,6 +6443,13 @@ impl VSCodeClone {
                 "keybindings" => self.open_keybindings(),
                 "language-mode" => self.language_menu_open = true,
                 "format-document" => self.format_active_document(),
+                "trim-whitespace" => self.trim_trailing_whitespace(),
+                "reopen-closed" => {
+                    if let Some(path) = self.closed_files.pop().filter(|path| path.is_file()) { self.open_file(path); }
+                }
+                "word-wrap" => { self.word_wrap = !self.word_wrap; self.save_user_settings(); }
+                "minimap" => { self.minimap_enabled = !self.minimap_enabled; self.save_user_settings(); }
+                "select-line" => self.select_line_pending = true,
                 "go-definition" => self.go_to_definition(),
                 "find-references" => self.find_references(),
                 "rename-symbol" => self.open_symbol_rename(),

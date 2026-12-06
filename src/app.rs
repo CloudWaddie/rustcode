@@ -7639,7 +7639,7 @@ impl VSCodeClone {
             for message in client.poll() {
                 if let Some((path, diagnostics)) = lsp_publish_diagnostics(&message) {
                     self.lsp_diagnostics.insert(path, diagnostics);
-                } else {
+                } else if message.get("method").is_none() || message.get("id").is_some() {
                     self.lsp_suspended_messages.entry(language.clone()).or_default().push(message);
                 }
             }

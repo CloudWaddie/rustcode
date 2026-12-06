@@ -2674,6 +2674,11 @@ impl VSCodeClone {
                 "workbench.action.tasks.build" => build_task = true,
                 "workbench.action.debug.start" => start_debug = true,
                 "workbench.action.debug.run" => run_without_debug = true,
+                "workbench.view.explorer" => { self.activity = Activity::Explorer; self.sidebar_visible = true; }
+                "workbench.view.search" => { self.activity = Activity::Search; self.sidebar_visible = true; }
+                "workbench.view.scm" => { self.activity = Activity::SourceControl; self.sidebar_visible = true; }
+                "workbench.view.debug" => { self.activity = Activity::Run; self.sidebar_visible = true; }
+                "workbench.view.extensions" => { self.activity = Activity::Extensions; self.sidebar_visible = true; }
                 "workbench.action.openSettings" => settings = true,
                 "workbench.action.openGlobalKeybindings" => keybindings = true,
                 "workbench.action.newWindow" => new_window = true,

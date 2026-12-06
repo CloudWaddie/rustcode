@@ -6591,7 +6591,7 @@ impl VSCodeClone {
                     }
                 }
                 if self.custom_setting("editor.colorDecorators", true) {
-                    for (column, color) in hex_color_spans(text) {
+                    for (column, _, color) in hex_color_spans(text) {
                         let x = rect.left() + gutter_w + column as f32 * indent_char_w - 11.0;
                         let swatch = Rect::from_center_size(Pos2::new(x, y), Vec2::new(10.0, 10.0));
                         p.rect_filled(swatch, CornerRadius::same(2), color);
@@ -9828,10 +9828,13 @@ impl VSCodeClone {
         }
         if let Some(color) = chosen {
             if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-                let line_start: usize = tab.content.lines().take(target_line).map(|line| line.len() + 1).sum();
-                let start = line_start + target_col;
-                let end = (start + 7).min(tab.content.len());
-                if end <= tab.content.len() {
+                let start = byte_index_at(&tab.content, target_line, target_col);
+                let span_len = tab.content.lines().nth(target_line)
+                    .and_then(|line| hex_color_spans(line).into_iter().find(|(column, _, _)| *column == target_col))
+                    .map(|(_, length, _)| length)
+                    .unwrap_or(7);
+                let end = (start + span_len).min(tab.content.len());
+                if start <= end && end <= tab.content.len() {
                     let rgb = format!("#{:02x}{:02x}{:02x}", color.r(), color.g(), color.b());
                     tab.content.replace_range(start..end, &rgb);
                     self.last_edit_at = Some(std::time::Instant::now());
@@ -11027,16 +11030,30 @@ impl VSCodeClone {
     }
 }
 
-fn hex_color_spans(line: &str) -> Vec<(usize, Color32)> {
+fn hex_color_spans(line: &str) -> Vec<(usize, usize, Color32)> {
     let chars: Vec<char> = line.chars().collect();
     let mut out = Vec::new();
     for index in 0..chars.len() {
-        if chars[index] != '#' || index + 6 >= chars.len() { continue; }
-        let hex: String = chars[index + 1..index + 7].iter().collect();
-        if hex.chars().all(|ch| ch.is_ascii_hexdigit()) {
-            let value = u32::from_str_radix(&hex, 16).unwrap_or(0);
-            out.push((index, Color32::from_rgb(((value >> 16) & 0xff) as u8, ((value >> 8) & 0xff) as u8, (value & 0xff) as u8)));
-        }
+        if chars[index] != '#' { continue; }
+        let length = chars.iter().skip(index + 1).take_while(|ch| ch.is_ascii_hexdigit()).take(8).count();
+        if !matches!(length, 3 | 4 | 6 | 8) { continue; }
+        let hex: String = chars[index + 1..index + 1 + length].iter().collect();
+        let (r, g, b, a) = match length {
+            3 | 4 => {
+                let value = u32::from_str_radix(&hex[..3], 16).unwrap_or(0);
+                let r = (((value >> 8) & 0xf) * 17) as u8;
+                let g = (((value >> 4) & 0xf) * 17) as u8;
+                let b = ((value & 0xf) * 17) as u8;
+                let a = if length == 4 { (u32::from_str_radix(&hex[3..4], 16).unwrap_or(15) * 17) as u8 } else { 255 };
+                (r, g, b, a)
+            }
+            _ => {
+                let value = u32::from_str_radix(&hex[..6], 16).unwrap_or(0);
+                let a = if length == 8 { u32::from_str_radix(&hex[6..8], 16).unwrap_or(255) as u8 } else { 255 };
+                (((value >> 16) & 0xff) as u8, ((value >> 8) & 0xff) as u8, (value & 0xff) as u8, a)
+            }
+        };
+        out.push((index, length + 1, Color32::from_rgba_unmultiplied(r, g, b, a)));
     }
     out
 }

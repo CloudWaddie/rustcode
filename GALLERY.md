@@ -11,7 +11,7 @@ python3 scripts/capture_gallery.py
 python3 scripts/update_gallery.py
 ```
 
-Currently indexed comparisons: **61**
+Currently indexed comparisons: **63**
 
 ## Workbench and navigation
 
@@ -32,6 +32,12 @@ Comparison key: `quick-open`
 ![Command Palette commands](docs/gallery/command-palette.png)
 
 Comparison key: `command-palette`
+
+### Editor context menu
+
+![Editor context menu](docs/gallery/editor-context-menu.png)
+
+Comparison key: `editor-context-menu`
 
 ### Split editor groups
 
@@ -380,6 +386,12 @@ Comparison key: `git-merge-conflict`
 Comparison key: `file-picker`
 
 ## Additional comparisons
+
+### Side-by-side working tree diff
+
+![Side-by-side working tree diff](docs/gallery/diff-editor.png)
+
+Comparison key: `diff-editor`
 
 ### About modal dialog
 

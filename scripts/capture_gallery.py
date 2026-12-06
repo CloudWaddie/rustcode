@@ -234,7 +234,7 @@ SCENARIOS = [
     ("source-control-sidebar", "Source Control sidebar", [("key", "ctrl+shift+g"), ("sleep", 0.5)]),
     ("git-clean", "Git clean source control state", [("key", "ctrl+shift+g"), ("sleep", 0.8)]),
     ("editor-context-menu", "Editor right-click context menu", open_file("sample.rs") + [("rightclick", (700, 300)), ("sleep", 0.7)]),
-    ("diff-editor", "Side-by-side working tree diff", open_file("sample.rs") + [("key", "ctrl+shift+g"), ("sleep", 0.7), ("click", (180, 253)), ("sleep", 1.0)]),
+    ("diff-editor", "Side-by-side working tree diff", open_file("sample.rs") + [("key", "ctrl+shift+g"), ("sleep", 0.7), ("click", (150, 240)), ("sleep", 1.2)]),
     ("git-dirty", "Git dirty file state", [("key", "ctrl+shift+g"), ("sleep", 0.8)]),
     ("git-staged", "Git staged change state", [("key", "ctrl+shift+g"), ("sleep", 0.8)]),
     ("git-ahead", "Git ahead outgoing commit state", [("key", "ctrl+shift+g"), ("sleep", 0.8)]),

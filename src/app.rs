@@ -4557,17 +4557,6 @@ Log (Extension Host): No extension host running".to_string(),
         hline(&p, input, input.top(), INPUT_BORDER);
         if let Some(tab) = self.tabs.get(self.active_tab).filter(|t| !t.welcome) {
             let chip = Rect::from_min_size(Pos2::new(input.left() + 6.0, input.top() + 9.0), Vec2::new(106.0, 24.0));
-            // Dashed attachment border.
-            for x in (chip.left() as i32..chip.right() as i32).step_by(5) {
-                let x = x as f32;
-                p.line_segment([Pos2::new(x, chip.top()), Pos2::new((x + 2.5).min(chip.right()), chip.top())], Stroke::new(1.0, FG_DISABLED));
-                p.line_segment([Pos2::new(x, chip.bottom()), Pos2::new((x + 2.5).min(chip.right()), chip.bottom())], Stroke::new(1.0, FG_DISABLED));
-            }
-            for y in (chip.top() as i32..chip.bottom() as i32).step_by(5) {
-                let y = y as f32;
-                p.line_segment([Pos2::new(chip.left(), y), Pos2::new(chip.left(), (y + 2.5).min(chip.bottom()))], Stroke::new(1.0, FG_DISABLED));
-                p.line_segment([Pos2::new(chip.right(), y), Pos2::new(chip.right(), (y + 2.5).min(chip.bottom()))], Stroke::new(1.0, FG_DISABLED));
-            }
             p.text(chip.left_center() + Vec2::new(13.0, 0.0), Align2::CENTER_CENTER, icons::ADD.to_string(), font(13.0), FG_DIM);
             p.text(chip.left_center() + Vec2::new(36.0, 0.0), Align2::CENTER_CENTER, icons::INFO.to_string(), font(13.0), Color32::from_rgb(0x51,0x9a,0xba));
             p.text(chip.left_center() + Vec2::new(52.0, 0.0), Align2::LEFT_CENTER, tab.title.clone(), italic(11.0), FG);

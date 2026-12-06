@@ -8791,6 +8791,10 @@ impl VSCodeClone {
                             Key::ArrowUp => bytes.extend_from_slice(b"\x1b[1;5A"),
                             Key::ArrowDown => bytes.extend_from_slice(b"\x1b[1;5B"),
                             Key::Backspace => bytes.push(0x17),
+                            Key::ArrowLeft => bytes.extend_from_slice(b"\x1b[1;5D"),
+                            Key::ArrowRight => bytes.extend_from_slice(b"\x1b[1;5C"),
+                            Key::ArrowUp => bytes.extend_from_slice(b"\x1b[1;5A"),
+                            Key::ArrowDown => bytes.extend_from_slice(b"\x1b[1;5B"),
                             Key::Delete => bytes.extend_from_slice(b"\x1b[3;5~"),
                             Key::Insert => {
                                 let copied = self.terminal_selected_text().filter(|text| !text.is_empty()).or_else(|| {

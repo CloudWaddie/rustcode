@@ -11756,6 +11756,77 @@ fn highlight_job(text: &str, extension: &str) -> egui::text::LayoutJob {
         if cursor < text.len() { push_section(&mut job, cursor, text.len(), EDITOR_FG); }
         return job;
     }
+    if matches!(extension, "html" | "xml" | "svg") {
+        let bytes = text.as_bytes();
+        let mut cursor = 0usize;
+        while cursor < bytes.len() {
+            if bytes[cursor] == b'<' {
+                if cursor + 3 < bytes.len() && &bytes[cursor..cursor + 4] == b"<!--" {
+                    let end = text[cursor + 4..].find("-->").map(|relative| cursor + 4 + relative + 3).unwrap_or(bytes.len());
+                    push_section(&mut job, cursor, end, SYN_COMMENT);
+                    cursor = end;
+                    continue;
+                }
+                let tag_start = cursor;
+                let mut end = cursor + 1;
+                let mut quote = 0u8;
+                while end < bytes.len() {
+                    let byte = bytes[end];
+                    if quote != 0 {
+                        if byte == quote && bytes.get(end.wrapping_sub(1)) != Some(&92u8) { quote = 0; }
+                    } else if byte == 34u8 || byte == 39u8 {
+                        quote = byte;
+                    } else if byte == b'>' {
+                        end += 1;
+                        break;
+                    }
+                    end += 1;
+                }
+                end = end.min(bytes.len());
+                push_section(&mut job, tag_start, (tag_start + 1).min(end), SYN_OPERATOR);
+                let mut inner = tag_start + 1;
+                if inner < end && bytes[inner] == b'/' {
+                    push_section(&mut job, inner, inner + 1, SYN_OPERATOR);
+                    inner += 1;
+                }
+                let name_start = inner;
+                while inner < end && (bytes[inner].is_ascii_alphanumeric() || matches!(bytes[inner], b'-' | b'_' | b':')) { inner += 1; }
+                if inner > name_start { push_section(&mut job, name_start, inner, SYN_KEYWORD); }
+                while inner < end {
+                    while inner < end && bytes[inner].is_ascii_whitespace() { inner += 1; }
+                    if inner >= end { break; }
+                    if bytes[inner] == b'>' || (bytes[inner] == b'/' && bytes.get(inner + 1) == Some(&b'>')) {
+                        push_section(&mut job, inner, end, SYN_OPERATOR);
+                        break;
+                    }
+                    if bytes[inner] == 34u8 || bytes[inner] == 39u8 {
+                        let quote = bytes[inner];
+                        let string_start = inner;
+                        inner += 1;
+                        while inner < end && bytes[inner] != quote { inner += 1; }
+                        inner = (inner + 1).min(end);
+                        push_section(&mut job, string_start, inner, SYN_STRING);
+                        continue;
+                    }
+                    if bytes[inner] == b'=' {
+                        push_section(&mut job, inner, inner + 1, SYN_OPERATOR);
+                        inner += 1;
+                        continue;
+                    }
+                    let attribute_start = inner;
+                    while inner < end && !bytes[inner].is_ascii_whitespace() && !matches!(bytes[inner], b'=' | b'>' | b'/') { inner += 1; }
+                    if inner > attribute_start { push_section(&mut job, attribute_start, inner, SYN_VARIABLE); }
+                    else { inner += 1; }
+                }
+                cursor = end;
+            } else {
+                let text_start = cursor;
+                while cursor < bytes.len() && bytes[cursor] != b'<' { cursor += 1; }
+                push_section(&mut job, text_start, cursor, EDITOR_FG);
+            }
+        }
+        return job;
+    }
     let keywords: &[&str] = match extension {
         "rs" => &["fn", "let", "mut", "pub", "struct", "enum", "impl", "use", "mod", "match", "if", "else", "for", "while", "loop", "return", "const", "static", "trait", "where", "async", "await", "move", "self", "Self", "crate"],
         "md" => &[],

@@ -1691,6 +1691,24 @@ impl VSCodeClone {
 
     fn draw_icon_button_sized(ui: &mut Ui, rect: Rect, icon: char, salt: &str, active: bool, size: f32) -> bool {
         let response = Self::hover_response(ui, rect, salt);
+        let tooltip = match salt {
+            "nav-0" => "Go Back",
+            "nav-1" => "Go Forward",
+            "layout-1" => "Toggle Primary Side Bar",
+            "layout-2" => "Toggle Panel",
+            "layout-3" => "Toggle Chat",
+            "panel-maximize" => "Maximize Panel",
+            "panel-close" => "Close Panel",
+            "terminal-new" => "Create New Terminal",
+            "terminal-clear" => "Clear Terminal",
+            "replace-next" => "Replace Next",
+            "replace-all-editor" => "Replace All",
+            _ if salt.starts_with("find-mode-0") => "Match Case",
+            _ if salt.starts_with("find-mode-1") => "Match Whole Word",
+            _ if salt.starts_with("find-mode-2") => "Use Regular Expression",
+            _ => "",
+        };
+        if !tooltip.is_empty() { response.clone().on_hover_text(tooltip); }
         Self::paint_hover(ui, &response, rect, 4, 0x18);
         if active {
             ui.painter().rect_filled(rect, CornerRadius::same(4), ACTIVE);

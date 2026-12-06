@@ -1138,6 +1138,7 @@ impl VSCodeClone {
                 if let egui::Event::Key { key, pressed: true, modifiers, .. } = event {
                     if modifiers.ctrl && *key == Key::S { save = true; }
                     if modifiers.ctrl && modifiers.shift && *key == Key::P { palette = true; palette_command_mode = true; }
+                    if modifiers.ctrl && !modifiers.shift && *key == Key::O { self.open_file_picker(); }
                     if modifiers.ctrl && !modifiers.shift && *key == Key::P { palette = true; }
                     if modifiers.ctrl && *key == Key::B { sidebar = true; }
                     if modifiers.ctrl && *key == Key::J { panel = true; }
@@ -3927,9 +3928,11 @@ Log (Extension Host): No extension host running".to_string(),
         }
         if let Some(action) = clicked_action {
             match action.as_str() {
-                "Save" | "Save All" => self.save_active(),
-                "Command Palette..." => self.command_palette = true,
-                "Toggle Side Bar" | "Explorer" => self.sidebar_visible = !self.sidebar_visible,
+                "Save" => self.save_active(),
+                "Save All" => self.save_all(),
+                "Command Palette..." => { self.command_palette = true; self.command_query = ">".into(); self.command_selected = 0; }
+                "Toggle Side Bar" => self.sidebar_visible = !self.sidebar_visible,
+                "Explorer" => { self.activity = Activity::Explorer; self.sidebar_visible = true; }
                 "Toggle Panel" => self.panel_visible = !self.panel_visible,
                 "Close Editor" => { let ix = self.active_tab; self.close_tab(ix); }
                 "Search" | "Find" => { self.activity = Activity::Search; self.sidebar_visible = true; }
@@ -3939,7 +3942,8 @@ Log (Extension Host): No extension host running".to_string(),
                     self.tabs.push(EditorTab::untitled(self.untitled_count));
                     self.active_tab = self.tabs.len() - 1;
                 }
-                "Open File..." => { self.command_palette = true; self.command_query.clear(); self.command_selected = 0; }
+                "Open File..." => self.open_file_picker(),
+                "Open Folder..." => self.open_folder_picker(),
                 "New File..." => { self.creating_file = true; self.creating_folder = false; self.new_file_name.clear(); self.sidebar_visible = true; self.activity = Activity::Explorer; }
                 "Settings" => self.open_settings(),
                 _ => {}

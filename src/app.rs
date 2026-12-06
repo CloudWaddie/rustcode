@@ -2641,11 +2641,32 @@ impl VSCodeClone {
         self.replace_active_line(|line| {
             let indent = line.len() - line.trim_start().len();
             let body = &line[indent..];
+            if body.trim().is_empty() { return Some(line); }
+            if matches!(extension.as_str(), "html" | "xml" | "svg") {
+                if body.trim_start().starts_with("<!--") && body.trim_end().ends_with("-->") {
+                    let leading = body.len() - body.trim_start().len();
+                    let trailing = body.len() - body.trim_end().len();
+                    let inner = &body[leading + 4..body.len() - trailing - 3];
+                    let inner = inner.strip_prefix(' ').unwrap_or(inner);
+                    let inner = inner.strip_suffix(' ').unwrap_or(inner);
+                    return Some(format!("{}{inner}", &line[..indent]));
+                }
+                return Some(format!("{}<!-- {} -->", &line[..indent], body.trim()));
+            }
+            if extension == "css" {
+                if body.trim_start().starts_with("/*") && body.trim_end().ends_with("*/") {
+                    let leading = body.len() - body.trim_start().len();
+                    let trailing = body.len() - body.trim_end().len();
+                    let inner = &body[leading + 2..body.len() - trailing - 2];
+                    let inner = inner.strip_prefix(' ').unwrap_or(inner);
+                    let inner = inner.strip_suffix(' ').unwrap_or(inner);
+                    return Some(format!("{}{inner}", &line[..indent]));
+                }
+                return Some(format!("{}/* {} */", &line[..indent], body.trim()));
+            }
             if let Some(rest) = body.strip_prefix(prefix) {
                 let rest = rest.strip_prefix(' ').unwrap_or(rest);
                 Some(format!("{}{rest}", &line[..indent]))
-            } else if body.trim().is_empty() {
-                Some(line)
             } else {
                 Some(format!("{}{prefix} {body}", &line[..indent]))
             }

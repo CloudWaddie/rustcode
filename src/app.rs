@@ -556,6 +556,7 @@ pub struct VSCodeClone {
     last_file_watch: std::time::Instant,
     ctrl_k_at: Option<std::time::Instant>,
     git_commit_message: String,
+    debug_console_input: String,
     git_status_dirty: bool,
     chat_input: String,
     chat_messages: Vec<(String, String)>,
@@ -772,6 +773,7 @@ impl VSCodeClone {
             last_file_watch: std::time::Instant::now(),
             ctrl_k_at: None,
             git_commit_message: String::new(),
+            debug_console_input: String::new(),
             git_status_dirty: true,
             chat_input: String::new(),
             chat_messages: Vec::new(),
@@ -4710,6 +4712,23 @@ impl VSCodeClone {
         } else {
             let input_rect = Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - 28.0), rect.max);
             let body = Rect::from_min_max(Pos2::new(rect.left(), rect.top() + 38.0), Pos2::new(rect.right(), input_rect.top()));
+            if self.bottom_tab == 2 {
+                let input_body = input_rect.shrink2(Vec2::new(12.0, 4.0));
+                p.rect_filled(input_rect, CornerRadius::ZERO, BG);
+                p.text(input_body.left_center() + Vec2::new(2.0, 0.0), Align2::LEFT_CENTER, ">", mono(11.5), FG_DIM);
+                let mut submit = false;
+                ui.scope_builder(UiBuilder::new().max_rect(Rect::from_min_max(input_body.left_top() + Vec2::new(16.0, 0.0), input_body.max)), |ui| {
+                    let response = ui.add(egui::TextEdit::singleline(&mut self.debug_console_input).frame(Frame::NONE).margin(Margin::ZERO).font(mono(11.5)).text_color(FG).hint_text("Evaluate expression"));
+                    if response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) { submit = true; }
+                });
+                if submit && !self.debug_console_input.trim().is_empty() {
+                    let expression = self.debug_console_input.trim().to_string();
+                    self.output_log.push(format!("> {expression}"));
+                    if self.debug_active { self.terminal_write_line(&format!("print {expression}")); }
+                    else { self.output_log.push("No active debug session.".into()); }
+                    self.debug_console_input.clear();
+                }
+            }
             if self.bottom_tab == 0 {
                 let mut problems: Vec<(PathBuf, usize, usize, String, u64)> = Vec::new();
                 for (path, diagnostics) in &self.lsp_diagnostics {

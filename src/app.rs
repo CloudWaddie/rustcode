@@ -5289,6 +5289,18 @@ impl VSCodeClone {
             if current_section != Some(*staged_section) {
                 current_section = Some(*staged_section);
                 p.text(Pos2::new(rect.left() + 14.0, y), Align2::LEFT_CENTER, if *staged_section { "Staged Changes" } else { "Changes" }, font(10.5), FG_DIM);
+                let all_rect = Rect::from_center_size(Pos2::new(rect.right() - 24.0, y), Vec2::splat(17.0));
+                let all_response = Self::hover_response(ui, all_rect, &format!("git-section-all-{staged_section}"));
+                Self::paint_hover(ui, &all_response, all_rect, 3, 0x18);
+                p.text(all_rect.center(), Align2::CENTER_CENTER, if *staged_section { "-" } else { "+" }, font(12.0), FG_DIM);
+                if all_response.clicked() {
+                    if *staged_section {
+                        let _ = crate::quiet_command("git").args(["reset"]).current_dir(&self.workspace).output();
+                    } else {
+                        let _ = crate::quiet_command("git").args(["add", "-A"]).current_dir(&self.workspace).output();
+                    }
+                    self.git_status_dirty = true;
+                }
                 y += 19.0;
             }
             let path_text = line.get(3..).unwrap_or(line).trim();

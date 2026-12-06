@@ -4659,6 +4659,7 @@ impl VSCodeClone {
                     if modifiers.ctrl && modifiers.shift && *key == Key::F5 && self.debug_active { debug_action = 4; }
                     if modifiers.ctrl && *key == Key::Period { code_action = true; }
                     if *key == Key::F9 { breakpoint_toggle = true; }
+                    if *key == Key::F8 && !self.debug_active { self.go_to_problem_marker(!modifiers.shift); }
                     if *key == Key::F5 {
                         if modifiers.ctrl && !modifiers.shift { run_without_debug = true; }
                         else if !modifiers.ctrl && !modifiers.shift && !modifiers.alt { start_debug = true; }
@@ -13833,6 +13834,24 @@ impl VSCodeClone {
                 }
             }
         }
+    }
+
+    fn go_to_problem_marker(&mut self, forward: bool) {
+        let diagnostics = self.active_diagnostics();
+        if diagnostics.is_empty() { self.notify("No problems detected"); return; }
+        let Some(tab) = self.tabs.get_mut(self.active_tab) else { return; };
+        let cursor = tab.cursor_line;
+        let mut lines: Vec<usize> = diagnostics.iter().map(|(line, _, _, _, _, _)| *line).collect();
+        lines.sort_unstable();
+        lines.dedup();
+        let target = if forward {
+            lines.iter().copied().find(|line| *line > cursor).unwrap_or(lines[0])
+        } else {
+            lines.iter().copied().rev().find(|line| *line < cursor).unwrap_or(*lines.last().unwrap_or(&cursor))
+        };
+        tab.cursor_line = target;
+        tab.cursor_col = 0;
+        self.editor_scroll_target = Some((target as f32 * editor_line_height() - 95.0).max(0.0));
     }
 
     fn find_references(&mut self) {

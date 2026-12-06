@@ -9247,7 +9247,7 @@ impl VSCodeClone {
 
     fn format_active_document(&mut self) {
         if let Some((path, language)) = self.tabs.get(self.active_tab).and_then(|tab| tab.path.clone().and_then(|path| path_lsp_language(&path).map(|language| (path, language)))) {
-            if language == "typescript" {
+            if matches!(language, "typescript" | "html" | "css" | "markdown") {
                 if let Some(lsp) = &mut self.lsp {
                     if let Some(id) = lsp.formatting(&path, self.tab_size, self.insert_spaces) {
                         self.lsp_format_request = Some((id, path));

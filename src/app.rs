@@ -604,6 +604,7 @@ pub struct VSCodeClone {
     expanded: HashSet<PathBuf>,
     activity: Activity,
     sidebar_visible: bool,
+    zen_mode: bool,
     chat_visible: bool,
     panel_visible: bool,
     info_visible: bool,
@@ -858,6 +859,7 @@ impl VSCodeClone {
             expanded,
             activity: Activity::Explorer,
             sidebar_visible: true,
+            zen_mode: false,
             chat_visible: true,
             panel_visible: false,
             info_visible: true,
@@ -2133,6 +2135,10 @@ impl VSCodeClone {
                         self.close_all_editors();
                         self.ctrl_k_at = None;
                     }
+                    if *key == Key::Z && self.ctrl_k_at.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2)) {
+                        self.toggle_zen_mode();
+                        self.ctrl_k_at = None;
+                    }
                     if *key == Key::R && modifiers.ctrl && self.ctrl_k_at.is_none() {
                         self.command_palette = true;
                         self.command_query.clear();
@@ -2429,11 +2435,11 @@ impl VSCodeClone {
 
         self.draw_titlebar(ui, Rect::from_min_size(rect.min, Vec2::new(rect.width(), TITLE_H)));
         let mut y = rect.top() + TITLE_H;
-        if self.info_visible && !self.workspace_trusted {
+        if self.info_visible && !self.workspace_trusted && !self.zen_mode {
             self.draw_info_bar(ui, Rect::from_min_size(Pos2::new(rect.left(), y), Vec2::new(rect.width(), INFO_H)));
             y += INFO_H;
         }
-        let status_visible = self.custom_setting("workbench.statusBar.visible", true);
+        let status_visible = self.custom_setting("workbench.statusBar.visible", true) && !self.zen_mode;
         let status_y = if status_visible { rect.bottom() - STATUS_H } else { rect.bottom() };
         let content = Rect::from_min_max(Pos2::new(rect.left(), y), Pos2::new(rect.right(), status_y));
         self.draw_workbench(ui, content);
@@ -2636,13 +2642,19 @@ impl VSCodeClone {
         }
     }
 
+    fn toggle_zen_mode(&mut self) {
+        self.zen_mode = !self.zen_mode;
+    }
+
     fn draw_workbench(&mut self, ui: &mut Ui, rect: Rect) {
         let mut x = rect.left();
-        let activity_rect = Rect::from_min_size(rect.min, Vec2::new(ACTIVITY_W, rect.height()));
-        self.draw_activity_bar(ui, activity_rect);
-        x += ACTIVITY_W;
+        if !self.zen_mode {
+            let activity_rect = Rect::from_min_size(rect.min, Vec2::new(ACTIVITY_W, rect.height()));
+            self.draw_activity_bar(ui, activity_rect);
+            x += ACTIVITY_W;
+        }
 
-        let sidebar_t = ui.ctx().animate_bool(ui.id().with("sidebar-visible"), self.sidebar_visible);
+        let sidebar_t = ui.ctx().animate_bool(ui.id().with("sidebar-visible"), self.sidebar_visible && !self.zen_mode);
         let sidebar_w = self.sidebar_width * sidebar_t;
         if sidebar_w > 0.5 {
             let side_rect = Rect::from_min_size(Pos2::new(x, rect.top()), Vec2::new(self.sidebar_width, rect.height()));
@@ -2654,7 +2666,7 @@ impl VSCodeClone {
             x += sidebar_w;
         }
 
-        let chat_t = ui.ctx().animate_bool(ui.id().with("chat-visible"), self.chat_visible);
+        let chat_t = ui.ctx().animate_bool(ui.id().with("chat-visible"), self.chat_visible && !self.zen_mode);
         let chat_w = self.chat_width * chat_t;
         let chat_rect = Rect::from_min_max(Pos2::new(rect.right() - chat_w, rect.top()), rect.max);
         if chat_w > 0.5 {
@@ -2687,7 +2699,7 @@ impl VSCodeClone {
         }
 
         let editor_right = rect.right() - chat_w;
-        let panel_t = ui.ctx().animate_bool(ui.id().with("panel-visible"), self.panel_visible);
+        let panel_t = ui.ctx().animate_bool(ui.id().with("panel-visible"), self.panel_visible && !self.zen_mode);
         let bottom_panel_h = self.panel_height * panel_t;
         if bottom_panel_h > 4.0 {
             let sash = Rect::from_min_size(Pos2::new(x, rect.bottom() - bottom_panel_h - 2.0), Vec2::new(editor_right - x, 5.0));
@@ -7377,6 +7389,7 @@ impl VSCodeClone {
                 ("View: Toggle Word Wrap", "word-wrap"),
                 ("View: Toggle Minimap", "minimap"),
                 ("Selection: Select Line", "select-line"),
+                ("View: Toggle Zen Mode", "toggle-zen"),
                 ("Go to Definition", "go-definition"),
                 ("Go to Implementation", "go-implementation"),
                 ("Go to Type Definition", "go-type-definition"),
@@ -7602,6 +7615,7 @@ impl VSCodeClone {
                 "word-wrap" => { self.word_wrap = !self.word_wrap; self.save_user_settings(); }
                 "minimap" => { self.minimap_enabled = !self.minimap_enabled; self.save_user_settings(); }
                 "select-line" => self.select_line_pending = true,
+                "toggle-zen" => self.toggle_zen_mode(),
                 "go-definition" => self.go_to_definition(),
                 "go-implementation" => self.go_to_implementation(),
                 "go-type-definition" => self.go_to_type_definition(),

@@ -3266,7 +3266,7 @@ impl VSCodeClone {
     fn close_all_editors(&mut self) {
         self.tabs.retain(|tab| tab.pinned || (!tab.welcome && tab.content != tab.saved));
         if self.tabs.is_empty() { self.active_tab = 0; }
-        self.active_tab = self.active_tab.min(self.tabs.len() - 1);
+        else { self.active_tab = self.active_tab.min(self.tabs.len() - 1); }
         if let Some(dirty) = self.tabs.iter().position(|tab| !tab.welcome && !tab.settings_ui && !tab.keybindings_ui && tab.content != tab.saved) {
             self.confirm_close = Some(dirty);
         }

@@ -11,7 +11,7 @@ python3 scripts/capture_gallery.py
 python3 scripts/update_gallery.py
 ```
 
-Currently indexed comparisons: **59**
+Currently indexed comparisons: **61**
 
 ## Workbench and navigation
 
@@ -378,6 +378,20 @@ Comparison key: `git-merge-conflict`
 ![Native file open dialog](docs/gallery/file-picker.png)
 
 Comparison key: `file-picker`
+
+## Additional comparisons
+
+### About modal dialog
+
+![About modal dialog](docs/gallery/about-dialog.png)
+
+Comparison key: `about-dialog`
+
+### Unsaved changes confirm dialog
+
+![Unsaved changes confirm dialog](docs/gallery/save-confirm-dialog.png)
+
+Comparison key: `save-confirm-dialog`
 
 ## Coverage expansion checklist
 

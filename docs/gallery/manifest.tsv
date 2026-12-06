@@ -53,6 +53,8 @@ terminal-output	Terminal command output	docs/gallery/terminal-output.png
 settings-control	Settings control states	docs/gallery/settings-control.png
 color-theme-picker	Color theme picker	docs/gallery/color-theme-picker.png
 zen-mode	Zen mode	docs/gallery/zen-mode.png
+about-dialog	About modal dialog	docs/gallery/about-dialog.png
+save-confirm-dialog	Unsaved changes confirm dialog	docs/gallery/save-confirm-dialog.png
 debug-python	Python debug stopped state	docs/gallery/debug-python.png
 debug-stepped	Python debug stepped into frame	docs/gallery/debug-stepped.png
 debug-variables	Debug variables and watch	docs/gallery/debug-variables.png

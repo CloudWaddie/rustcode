@@ -2101,7 +2101,7 @@ impl VSCodeClone {
         }
     }
 
-    fn launch_configurations(&self) -> Vec<(String, String, Vec<String>)> {
+    fn launch_configurations(&self) -> Vec<(String, String, Vec<String>, String)> {
         let Ok(text) = fs::read_to_string(self.workspace.join(".vscode/launch.json")) else { return Vec::new(); };
         let stripped = strip_jsonc(&text);
         let Some(trailing_commas) = regex::Regex::new(r",\s*([}\]])").ok() else { return Vec::new(); };
@@ -2115,15 +2115,16 @@ impl VSCodeClone {
                 .map(|args| args.iter().filter_map(serde_json::Value::as_str).map(|arg| workspace_substitute(arg, &self.workspace)).collect())
                 .unwrap_or_default();
             let name = configuration.get("name").and_then(serde_json::Value::as_str).unwrap_or("Debug").to_string();
-            out.push((if name.is_empty() { format!("Configuration {}", index + 1) } else { name }, workspace_substitute(program, &self.workspace), args));
+            let pre_launch = configuration.get("preLaunchTask").and_then(serde_json::Value::as_str).unwrap_or("").to_string();
+            out.push((if name.is_empty() { format!("Configuration {}", index + 1) } else { name }, workspace_substitute(program, &self.workspace), args, pre_launch));
         }
         out
     }
 
-    fn launch_configuration(&self) -> Option<(String, Vec<String>)> {
+    fn launch_configuration(&self) -> Option<(String, Vec<String>, String)> {
         let configurations = self.launch_configurations();
         configurations.get(self.launch_configuration_selected.min(configurations.len().saturating_sub(1)))
-            .map(|(_, program, args)| (program.clone(), args.clone()))
+            .map(|(_, program, args, pre_launch)| (program.clone(), args.clone(), pre_launch.clone()))
     }
 
     fn debug_target(&self) -> Option<String> {
@@ -2136,7 +2137,7 @@ impl VSCodeClone {
 
     fn debug_command(&self) -> String {
         let launch = self.launch_configuration();
-        let Some(target) = launch.as_ref().map(|(program, _)| program.clone()).or_else(|| self.debug_target()) else { return "echo No Cargo binary target found".to_string(); };
+        let Some(target) = launch.as_ref().map(|(program, _, _)| program.clone()).or_else(|| self.debug_target()) else { return "echo No Cargo binary target found".to_string(); };
         let mut args = vec!["gdb".to_string(), "-q".to_string()];
         for (path, lines) in &self.breakpoints {
             let display_path = path.strip_prefix(&self.workspace).unwrap_or(path);
@@ -2149,10 +2150,15 @@ impl VSCodeClone {
         args.push(shlex_quote("run"));
         args.push("--args".to_string());
         args.push(shlex_quote(&target));
-        if let Some((_, program_args)) = launch {
+        let mut pre_launch = String::new();
+        if let Some((_, program_args, task_name)) = launch {
             args.extend(program_args.iter().map(|arg| shlex_quote(arg)));
+            pre_launch = task_name;
         }
-        format!("cargo build && {}", args.join(" "))
+        let build = if pre_launch.is_empty() { "cargo build".to_string() } else {
+            self.task_configurations().into_iter().find(|(label, _)| *label == pre_launch).map(|(_, command)| command).unwrap_or_else(|| "cargo build".to_string())
+        };
+        format!("{} && {}", build, args.join(" "))
     }
 
     fn task_configurations(&self) -> Vec<(String, String)> {
@@ -2243,7 +2249,7 @@ impl VSCodeClone {
         }
         self.panel_visible = true;
         self.bottom_tab = 3;
-        let command = if let Some((program, args)) = self.launch_configuration() {
+        let command = if let Some((program, args, _)) = self.launch_configuration() {
             format!("{} {}", shlex_quote(&program), args.iter().map(|arg| shlex_quote(arg)).collect::<Vec<_>>().join(" "))
         } else if self.workspace.join("Cargo.toml").exists() {
             "cargo run".to_string()

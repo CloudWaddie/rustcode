@@ -6819,8 +6819,7 @@ impl VSCodeClone {
                 }
                 "reveal" => {
                     if let Some(path) = self.tabs.get(tab_index).and_then(|tab| tab.path.clone()) {
-                        self.activity = Activity::Explorer;
-                        self.sidebar_visible = true;
+                        self.reveal_in_explorer(&path);
                         self.open_file(path);
                     }
                 }
@@ -7483,6 +7482,19 @@ impl VSCodeClone {
                 }
             }
         }
+    }
+
+    fn reveal_in_explorer(&mut self, path: &Path) {
+        self.activity = Activity::Explorer;
+        self.sidebar_visible = true;
+        let mut current = path.parent();
+        while let Some(parent) = current {
+            if !parent.starts_with(&self.workspace) { break; }
+            self.expanded.insert(parent.to_path_buf());
+            if parent == self.workspace { break; }
+            current = parent.parent();
+        }
+        self.expanded.insert(self.workspace.clone());
     }
 
     fn workspace_files(&self) -> Vec<PathBuf> {

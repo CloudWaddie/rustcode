@@ -12497,7 +12497,10 @@ impl eframe::App for VSCodeClone {
                 "saveActive" => self.save_active(),
                 "openFile" => {
                     let file = event.value.get("file").and_then(serde_json::Value::as_str).unwrap_or_default();
-                    if !file.is_empty() { self.open_file(PathBuf::from(file)); }
+                    if !file.is_empty() {
+                        let path = PathBuf::from(file);
+                        self.open_file(if path.is_absolute() { path } else { self.workspace.join(path) });
+                    }
                 }
                 "executeCommand" => {
                     let command = event.value.get("command").and_then(serde_json::Value::as_str).unwrap_or_default();
@@ -12505,7 +12508,10 @@ impl eframe::App for VSCodeClone {
                     match command {
                         "vscode.open" => {
                             let file = first_arg.and_then(|arg| arg.get("fsPath").or_else(|| arg.get("path")).and_then(serde_json::Value::as_str).or_else(|| arg.as_str())).unwrap_or_default();
-                            if !file.is_empty() { self.open_file(PathBuf::from(file)); }
+                            if !file.is_empty() {
+                                let path = PathBuf::from(file);
+                                self.open_file(if path.is_absolute() { path } else { self.workspace.join(path) });
+                            }
                         }
                         "workbench.action.files.save" => self.save_active(),
                         "workbench.action.files.saveAll" => self.save_all(),

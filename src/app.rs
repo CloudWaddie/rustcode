@@ -85,6 +85,63 @@ fn file_icon(name: &str) -> (char, Color32) {
     else { icon(icons::SETI_FILE, rgb(0xd4, 0xd7, 0xd6)) }
 }
 
+fn keybinding_file() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
+    Some(PathBuf::from(home).join(".config/rust-code/keybindings.json"))
+}
+
+fn parse_keybinding_key(text: &str) -> Option<(egui::Modifiers, Key)> {
+    let parts: Vec<String> = text.split('+').map(|part| part.trim().to_ascii_lowercase()).filter(|part| !part.is_empty()).collect();
+    let key_name = parts.last()?.as_str();
+    let mut modifiers = egui::Modifiers::NONE;
+    for part in &parts[..parts.len().saturating_sub(1)] {
+        match part.as_str() {
+            "ctrl" | "control" => modifiers.ctrl = true,
+            "shift" => modifiers.shift = true,
+            "alt" => modifiers.alt = true,
+            "cmd" | "command" | "meta" | "super" | "win" => modifiers.command = true,
+            _ => {}
+        }
+    }
+    if modifiers.ctrl && !modifiers.command { modifiers.command = true; }
+    if modifiers.command && !modifiers.ctrl { modifiers.mac_cmd = true; }
+    let key = match key_name {
+        "a" => Key::A, "b" => Key::B, "c" => Key::C, "d" => Key::D, "e" => Key::E,
+        "f" => Key::F, "g" => Key::G, "h" => Key::H, "i" => Key::I, "j" => Key::J,
+        "k" => Key::K, "l" => Key::L, "m" => Key::M, "n" => Key::N, "o" => Key::O,
+        "p" => Key::P, "q" => Key::Q, "r" => Key::R, "s" => Key::S, "t" => Key::T,
+        "u" => Key::U, "v" => Key::V, "w" => Key::W, "x" => Key::X, "y" => Key::Y, "z" => Key::Z,
+        "0" => Key::Num0, "1" => Key::Num1, "2" => Key::Num2, "3" => Key::Num3, "4" => Key::Num4,
+        "5" => Key::Num5, "6" => Key::Num6, "7" => Key::Num7, "8" => Key::Num8, "9" => Key::Num9,
+        "f1" => Key::F1, "f2" => Key::F2, "f3" => Key::F3, "f4" => Key::F4, "f5" => Key::F5,
+        "f6" => Key::F6, "f7" => Key::F7, "f8" => Key::F8, "f9" => Key::F9, "f10" => Key::F10,
+        "f11" => Key::F11, "f12" => Key::F12, "enter" => Key::Enter, "escape" | "esc" => Key::Escape,
+        "tab" => Key::Tab, "backspace" => Key::Backspace, "delete" => Key::Delete, "insert" => Key::Insert,
+        "up" | "arrowup" => Key::ArrowUp, "down" | "arrowdown" => Key::ArrowDown,
+        "left" | "arrowleft" => Key::ArrowLeft, "right" | "arrowright" => Key::ArrowRight,
+        "home" => Key::Home, "end" => Key::End, "pageup" => Key::PageUp, "pagedown" => Key::PageDown,
+        "space" => Key::Space, "comma" | "," => Key::Comma, "period" | "." => Key::Period,
+        "slash" | "/" => Key::Slash, "backslash" | "\\" => Key::Backslash,
+        "openbracket" | "[" => Key::OpenBracket, "closebracket" | "]" => Key::CloseBracket,
+        "backtick" | "`" => Key::Backtick, "minus" | "-" => Key::Minus,
+        "equals" | "=" => Key::Equals, "plus" | "+" => Key::Plus,
+        _ => return None,
+    };
+    Some((modifiers, key))
+}
+
+fn user_keybinding_rules() -> Vec<(egui::Modifiers, Key, String)> {
+    let Some(path) = keybinding_file() else { return Vec::new(); };
+    let Ok(text) = fs::read_to_string(path) else { return Vec::new(); };
+    let Ok(serde_json::Value::Array(entries)) = serde_json::from_str::<serde_json::Value>(&text) else { return Vec::new(); };
+    entries.iter().filter_map(|entry| {
+        let key_text = entry.get("key")?.as_str()?;
+        let command = entry.get("command")?.as_str()?.to_string();
+        let (modifiers, key) = parse_keybinding_key(key_text)?;
+        Some((modifiers, key, command))
+    }).collect()
+}
+
 fn fold_target_line(lines: &[&str], cursor: usize, folded: &HashSet<usize>) -> Option<usize> {
     if fold_region_end(lines, cursor).is_some() { return Some(cursor); }
     folded.iter().copied().filter(|start| {
@@ -2346,9 +2403,15 @@ impl VSCodeClone {
         let mut split_editor = false;
         let mut fullscreen = false;
         let mut document_symbols = false;
+        let keybinding_rules = user_keybinding_rules();
+        let mut custom_commands = Vec::new();
         ctx.input(|input| {
             for event in &input.events {
                 if let egui::Event::Key { key, pressed: true, modifiers, .. } = event {
+                    if let Some((_, _, command)) = keybinding_rules.iter().find(|(rule_modifiers, rule_key, _)| rule_key == key && rule_modifiers.ctrl == modifiers.ctrl && rule_modifiers.shift == modifiers.shift && rule_modifiers.alt == modifiers.alt && rule_modifiers.command == modifiers.command) {
+                        if !command.starts_with('-') { custom_commands.push(command.clone()); }
+                        continue;
+                    }
                     if modifiers.ctrl && *key == Key::K && !modifiers.shift { chord_k = true; }
                     if *key == Key::Enter && self.ctrl_k_at.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2)) {
                         if let Some(tab) = self.tabs.get_mut(self.active_tab) { tab.pinned = !tab.pinned; }
@@ -2510,6 +2573,53 @@ impl VSCodeClone {
                 }
             }
         });
+        for command in custom_commands {
+            match command.as_str() {
+                "workbench.action.showCommands" => { palette = true; palette_command_mode = true; }
+                "workbench.action.quickOpen" => palette = true,
+                "workbench.action.files.save" => save = true,
+                "workbench.action.files.saveAll" => save_all = true,
+                "workbench.action.files.saveAs" => save_as = true,
+                "workbench.action.closeActiveEditor" => close = true,
+                "workbench.action.toggleSidebarVisibility" => sidebar = true,
+                "workbench.action.togglePanel" => panel = true,
+                "workbench.action.splitEditor" => split_editor = true,
+                "workbench.action.terminal.toggleTerminal" => terminal_toggle = true,
+                "workbench.action.terminal.new" => { self.create_terminal(); self.panel_visible = true; self.bottom_tab = 3; }
+                "workbench.action.gotoSymbol" => document_symbols = true,
+                "workbench.action.showAllSymbols" => workspace_symbols = true,
+                "editor.action.revealDefinition" => go_definition = true,
+                "editor.action.goToImplementation" => go_implementation = true,
+                "editor.action.peekDefinition" => peek_definition = true,
+                "editor.action.referenceSearch.trigger" => find_references = true,
+                "editor.action.rename" => rename_symbol = true,
+                "editor.action.quickFix" => code_action = true,
+                "editor.action.formatDocument" => format_document = true,
+                "editor.action.commentLine" => toggle_comment = true,
+                "editor.action.deleteLines" => delete_line = true,
+                "editor.action.copyLinesDownAction" => copy_line = Some(1),
+                "editor.action.copyLinesUpAction" => copy_line = Some(-1),
+                "editor.action.moveLinesDownAction" => move_line = Some(1),
+                "editor.action.moveLinesUpAction" => move_line = Some(-1),
+                "editor.action.startFindAction" => { self.find_visible = true; self.find_needs_focus = true; }
+                "editor.action.startFindReplaceAction" => { self.find_visible = true; self.find_replace_open = true; self.find_needs_focus = true; }
+                "editor.action.smartSelect.expand" => expand_selection = true,
+                "editor.action.smartSelect.shrink" => shrink_selection = true,
+                "editor.action.fold" => fold_region = true,
+                "editor.action.unfold" => unfold_region = true,
+                "workbench.action.toggleZenMode" => self.toggle_zen_mode(),
+                "workbench.action.tasks.build" => build_task = true,
+                "workbench.action.debug.start" => start_debug = true,
+                "workbench.action.debug.run" => run_without_debug = true,
+                "workbench.action.openSettings" => settings = true,
+                "workbench.action.openGlobalKeybindings" => keybindings = true,
+                "workbench.action.newWindow" => new_window = true,
+                "workbench.action.newUntitledFile" => new_file = true,
+                "workbench.action.reopenClosedEditor" => reopen_closed = true,
+                "editor.action.toggleTabFocusMode" => {},
+                _ => self.notify(format!("Unsupported keybinding command: {command}")),
+            }
+        }
         if save { self.save_active(); }
         if go_definition { self.go_to_definition(); }
         if go_implementation { self.go_to_implementation(); }

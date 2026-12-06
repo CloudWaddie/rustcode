@@ -6774,8 +6774,10 @@ impl VSCodeClone {
             let number_hit = Rect::from_min_size(Pos2::new(rect.left() + 24.0, y - LINE_H * 0.5), Vec2::new(28.0, LINE_H));
             if ui.interact(number_hit, ui.id().with(("line-number", line)), Sense::click()).clicked() { line_number_select = Some(line); }
             if active_file.as_ref().and_then(|path| self.breakpoints.get(path)).is_some_and(|lines| lines.contains(&(line + 1))) {
-                p.circle_filled(Pos2::new(rect.left() + 10.5, y), 3.7, Color32::from_rgb(0xe5, 0x14, 0x28));
-                p.circle_stroke(Pos2::new(rect.left() + 10.5, y), 3.7, Stroke::new(0.8, Color32::from_rgb(0x8f, 0x24, 0x2d)));
+                let disabled = active_file.as_ref().and_then(|path| self.disabled_breakpoints.get(path)).is_some_and(|lines| lines.contains(&(line + 1)));
+                let center = Pos2::new(rect.left() + 10.5, y);
+                if !disabled { p.circle_filled(center, 3.7, Color32::from_rgb(0xe5, 0x14, 0x28)); }
+                p.circle_stroke(center, 3.7, Stroke::new(0.8, if disabled { Color32::from_rgb(0x75, 0x76, 0x77) } else { Color32::from_rgb(0x8f, 0x24, 0x2d) }));
             }
             if let Some((_, marker)) = diff_marks.iter().find(|(changed, marker)| (*marker == '-' && *changed == line) || (*marker != '-' && *changed == line + 1)) {
                 let color = match *marker {

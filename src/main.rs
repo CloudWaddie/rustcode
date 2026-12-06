@@ -56,15 +56,24 @@ fn install_fonts(ctx: &egui::Context) {
     }
     #[cfg(not(windows))]
     {
-        if let Some(system) = generic_system_font("system-ui", false) {
+        // VS Code's workbench font stack is system-ui/Ubuntu/Droid Sans — browsers match each
+        // family exactly in order, so replicate that: exact Ubuntu first, then system-ui.
+        let ui_regular = exact_system_font("Ubuntu", false).or_else(|| generic_system_font("system-ui", false));
+        let ui_bold = exact_system_font("Ubuntu", true).or_else(|| generic_system_font("system-ui", true));
+        if let Some(system) = ui_regular {
             fonts.font_data.insert("SystemUI".into(), Arc::new(FontData::from_owned(system)));
         }
-        if let Some(system_bold) = generic_system_font("system-ui", true) {
+        if let Some(system_bold) = ui_bold {
             fonts.font_data.insert("SystemUIBold".into(), Arc::new(FontData::from_owned(system_bold)));
         }
         // Resolve "monospace" through fontconfig exactly like Chromium does for VS Code's
         // `"Droid Sans Mono", monospace` editor stack, so the same physical font file is used.
-        let mono_path = fontconfig_match("monospace", "%{file}");
+        // CSS stack semantics for `"Droid Sans Mono", monospace`: exact Droid first if installed.
+        let mono_path = if exact_system_font("Droid Sans Mono", false).is_some() {
+            fontconfig_match("Droid Sans Mono", "%{file}")
+        } else {
+            fontconfig_match("monospace", "%{file}")
+        };
         if let Some(path) = mono_path {
             if let Ok(regular) = std::fs::read(&path) {
                 fonts.font_data.insert("SystemMono".into(), Arc::new(FontData::from_owned(regular)));

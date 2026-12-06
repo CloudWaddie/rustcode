@@ -2086,6 +2086,11 @@ impl VSCodeClone {
                         self.close_all_editors();
                         self.ctrl_k_at = None;
                     }
+                    if *key == Key::R && modifiers.ctrl && self.ctrl_k_at.is_none() {
+                        self.command_palette = true;
+                        self.command_query.clear();
+                        self.command_selected = 0;
+                    }
                     if *key == Key::R && modifiers.ctrl && self.ctrl_k_at.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2)) {
                         self.watch_workspace_files();
                         self.refresh_files();

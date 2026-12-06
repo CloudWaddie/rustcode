@@ -1971,9 +1971,7 @@ pub struct VSCodeClone {
     about_open: bool,
     folder_path_input: String,
     pending_workspace: Option<PathBuf>,
-    folder_picker_rx: Option<std::sync::mpsc::Receiver<String>>,
-    file_picker_rx: Option<std::sync::mpsc::Receiver<String>>,
-    save_as_rx: Option<std::sync::mpsc::Receiver<String>>,
+
     renaming_path: Option<PathBuf>,
     rename_name: String,
     outline_expanded: bool,
@@ -2440,9 +2438,7 @@ impl VSCodeClone {
             about_open: false,
             folder_path_input: String::new(),
             pending_workspace: None,
-            folder_picker_rx: None,
-            file_picker_rx: None,
-            save_as_rx: None,
+
             renaming_path: None,
             rename_name: String::new(),
             outline_expanded: false,
@@ -12197,37 +12193,33 @@ impl VSCodeClone {
     }
 
     fn open_save_as_picker(&mut self) {
-        let (tx, rx) = std::sync::mpsc::channel();
         let start = self.workspace.clone();
         let file_name = self.tabs.get(self.active_tab).map(|tab| tab.title.clone()).unwrap_or_else(|| "untitled".into());
-        std::thread::spawn(move || {
-            if let Some(path) = rfd::FileDialog::new().set_directory(&start).set_file_name(&file_name).save_file() {
-                let _ = tx.send(path.to_string_lossy().to_string());
+        if let Some(path) = rfd::FileDialog::new().set_directory(&start).set_file_name(&file_name).save_file() {
+            if let Some(tab) = self.tabs.get_mut(self.active_tab).filter(|tab| !tab.welcome && !tab.settings_ui && !tab.keybindings_ui) {
+                if fs::write(&path, encode_file_text(&tab.content, tab.crlf, tab.encoding)).is_ok() {
+                    tab.saved = tab.content.clone();
+                    tab.title = path.file_name().unwrap_or_default().to_string_lossy().to_string();
+                    tab.modified_time = fs::metadata(&path).and_then(|metadata| metadata.modified()).ok();
+                    tab.path = Some(path);
+                    self.refresh_files();
+                }
             }
-        });
-        self.save_as_rx = Some(rx);
+        }
     }
 
     fn open_file_picker(&mut self) {
-        let (tx, rx) = std::sync::mpsc::channel();
         let start = self.workspace.clone();
-        std::thread::spawn(move || {
-            if let Some(path) = rfd::FileDialog::new().set_directory(&start).pick_file() {
-                let _ = tx.send(path.to_string_lossy().to_string());
-            }
-        });
-        self.file_picker_rx = Some(rx);
+        if let Some(path) = rfd::FileDialog::new().set_directory(&start).pick_file() {
+            self.open_file(path);
+        }
     }
 
     fn open_folder_picker(&mut self) {
-        let (tx, rx) = std::sync::mpsc::channel();
         let start = self.workspace.clone();
-        std::thread::spawn(move || {
-            if let Some(path) = rfd::FileDialog::new().set_directory(&start).pick_folder() {
-                let _ = tx.send(path.to_string_lossy().to_string());
-            }
-        });
-        self.folder_picker_rx = Some(rx);
+        if let Some(path) = rfd::FileDialog::new().set_directory(&start).pick_folder() {
+            if path.is_dir() { self.pending_workspace = Some(path); }
+        }
     }
 
     fn notify(&mut self, message: impl Into<String>) {
@@ -13808,34 +13800,6 @@ impl eframe::App for VSCodeClone {
                 install_editor_font_family(ctx, &family);
             }
             self.editor_fonts_installed_for = Some(self.editor_font_family.clone());
-        }
-        if let Some(rx) = &self.folder_picker_rx {
-            if let Ok(path) = rx.try_recv() {
-                let path = PathBuf::from(path);
-                if path.is_dir() { self.pending_workspace = Some(path); }
-                self.folder_picker_rx = None;
-            }
-        }
-        if let Some(rx) = &self.file_picker_rx {
-            if let Ok(path) = rx.try_recv() {
-                self.open_file(PathBuf::from(path));
-                self.file_picker_rx = None;
-            }
-        }
-        if let Some(rx) = &self.save_as_rx {
-            if let Ok(path) = rx.try_recv() {
-                let path = PathBuf::from(path);
-                if let Some(tab) = self.tabs.get_mut(self.active_tab).filter(|tab| !tab.welcome && !tab.settings_ui && !tab.keybindings_ui) {
-                    if fs::write(&path, encode_file_text(&tab.content, tab.crlf, tab.encoding)).is_ok() {
-                        tab.saved = tab.content.clone();
-                        tab.title = path.file_name().unwrap_or_default().to_string_lossy().to_string();
-                        tab.modified_time = fs::metadata(&path).and_then(|metadata| metadata.modified()).ok();
-                        tab.path = Some(path);
-                        self.refresh_files();
-                    }
-                }
-                self.save_as_rx = None;
-            }
         }
         if let Some(path) = self.pending_workspace.take() {
             *self = VSCodeClone::new(path);

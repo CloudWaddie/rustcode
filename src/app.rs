@@ -5295,8 +5295,15 @@ impl VSCodeClone {
             if !has_staged {
                 let _ = crate::quiet_command("git").args(["add", "-A"]).current_dir(&self.workspace).output();
             }
-            let _ = crate::quiet_command("git").args(["commit", "-m"]).arg(&message).current_dir(&self.workspace).output();
-            self.git_commit_message.clear();
+            if let Ok(output) = crate::quiet_command("git").args(["commit", "-m"]).arg(&message).current_dir(&self.workspace).output() {
+                if output.status.success() {
+                    self.git_commit_message.clear();
+                    self.notify("Commit created");
+                } else {
+                    let error = String::from_utf8_lossy(&output.stderr).trim().lines().next().unwrap_or("Git commit failed").to_string();
+                    self.notify(error);
+                }
+            }
             self.git_status_dirty = true;
         }
         let changed = status.lines().count();

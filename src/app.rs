@@ -6619,7 +6619,7 @@ impl VSCodeClone {
             ui.add(egui::TextEdit::multiline(&mut self.git_commit_message).frame(Frame::NONE).margin(Margin::ZERO).font(font(11.0)).text_color(FG).hint_text("Message").desired_width(input.width() - 16.0).desired_rows(2));
         });
         let commit_rect = Rect::from_min_size(Pos2::new(input.left(), input.bottom() + 7.0), Vec2::new(input.width(), 24.0));
-        let ctrl_enter_commit = ui.input(|i| i.key_pressed(Key::Enter) && i.modifiers.ctrl);
+        let ctrl_enter_commit = ui.input(|i| i.events.iter().any(|event| matches!(event, egui::Event::Key { key: Key::Enter, pressed: true, modifiers, .. } if modifiers.ctrl && !modifiers.shift)));
         if (Self::text_button(ui, commit_rect, "Commit", "git-commit", true) || ctrl_enter_commit) && !self.git_commit_message.trim().is_empty() {
             let message = self.git_commit_message.trim().to_string();
             let has_staged = self.git_status_cache.lines().any(|line| line.chars().next().is_some_and(|status| status != ' ' && status != '?'));
@@ -8315,7 +8315,8 @@ impl VSCodeClone {
                 self.completion_open = true;
                 self.completion_explicit = false;
             }
-            if ui.input(|i| i.key_pressed(Key::Space) && i.modifiers.ctrl) {
+            let ctrl_space_pressed = ui.input(|i| i.events.iter().any(|event| matches!(event, egui::Event::Key { key: Key::Space, pressed: true, modifiers, .. } if modifiers.ctrl && !modifiers.shift && !modifiers.alt)));
+            if ctrl_space_pressed {
                 self.completion_open = true;
                 self.completion_explicit = true;
                 self.completion_selected = 0;

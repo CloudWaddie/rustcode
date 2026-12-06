@@ -6842,7 +6842,7 @@ impl VSCodeClone {
                     }
                     self.git_status_dirty = true;
                 }
-                y += 19.0;
+                if !(single_group && heading == "Changes") { y += 19.0; }
             }
             let path_text = line.get(3..).unwrap_or(line).trim();
             if path_text.is_empty() { continue; }

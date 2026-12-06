@@ -717,6 +717,7 @@ pub struct VSCodeClone {
     confirm_close: Option<usize>,
     confirm_replace_all: bool,
     confirm_discard: Option<PathBuf>,
+    confirm_git_sync: bool,
     notifications: Vec<(String, std::time::Instant)>,
     notification_history: Vec<String>,
     output_log: Vec<String>,
@@ -987,6 +988,7 @@ impl VSCodeClone {
             confirm_close: None,
             confirm_replace_all: false,
             confirm_discard: None,
+            confirm_git_sync: false,
             notifications: Vec::new(),
             notification_history: Vec::new(),
             output_log: vec!["rust-code workbench started".into()],
@@ -2591,6 +2593,7 @@ impl VSCodeClone {
         self.draw_confirm_close(ui, rect);
         self.draw_confirm_replace_all(ui, rect);
         self.draw_confirm_discard(ui, rect);
+        self.draw_confirm_git_sync(ui, rect);
         self.draw_rename_dialog(ui, rect);
         self.draw_symbol_rename(ui, rect);
         self.draw_code_actions(ui, rect);
@@ -6850,12 +6853,11 @@ impl VSCodeClone {
                 let sync_response = Self::hover_response(ui, sync_rect, "status-git-sync");
                 Self::paint_hover(ui, &sync_response, sync_rect, 3, 0x14);
                 if sync_response.clicked() {
-                    let workspace = self.workspace.clone();
-                    std::thread::spawn(move || {
-                        let _ = crate::quiet_command("git").args(["pull", "--ff-only"]).current_dir(&workspace).output();
-                        let _ = crate::quiet_command("git").arg("push").current_dir(&workspace).output();
-                    });
-                    self.notify("Git sync started");
+                    if self.custom_setting("git.confirmSync", true) {
+                        self.confirm_git_sync = true;
+                    } else {
+                        self.start_git_sync();
+                    }
                 }
                 p.text(rect.left_center() + Vec2::new(status_x, 0.0), Align2::LEFT_CENTER, sync_text, font(10.5), FG_DIM);
                 status_x += 66.0;
@@ -7795,6 +7797,35 @@ impl VSCodeClone {
         }
         if Self::text_button(ui, cancel_rect, "Cancel", "confirm-cancel", false) || ui.input(|i| i.key_pressed(Key::Escape)) {
             self.confirm_close = None;
+        }
+    }
+
+    fn start_git_sync(&mut self) {
+        let workspace = self.workspace.clone();
+        std::thread::spawn(move || {
+            let _ = crate::quiet_command("git").args(["pull", "--ff-only"]).current_dir(&workspace).output();
+            let _ = crate::quiet_command("git").arg("push").current_dir(&workspace).output();
+        });
+        self.notify("Git sync started");
+    }
+
+    fn draw_confirm_git_sync(&mut self, ui: &mut Ui, root: Rect) {
+        if !self.confirm_git_sync { return; }
+        let rect = Rect::from_center_size(root.center(), Vec2::new(430.0, 145.0));
+        let p = ui.painter().clone();
+        p.rect_filled(root, CornerRadius::ZERO, Color32::from_black_alpha(60));
+        p.rect_filled(rect, CornerRadius::same(5), PANEL_ALT);
+        p.rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, BORDER), StrokeKind::Inside);
+        p.text(rect.left_top() + Vec2::new(20.0, 26.0), Align2::LEFT_CENTER, "Synchronize with the remote repository?", bold(12.5), FG);
+        p.text(rect.left_top() + Vec2::new(20.0, 49.0), Align2::LEFT_CENTER, format!("This will pull {} incoming and push {} outgoing commits.", self.git_behind, self.git_ahead), font(11.5), FG_DIM);
+        let sync_rect = Rect::from_min_size(Pos2::new(rect.right() - 96.0, rect.bottom() - 42.0), Vec2::new(80.0, 28.0));
+        let cancel_rect = Rect::from_min_size(Pos2::new(rect.right() - 176.0, rect.bottom() - 42.0), Vec2::new(70.0, 28.0));
+        if Self::text_button(ui, sync_rect, "Sync", "confirm-git-sync", true) || ui.input(|i| i.key_pressed(Key::Enter)) {
+            self.start_git_sync();
+            self.confirm_git_sync = false;
+        }
+        if Self::text_button(ui, cancel_rect, "Cancel", "cancel-git-sync", false) || ui.input(|i| i.key_pressed(Key::Escape)) {
+            self.confirm_git_sync = false;
         }
     }
 

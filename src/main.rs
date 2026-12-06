@@ -83,7 +83,7 @@ fn main() -> eframe::Result<()> {
     let workspace = std::env::args()
         .nth(1)
         .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::PathBuf::from("/home/ubuntu/repos/vscode-clone-sample"));
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")));
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Visual Studio Code")

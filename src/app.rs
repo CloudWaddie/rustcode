@@ -449,6 +449,7 @@ pub struct VSCodeClone {
     command_selected: usize,
     search_query: String,
     extensions_query: String,
+    extension_installed: HashMap<String, bool>,
     search_case_sensitive: bool,
     search_whole_word: bool,
     search_regex: bool,
@@ -631,6 +632,7 @@ impl VSCodeClone {
             command_selected: 0,
             search_query: String::new(),
             extensions_query: String::new(),
+            extension_installed: HashMap::from([("rust-lang.rust-analyzer".to_string(), true)]),
             search_case_sensitive: false,
             search_whole_word: false,
             search_regex: false,
@@ -2303,7 +2305,8 @@ impl VSCodeClone {
         ];
         let query = self.extensions_query.to_lowercase();
         let mut y = rect.top() + 78.0;
-        for (name, id, description, installed) in items {
+        for (name, id, description, default_installed) in items {
+            let installed = *self.extension_installed.get(id).unwrap_or(&default_installed);
             if !query.is_empty() && !name.to_lowercase().contains(&query) && !id.to_lowercase().contains(&query) { continue; }
             let row = Rect::from_min_size(Pos2::new(rect.left() + 7.0, y), Vec2::new(rect.width() - 14.0, 58.0));
             let response = Self::hover_response(ui, row, &format!("extension-{id}"));
@@ -2314,7 +2317,9 @@ impl VSCodeClone {
             p.text(row.left_top() + Vec2::new(53.0, 31.0), Align2::LEFT_CENTER, description, font(10.0), FG_DIM);
             let action = if installed { "Disable" } else { "Install" };
             let action_rect = Rect::from_min_size(Pos2::new(row.right() - 66.0, row.top() + 16.0), Vec2::new(55.0, 20.0));
-            Self::text_button(ui, action_rect, action, &format!("extension-action-{id}"), !installed);
+            if Self::text_button(ui, action_rect, action, &format!("extension-action-{id}"), !installed) {
+                self.extension_installed.insert(id.to_string(), !installed);
+            }
             y += 62.0;
         }
     }

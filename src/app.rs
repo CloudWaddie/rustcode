@@ -5590,6 +5590,7 @@ impl VSCodeClone {
         if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
             if ui.input(|i| i.pointer.any_click()) && rect.contains(pos) {
                 self.focused_editor_group = group;
+                self.terminal_focused = false;
             }
         }
         let p = ui.painter().clone();

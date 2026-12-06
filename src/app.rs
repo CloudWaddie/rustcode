@@ -4393,7 +4393,7 @@ impl VSCodeClone {
     }
 
     fn task_configurations(&self) -> Vec<(String, String)> {
-        let Ok(text) = fs::read_to_string(self.workspace.join(".vscode/tasks.json")) else { return Vec::new(); };
+        let Ok(text) = fs::read_to_string(self.workspace.join(".vscode/tasks.json")) else { return self.detected_task_configurations(); };
         let stripped = strip_jsonc(&text);
         let Some(trailing_commas) = regex::Regex::new(r",\s*([}\]])").ok() else { return Vec::new(); };
         let cleaned = trailing_commas.replace_all(&stripped, "$1");
@@ -4408,6 +4408,32 @@ impl VSCodeClone {
             }
             let label = task.get("label").and_then(serde_json::Value::as_str).unwrap_or("task").to_string();
             out.push((if label.is_empty() { format!("Task {}", index + 1) } else { label }, parts.join(" ")));
+        }
+        if self.workspace.join("Cargo.toml").exists() {
+            for (name, command) in [("build", "cargo build"), ("check", "cargo check"), ("test", "cargo test"), ("run", "cargo run"), ("clippy", "cargo clippy")] {
+                let label = format!("cargo: {name}");
+                if !out.iter().any(|(existing, _)| *existing == label) { out.push((label, command.to_string())); }
+            }
+        }
+        if let Ok(text) = fs::read_to_string(self.workspace.join("package.json")) {
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) {
+                if let Some(scripts) = value.get("scripts").and_then(serde_json::Value::as_object) {
+                    for name in scripts.keys() {
+                        let label = format!("npm: {name}");
+                        if !out.iter().any(|(existing, _)| *existing == label) { out.push((label, format!("npm run {name}"))); }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn detected_task_configurations(&self) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        if self.workspace.join("Cargo.toml").exists() {
+            for (name, command) in [("build", "cargo build"), ("check", "cargo check"), ("test", "cargo test"), ("run", "cargo run"), ("clippy", "cargo clippy")] {
+                out.push((format!("cargo: {name}"), command.to_string()));
+            }
         }
         out
     }
@@ -10436,7 +10462,7 @@ impl VSCodeClone {
             if ui.input(|i| i.key_pressed(Key::Enter)) { selected = Some(tasks[self.task_picker_selected].1.clone()); }
         }
         if tasks.is_empty() {
-            p.text(rect.left_top() + Vec2::new(14.0, 48.0), Align2::LEFT_CENTER, "No tasks configured in .vscode/tasks.json", font(11.0), FG_DIM);
+            p.text(rect.left_top() + Vec2::new(14.0, 48.0), Align2::LEFT_CENTER, "No tasks detected", font(11.0), FG_DIM);
         }
         for (index, (label, command)) in tasks.iter().take(10).enumerate() {
             let row = Rect::from_min_size(Pos2::new(rect.left() + 4.0, rect.top() + 32.0 + index as f32 * 24.0), Vec2::new(width - 8.0, 23.0));

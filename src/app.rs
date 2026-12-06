@@ -704,6 +704,7 @@ pub struct VSCodeClone {
     editor_menu: Option<Pos2>,
     peek_definition: Option<(PathBuf, usize, Vec<String>)>,
     tab_menu: Option<(usize, Pos2)>,
+    breadcrumb_file_menu: Option<Pos2>,
     language_menu_open: bool,
     explorer_clipboard: Option<(PathBuf, bool)>,
     folder_dialog_open: bool,
@@ -958,6 +959,7 @@ impl VSCodeClone {
             creating_folder: false,
             explorer_menu: None,
             editor_menu: None,
+            breadcrumb_file_menu: None,
             peek_definition: None,
             tab_menu: None,
             language_menu_open: false,
@@ -2457,6 +2459,7 @@ impl VSCodeClone {
         self.draw_code_actions(ui, rect);
         self.draw_editor_menu(ui, rect);
         self.draw_peek_definition(ui, rect);
+        self.draw_breadcrumb_file_menu(ui, rect);
         self.draw_tab_menu(ui, rect);
         self.draw_folder_dialog(ui, rect);
         self.draw_trust_dialog(ui, rect);
@@ -3825,7 +3828,7 @@ impl VSCodeClone {
                 let file_hit = Rect::from_min_size(Pos2::new(crumb_rect.left() + 24.0, crumb_rect.top() + 4.0), Vec2::new(title_w + 28.0, crumb_rect.height() - 8.0));
                 let file_response = Self::hover_response(ui, file_hit, "breadcrumb-file");
                 Self::paint_hover(ui, &file_response, file_hit, 3, 0x10);
-                if file_response.clicked() { self.activity = Activity::Explorer; self.sidebar_visible = true; }
+                if file_response.clicked() { self.breadcrumb_file_menu = Some(file_hit.left_bottom() + Vec2::new(0.0, 4.0)); }
                 let symbol_text = if Self::syntax_extension_for(tab) == "md" {
                     format!("# {}", first_heading(&tab.content))
                 } else {
@@ -6707,6 +6710,46 @@ impl VSCodeClone {
         } else if ui.input(|i| i.pointer.any_click()) {
             if let Some(pointer) = ui.input(|i| i.pointer.interact_pos()) {
                 if !menu_rect.contains(pointer) { self.tab_menu = None; }
+            }
+        }
+    }
+
+    fn draw_breadcrumb_file_menu(&mut self, ui: &mut Ui, _root: Rect) {
+        let Some(pos) = self.breadcrumb_file_menu else { return; };
+        let Some(active_path) = self.tabs.get(self.active_tab).and_then(|tab| tab.path.clone()) else {
+            self.breadcrumb_file_menu = None;
+            return;
+        };
+        let parent = active_path.parent().unwrap_or(&self.workspace);
+        let mut entries: Vec<PathBuf> = fs::read_dir(parent).ok().into_iter().flatten().flatten().map(|entry| entry.path()).filter(|path| path.is_file()).collect();
+        entries.sort();
+        entries.truncate(14);
+        if entries.is_empty() { self.breadcrumb_file_menu = None; return; }
+        let width = 285.0;
+        let height = entries.len() as f32 * 24.0 + 8.0;
+        let rect = Rect::from_min_size(pos, Vec2::new(width, height));
+        let p = ui.painter().clone();
+        p.rect_filled(rect, CornerRadius::same(4), PANEL_ALT);
+        p.rect_stroke(rect, CornerRadius::same(4), Stroke::new(1.0, BORDER), StrokeKind::Inside);
+        let mut open = None;
+        for (index, path) in entries.iter().enumerate() {
+            let row = Rect::from_min_size(Pos2::new(rect.left() + 2.0, rect.top() + 4.0 + index as f32 * 24.0), Vec2::new(rect.width() - 4.0, 23.0));
+            let response = Self::hover_response(ui, row, &format!("breadcrumb-file-{index}"));
+            Self::paint_hover(ui, &response, row, 3, 0x16);
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let (icon, color) = file_icon(&name);
+            p.text(row.left_center() + Vec2::new(15.0, 0.0), Align2::CENTER_CENTER, icon.to_string(), seti_font(14.0), color);
+            p.text(row.left_center() + Vec2::new(31.0, 0.0), Align2::LEFT_CENTER, name.to_string(), font(11.5), if *path == active_path { FG } else { FG_DIM });
+            if response.clicked() { open = Some(path.clone()); }
+        }
+        if let Some(path) = open {
+            self.open_file(path);
+            self.breadcrumb_file_menu = None;
+        }
+        if ui.input(|i| i.key_pressed(Key::Escape)) { self.breadcrumb_file_menu = None; }
+        if ui.input(|i| i.pointer.any_click()) {
+            if let Some(pointer) = ui.input(|i| i.pointer.interact_pos()) {
+                if !rect.contains(pointer) { self.breadcrumb_file_menu = None; }
             }
         }
     }

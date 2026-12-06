@@ -1467,7 +1467,9 @@ pub struct VSCodeClone {
     inlay_hints_enabled: bool,
     line_numbers_enabled: bool,
     auto_save: bool,
+    auto_save_mode: String,
     auto_save_delay: u64,
+    editor_focused_before: bool,
     format_on_save: bool,
     tab_size: usize,
     insert_spaces: bool,
@@ -1834,7 +1836,9 @@ impl VSCodeClone {
             inlay_hints_enabled: true,
             line_numbers_enabled: true,
             auto_save: false,
+            auto_save_mode: "off".to_string(),
             auto_save_delay: 1000,
+            editor_focused_before: false,
             format_on_save: false,
             tab_size: 4,
             insert_spaces: true,
@@ -1951,7 +1955,8 @@ impl VSCodeClone {
         self.minimap_enabled = value.get("editor.minimap.enabled").and_then(serde_json::Value::as_bool).unwrap_or(self.minimap_enabled);
         self.inlay_hints_enabled = value.get("editor.inlayHints.enabled").and_then(serde_json::Value::as_bool).unwrap_or(self.inlay_hints_enabled);
         self.line_numbers_enabled = value.get("editor.lineNumbers").and_then(serde_json::Value::as_str).map(|value| value != "off").unwrap_or(self.line_numbers_enabled);
-        self.auto_save = value.get("files.autoSave").and_then(serde_json::Value::as_str).map(|value| value != "off").unwrap_or(self.auto_save);
+        self.auto_save_mode = value.get("files.autoSave").and_then(serde_json::Value::as_str).unwrap_or(if self.auto_save { "afterDelay" } else { "off" }).to_string();
+        self.auto_save = self.auto_save_mode != "off";
         self.auto_save_delay = value.get("files.autoSaveDelay").and_then(serde_json::Value::as_u64).unwrap_or(self.auto_save_delay);
         self.format_on_save = value.get("editor.formatOnSave").and_then(serde_json::Value::as_bool).unwrap_or(self.format_on_save);
         self.tab_size = value.get("editor.tabSize").and_then(serde_json::Value::as_u64).unwrap_or(self.tab_size as u64).clamp(1, 16) as usize;
@@ -1981,7 +1986,7 @@ impl VSCodeClone {
         root.insert("editor.minimap.enabled".into(), serde_json::json!(self.minimap_enabled));
         root.insert("editor.inlayHints.enabled".into(), serde_json::json!(self.inlay_hints_enabled));
         root.insert("editor.lineNumbers".into(), serde_json::json!(if self.line_numbers_enabled { "on" } else { "off" }));
-        root.insert("files.autoSave".into(), serde_json::json!(if self.auto_save { "afterDelay" } else { "off" }));
+        root.insert("files.autoSave".into(), serde_json::json!(self.auto_save_mode));
         root.insert("files.autoSaveDelay".into(), serde_json::json!(self.auto_save_delay));
         root.insert("editor.formatOnSave".into(), serde_json::json!(self.format_on_save));
         root.insert("editor.tabSize".into(), serde_json::json!(self.tab_size));
@@ -6254,7 +6259,10 @@ impl VSCodeClone {
                         "editor.renderWhitespace" => self.render_whitespace = !self.render_whitespace,
                         "editor.wordWrap" => self.word_wrap = !self.word_wrap,
                         "editor.inlayHints.enabled" => self.inlay_hints_enabled = !self.inlay_hints_enabled,
-                        "files.autoSave" => self.auto_save = !self.auto_save,
+                        "files.autoSave" => {
+                            self.auto_save = !self.auto_save;
+                            self.auto_save_mode = if self.auto_save { "afterDelay" } else { "off" }.to_string();
+                        }
                         _ => { let enabled = !*self.custom_settings.get(id).unwrap_or(&true); self.custom_settings.insert(id.to_string(), enabled); }
                     }
                     self.save_user_settings();
@@ -11490,7 +11498,10 @@ impl eframe::App for VSCodeClone {
             let rect = ui.max_rect();
             self.draw_root(ui, rect);
         });
-        if self.auto_save && self.last_edit_at.is_some_and(|at| at.elapsed() >= std::time::Duration::from_millis(self.auto_save_delay)) {
+        let focus_lost = self.editor_focused_before && !self.editor_focused;
+        let delayed_save = self.auto_save_mode == "afterDelay" && self.last_edit_at.is_some_and(|at| at.elapsed() >= std::time::Duration::from_millis(self.auto_save_delay));
+        let focus_save = self.auto_save_mode == "onFocusChange" && focus_lost;
+        if delayed_save || focus_save {
             for tab in &mut self.tabs {
                 if tab.dirty() {
                     if let Some(path) = &tab.path {
@@ -11500,6 +11511,7 @@ impl eframe::App for VSCodeClone {
             }
             if self.tabs.iter().all(|tab| !tab.dirty()) { self.last_edit_at = None; }
         }
+        self.editor_focused_before = self.editor_focused;
         if focus_right { self.swap_editor_groups(); }
         self.sync_split_editor_documents();
         if self.last_file_watch.elapsed() > std::time::Duration::from_millis(1500) {

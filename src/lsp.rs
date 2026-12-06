@@ -80,6 +80,7 @@ impl LspClient {
                     "synchronization": {"didOpen": true, "didChange": 1},
                     "completion": {"completionItem": {"snippetSupport": false, "documentationFormat": ["plaintext", "markdown"]}},
                     "hover": {"contentFormat": ["plaintext", "markdown"]},
+                    "documentSymbol": {"hierarchicalDocumentSymbolSupport": true},
                     "inlayHint": {},
                     "publishDiagnostics": {},
                     "semanticTokens": {"tokenTypes": [], "tokenModifiers": [], "formats": ["relative"], "requests": {"full": true}, "overlappingTokenSupport": false, "multilineTokenSupport": false}
@@ -164,6 +165,10 @@ impl LspClient {
             "position": {"line": line, "character": character},
             "context": {"triggerKind": 1, "isRetrigger": false}
         })).ok()
+    }
+
+    pub fn document_symbols(&mut self, path: &Path) -> Option<u64> {
+        self.request("textDocument/documentSymbol", json!({"textDocument": {"uri": file_uri(path)}})).ok()
     }
 
     pub fn semantic_tokens(&mut self, path: &Path) -> Option<u64> {

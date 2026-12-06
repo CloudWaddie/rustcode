@@ -295,6 +295,20 @@ fn lsp_markup_text(value: &serde_json::Value) -> String {
     String::new()
 }
 
+
+fn flatten_document_symbols(values: &[serde_json::Value], depth: usize, out: &mut Vec<(usize, String, u64, usize)>) {
+    for symbol in values {
+        let name = symbol.get("name").and_then(serde_json::Value::as_str).unwrap_or("").to_string();
+        let kind = symbol.get("kind").and_then(serde_json::Value::as_u64).unwrap_or(13);
+        let range = symbol.get("selectionRange").or_else(|| symbol.get("range")).cloned().unwrap_or_default();
+        let line = range.get("start").and_then(|start| start.get("line")).and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
+        if !name.is_empty() { out.push((line, name, kind, depth)); }
+        if let Some(children) = symbol.get("children").and_then(serde_json::Value::as_array) {
+            flatten_document_symbols(children, depth + 1, out);
+        }
+    }
+}
+
 fn plain_hover_text(markdown: &str) -> String {
     let mut lines = Vec::new();
     let mut in_fence = false;
@@ -496,6 +510,9 @@ pub struct VSCodeClone {
     lsp_semantic_request: Option<(u64, PathBuf, u64)>,
     lsp_semantic_requested: HashMap<PathBuf, u64>,
     lsp_semantic_tokens: HashMap<PathBuf, Vec<(usize, usize, usize, String)>>,
+    lsp_symbols_request: Option<(u64, PathBuf, u64)>,
+    lsp_symbols_requested: HashMap<PathBuf, u64>,
+    lsp_symbols: HashMap<PathBuf, Vec<(usize, String, u64, usize)>>,
     code_action_open: bool,
     pending_lsp_signature: Option<(PathBuf, usize, usize)>,
     pending_go_definition: bool,
@@ -624,6 +641,9 @@ impl VSCodeClone {
             lsp_semantic_request: None,
             lsp_semantic_requested: HashMap::new(),
             lsp_semantic_tokens: HashMap::new(),
+            lsp_symbols_request: None,
+            lsp_symbols_requested: HashMap::new(),
+            lsp_symbols: HashMap::new(),
             code_action_open: false,
             pending_lsp_signature: None,
             pending_go_definition: false,
@@ -1575,6 +1595,18 @@ impl VSCodeClone {
         p.text(header.left_center() + Vec2::new(16.0, 0.0), Align2::CENTER_CENTER, if self.outline_expanded { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT }.to_string(), font(10.5), FG_DIM);
         p.text(header.left_center() + Vec2::new(33.0, 0.0), Align2::LEFT_CENTER, "Outline", font(11.5), FG_DIM);
         if self.outline_expanded {
+            let active_symbol_document = self.tabs.get(self.active_tab).and_then(|tab| tab.path.clone()).filter(|path| path.extension().is_some_and(|extension| extension == "rs"));
+            if let Some(path) = active_symbol_document.clone() {
+                let hash = self.lsp_versions.get(&path).map(|(_, hash)| *hash).unwrap_or(0);
+                if hash != 0 && self.lsp_symbols_request.is_none() && self.lsp_symbols_requested.get(&path) != Some(&hash) {
+                    if let Some(lsp) = &mut self.lsp {
+                        if let Some(id) = lsp.document_symbols(&path) {
+                            self.lsp_symbols_request = Some((id, path.clone(), hash));
+                        }
+                    }
+                }
+            }
+            let semantic_symbols = active_symbol_document.as_ref().and_then(|path| self.lsp_symbols.get(path)).cloned();
             let mut y = header.bottom() + 5.0;
             if let Some(tab) = self.tabs.get(self.active_tab) {
                 let mut symbols = Vec::new();
@@ -1586,14 +1618,32 @@ impl VSCodeClone {
                     } else if trimmed.starts_with('#') {
                         Some(trimmed.trim_start_matches('#').trim().to_string())
                     } else { None };
-                    if let Some(name) = name.filter(|name| !name.is_empty()) { symbols.push((line_index, name, trimmed.starts_with('#'))); }
+                    if let Some(name) = name.filter(|name| !name.is_empty()) {
+                        let marker = if trimmed.starts_with('#') { "H" } else { "ƒ" };
+                        symbols.push((line_index, name, marker.to_string(), 0));
+                    }
                 }
-                for (line_index, name, heading) in symbols.into_iter().take(12) {
+                if let Some(semantic) = semantic_symbols.filter(|semantic| !semantic.is_empty()) {
+                    symbols = semantic.into_iter().map(|(line, name, kind, depth)| {
+                        let marker = match kind {
+                            5 | 23 => "S",
+                            6 | 12 => "ƒ",
+                            10 | 22 => "E",
+                            11 => "I",
+                            7 | 8 | 13 => "○",
+                            14 => "C",
+                            _ => "□",
+                        };
+                        (line, name, marker.to_string(), depth)
+                    }).collect();
+                }
+                for (line_index, name, marker, depth) in symbols.into_iter().take(12) {
                     if y + 18.0 > outline.bottom() { break; }
                     let row = Rect::from_min_size(Pos2::new(rect.left() + 7.0, y), Vec2::new(rect.width() - 14.0, 19.0));
-                    let response = Self::hover_response(ui, row, &format!("outline-{line_index}"));
+                    let response = Self::hover_response(ui, row, &format!("outline-{line_index}-{depth}"));
                     Self::paint_hover(ui, &response, row, 3, 0x12);
-                    p.text(row.left_center() + Vec2::new(16.0, 0.0), Align2::LEFT_CENTER, if heading { format!("H  {name}") } else { format!("ƒ  {name}") }, font(11.0), if heading { FG } else { FG_DIM });
+                    let indentation = 16.0 + depth as f32 * 14.0;
+                    p.text(row.left_center() + Vec2::new(indentation, 0.0), Align2::LEFT_CENTER, format!("{marker}  {name}"), font(11.0), if marker == "H" { FG } else { FG_DIM });
                     if response.clicked() {
                         if let Some(tab) = self.tabs.get_mut(self.active_tab) { tab.cursor_line = line_index; tab.cursor_col = 0; }
                         self.editor_scroll_target = Some((line_index as f32 * LINE_H - 95.0).max(0.0));
@@ -2949,6 +2999,27 @@ impl VSCodeClone {
                         } else { self.lsp_signature_text = None; }
                     }
                     self.lsp_signature_request = None;
+                }
+            }
+            if let Some((request_id, path, hash)) = self.lsp_symbols_request.clone() {
+                if id == Some(request_id) {
+                    let mut symbols = Vec::new();
+                    if let Some(result) = message.get("result").and_then(serde_json::Value::as_array) {
+                        if result.first().is_some_and(|symbol| symbol.get("location").is_some()) {
+                            for symbol in result {
+                                let name = symbol.get("name").and_then(serde_json::Value::as_str).unwrap_or("").to_string();
+                                let kind = symbol.get("kind").and_then(serde_json::Value::as_u64).unwrap_or(13);
+                                let line = symbol.get("location").and_then(|location| location.get("range")).and_then(|range| range.get("start")).and_then(|start| start.get("line")).and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
+                                if !name.is_empty() { symbols.push((line, name, kind, 0)); }
+                            }
+                        } else {
+                            flatten_document_symbols(result, 0, &mut symbols);
+                        }
+                    }
+                    symbols.sort_by_key(|(line, _, _, _)| *line);
+                    self.lsp_symbols.insert(path.clone(), symbols);
+                    self.lsp_symbols_requested.insert(path, hash);
+                    self.lsp_symbols_request = None;
                 }
             }
             if let Some((request_id, path, hash)) = self.lsp_semantic_request.clone() {

@@ -11222,7 +11222,13 @@ impl VSCodeClone {
             Self::paint_hover(ui, &response, rr, 3, 0x16);
             let auto_save_on = *label == "Auto Save" && self.auto_save;
             if auto_save_on { p.text(rr.left_center() + Vec2::new(2.0, 0.0), Align2::LEFT_CENTER, icons::CHECK.to_string(), font(10.0), FG); }
-            p.text(rr.left_center() + Vec2::new(12.0, 0.0), Align2::LEFT_CENTER, *label, font(11.5), FG);
+            let disabled = match *label {
+                "Save" | "Save As..." | "Revert File" | "Close Editor" => self.tabs.is_empty(),
+                "Save All" => !self.tabs.iter().any(|tab| !tab.welcome && tab.content != tab.saved),
+                _ => false,
+            };
+            p.text(rr.left_center() + Vec2::new(12.0, 0.0), Align2::LEFT_CENTER, *label, font(11.5), if disabled { FG_DIM } else { FG });
+            if disabled && response.clicked() { clicked_action = None; continue; }
             if *keys == ">" { p.text(rr.right_center() + Vec2::new(-12.0, 0.0), Align2::RIGHT_CENTER, icons::CHEVRON_RIGHT.to_string(), font(10.0), FG_DIM); }
             else if !keys.is_empty() { p.text(rr.right_center() + Vec2::new(-12.0, 0.0), Align2::RIGHT_CENTER, *keys, font(10.5), FG_DIM); }
             if response.clicked() { clicked_action = Some((*label).to_string()); }

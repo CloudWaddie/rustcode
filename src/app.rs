@@ -1339,6 +1339,7 @@ pub struct VSCodeClone {
     lsp: Option<LspClient>,
     lsp_language: Option<String>,
     lsp_suspended: HashMap<String, LspClient>,
+    lsp_failed_languages: HashSet<String>,
     lsp_startup: Option<std::sync::mpsc::Receiver<Result<LspClient, String>>>,
     lsp_startup_language: Option<String>,
     lsp_versions: HashMap<PathBuf, (u64, u64)>,
@@ -1639,6 +1640,7 @@ impl VSCodeClone {
             lsp: None,
             lsp_language: None,
             lsp_suspended: HashMap::new(),
+            lsp_failed_languages: HashSet::new(),
             lsp_startup: Some(lsp_rx),
             lsp_startup_language: Some("rust".into()),
             lsp_versions: HashMap::new(),
@@ -6997,6 +6999,7 @@ impl VSCodeClone {
     fn ensure_active_lsp_language(&mut self) {
         let Some(path) = self.tabs.get(self.active_tab).and_then(|tab| tab.path.clone()) else { return; };
         let Some(language) = path_lsp_language(&path) else { return; };
+        if self.lsp_failed_languages.contains(language) { return; }
         if self.lsp_language.as_deref() == Some(language) || self.lsp_startup_language.as_deref() == Some(language) { return; }
         if let Some(client) = self.lsp.take() {
             if let Some(old_language) = self.lsp_language.take() {
@@ -7026,8 +7029,18 @@ impl VSCodeClone {
                 if std::env::var_os("RUST_CODE_LSP_LOG").is_some() {
                     eprintln!("lsp startup: {}", result.as_ref().map(|_| "ok").unwrap_or_else(|error| error.as_str()));
                 }
-                self.lsp = result.ok();
-                self.lsp_language = self.lsp_startup_language.take().filter(|_| self.lsp.is_some());
+                let startup_language = self.lsp_startup_language.take();
+                match result {
+                    Ok(client) => {
+                        self.lsp = Some(client);
+                        self.lsp_language = startup_language;
+                    }
+                    Err(_) => {
+                        if let Some(language) = startup_language { self.lsp_failed_languages.insert(language); }
+                        self.lsp = None;
+                        self.lsp_language = None;
+                    }
+                }
                 self.lsp_startup = None;
                 self.lsp_versions.clear();
             }

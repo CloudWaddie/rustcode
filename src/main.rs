@@ -2,6 +2,7 @@
 
 mod app;
 mod debug;
+mod exthost;
 mod icons;
 mod lsp;
 mod theme;

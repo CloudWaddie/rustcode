@@ -1,0 +1,290 @@
+use serde_json::Value;
+use std::collections::HashMap;
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Stdio};
+use std::sync::mpsc::{channel, Receiver, Sender};
+
+const HOST_PREFIX: &str = "__RUST_CODE_EXTENSION_HOST__";
+
+const HOST_SCRIPT: &str = r##"'use strict';
+const fs = require('fs');
+const path = require('path');
+const Module = require('module');
+const readline = require('readline');
+const extensionRoot = process.argv[2];
+const prefix = '__RUST_CODE_EXTENSION_HOST__';
+function send(value) {
+  try { process.stdout.write(prefix + JSON.stringify(value) + '\n'); } catch (_) {}
+}
+function makeDisposable(dispose) { return { dispose }; }
+class EventEmitter {
+  constructor() { this.listeners = []; this.event = (listener) => { this.listeners.push(listener); return makeDisposable(() => { this.listeners = this.listeners.filter((item) => item !== listener); }); }; }
+  fire(value) { for (const listener of this.listeners.slice()) { try { listener(value); } catch (error) { send({ type: 'error', message: String(error && error.stack || error) }); } } }
+  dispose() { this.listeners = []; }
+}
+class Uri {
+  constructor(scheme, fsPath) { this.scheme = scheme; this.fsPath = fsPath; this.path = fsPath; }
+  static file(value) { return new Uri('file', path.resolve(value)); }
+  static parse(value) { const match = /^([a-zA-Z][a-zA-Z0-9+.-]*):\/\/(.*)$/.exec(value); return new Uri(match ? match[1] : 'file', match ? '/' + match[2] : value); }
+  toString() { return this.scheme === 'file' ? 'file://' + this.fsPath : this.scheme + '://' + this.fsPath; }
+}
+const registeredCommands = new Map();
+function runCommand(command, args) {
+  const callback = registeredCommands.get(command);
+  if (!callback) return Promise.resolve(undefined);
+  try { return Promise.resolve(callback(...(args || []))).catch((error) => send({ type: 'error', message: String(error && error.stack || error) })); }
+  catch (error) { send({ type: 'error', message: String(error && error.stack || error) }); return Promise.resolve(undefined); }
+}
+function outputChannel(name) {
+  return {
+    name,
+    appendLine(value) { send({ type: 'output', name, message: String(value) }); },
+    append(value) { send({ type: 'output', name, message: String(value) }); },
+    clear() {}, dispose() {}, hide() {}, show() {}
+  };
+}
+const vscode = {
+  version: '1.96.0',
+  EventEmitter,
+  Uri,
+  commands: {
+    registerCommand(command, callback) {
+      registeredCommands.set(command, callback);
+      send({ type: 'registeredCommand', command });
+      return makeDisposable(() => { registeredCommands.delete(command); send({ type: 'unregisteredCommand', command }); });
+    },
+    executeCommand(command, ...args) {
+      if (registeredCommands.has(command)) return runCommand(command, args);
+      send({ type: 'executeCommand', command, args });
+      return Promise.resolve(undefined);
+    },
+    getCommands() { return Promise.resolve([...registeredCommands.keys()]); }
+  },
+  window: {
+    activeTextEditor: undefined,
+    visibleTextEditors: [],
+    showInformationMessage(message) { send({ type: 'message', level: 'info', message: String(message) }); return Promise.resolve(undefined); },
+    showWarningMessage(message) { send({ type: 'message', level: 'warning', message: String(message) }); return Promise.resolve(undefined); },
+    showErrorMessage(message) { send({ type: 'message', level: 'error', message: String(message) }); return Promise.resolve(undefined); },
+    createOutputChannel: outputChannel,
+    createTerminal(options) {
+      const name = typeof options === 'string' ? options : (options && options.name || 'Extension Terminal');
+      send({ type: 'terminal', name });
+      return { name, dispose() {}, hide() {}, show() {}, sendText(text) { send({ type: 'terminalText', name, message: String(text) }); } };
+    },
+    registerTreeDataProvider() { return makeDisposable(() => {}); },
+    createStatusBarItem() { return { show() {}, hide() {}, dispose() {}, text: '', tooltip: '', command: undefined }; },
+    withProgress(_options, task) { return Promise.resolve(task({ report() {} })); }
+  },
+  workspace: {
+    workspaceFolders: [],
+    rootPath: undefined,
+    getConfiguration(section) { return { section, get(_key, fallback) { return fallback; }, has() { return false; }, update() { return Promise.resolve(); } }; },
+    openTextDocument(file) {
+      const filename = typeof file === 'string' ? file : (file && file.fsPath || '');
+      return Promise.resolve().then(() => ({ fileName: filename, uri: Uri.file(filename), getText() { try { return fs.readFileSync(filename, 'utf8'); } catch (_) { return ''; } }, save() { return Promise.resolve(true); } }));
+    },
+    fs: {
+      readFile(uri) { return Promise.resolve(fs.readFileSync(uri && uri.fsPath || uri)); },
+      writeFile(uri, bytes) { fs.writeFileSync(uri && uri.fsPath || uri, Buffer.from(bytes)); return Promise.resolve(); }
+    },
+    createFileSystemWatcher() { const emitter = new EventEmitter(); return { onDidCreate: emitter.event, onDidChange: emitter.event, onDidDelete: emitter.event, dispose() {} }; },
+    registerTextDocumentContentProvider() { return makeDisposable(() => {}); }
+  },
+  languages: {
+    registerCompletionItemProvider() { return makeDisposable(() => {}); },
+    registerHoverProvider() { return makeDisposable(() => {}); },
+    registerDefinitionProvider() { return makeDisposable(() => {}); },
+    registerCodeActionsProvider() { return makeDisposable(() => {}); },
+    registerDocumentFormattingEditProvider() { return makeDisposable(() => {}); },
+    createDiagnosticCollection() { return { set() {}, clear() {}, dispose() {} }; }
+  },
+  debug: { registerDebugConfigurationProvider() { return makeDisposable(() => {}); }, registerDebugAdapterDescriptorFactory() { return makeDisposable(() => {}); } },
+  tasks: { registerTaskProvider() { return makeDisposable(() => {}); } },
+  extensions: { all: [], getExtension() { return undefined; } },
+  env: { machineId: 'rust-code', sessionId: String(process.pid), language: 'en', appName: 'rust-code', clipboard: { writeText() { return Promise.resolve(); }, readText() { return Promise.resolve(''); } } },
+  Position: class Position { constructor(line, character) { this.line = line; this.character = character; } },
+  Range: class Range { constructor(startLine, startCharacter, endLine, endCharacter) { if (typeof startLine === 'object') { this.start = startLine; this.end = startCharacter; } else { this.start = new vscode.Position(startLine, startCharacter); this.end = new vscode.Position(endLine, endCharacter); } } },
+  ThemeColor: class ThemeColor { constructor(id) { this.id = id; } },
+  StatusBarAlignment: { Left: 1, Right: 2 },
+  ViewColumn: { Active: -1, Beside: -2, One: 1, Two: 2, Three: 3 },
+  ProgressLocation: { SourceControl: 1, Window: 10, Notification: 15 },
+  DiagnosticSeverity: { Error: 0, Warning: 1, Information: 2, Hint: 3 }
+};
+const originalLoad = Module._load;
+Module._load = function(request, parent, isMain) {
+  if (request === 'vscode') return vscode;
+  return originalLoad.call(this, request, parent, isMain);
+};
+const pendingLines = readline.createInterface({ input: process.stdin });
+pendingLines.on('line', (line) => {
+  let message;
+  try { message = JSON.parse(line); } catch (_) { return; }
+  if (message.type === 'execute') runCommand(message.command, message.args || []);
+  if (message.type === 'shutdown') process.exit(0);
+});
+try {
+  const manifest = JSON.parse(fs.readFileSync(path.join(extensionRoot, 'package.json'), 'utf8'));
+  const main = manifest.main || './extension.js';
+  const extension = require(path.resolve(extensionRoot, main));
+  const context = {
+    subscriptions: [],
+    extensionPath: extensionRoot,
+    extensionUri: Uri.file(extensionRoot),
+    extension: { packageJSON: manifest },
+    globalState: { get(_key, fallback) { return fallback; }, update() { return Promise.resolve(); }, keys() { return []; } },
+    workspaceState: { get(_key, fallback) { return fallback; }, update() { return Promise.resolve(); }, keys() { return []; } },
+    secrets: { get() { return Promise.resolve(undefined); }, store() { return Promise.resolve(); }, delete() { return Promise.resolve(); } },
+    storagePath: extensionRoot,
+    globalStoragePath: extensionRoot,
+    logPath: extensionRoot
+  };
+  if (!extension || typeof extension.activate !== 'function') throw new Error('extension has no activate() function');
+  Promise.resolve(extension.activate(context)).then(() => send({ type: 'activated' })).catch((error) => send({ type: 'error', message: String(error && error.stack || error) }));
+} catch (error) {
+  send({ type: 'error', message: String(error && error.stack || error) });
+}
+"##;
+
+#[derive(Clone, Debug)]
+pub struct ExtensionInfo {
+    pub id: String,
+    pub root: PathBuf,
+    pub commands: Vec<(String, String)>,
+    pub activation_events: Vec<String>,
+}
+
+pub struct HostEvent {
+    pub extension: String,
+    pub value: Value,
+}
+
+struct HostProcess {
+    child: Child,
+    stdin: ChildStdin,
+}
+
+pub struct ExtensionHostManager {
+    root: PathBuf,
+    pub infos: Vec<ExtensionInfo>,
+    hosts: HashMap<String, HostProcess>,
+    tx: Sender<HostEvent>,
+    rx: Receiver<HostEvent>,
+}
+
+impl ExtensionHostManager {
+    pub fn new(root: PathBuf) -> Self {
+        let (tx, rx) = channel();
+        let mut manager = Self { root, infos: Vec::new(), hosts: HashMap::new(), tx, rx };
+        manager.refresh();
+        manager
+    }
+
+    pub fn refresh(&mut self) {
+        self.infos = scan_extensions(&self.root);
+    }
+
+    pub fn activate_startup_extensions(&mut self) {
+        let startup: Vec<ExtensionInfo> = self.infos.iter()
+            .filter(|info| info.activation_events.iter().any(|event| event == "*" || event == "onStartupFinished"))
+            .cloned()
+            .collect();
+        for info in startup { self.start(&info); }
+    }
+
+    pub fn start(&mut self, info: &ExtensionInfo) -> bool {
+        if self.hosts.contains_key(&info.id) { return true; }
+        let script = self.root.join("_extension_host.js");
+        if fs::write(&script, HOST_SCRIPT).is_err() { return false; }
+        let extension_dir = info.root.join("extension");
+        let mut command = crate::quiet_command("node");
+        command.arg(script).arg(&extension_dir)
+            .current_dir(&extension_dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let mut child = match command.spawn() {
+            Ok(child) => child,
+            Err(_) => return false,
+        };
+        let Some(stdin) = child.stdin.take() else { return false; };
+        if let Some(stdout) = child.stdout.take() {
+            let tx = self.tx.clone();
+            let id = info.id.clone();
+            std::thread::spawn(move || {
+                for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                    let Some(payload) = line.strip_prefix(HOST_PREFIX) else { continue; };
+                    if let Ok(value) = serde_json::from_str::<Value>(payload) {
+                        let _ = tx.send(HostEvent { extension: id.clone(), value });
+                    }
+                }
+            });
+        }
+        self.hosts.insert(info.id.clone(), HostProcess { child, stdin });
+        true
+    }
+
+    pub fn execute_command(&mut self, command: &str) -> bool {
+        let Some(info) = self.infos.iter().find(|info| info.commands.iter().any(|(id, _)| id == command)).cloned() else { return false; };
+        if !self.start(&info) { return false; }
+        let Some(host) = self.hosts.get_mut(&info.id) else { return false; };
+        let line = serde_json::json!({ "type": "execute", "command": command, "args": [] }).to_string();
+        writeln!(host.stdin, "{line}").is_ok()
+    }
+
+    pub fn poll(&mut self) -> Vec<HostEvent> {
+        let mut events = Vec::new();
+        while let Ok(event) = self.rx.try_recv() { events.push(event); }
+        let dead: Vec<String> = self.hosts.iter_mut().filter_map(|(id, host)| {
+            match host.child.try_wait() { Ok(Some(_)) => Some(id.clone()), _ => None }
+        }).collect();
+        for id in dead { self.hosts.remove(&id); }
+        events
+    }
+
+    pub fn shutdown(&mut self) {
+        for host in self.hosts.values_mut() {
+            let _ = writeln!(host.stdin, "{}", serde_json::json!({"type":"shutdown"}));
+            let _ = host.child.kill();
+        }
+        self.hosts.clear();
+    }
+}
+
+impl Drop for ExtensionHostManager {
+    fn drop(&mut self) { self.shutdown(); }
+}
+
+pub fn scan_extensions(root: &Path) -> Vec<ExtensionInfo> {
+    let mut out = Vec::new();
+    let Ok(entries) = fs::read_dir(root) else { return out; };
+    for entry in entries.flatten() {
+        let extension_dir = entry.path().join("extension");
+        let manifest_path = extension_dir.join("package.json");
+        let Ok(text) = fs::read_to_string(manifest_path) else { continue; };
+        let Ok(json) = serde_json::from_str::<Value>(&text) else { continue; };
+        let name = json.get("name").and_then(Value::as_str).unwrap_or_default();
+        let publisher = json.get("publisher").and_then(Value::as_str).unwrap_or_default();
+        if name.is_empty() || publisher.is_empty() { continue; }
+        let commands = json.get("contributes").and_then(|value| value.get("commands")).and_then(Value::as_array)
+            .map(|commands| commands.iter().filter_map(|command| {
+                let id = command.get("command").and_then(Value::as_str)?;
+                let title = command.get("title").and_then(Value::as_str).unwrap_or(id);
+                Some((id.to_string(), title.to_string()))
+            }).collect())
+            .unwrap_or_default();
+        let activation_events = json.get("activationEvents").and_then(Value::as_array)
+            .map(|events| events.iter().filter_map(Value::as_str).map(str::to_string).collect())
+            .unwrap_or_default();
+        out.push(ExtensionInfo {
+            id: format!("{publisher}.{name}"),
+            root: entry.path(),
+            commands,
+            activation_events,
+        });
+    }
+    out.sort_by(|a, b| a.id.cmp(&b.id));
+    out
+}

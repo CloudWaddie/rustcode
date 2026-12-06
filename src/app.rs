@@ -1,5 +1,6 @@
 use crate::icons;
 use crate::debug::{self, GdbMiClient};
+use crate::exthost::ExtensionHostManager;
 use crate::lsp::LspClient;
 use crate::theme::*;
 use crate::updater;
@@ -1565,6 +1566,7 @@ pub struct VSCodeClone {
     extension_search_query: String,
     extension_installing: HashSet<String>,
     extension_install_rx: Option<(String, std::sync::mpsc::Receiver<Result<(), String>>)>,
+    extension_host: ExtensionHostManager,
     custom_settings: HashMap<String, bool>,
     editor_font_size: f32,
     editor_line_height: f32,
@@ -1972,6 +1974,7 @@ impl VSCodeClone {
             extension_search_query: String::new(),
             extension_installing: HashSet::new(),
             extension_install_rx: None,
+            extension_host: ExtensionHostManager::new(config_dir().map(|path| path.join("extensions")).unwrap_or_default()),
             custom_settings: HashMap::new(),
             editor_font_size: 14.0,
             editor_line_height: 19.0,
@@ -2239,6 +2242,13 @@ impl VSCodeClone {
         app.load_user_settings();
         if app.extension_installed.get("rust-lang.rust-analyzer") == Some(&false) {
             app.lsp_startup = None;
+        }
+        let startup_extensions = app.extension_host.infos.clone();
+        for info in startup_extensions {
+            let enabled = app.extension_installed.get(&info.id).copied().unwrap_or(true);
+            if enabled && info.activation_events.iter().any(|event| event == "*" || event == "onStartupFinished") {
+                app.extension_host.start(&info);
+            }
         }
         app.remember_workspace();
         app.save_user_settings();
@@ -6012,6 +6022,7 @@ impl VSCodeClone {
                 match result {
                     Ok(()) => {
                         self.extension_installed.insert(installing_id.clone(), true);
+                        self.extension_host.refresh();
                         self.save_user_settings();
                         self.notify(format!("{installing_id} installed"));
                     }
@@ -11724,6 +11735,14 @@ impl VSCodeClone {
                     entries.push((label.to_string(), action.to_string()));
                 }
             }
+            for info in self.extension_host.infos.clone() {
+                if !self.extension_installed.get(&info.id).copied().unwrap_or(true) { continue; }
+                for (command, title) in info.commands {
+                    if fuzzy_score(&query, &title).is_some() {
+                        entries.push((title, format!("extension-command:{command}")));
+                    }
+                }
+            }
         } else if query.starts_with('@') {
             let symbol_filter = query.trim_start_matches('@').trim().to_lowercase();
             if let Some(tab) = self.tabs.get(self.active_tab) {
@@ -11870,8 +11889,8 @@ impl VSCodeClone {
                 }
             } else if let Some(path) = action.strip_prefix("workspace:") {
                 self.pending_workspace = Some(PathBuf::from(path));
-            } else if let Some(path) = action.strip_prefix("file:") {
-                self.open_file(PathBuf::from(path));
+            } else if let Some(command) = action.strip_prefix("extension-command:") {
+                if !self.extension_host.execute_command(command) { self.notify(format!("Extension command unavailable: {command}")); }
             } else {
             match action.as_str() {
                 "save" => self.save_active(),
@@ -12316,6 +12335,29 @@ impl eframe::App for VSCodeClone {
         self.poll_terminal();
         self.poll_lsp();
         self.poll_debug();
+        for event in self.extension_host.poll() {
+            let kind = event.value.get("type").and_then(serde_json::Value::as_str).unwrap_or("");
+            match kind {
+                "message" => {
+                    let message = event.value.get("message").and_then(serde_json::Value::as_str).unwrap_or("Extension message");
+                    self.notify(message.to_string());
+                }
+                "output" => {
+                    let name = event.value.get("name").and_then(serde_json::Value::as_str).unwrap_or("Extension");
+                    let message = event.value.get("message").and_then(serde_json::Value::as_str).unwrap_or_default();
+                    self.output_log.push(format!("[{name}] {message}"));
+                }
+                "terminalText" => {
+                    let message = event.value.get("message").and_then(serde_json::Value::as_str).unwrap_or_default();
+                    self.terminal_write_bytes(message.as_bytes());
+                }
+                "error" => {
+                    let message = event.value.get("message").and_then(serde_json::Value::as_str).unwrap_or("extension host error");
+                    self.output_log.push(format!("[{}] {message}", event.extension));
+                }
+                _ => {}
+            }
+        }
         self.status_save_flash = (self.status_save_flash - ctx.input(|i| i.stable_dt)).max(0.0);
         egui::CentralPanel::default().frame(Frame::NONE).show(root_ui, |ui| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;

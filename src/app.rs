@@ -1096,6 +1096,7 @@ struct EditorTab {
     keybindings_ui: bool,
     read_only: bool,
     pinned: bool,
+    preview: bool,
     language_override: Option<String>,
     crlf: bool,
     encoding: FileEncoding,
@@ -1172,6 +1173,7 @@ impl EditorTab {
             keybindings_ui: false,
             read_only: false,
             pinned: false,
+            preview: false,
             language_override: None,
             crlf: false,
             encoding: FileEncoding::Utf8,
@@ -1211,6 +1213,7 @@ impl EditorTab {
             keybindings_ui: false,
             read_only: image_data.is_some() || is_binary,
             pinned: false,
+            preview: true,
             language_override: None,
             crlf,
             encoding,
@@ -1235,6 +1238,7 @@ impl EditorTab {
             keybindings_ui: false,
             read_only: false,
             pinned: false,
+            preview: false,
             language_override: None,
             crlf: false,
             encoding: FileEncoding::Utf8,
@@ -1259,6 +1263,7 @@ impl EditorTab {
             keybindings_ui: false,
             read_only: false,
             pinned: false,
+            preview: false,
             language_override: None,
             crlf: false,
             encoding: FileEncoding::Utf8,
@@ -1283,6 +1288,7 @@ impl EditorTab {
             keybindings_ui: true,
             read_only: false,
             pinned: false,
+            preview: false,
             language_override: None,
             crlf: false,
             encoding: FileEncoding::Utf8,
@@ -3295,8 +3301,15 @@ impl VSCodeClone {
             self.active_tab = index;
             return;
         }
-        self.tabs.push(EditorTab::file(path));
-        self.active_tab = self.tabs.len() - 1;
+        let new_tab = EditorTab::file(path);
+        let replace_at = self.tabs.iter().position(|t| t.preview && !t.pinned && t.content == t.saved);
+        if let Some(index) = replace_at {
+            self.tabs[index] = new_tab;
+            self.active_tab = index;
+        } else {
+            self.tabs.push(new_tab);
+            self.active_tab = self.tabs.len() - 1;
+        }
         if self.custom_setting("editor.detectIndentation", true) {
             let (size, spaces) = detect_indentation(&self.tabs[self.active_tab].content, self.tab_size);
             self.tab_size = size;
@@ -7403,7 +7416,8 @@ impl VSCodeClone {
             }
             let (icon, icon_color, icon_font) = if self.tabs[index].welcome { (icons::VSCODE, FG_DIM(), font(14.0)) } else { let (i, c) = file_icon(&self.tabs[index].title); (i, c, seti_font(18.0)) };
             p.text(Pos2::new(tr.left() + 16.0, tr.center().y), Align2::CENTER_CENTER, icon.to_string(), icon_font, icon_color);
-            p.text(Pos2::new(tr.left() + 30.0, tr.center().y - 0.5), Align2::LEFT_CENTER, self.tabs[index].title.clone(), if self.tabs[index].welcome { font(11.5) } else { italic(13.5) }, if active { FG() } else { FG_DIM() });
+            let title_font = if self.tabs[index].welcome { font(11.5) } else if self.tabs[index].preview { italic(13.5) } else { font(13.0) };
+            p.text(Pos2::new(tr.left() + 30.0, tr.center().y - 0.5), Align2::LEFT_CENTER, self.tabs[index].title.clone(), title_font, if active { FG() } else { FG_DIM() });
             if self.tabs[index].pinned {
                 p.text(Pos2::new(tr.right() - 34.0, tr.center().y), Align2::CENTER_CENTER, icons::PINNED.to_string(), font(10.0), FG_DIM());
             }
@@ -9114,7 +9128,7 @@ impl VSCodeClone {
                     });
                 self.editor_scroll = scroll_output.state.clamped_offset().y;
                 let mut output = scroll_output.inner;
-                if output.response.changed() { self.last_edit_at = Some(std::time::Instant::now()); }
+                if output.response.changed() { self.last_edit_at = Some(std::time::Instant::now()); tab.preview = false; }
                 if output.response.clicked() && ui.input(|i| i.modifiers.ctrl) && clicked_editor_link.is_none() { self.pending_go_definition = true; }
                 if output.response.secondary_clicked() {
                     self.editor_menu = ui.input(|i| i.pointer.interact_pos());

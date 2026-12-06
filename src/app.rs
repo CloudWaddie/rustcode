@@ -2482,7 +2482,21 @@ impl VSCodeClone {
                 let chev_x = title_x + title_w + 9.0;
                 p.text(crumb_rect.left_center() + Vec2::new(chev_x, 0.0), Align2::CENTER_CENTER, icons::CHEVRON_RIGHT.to_string(), font(10.0), FG_DIM);
                 p.text(crumb_rect.left_center() + Vec2::new(chev_x + 14.0, 0.0), Align2::LEFT_CENTER, "abc", bold(8.0), FG_DIM);
-                p.text(crumb_rect.left_center() + Vec2::new(chev_x + 39.0, 0.0), Align2::LEFT_CENTER, format!("# {}", first_heading(&tab.content)), font(13.0), FG_DIM);
+                let file_hit = Rect::from_min_size(Pos2::new(crumb_rect.left() + 24.0, crumb_rect.top() + 4.0), Vec2::new(title_w + 28.0, crumb_rect.height() - 8.0));
+                let file_response = Self::hover_response(ui, file_hit, "breadcrumb-file");
+                Self::paint_hover(ui, &file_response, file_hit, 3, 0x10);
+                if file_response.clicked() { self.activity = Activity::Explorer; self.sidebar_visible = true; }
+                let symbol_text = format!("# {}", first_heading(&tab.content));
+                p.text(crumb_rect.left_center() + Vec2::new(chev_x + 39.0, 0.0), Align2::LEFT_CENTER, symbol_text.clone(), font(13.0), FG_DIM);
+                let symbol_w = ui.fonts_mut(|f| f.layout_no_wrap(symbol_text, font(13.0), FG_DIM).size().x);
+                let symbol_hit = Rect::from_min_size(Pos2::new(crumb_rect.left() + chev_x + 33.0, crumb_rect.top() + 4.0), Vec2::new(symbol_w + 12.0, crumb_rect.height() - 8.0));
+                let symbol_response = Self::hover_response(ui, symbol_hit, "breadcrumb-symbol");
+                Self::paint_hover(ui, &symbol_response, symbol_hit, 3, 0x10);
+                if symbol_response.clicked() {
+                    self.command_palette = true;
+                    self.command_query = "@".into();
+                    self.command_selected = 0;
+                }
                 p.text(crumb_rect.right_center() + Vec2::new(-32.0, -1.0), Align2::RIGHT_CENTER, "Text Editor", font(11.0), FG_DIM);
                 p.text(crumb_rect.right_center() + Vec2::new(-22.0, 0.0), Align2::CENTER_CENTER, icons::CHEVRON_DOWN.to_string(), font(11.0), FG_DIM);
             }

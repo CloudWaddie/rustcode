@@ -5272,11 +5272,12 @@ impl VSCodeClone {
             self.explorer_menu = None;
         }
 
-        let section_h = 27.0;
+        let section_h = 28.0;
+        let bottom_padding = 6.0;
         let outline_h = if self.outline_expanded { 160.0 } else { section_h };
         let timeline_h = if self.timeline_expanded { 104.0 } else { section_h };
-        let outline = Rect::from_min_size(Pos2::new(rect.left(), rect.bottom() - timeline_h - outline_h), Vec2::new(rect.width(), outline_h));
-        let timeline = Rect::from_min_size(Pos2::new(rect.left(), rect.bottom() - timeline_h), Vec2::new(rect.width(), timeline_h));
+        let outline = Rect::from_min_size(Pos2::new(rect.left(), rect.bottom() - bottom_padding - timeline_h - outline_h), Vec2::new(rect.width(), outline_h));
+        let timeline = Rect::from_min_size(Pos2::new(rect.left(), rect.bottom() - bottom_padding - timeline_h), Vec2::new(rect.width(), timeline_h));
         hline(&p, rect, outline.top(), BORDER);
         let header = Rect::from_min_size(outline.min, Vec2::new(rect.width(), section_h));
         let response = Self::hover_response(ui, header, "outline-header");

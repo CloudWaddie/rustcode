@@ -4436,42 +4436,54 @@ impl VSCodeClone {
         ui.scope_builder(UiBuilder::new().max_rect(search.shrink2(Vec2::new(9.0, 4.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
             ui.add(egui::TextEdit::singleline(&mut self.keybinding_query).frame(Frame::NONE).margin(Margin::ZERO).font(font(11.5)).text_color(FG).hint_text("Type to search in keybindings").desired_width(search.width()));
         });
-        let rows: &[(&str, &str, &str)] = &[
-            ("workbench.action.showCommands", "Show All Commands", "Ctrl+Shift+P"),
-            ("workbench.action.quickOpen", "Go to File...", "Ctrl+P"),
-            ("workbench.action.openGlobalKeybindings", "Open Keyboard Shortcuts", "Ctrl+K Ctrl+S"),
-            ("workbench.action.files.save", "Save", "Ctrl+S"),
-            ("workbench.action.files.saveAll", "Save All", "Ctrl+K S"),
-            ("workbench.action.closeActiveEditor", "Close Editor", "Ctrl+W"),
-            ("workbench.action.toggleSidebarVisibility", "Toggle Primary Side Bar", "Ctrl+B"),
-            ("workbench.action.togglePanel", "Toggle Panel", "Ctrl+J"),
-            ("workbench.action.splitEditor", "Split Editor", "Ctrl+\\"),
-            ("workbench.action.terminal.toggleTerminal", "Toggle Terminal", "Ctrl+`"),
-            ("workbench.action.gotoSymbol", "Go to Symbol in Editor...", "Ctrl+Shift+O"),
-            ("workbench.action.showAllSymbols", "Go to Symbol in Workspace...", "Ctrl+T"),
-            ("editor.action.revealDefinition", "Go to Definition", "F12"),
-            ("editor.action.referenceSearch.trigger", "Find All References", "Shift+F12"),
-            ("editor.action.rename", "Rename Symbol", "F2"),
-            ("editor.action.quickFix", "Quick Fix...", "Ctrl+."),
-            ("editor.action.formatDocument", "Format Document", "Shift+Alt+F"),
-            ("editor.action.commentLine", "Toggle Line Comment", "Ctrl+/"),
-            ("editor.action.deleteLines", "Delete Line", "Ctrl+Shift+K"),
-            ("editor.action.copyLinesDownAction", "Copy Line Down", "Shift+Alt+Down"),
-            ("editor.action.copyLinesUpAction", "Copy Line Up", "Shift+Alt+Up"),
-            ("editor.action.moveLinesDownAction", "Move Line Down", "Alt+Down"),
-            ("editor.action.moveLinesUpAction", "Move Line Up", "Alt+Up"),
-            ("workbench.action.quickOpen", "Go to File...", "Ctrl+P"),
-            ("workbench.action.showCommands", "Show All Commands", "Ctrl+Shift+P"),
-            ("editor.action.startFindAction", "Find", "Ctrl+F"),
-            ("editor.action.startFindReplaceAction", "Replace", "Ctrl+H"),
-            ("editor.action.goToImplementation", "Go to Implementation", "Ctrl+F12"),
-            ("editor.action.peekDefinition", "Peek Definition", "Alt+F12"),
-            ("editor.action.smartSelect.expand", "Expand Selection", "Shift+Alt+Right"),
-            ("editor.action.smartSelect.shrink", "Shrink Selection", "Shift+Alt+Left"),
-            ("workbench.action.toggleZenMode", "Toggle Zen Mode", "Ctrl+K Z"),
-            ("workbench.action.tasks.build", "Run Build Task", "Ctrl+Shift+B"),
-            ("workbench.action.debug.start", "Start Debugging", "F5"),
+        let mut rows: Vec<(String, String, String)> = vec![
+            ("workbench.action.showCommands".to_string(), "Show All Commands".to_string(), "Ctrl+Shift+P".to_string()),
+            ("workbench.action.quickOpen".to_string(), "Go to File...".to_string(), "Ctrl+P".to_string()),
+            ("workbench.action.openGlobalKeybindings".to_string(), "Open Keyboard Shortcuts".to_string(), "Ctrl+K Ctrl+S".to_string()),
+            ("workbench.action.files.save".to_string(), "Save".to_string(), "Ctrl+S".to_string()),
+            ("workbench.action.files.saveAll".to_string(), "Save All".to_string(), "Ctrl+K S".to_string()),
+            ("workbench.action.closeActiveEditor".to_string(), "Close Editor".to_string(), "Ctrl+W".to_string()),
+            ("workbench.action.toggleSidebarVisibility".to_string(), "Toggle Primary Side Bar".to_string(), "Ctrl+B".to_string()),
+            ("workbench.action.togglePanel".to_string(), "Toggle Panel".to_string(), "Ctrl+J".to_string()),
+            ("workbench.action.splitEditor".to_string(), "Split Editor".to_string(), "Ctrl+\\".to_string()),
+            ("workbench.action.terminal.toggleTerminal".to_string(), "Toggle Terminal".to_string(), "Ctrl+`".to_string()),
+            ("workbench.action.gotoSymbol".to_string(), "Go to Symbol in Editor...".to_string(), "Ctrl+Shift+O".to_string()),
+            ("workbench.action.showAllSymbols".to_string(), "Go to Symbol in Workspace...".to_string(), "Ctrl+T".to_string()),
+            ("editor.action.revealDefinition".to_string(), "Go to Definition".to_string(), "F12".to_string()),
+            ("editor.action.referenceSearch.trigger".to_string(), "Find All References".to_string(), "Shift+F12".to_string()),
+            ("editor.action.rename".to_string(), "Rename Symbol".to_string(), "F2".to_string()),
+            ("editor.action.quickFix".to_string(), "Quick Fix...".to_string(), "Ctrl+.".to_string()),
+            ("editor.action.formatDocument".to_string(), "Format Document".to_string(), "Shift+Alt+F".to_string()),
+            ("editor.action.commentLine".to_string(), "Toggle Line Comment".to_string(), "Ctrl+/".to_string()),
+            ("editor.action.deleteLines".to_string(), "Delete Line".to_string(), "Ctrl+Shift+K".to_string()),
+            ("editor.action.copyLinesDownAction".to_string(), "Copy Line Down".to_string(), "Shift+Alt+Down".to_string()),
+            ("editor.action.copyLinesUpAction".to_string(), "Copy Line Up".to_string(), "Shift+Alt+Up".to_string()),
+            ("editor.action.moveLinesDownAction".to_string(), "Move Line Down".to_string(), "Alt+Down".to_string()),
+            ("editor.action.moveLinesUpAction".to_string(), "Move Line Up".to_string(), "Alt+Up".to_string()),
+            ("workbench.action.quickOpen".to_string(), "Go to File...".to_string(), "Ctrl+P".to_string()),
+            ("workbench.action.showCommands".to_string(), "Show All Commands".to_string(), "Ctrl+Shift+P".to_string()),
+            ("editor.action.startFindAction".to_string(), "Find".to_string(), "Ctrl+F".to_string()),
+            ("editor.action.startFindReplaceAction".to_string(), "Replace".to_string(), "Ctrl+H".to_string()),
+            ("editor.action.goToImplementation".to_string(), "Go to Implementation".to_string(), "Ctrl+F12".to_string()),
+            ("editor.action.peekDefinition".to_string(), "Peek Definition".to_string(), "Alt+F12".to_string()),
+            ("editor.action.smartSelect.expand".to_string(), "Expand Selection".to_string(), "Shift+Alt+Right".to_string()),
+            ("editor.action.smartSelect.shrink".to_string(), "Shrink Selection".to_string(), "Shift+Alt+Left".to_string()),
+            ("workbench.action.toggleZenMode".to_string(), "Toggle Zen Mode".to_string(), "Ctrl+K Z".to_string()),
+            ("workbench.action.tasks.build".to_string(), "Run Build Task".to_string(), "Ctrl+Shift+B".to_string()),
+            ("workbench.action.debug.start".to_string(), "Start Debugging".to_string(), "F5".to_string()),
         ];
+        if let Some(path) = keybinding_file() {
+            if let Ok(text) = fs::read_to_string(path) {
+                if let Ok(serde_json::Value::Array(entries)) = serde_json::from_str::<serde_json::Value>(&text) {
+                    for entry in entries.iter().rev() {
+                        let Some(command) = entry.get("command").and_then(|value| value.as_str()) else { continue; };
+                        let Some(key) = entry.get("key").and_then(|value| value.as_str()) else { continue; };
+                        if command.starts_with('-') { continue; }
+                        rows.insert(0, (command.to_string(), "User keybinding".to_string(), key.to_string()));
+                    }
+                }
+            }
+        }
         if ui.input(|i| i.pointer.hover_pos().is_some_and(|pos| rect.contains(pos))) {
             self.keybinding_scroll = (self.keybinding_scroll - ui.input(|i| i.smooth_scroll_delta.y)).max(0.0);
         }

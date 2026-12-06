@@ -1464,6 +1464,7 @@ pub struct VSCodeClone {
     inlay_hints_enabled: bool,
     line_numbers_enabled: bool,
     auto_save: bool,
+    auto_save_delay: u64,
     format_on_save: bool,
     tab_size: usize,
     insert_spaces: bool,
@@ -1823,6 +1824,7 @@ impl VSCodeClone {
             inlay_hints_enabled: true,
             line_numbers_enabled: true,
             auto_save: false,
+            auto_save_delay: 1000,
             format_on_save: false,
             tab_size: 4,
             insert_spaces: true,
@@ -1940,6 +1942,7 @@ impl VSCodeClone {
         self.inlay_hints_enabled = value.get("editor.inlayHints.enabled").and_then(serde_json::Value::as_bool).unwrap_or(self.inlay_hints_enabled);
         self.line_numbers_enabled = value.get("editor.lineNumbers").and_then(serde_json::Value::as_str).map(|value| value != "off").unwrap_or(self.line_numbers_enabled);
         self.auto_save = value.get("files.autoSave").and_then(serde_json::Value::as_str).map(|value| value != "off").unwrap_or(self.auto_save);
+        self.auto_save_delay = value.get("files.autoSaveDelay").and_then(serde_json::Value::as_u64).unwrap_or(self.auto_save_delay);
         self.format_on_save = value.get("editor.formatOnSave").and_then(serde_json::Value::as_bool).unwrap_or(self.format_on_save);
         self.tab_size = value.get("editor.tabSize").and_then(serde_json::Value::as_u64).unwrap_or(self.tab_size as u64).clamp(1, 16) as usize;
         self.insert_spaces = value.get("editor.insertSpaces").and_then(serde_json::Value::as_bool).unwrap_or(self.insert_spaces);
@@ -1969,6 +1972,7 @@ impl VSCodeClone {
         root.insert("editor.inlayHints.enabled".into(), serde_json::json!(self.inlay_hints_enabled));
         root.insert("editor.lineNumbers".into(), serde_json::json!(if self.line_numbers_enabled { "on" } else { "off" }));
         root.insert("files.autoSave".into(), serde_json::json!(if self.auto_save { "afterDelay" } else { "off" }));
+        root.insert("files.autoSaveDelay".into(), serde_json::json!(self.auto_save_delay));
         root.insert("editor.formatOnSave".into(), serde_json::json!(self.format_on_save));
         root.insert("editor.tabSize".into(), serde_json::json!(self.tab_size));
         root.insert("editor.insertSpaces".into(), serde_json::json!(self.insert_spaces));
@@ -11457,7 +11461,7 @@ impl eframe::App for VSCodeClone {
             let rect = ui.max_rect();
             self.draw_root(ui, rect);
         });
-        if self.auto_save && self.last_edit_at.is_some_and(|at| at.elapsed() >= std::time::Duration::from_millis(1000)) {
+        if self.auto_save && self.last_edit_at.is_some_and(|at| at.elapsed() >= std::time::Duration::from_millis(self.auto_save_delay)) {
             for tab in &mut self.tabs {
                 if tab.dirty() {
                     if let Some(path) = &tab.path {

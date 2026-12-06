@@ -5187,7 +5187,7 @@ impl VSCodeClone {
         let width = items.len() as f32 * 31.0 + 8.0;
         let rect = Rect::from_min_size(Pos2::new(content.center().x - width / 2.0, content.top() + 7.0), Vec2::new(width, 29.0));
         let p = ui.painter().clone();
-        p.rect_filled(rect, CornerRadius::same(5), Color32::from_rgb(0x25, 0x26, 0x27));
+        p.rect_filled(rect, CornerRadius::same(5), PANEL_ALT());
         p.rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
         let mut command = None;
         for (index, (icon, salt, gdb_command)) in items.iter().enumerate() {
@@ -9816,7 +9816,7 @@ impl VSCodeClone {
                                 let x = (text_left + tab.cursor_col as f32 * char_w - 24.0).clamp(rect.left() + 8.0, rect.right() - width - 8.0);
                                 let y = (rect.top() + cursor_visual_line as f32 * editor_line_height() - self.editor_scroll - height - 4.0).max(rect.top() + 4.0);
                                 let tip = Rect::from_min_size(Pos2::new(x, y), Vec2::new(width, height));
-                                p.rect_filled(tip, CornerRadius::same(4), Color32::from_rgb(0x25, 0x26, 0x27));
+                                p.rect_filled(tip, CornerRadius::same(4), PANEL_ALT());
                                 p.rect_stroke(tip, CornerRadius::same(4), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
                                 p.text(tip.left_top() + Vec2::new(11.0, 17.0), Align2::LEFT_CENTER, signature.chars().take(74).collect::<String>(), mono(11.5), EDITOR_FG());
                                 p.text(tip.left_top() + Vec2::new(11.0, 39.0), Align2::LEFT_CENTER, documentation.chars().take(82).collect::<String>(), font(10.5), FG_DIM());
@@ -9942,7 +9942,7 @@ impl VSCodeClone {
                                 let x = (hover_pos.x + 9.0).min(rect.right() - width - 8.0);
                                 let y = (hover_pos.y + 15.0).min(rect.bottom() - height - 8.0);
                                 let tip = Rect::from_min_size(Pos2::new(x, y), Vec2::new(width, height));
-                                p.rect_filled(tip, CornerRadius::same(4), Color32::from_rgb(0x25, 0x26, 0x27));
+                                p.rect_filled(tip, CornerRadius::same(4), PANEL_ALT());
                                 p.rect_stroke(tip, CornerRadius::same(4), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
                                 for (line_index, line) in lines.iter().take(7).enumerate() {
                                     let font_id = if line_index == 0 { mono(11.5) } else { font(10.5) };
@@ -9957,7 +9957,7 @@ impl VSCodeClone {
                     let width = 278.0;
                     let height = items.len() as f32 * 22.0 + 6.0;
                     let popup = Rect::from_min_size(*pos, Vec2::new(width, height));
-                    p.rect_filled(popup, CornerRadius::same(4), Color32::from_rgb(0x25, 0x26, 0x27));
+                    p.rect_filled(popup, CornerRadius::same(4), PANEL_ALT());
                     p.rect_stroke(popup, CornerRadius::same(4), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
                     for (index, (item, kind)) in items.iter().enumerate() {
                         let row = Rect::from_min_size(Pos2::new(popup.left() + 2.0, popup.top() + 3.0 + index as f32 * 22.0), Vec2::new(width - 4.0, 22.0));
@@ -10010,7 +10010,7 @@ impl VSCodeClone {
                             let doc_height = 20.0 + lines.len().min(8) as f32 * 16.0;
                             let doc_x = (popup.right() + 5.0).min(rect.right() - doc_width - 8.0);
                             let doc_rect = Rect::from_min_size(Pos2::new(doc_x, popup.top()), Vec2::new(doc_width, doc_height));
-                            p.rect_filled(doc_rect, CornerRadius::same(4), Color32::from_rgb(0x25, 0x26, 0x27));
+                            p.rect_filled(doc_rect, CornerRadius::same(4), PANEL_ALT());
                             p.rect_stroke(doc_rect, CornerRadius::same(4), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
                             for (line_index, line) in lines.iter().take(8).enumerate() {
                                 p.text(doc_rect.left_top() + Vec2::new(10.0, 13.0 + line_index as f32 * 16.0), Align2::LEFT_CENTER, line.chars().take(58).collect::<String>(), if line_index == 0 { mono(10.5) } else { font(10.0) }, if line_index == 0 { EDITOR_FG() } else { FG_DIM() });
@@ -10314,7 +10314,7 @@ impl VSCodeClone {
             let bar_w = 385.0;
             let bar_h = 24.0;
             let bar_rect = Rect::from_min_size(Pos2::new(rect.right() - bar_w - 18.0, rect.top() + 6.0), Vec2::new(bar_w, bar_h));
-            p.rect_filled(bar_rect, CornerRadius::same(4), Color32::from_rgb(0x25, 0x26, 0x27));
+            p.rect_filled(bar_rect, CornerRadius::same(4), PANEL_ALT());
             p.rect_stroke(bar_rect, CornerRadius::same(4), Stroke::new(1.0, BORDER()), egui::StrokeKind::Inside);
             let mut mode = None;
             ui.scope_builder(egui::UiBuilder::new().max_rect(bar_rect), |ui| {
@@ -10401,7 +10401,7 @@ impl VSCodeClone {
             Pos2::new(editor_rect.right() - width - 22.0, crumb_rect.bottom() + 5.0),
             Vec2::new(width, if self.find_replace_open { 59.0 } else { 32.0 }),
         );
-        p.rect_filled(widget, CornerRadius::same(4), Color32::from_rgb(0x25, 0x26, 0x27));
+        p.rect_filled(widget, CornerRadius::same(4), PANEL_ALT());
         p.rect_stroke(widget, CornerRadius::same(4), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
         let input = Rect::from_min_size(widget.min + Vec2::new(7.0, 5.0), Vec2::new(205.0, 22.0));
         p.rect_filled(input, CornerRadius::same(2), BG());
@@ -12702,7 +12702,7 @@ impl VSCodeClone {
         let height = (self.lsp_code_actions.len().max(1) as f32 * 24.0 + 12.0).min(220.0);
         let popup = Rect::from_min_size(Pos2::new(rect.center().x - width / 2.0, rect.top() + 150.0), Vec2::new(width, height));
         let p = ui.painter().clone();
-        p.rect_filled(popup, CornerRadius::same(4), Color32::from_rgb(0x25, 0x26, 0x27));
+        p.rect_filled(popup, CornerRadius::same(4), PANEL_ALT());
         p.rect_stroke(popup, CornerRadius::same(4), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
         if self.lsp_code_actions.is_empty() {
             p.text(popup.left_center() + Vec2::new(14.0, 0.0), Align2::LEFT_CENTER, "Loading code actions...", font(11.5), FG_DIM());
@@ -12820,7 +12820,7 @@ impl VSCodeClone {
         let y = anchor.y + 21.0;
         let rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(width, 27.0));
         let p = ui.painter().clone();
-        p.rect_filled(rect, CornerRadius::same(3), Color32::from_rgb(0x25, 0x26, 0x27));
+        p.rect_filled(rect, CornerRadius::same(3), PANEL_ALT());
         p.rect_stroke(rect, CornerRadius::same(3), Stroke::new(1.0, ACCENT()), StrokeKind::Inside);
         let input = Rect::from_min_size(rect.left_top() + Vec2::new(4.0, 2.0), Vec2::new(width - 8.0, 23.0));
         let confirmed = ui.input(|i| i.key_pressed(Key::Enter));
@@ -12984,7 +12984,7 @@ impl VSCodeClone {
         let height = entries.len() as f32 * 23.0 + 10.0;
         let menu_rect = Rect::from_min_size(Pos2::new(pos.x.min(root.right() - width - 8.0), pos.y.min(root.bottom() - height - 8.0)), Vec2::new(width, height));
         let p = ui.painter().clone();
-        p.rect_filled(menu_rect, CornerRadius::same(4), Color32::from_rgb(0x25, 0x26, 0x27));
+        p.rect_filled(menu_rect, CornerRadius::same(4), PANEL_ALT());
         p.rect_stroke(menu_rect, CornerRadius::same(4), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
         let mut action = None;
         for (index, (label, id, keybinding, enabled)) in entries.iter().enumerate() {
@@ -14357,7 +14357,7 @@ impl VSCodeClone {
         let width = 380.0;
         let height = rows as f32 * 24.0 + 10.0;
         let popup = Rect::from_center_size(root.center(), Vec2::new(width, height));
-        p.rect_filled(popup, CornerRadius::same(5), Color32::from_rgb(0x25, 0x26, 0x27));
+        p.rect_filled(popup, CornerRadius::same(5), PANEL_ALT());
         p.rect_stroke(popup, CornerRadius::same(5), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
         for (position, tab_index) in order.iter().take(12).enumerate() {
             let Some(tab) = self.tabs.get(*tab_index) else { continue; };

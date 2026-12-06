@@ -1192,6 +1192,7 @@ impl VSCodeClone {
         let mut keybindings = false;
         let mut chord_k = false;
         let mut palette = false;
+        let mut menu_mnemonic: Option<&'static str> = None;
         let mut palette_command_mode = false;
         let mut sidebar = false;
         let mut panel = false;
@@ -1235,6 +1236,17 @@ impl VSCodeClone {
                     }
                     if modifiers.ctrl && modifiers.shift && *key == Key::P { palette = true; palette_command_mode = true; }
                     if modifiers.ctrl && !modifiers.shift && *key == Key::O { self.open_file_picker(); }
+                    if modifiers.alt && !modifiers.shift && !modifiers.ctrl {
+                        menu_mnemonic = match key {
+                            Key::F => Some("File"),
+                            Key::E => Some("Edit"),
+                            Key::S => Some("Selection"),
+                            Key::V => Some("View"),
+                            Key::G => Some("Go"),
+                            Key::R => Some("Run"),
+                            _ => None,
+                        };
+                    }
                     if modifiers.ctrl && !modifiers.shift && *key == Key::P { palette = true; }
                     if modifiers.ctrl && *key == Key::B { sidebar = true; }
                     if modifiers.ctrl && *key == Key::J { panel = true; }
@@ -1311,6 +1323,7 @@ impl VSCodeClone {
             self.command_selected = 0;
             self.command_query = if palette_command_mode { ">".into() } else { String::new() };
         }
+        if let Some(menu) = menu_mnemonic { self.open_menu = Some(menu); }
         if chord_k { self.ctrl_k_at = Some(std::time::Instant::now()); }
         if keybindings { self.open_keybindings(); self.ctrl_k_at = None; }
         if save_all { self.save_all(); self.ctrl_k_at = None; }

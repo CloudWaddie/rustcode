@@ -3652,6 +3652,8 @@ impl VSCodeClone {
         ui.ctx().animate_bool(ui.id().with("about-dialog"), self.about_open);
         ui.ctx().animate_bool(ui.id().with("trust-dialog"), self.trust_dialog_open);
         ui.ctx().animate_bool(ui.id().with("keybinding-edit-dialog"), self.keybinding_edit.is_some());
+        ui.ctx().animate_bool(ui.id().with("replace-all-dialog"), self.confirm_replace_all);
+        ui.ctx().animate_bool(ui.id().with("git-sync-dialog"), self.confirm_git_sync);
         self.draw_rename_dialog(ui, rect);
         self.draw_symbol_rename(ui, rect);
         self.draw_code_actions(ui, rect);
@@ -10114,10 +10116,11 @@ impl VSCodeClone {
     }
 
     fn draw_confirm_replace_all(&mut self, ui: &mut Ui, root: Rect) {
-        if !self.confirm_replace_all { return; }
-        let rect = Rect::from_center_size(root.center(), Vec2::new(430.0, 142.0));
+        let t = ui.ctx().animate_bool(ui.id().with("replace-all-dialog"), self.confirm_replace_all);
+        if t <= 0.01 { return; }
+        let rect = Rect::from_center_size(root.center() + Vec2::new(0.0, (1.0 - t) * 8.0), Vec2::new(430.0, 142.0) * (0.965 + 0.035 * t));
         let p = ui.painter().clone();
-        p.rect_filled(root, CornerRadius::ZERO, Color32::from_black_alpha(80));
+        p.rect_filled(root, CornerRadius::ZERO, Color32::from_black_alpha((80.0 * t) as u8));
         p.rect_filled(rect, CornerRadius::same(5), PANEL_ALT);
         p.rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, BORDER), StrokeKind::Inside);
         p.text(rect.left_top() + Vec2::new(22.0, 30.0), Align2::LEFT_CENTER, "Replace all occurrences?", bold(14.0), FG);
@@ -10170,10 +10173,11 @@ impl VSCodeClone {
     }
 
     fn draw_confirm_git_sync(&mut self, ui: &mut Ui, root: Rect) {
-        if !self.confirm_git_sync { return; }
-        let rect = Rect::from_center_size(root.center(), Vec2::new(430.0, 145.0));
+        let t = ui.ctx().animate_bool(ui.id().with("git-sync-dialog"), self.confirm_git_sync);
+        if t <= 0.01 { return; }
+        let rect = Rect::from_center_size(root.center() + Vec2::new(0.0, (1.0 - t) * 8.0), Vec2::new(430.0, 145.0) * (0.965 + 0.035 * t));
         let p = ui.painter().clone();
-        p.rect_filled(root, CornerRadius::ZERO, Color32::from_black_alpha(60));
+        p.rect_filled(root, CornerRadius::ZERO, Color32::from_black_alpha((60.0 * t) as u8));
         p.rect_filled(rect, CornerRadius::same(5), PANEL_ALT);
         p.rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, BORDER), StrokeKind::Inside);
         p.text(rect.left_top() + Vec2::new(20.0, 26.0), Align2::LEFT_CENTER, "Synchronize with the remote repository?", bold(12.5), FG);

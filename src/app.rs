@@ -1092,6 +1092,7 @@ impl VSCodeClone {
         let mut start_debug = false;
         let mut build_task = false;
         let mut workspace_symbols = false;
+        let mut document_symbols = false;
         ctx.input(|input| {
             for event in &input.events {
                 if let egui::Event::Key { key, pressed: true, modifiers, .. } = event {
@@ -1142,6 +1143,7 @@ impl VSCodeClone {
                     if *key == Key::F5 { start_debug = true; }
                     if modifiers.ctrl && modifiers.shift && *key == Key::B { build_task = true; }
                     if modifiers.ctrl && !modifiers.shift && *key == Key::T { workspace_symbols = true; }
+                    if modifiers.ctrl && modifiers.shift && *key == Key::O { document_symbols = true; }
                     if modifiers.alt && modifiers.shift && *key == Key::F { format_document = true; }
                     if *key == Key::Escape && self.find_visible { self.find_visible = false; }
                     else if *key == Key::Escape && self.command_palette { self.command_palette = false; }
@@ -1159,6 +1161,11 @@ impl VSCodeClone {
         if workspace_symbols {
             self.command_palette = true;
             self.command_query = "#".into();
+            self.command_selected = 0;
+        }
+        if document_symbols {
+            self.command_palette = true;
+            self.command_query = "@".into();
             self.command_selected = 0;
         }
         if breakpoint_toggle {
@@ -4246,6 +4253,41 @@ Log (Extension Host): No extension host running".to_string(),
             ] {
                 if label.to_lowercase().contains(&query.to_lowercase()) {
                     entries.push((label.to_string(), action.to_string()));
+                }
+            }
+        } else if query.starts_with('@') {
+            let symbol_filter = query.trim_start_matches('@').trim().to_lowercase();
+            if let Some(tab) = self.tabs.get(self.active_tab) {
+                if let Some(path) = tab.path.clone() {
+                    if path.extension().is_some_and(|extension| extension == "rs") {
+                        let hash = self.lsp_versions.get(&path).map(|(_, hash)| *hash).unwrap_or(0);
+                        if hash != 0 && self.lsp_symbols_request.is_none() && self.lsp_symbols_requested.get(&path) != Some(&hash) {
+                            if let Some(lsp) = &mut self.lsp {
+                                if let Some(id) = lsp.document_symbols(&path) {
+                                    self.lsp_symbols_request = Some((id, path.clone(), hash));
+                                }
+                            }
+                        }
+                        if let Some(symbols) = self.lsp_symbols.get(&path) {
+                            for (line, name, kind, depth) in symbols {
+                                if symbol_filter.is_empty() || name.to_lowercase().contains(&symbol_filter) {
+                                    let kind_label = match kind { 5 | 23 => "Struct", 6 | 12 => "Function", 10 | 22 => "Enum", 11 => "Interface", 14 => "Constant", _ => "Symbol" };
+                                    entries.push((format!("{}{name}  —  {kind_label}", "  ".repeat(*depth)), format!("symbol:{line}:0:{}", path.display())));
+                                }
+                            }
+                        }
+                    }
+                    if entries.is_empty() {
+                        for (line, text) in tab.content.lines().enumerate() {
+                            let trimmed = text.trim_start();
+                            let name = if trimmed.starts_with('#') { Some(trimmed.trim_start_matches('#').trim().to_string()) }
+                                else if trimmed.starts_with("fn ") || trimmed.starts_with("pub fn ") { trimmed.trim_start_matches("pub ").strip_prefix("fn ").map(|name| name.chars().take_while(|ch| ch.is_alphanumeric() || *ch == '_').collect()) }
+                                else { None };
+                            if let Some(name) = name.filter(|name| !name.is_empty() && (symbol_filter.is_empty() || name.to_lowercase().contains(&symbol_filter))) {
+                                entries.push((name, format!("symbol:{line}:0:{}", path.display())));
+                            }
+                        }
+                    }
                 }
             }
         } else if query.starts_with('#') {

@@ -5968,6 +5968,13 @@ impl VSCodeClone {
                                     client.select_frame(level);
                                     self.debug_stack_request = Some(client.stack_frames());
                                     self.debug_variables_request = Some(client.variables());
+                                } else if let Some(client) = &mut self.dap_client {
+                                    self.dap_frame_id = Some(level as u64);
+                                    client.scopes(level as u64);
+                                    for expression in self.watch_expressions.clone() {
+                                        let token = client.evaluate(&expression, Some(level as u64));
+                                        self.debug_watch_requests.insert(token, expression);
+                                    }
                                 }
                                 self.open_debug_location(path, line);
                             }

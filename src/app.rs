@@ -10515,14 +10515,38 @@ impl VSCodeClone {
             }
             return;
         }
-        let is_rust = extension == "rs";
-        if !is_rust { return; }
-        let Ok(mut child) = crate::quiet_command("rustfmt")
-            .arg("--emit").arg("stdout")
+        let formatter: Option<(&str, Vec<&str>)> = match extension.as_str() {
+            "rs" => Some(("rustfmt", vec!["--emit", "stdout"])),
+            "py" => Some(("black", vec!["-q", "-"])),
+            _ => None,
+        };
+        let Some((program, args)) = formatter else { return; };
+        let mut command = crate::quiet_command(program);
+        let Ok(mut child) = command
+            .args(args)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
-            .spawn() else { return; };
+            .spawn() else {
+            if extension == "py" {
+                let Ok(mut fallback) = crate::quiet_command("autopep8")
+                    .arg("-")
+                    .stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::null())
+                    .spawn() else { return; };
+                if let Some(mut stdin) = fallback.stdin.take() {
+                    use std::io::Write;
+                    let _ = stdin.write_all(tab.content.as_bytes());
+                }
+                if let Ok(output) = fallback.wait_with_output() {
+                    if output.status.success() {
+                        if let Ok(formatted) = String::from_utf8(output.stdout) { tab.content = formatted; }
+                    }
+                }
+            }
+            return;
+        };
         if let Some(mut stdin) = child.stdin.take() {
             use std::io::Write;
             let _ = stdin.write_all(tab.content.as_bytes());

@@ -8747,7 +8747,11 @@ impl VSCodeClone {
             } else {
                 let body_text = match self.bottom_tab {
                     1 => self.output_log.iter().rev().take(8).rev().cloned().collect::<Vec<_>>().join("\n"),
-                    2 => "Debug console is ready. Start a debug session to evaluate expressions.".to_string(),
+                    2 => if self.output_log.is_empty() {
+                        if self.debug_active { "Debug session is active. Evaluate expressions below.".to_string() } else { "Start a debug session to evaluate expressions.".to_string() }
+                    } else {
+                        self.output_log.iter().rev().take(8).rev().cloned().collect::<Vec<_>>().join("\n")
+                    },
                     _ => "No ports are currently forwarded.".to_string(),
                 };
                 p.text(body.left_top() + Vec2::new(18.0, 8.0), Align2::LEFT_TOP, body_text, mono(11.5), FG_DIM);

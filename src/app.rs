@@ -2674,6 +2674,10 @@ impl VSCodeClone {
                 "workbench.action.newWindow" => new_window = true,
                 "workbench.action.newUntitledFile" => new_file = true,
                 "workbench.action.reopenClosedEditor" => reopen_closed = true,
+                "git.stageAll" => { let _ = crate::quiet_command("git").args(["add", "-A"]).current_dir(&self.workspace).output(); self.git_status_dirty = true; }
+                "git.unstageAll" => { let _ = crate::quiet_command("git").arg("reset").current_dir(&self.workspace).output(); self.git_status_dirty = true; }
+                "git.stash" => { let _ = crate::quiet_command("git").args(["stash", "push", "-u"]).current_dir(&self.workspace).output(); self.git_status_dirty = true; }
+                "git.stashPop" => { let _ = crate::quiet_command("git").args(["stash", "pop"]).current_dir(&self.workspace).output(); self.git_status_dirty = true; }
                 "editor.action.toggleTabFocusMode" => {},
                 _ => self.notify(format!("Unsupported keybinding command: {command}")),
             }

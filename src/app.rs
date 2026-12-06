@@ -61,9 +61,16 @@ fn install_extension_vsix(id: &str, url: &str) -> Result<(), String> {
     fs::create_dir_all(&package_dir).map_err(|error| error.to_string())?;
     let package = root.join(format!("{safe_id}.vsix"));
     fs::write(&package, bytes).map_err(|error| error.to_string())?;
+    #[cfg(windows)]
     let output = crate::quiet_command("tar")
         .arg("-xf").arg(&package)
         .arg("-C").arg(&package_dir)
+        .output()
+        .map_err(|error| error.to_string())?;
+    #[cfg(not(windows))]
+    let output = crate::quiet_command("unzip")
+        .arg("-qo").arg(&package)
+        .arg("-d").arg(&package_dir)
         .output()
         .map_err(|error| error.to_string())?;
     if !output.status.success() { return Err(String::from_utf8_lossy(&output.stderr).trim().to_string()); }

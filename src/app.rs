@@ -13467,15 +13467,31 @@ impl eframe::App for VSCodeClone {
             if path.is_file() { self.open_file(path); }
         }
         let mut filesystem_changed = false;
+        let mut changed_paths: Vec<PathBuf> = Vec::new();
         while let Ok(event) = self.fs_watch_rx.try_recv() {
             if let Ok(event) = event {
-                filesystem_changed |= event.paths.iter().any(|path| {
+                for path in &event.paths {
                     let relative = path.strip_prefix(&self.workspace).unwrap_or(path);
-                    !relative.components().any(|component| matches!(component.as_os_str().to_str(), Some(".git" | "target" | "node_modules")))
-                });
+                    if !relative.components().any(|component| matches!(component.as_os_str().to_str(), Some(".git" | "target" | "node_modules"))) {
+                        filesystem_changed = true;
+                        if !changed_paths.contains(path) { changed_paths.push(path.clone()); }
+                    }
+                }
             }
         }
-        if filesystem_changed { self.refresh_files(); }
+        for path in changed_paths {
+            for tab in self.tabs.iter_mut().chain(self.right_tabs.iter_mut()) {
+                if tab.path.as_ref() == Some(&path) && tab.content == tab.saved {
+                    if let Ok(disk) = fs::read_to_string(&path) {
+                        if disk != tab.content {
+                            tab.content = disk.clone();
+                            tab.saved = disk;
+                        }
+                    }
+                }
+            }
+        }
+        if filesystem_changed { self.refresh_files(); self.git_status_dirty = true; }
         if self.custom_setting("git.autofetch", true) && self.last_git_fetch.map_or(true, |time| time.elapsed() > std::time::Duration::from_secs(300)) {
             self.last_git_fetch = Some(std::time::Instant::now());
             let workspace = self.workspace.clone();

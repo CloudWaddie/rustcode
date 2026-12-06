@@ -5569,7 +5569,7 @@ impl VSCodeClone {
             }
         };
         #[cfg(windows)]
-        let shell = "cmd.exe".to_string();
+        let shell = "powershell.exe".to_string();
         #[cfg(not(windows))]
         let shell = std::env::var("SHELL").unwrap_or_else(|_| "bash".to_string());
         let mut command = portable_pty::CommandBuilder::new(shell);
@@ -5865,7 +5865,11 @@ impl VSCodeClone {
                 } else {
                     Self::paint_hover(ui, &response, row, 3, 0x12);
                 }
-                p.text(row.left_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER, format!("{}: bash", index + 1), font(11.0), if index == self.active_terminal { FG } else { FG_DIM });
+                #[cfg(windows)]
+                let shell_name = "powershell";
+                #[cfg(not(windows))]
+                let shell_name = std::env::var("SHELL").ok().and_then(|shell| shell.rsplit('/').next().map(str::to_string)).unwrap_or_else(|| "bash".into());
+                p.text(row.left_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER, format!("{}: {shell_name}", index + 1), font(11.0), if index == self.active_terminal { FG } else { FG_DIM });
                 if response.clicked() { switch_to = Some(index); }
                 if index == self.active_terminal && count > 1 {
                     let kill = Rect::from_center_size(row.right_center() + Vec2::new(-13.0, 0.0), Vec2::splat(18.0));

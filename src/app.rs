@@ -147,6 +147,7 @@ struct EditorTab {
     saved: String,
     welcome: bool,
     settings_ui: bool,
+    modified_time: Option<std::time::SystemTime>,
     cursor_line: usize,
     cursor_col: usize,
 }
@@ -160,6 +161,7 @@ impl EditorTab {
             saved: String::new(),
             welcome: true,
             settings_ui: false,
+            modified_time: None,
             cursor_line: 0,
             cursor_col: 0,
         }
@@ -170,11 +172,12 @@ impl EditorTab {
         let title = path.file_name().unwrap_or_default().to_string_lossy().to_string();
         Self {
             title,
-            path: Some(path),
+            path: Some(path.clone()),
             saved: content.clone(),
             content,
             welcome: false,
             settings_ui: false,
+            modified_time: fs::metadata(&path).and_then(|metadata| metadata.modified()).ok(),
             cursor_line: 0,
             cursor_col: 0,
         }
@@ -188,6 +191,7 @@ impl EditorTab {
             saved: String::new(),
             welcome: false,
             settings_ui: false,
+            modified_time: None,
             cursor_line: 0,
             cursor_col: 0,
         }
@@ -201,6 +205,7 @@ impl EditorTab {
             saved: String::new(),
             welcome: false,
             settings_ui: true,
+            modified_time: None,
             cursor_line: 0,
             cursor_col: 0,
         }
@@ -442,6 +447,7 @@ pub struct VSCodeClone {
     git_diff_cache: HashMap<PathBuf, Vec<(usize, char)>>,
     breakpoints: HashMap<PathBuf, HashSet<usize>>,
     last_state_save: std::time::Instant,
+    last_file_watch: std::time::Instant,
     git_commit_message: String,
     git_status_dirty: bool,
     chat_input: String,
@@ -615,6 +621,7 @@ impl VSCodeClone {
             git_diff_cache: HashMap::new(),
             breakpoints: HashMap::new(),
             last_state_save: std::time::Instant::now(),
+            last_file_watch: std::time::Instant::now(),
             git_commit_message: String::new(),
             git_status_dirty: true,
             chat_input: String::new(),
@@ -1048,13 +1055,34 @@ impl VSCodeClone {
                 tab.title = tab.path.as_ref().unwrap().file_name().unwrap_or_default().to_string_lossy().to_string();
             }
             if let Some(path) = tab.path.clone() {
-                if fs::write(path, &tab.content).is_ok() {
+                if fs::write(&path, &tab.content).is_ok() {
                     tab.saved = tab.content.clone();
+                    tab.modified_time = fs::metadata(&path).and_then(|metadata| metadata.modified()).ok();
                     self.status_save_flash = 1.0;
                     self.refresh_files();
                 }
             }
         }
+    }
+
+    fn watch_workspace_files(&mut self) {
+        let mut tree_changed = false;
+        for tab in &mut self.tabs {
+            let Some(path) = tab.path.clone() else { continue; };
+            let Ok(metadata) = fs::metadata(&path) else { continue; };
+            let Ok(modified) = metadata.modified() else { continue; };
+            if tab.modified_time == Some(modified) { continue; }
+            let clean = tab.content == tab.saved;
+            if clean {
+                if let Ok(content) = fs::read_to_string(&path) {
+                    tab.content = content.clone();
+                    tab.saved = content;
+                }
+            }
+            tab.modified_time = Some(modified);
+            tree_changed = true;
+        }
+        if tree_changed { self.refresh_files(); }
     }
 
     fn handle_keys(&mut self, ctx: &egui::Context) {
@@ -4580,6 +4608,10 @@ impl eframe::App for VSCodeClone {
         }
         if focus_right { self.swap_editor_groups(); }
         self.sync_split_editor_documents();
+        if self.last_file_watch.elapsed() > std::time::Duration::from_millis(1500) {
+            self.watch_workspace_files();
+            self.last_file_watch = std::time::Instant::now();
+        }
         if self.last_state_save.elapsed() > std::time::Duration::from_secs(2) {
             self.save_workspace_state();
             self.last_state_save = std::time::Instant::now();

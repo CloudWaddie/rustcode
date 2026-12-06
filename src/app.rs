@@ -15553,13 +15553,14 @@ fn semantic_token_color(kind: &str) -> Color32 {
         "keyword" | "controlFlow" => SYN_KEYWORD(),
         "string" | "charLiteral" => SYN_STRING(),
         "comment" => SYN_COMMENT(),
-        "struct" | "enum" | "type" | "typeAlias" | "builtinType" | "selfType" | "namespace" | "module" => Color32::from_rgb(0x4e, 0xc9, 0xb0),
+        "struct" | "enum" | "type" | "typeAlias" | "builtinType" | "namespace" | "module" => Color32::from_rgb(0x4e, 0xc9, 0xb0),
         "function" | "method" | "macro" | "attribute" => SYN_FUNCTION(),
         "number" => SYN_NUMBER(),
         "enumMember" => Color32::from_rgb(0x79, 0xc0, 0xff),
-        "property" => Color32::from_rgb(0x9c, 0xdc, 0xfe),
-        "selfKeyword" => SYN_FUNCTION(),
-        "variable" | "parameter" => SYN_VARIABLE(),
+        "property" => Color32::from_rgb(0xc9, 0xd1, 0xd9),
+        "selfKeyword" | "selfType" => SYN_KEYWORD(),
+        "parameter" => Color32::from_rgb(0xff, 0xa7, 0x57),
+        "variable" => SYN_VARIABLE(),
         _ => EDITOR_FG(),
     }
 }

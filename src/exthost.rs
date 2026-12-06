@@ -138,6 +138,8 @@ const vscode = {
       readFile(uri) { return Promise.resolve(fs.readFileSync(uri && uri.fsPath || uri)); },
       writeFile(uri, bytes) { fs.writeFileSync(uri && uri.fsPath || uri, Buffer.from(bytes)); return Promise.resolve(); }
     },
+    asRelativePath(file) { const value = typeof file === 'string' ? file : (file && file.fsPath || ''); return path.relative(workspaceRoot, value) || path.basename(value); },
+    getWorkspaceFolder(uri) { const value = typeof uri === 'string' ? uri : (uri && uri.fsPath || ''); return value.startsWith(workspaceRoot) ? this.workspaceFolders[0] : undefined; },
     createFileSystemWatcher() { const emitter = new EventEmitter(); return { onDidCreate: emitter.event, onDidChange: emitter.event, onDidDelete: emitter.event, dispose() {} }; },
     registerTextDocumentContentProvider() { return makeDisposable(() => {}); }
   },

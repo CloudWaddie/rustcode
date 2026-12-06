@@ -569,6 +569,7 @@ pub struct VSCodeClone {
     inlay_hints_enabled: bool,
     line_numbers_enabled: bool,
     auto_save: bool,
+    format_on_save: bool,
     zoom_level: i32,
     update_state: std::sync::Arc<std::sync::Mutex<updater::UpdateState>>,
     lsp: Option<LspClient>,
@@ -763,6 +764,7 @@ impl VSCodeClone {
             inlay_hints_enabled: false,
             line_numbers_enabled: true,
             auto_save: false,
+            format_on_save: false,
             zoom_level: 0,
             update_state: updater::spawn(),
             lsp: None,
@@ -840,6 +842,7 @@ impl VSCodeClone {
         self.inlay_hints_enabled = value.get("editor.inlayHints.enabled").and_then(serde_json::Value::as_bool).unwrap_or(self.inlay_hints_enabled);
         self.line_numbers_enabled = value.get("editor.lineNumbers").and_then(serde_json::Value::as_str).map(|value| value != "off").unwrap_or(self.line_numbers_enabled);
         self.auto_save = value.get("files.autoSave").and_then(serde_json::Value::as_str).map(|value| value != "off").unwrap_or(self.auto_save);
+        self.format_on_save = value.get("editor.formatOnSave").and_then(serde_json::Value::as_bool).unwrap_or(self.format_on_save);
         self.zoom_level = value.get("window.zoomLevel").and_then(serde_json::Value::as_i64).unwrap_or(self.zoom_level as i64) as i32;
         if let Some(recent) = value.get("workbench.recentWorkspaces").and_then(serde_json::Value::as_array) {
             self.recent_workspaces = recent.iter().filter_map(serde_json::Value::as_str).map(PathBuf::from).collect();
@@ -859,6 +862,7 @@ impl VSCodeClone {
         root.insert("editor.inlayHints.enabled".into(), serde_json::json!(self.inlay_hints_enabled));
         root.insert("editor.lineNumbers".into(), serde_json::json!(if self.line_numbers_enabled { "on" } else { "off" }));
         root.insert("files.autoSave".into(), serde_json::json!(if self.auto_save { "afterDelay" } else { "off" }));
+        root.insert("editor.formatOnSave".into(), serde_json::json!(self.format_on_save));
         root.insert("workbench.colorTheme".into(), serde_json::json!("2026 Dark"));
         root.insert("window.zoomLevel".into(), serde_json::json!(self.zoom_level));
         root.insert("extensions.installed".into(), serde_json::json!(self.extension_installed));
@@ -1227,6 +1231,7 @@ impl VSCodeClone {
     }
 
     fn save_active(&mut self) {
+        if self.format_on_save { self.format_active_document(); }
         self.git_status_dirty = true;
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
             if tab.path.is_none() && !tab.welcome {
@@ -2857,8 +2862,9 @@ impl VSCodeClone {
         p.text(Pos2::new(x, y + 57.0), Align2::LEFT_CENTER, "Files", bold(11.5), FG_DIM);
         p.text(Pos2::new(x, y + 85.0), Align2::LEFT_CENTER, "Workbench", bold(11.5), FG_DIM);
         let query = self.settings_query.to_lowercase();
-        let rows: [(&str, &str, &str); 5] = [
+        let rows: [(&str, &str, &str); 6] = [
             ("editor.minimap.enabled", "Editor: Minimap Enabled", "Controls whether the minimap is shown."),
+            ("editor.formatOnSave", "Editor: Format On Save", "Format Rust files automatically when saved."),
             ("editor.inlayHints.enabled", "Editor: Inlay Hints Enabled", "Controls whether editor inlay hints are shown."),
             ("editor.lineNumbers", "Editor: Line Numbers", "Controls the display of line numbers."),
             ("files.autoSave", "Files: Auto Save", "Save dirty editors automatically."),
@@ -2881,6 +2887,7 @@ impl VSCodeClone {
                 let checked = match id {
                     "editor.minimap.enabled" => self.minimap_enabled,
                     "editor.lineNumbers" => self.line_numbers_enabled,
+                    "editor.formatOnSave" => self.format_on_save,
                     "editor.inlayHints.enabled" => self.inlay_hints_enabled,
                     _ => self.auto_save,
                 };
@@ -2892,6 +2899,7 @@ impl VSCodeClone {
                     match id {
                         "editor.minimap.enabled" => self.minimap_enabled = !self.minimap_enabled,
                         "editor.lineNumbers" => self.line_numbers_enabled = !self.line_numbers_enabled,
+                        "editor.formatOnSave" => self.format_on_save = !self.format_on_save,
                         "editor.inlayHints.enabled" => self.inlay_hints_enabled = !self.inlay_hints_enabled,
                         _ => self.auto_save = !self.auto_save,
                     }

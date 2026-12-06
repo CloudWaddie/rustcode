@@ -131,7 +131,7 @@ fn terminal_mouse_sequence(mode: vt100::MouseProtocolMode, encoding: vt100::Mous
             let suffix = if release { 'm' } else { 'M' };
             format!("\x1b[<{};{};{}{}", button, col, row, suffix).into_bytes()
         }
-        _ => vec![0x1b, b'[', b'M', 32 + button, 32 + col as u8, 32 + row as u8],
+        _ => vec![0x1b, b'[', b'M', 32 + if release { 3 } else { button }, 32 + col as u8, 32 + row as u8],
     }
 }
 
@@ -6217,7 +6217,7 @@ impl VSCodeClone {
                 if left_down != self.terminal_mouse_left_down {
                     let release = !left_down;
                     if !release || mouse_mode != vt100::MouseProtocolMode::Press {
-                        let bytes = terminal_mouse_sequence(mouse_mode, mouse_encoding, if release { 3 } else { 0 }, row, col, release);
+                        let bytes = terminal_mouse_sequence(mouse_mode, mouse_encoding, 0, row, col, release);
                         self.terminal_write_bytes(&bytes);
                     }
                     self.terminal_mouse_left_down = left_down;
@@ -6225,7 +6225,7 @@ impl VSCodeClone {
                 if right_down != self.terminal_mouse_right_down {
                     let release = !right_down;
                     if !release || mouse_mode != vt100::MouseProtocolMode::Press {
-                        let bytes = terminal_mouse_sequence(mouse_mode, mouse_encoding, if release { 3 } else { 2 }, row, col, release);
+                        let bytes = terminal_mouse_sequence(mouse_mode, mouse_encoding, 2, row, col, release);
                         self.terminal_write_bytes(&bytes);
                     }
                     self.terminal_mouse_right_down = right_down;

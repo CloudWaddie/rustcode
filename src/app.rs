@@ -18,7 +18,7 @@ use notify::Watcher;
 
 const CODE_ICON_PNG: &[u8] = include_bytes!("../assets/code-32.png");
 
-type MarketplaceExtension = (String, String, String, String);
+type MarketplaceExtension = (String, String, String, String, f64, f64, bool, String, String);
 
 fn codicon_markup(text: &str) -> String {
     fn icon(name: &str) -> Option<char> {
@@ -65,7 +65,7 @@ fn codicon_markup(text: &str) -> String {
 
 fn marketplace_search(query: &str) -> Result<Vec<MarketplaceExtension>, String> {
     let body = serde_json::json!({
-        "filters": [{"criteria": [{"filterType": 10, "value": query}], "pageNumber": 1, "pageSize": 20, "sortBy": 0, "sortOrder": 0}],
+        "filters": [{"criteria": [{"filterType": 10, "value": query}], "pageNumber": 1, "pageSize": 20, "sortBy": if query.trim().is_empty() { 4 } else { 0 }, "sortOrder": 0}],
         "assetTypes": [],
         "flags": 914
     });
@@ -88,7 +88,14 @@ fn marketplace_search(query: &str) -> Result<Vec<MarketplaceExtension>, String> 
             .and_then(|files| files.iter().find(|file| file.get("assetType").and_then(serde_json::Value::as_str) == Some("Microsoft.VisualStudio.Services.VSIXPackage")))
             .and_then(|file| file.get("source")).and_then(serde_json::Value::as_str).unwrap_or("");
         if !extension_name.is_empty() && !publisher.is_empty() {
-            extensions.push((name.to_string(), format!("{publisher}.{extension_name}"), description.to_string(), download.to_string()));
+            let stat = |key: &str| extension.get("statistics").and_then(serde_json::Value::as_array).and_then(|stats| stats.iter().find(|stat| stat.get("statisticName").and_then(serde_json::Value::as_str) == Some(key))).and_then(|stat| stat.get("value")).and_then(serde_json::Value::as_f64).unwrap_or(0.0);
+            let verified = extension.get("publisher").and_then(|publisher| publisher.get("flags")).and_then(serde_json::Value::as_str).is_some_and(|flags| flags.contains("verified"));
+            let publisher_display = extension.get("publisher").and_then(|publisher| publisher.get("displayName")).and_then(serde_json::Value::as_str).unwrap_or(publisher);
+            let icon = extension.get("versions").and_then(|versions| versions.as_array().and_then(|items| items.first()))
+                .and_then(|version| version.get("files")).and_then(serde_json::Value::as_array)
+                .and_then(|files| files.iter().find(|file| file.get("assetType").and_then(serde_json::Value::as_str) == Some("Microsoft.VisualStudio.Services.Icons.Default")))
+                .and_then(|file| file.get("source")).and_then(serde_json::Value::as_str).unwrap_or("");
+            extensions.push((name.to_string(), format!("{publisher}.{extension_name}"), description.to_string(), download.to_string(), stat("install"), stat("averagerating"), verified, icon.to_string(), publisher_display.to_string()));
         }
     }
     Ok(extensions)
@@ -107,7 +114,7 @@ fn installed_extension_metadata() -> Vec<MarketplaceExtension> {
         if name.is_empty() || publisher.is_empty() { continue; }
         let display = json.get("displayName").and_then(serde_json::Value::as_str).unwrap_or(name).to_string();
         let description = json.get("description").and_then(serde_json::Value::as_str).unwrap_or("Installed extension").to_string();
-        out.push((display, format!("{publisher}.{name}"), description, String::new()));
+        out.push((display, format!("{publisher}.{name}"), description, String::new(), 0.0, 0.0, false, String::new(), publisher.to_string()));
     }
     out.sort_by(|a, b| a.0.cmp(&b.0));
     out
@@ -1769,6 +1776,10 @@ pub struct VSCodeClone {
     extension_installed: HashMap<String, bool>,
     extension_results: Vec<MarketplaceExtension>,
     extension_search_rx: Option<std::sync::mpsc::Receiver<Result<Vec<MarketplaceExtension>, String>>>,
+    extension_icon_pending: HashMap<String, std::sync::mpsc::Receiver<Result<Vec<u8>, String>>>,
+    extension_icon_bytes: HashMap<String, Vec<u8>>,
+    extension_icon_textures: HashMap<String, egui::TextureHandle>,
+    extensions_scroll: f32,
     extension_search_query: String,
     extension_installing: HashSet<String>,
     extension_install_rx: Option<(String, std::sync::mpsc::Receiver<Result<(), String>>)>,
@@ -2229,6 +2240,10 @@ impl VSCodeClone {
             extensions_query: String::new(),
             extension_installed: HashMap::from([("rust-lang.rust-analyzer".to_string(), true)]),
             extension_results: Vec::new(),
+            extension_icon_pending: HashMap::new(),
+            extension_icon_bytes: HashMap::new(),
+            extension_icon_textures: HashMap::new(),
+            extensions_scroll: 0.0,
             extension_search_rx: None,
             extension_search_query: String::new(),
             extension_installing: HashSet::new(),
@@ -6957,96 +6972,203 @@ impl VSCodeClone {
             self.extension_search_rx = Some(rx);
             self.extension_search_query = query_text.clone();
         }
-        let mut items: Vec<(String, String, String, String, bool)> = vec![
-            ("Rust Analyzer".into(), "rust-lang.rust-analyzer".into(), "Rust language support".into(), String::new(), true),
-            ("Python".into(), "ms-python.python".into(), "Python language support".into(), String::new(), false),
-            ("C/C++".into(), "ms-vscode.cpptools".into(), "C/C++ language support".into(), String::new(), false),
-            ("GitHub Copilot".into(), "github.copilot".into(), "AI pair programmer".into(), String::new(), false),
-            ("Prettier".into(), "esbenp.prettier-vscode".into(), "Code formatter".into(), String::new(), false),
+        let mut items: Vec<(MarketplaceExtension, bool)> = vec![
+            (("Rust Analyzer".into(), "rust-lang.rust-analyzer".into(), "Rust language support".into(), String::new(), 0.0, 0.0, false, String::new(), "rust-lang".into()), true),
         ];
         for installed in installed_extension_metadata() {
-            if !items.iter().any(|(_, id, _, _, _)| *id == installed.1) {
-                items.push((installed.0, installed.1, installed.2, installed.3, true));
+            if !items.iter().any(|(item, _)| item.1 == installed.1) {
+                items.push((installed, true));
             }
         }
         if query_text.chars().count() >= 2 && !self.extension_results.is_empty() {
-            items = self.extension_results.iter().map(|(name, id, description, download)| (name.clone(), id.clone(), description.clone(), download.clone(), id == "rust-lang.rust-analyzer")).collect();
+            items = self.extension_results.iter().map(|extension| (extension.clone(), extension.1 == "rust-lang.rust-analyzer")).collect();
+        } else if query_text.is_empty() {
+            if self.extension_results.is_empty() && self.extension_search_rx.is_none() && self.extension_search_query != "@popular" {
+                let (tx, rx) = std::sync::mpsc::channel();
+                std::thread::spawn(move || { let _ = tx.send(marketplace_search("")); });
+                self.extension_search_rx = Some(rx);
+                self.extension_search_query = "@popular".into();
+            }
+            if self.extension_search_query == "@popular" && !self.extension_results.is_empty() {
+                for extension in self.extension_results.clone() {
+                    if !items.iter().any(|(item, _)| item.1 == extension.1) {
+                        items.push((extension, false));
+                    }
+                }
+            }
         }
         let query = self.extensions_query.to_lowercase();
-        let mut y = rect.top() + 78.0;
-        for (name, id, description, download_url, default_installed) in items {
-            let installed = *self.extension_installed.get(id.as_str()).unwrap_or(&default_installed);
-            if query_text.chars().count() < 2 && !query.is_empty() && !name.to_lowercase().contains(&query) && !id.to_lowercase().contains(&query) { continue; }
-            let row = Rect::from_min_size(Pos2::new(rect.left() + 7.0, y), Vec2::new(rect.width() - 14.0, 58.0));
-            let response = Self::hover_response(ui, row, &format!("extension-{id}"));
-            Self::paint_hover(ui, &response, row, 4, 0x12);
-            p.rect_filled(Rect::from_min_size(row.left_top() + Vec2::new(10.0, 9.0), Vec2::splat(32.0)), CornerRadius::same(5), Color32::from_rgb(0x2f, 0x79, 0xa5));
-            p.text(row.left_top() + Vec2::new(26.0, 25.0), Align2::CENTER_CENTER, icons::EXTENSIONS.to_string(), font(18.0), Color32::WHITE);
-            p.text(row.left_top() + Vec2::new(53.0, 13.0), Align2::LEFT_CENTER, name.as_str(), font(11.5), FG);
-            p.text(row.left_top() + Vec2::new(53.0, 31.0), Align2::LEFT_CENTER, description.as_str(), font(10.0), FG_DIM);
-            let safe_id: String = id.chars().map(|ch| if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_') { ch } else { '_' }).collect();
-            let extension_dir = config_dir().map(|path| path.join("extensions").join(&safe_id));
-            let can_uninstall = installed && extension_dir.as_ref().is_some_and(|path| path.exists());
-            let action = if installed { if can_uninstall { "Uninstall" } else { "Disable" } } else { "Install" };
-            let action_rect = Rect::from_min_size(Pos2::new(row.right() - 66.0, row.top() + 16.0), Vec2::new(55.0, 20.0));
-            let is_installing = self.extension_installing.contains(id.as_str());
-            if is_installing {
-                p.text(action_rect.center(), Align2::CENTER_CENTER, "Installing", font(9.5), FG_DIM);
-            } else if Self::text_button(ui, action_rect, action, &format!("extension-action-{id}"), !installed) {
-                if installed {
-                    if can_uninstall {
-                        if let Some(path) = extension_dir { let _ = fs::remove_dir_all(path); }
-                        if let Some(root) = config_dir() { let _ = fs::remove_file(root.join("extensions").join(format!("{safe_id}.vsix"))); }
-                        self.notify(format!("{} uninstalled", name));
+        let scroll = self.extensions_scroll;
+        let content_height = rect.height() - 78.0;
+        let mut total_height = 0.0f32;
+        let installed_count = items.iter().filter(|(_, default)| true).count();
+        let mut sections: Vec<(&str, Vec<(MarketplaceExtension, bool)>)> = Vec::new();
+        if query_text.is_empty() {
+            let installed_items: Vec<(MarketplaceExtension, bool)> = items.iter().filter(|(extension, default)| *self.extension_installed.get(extension.1.as_str()).unwrap_or(default)).cloned().collect();
+            let popular_items: Vec<(MarketplaceExtension, bool)> = items.iter().filter(|(extension, default)| !*self.extension_installed.get(extension.1.as_str()).unwrap_or(default)).cloned().collect();
+            if !installed_items.is_empty() { sections.push(("Installed", installed_items)); }
+            if !popular_items.is_empty() { sections.push(("Popular", popular_items)); }
+        } else {
+            sections.push(("", items));
+        }
+        let _ = installed_count;
+        // drain completed icon downloads
+        let pending_ids: Vec<String> = self.extension_icon_pending.keys().cloned().collect();
+        for icon_id in pending_ids {
+            if let Some(rx) = self.extension_icon_pending.get(&icon_id) {
+                if let Ok(result) = rx.try_recv() {
+                    if let Ok(bytes) = result { self.extension_icon_bytes.insert(icon_id.clone(), bytes); }
+                    self.extension_icon_pending.remove(&icon_id);
+                }
+            }
+        }
+        let mut y = rect.top() + 74.0 - scroll;
+        for (section, section_items) in sections {
+            if !section.is_empty() {
+                if y + 22.0 > rect.top() + 70.0 && y < rect.bottom() {
+                    p.text(Pos2::new(rect.left() + 16.0, y + 10.0), Align2::LEFT_CENTER, section, bold(11.0), FG);
+                    p.text(Pos2::new(rect.left() + 22.0, y + 10.0), Align2::RIGHT_CENTER, icons::CHEVRON_DOWN.to_string(), font(12.0), FG);
+                }
+                y += 24.0;
+                total_height += 24.0;
+            }
+            for (extension, default_installed) in section_items {
+                let (name, id, description, download_url, installs, rating, verified, icon_url, publisher_display) = extension.clone();
+                total_height += 62.0;
+                let row = Rect::from_min_size(Pos2::new(rect.left() + 7.0, y), Vec2::new(rect.width() - 14.0, 58.0));
+                y += 62.0;
+                if row.bottom() < rect.top() + 70.0 || row.top() > rect.bottom() { continue; }
+                let installed = *self.extension_installed.get(id.as_str()).unwrap_or(&default_installed);
+                if query_text.chars().count() < 2 && !query.is_empty() && !name.to_lowercase().contains(&query) && !id.to_lowercase().contains(&query) { continue; }
+                let response = Self::hover_response(ui, row, &format!("extension-{id}"));
+                Self::paint_hover(ui, &response, row, 4, 0x12);
+                let icon_rect = Rect::from_min_size(row.left_top() + Vec2::new(10.0, 7.0), Vec2::splat(34.0));
+                let texture = self.extension_icon_textures.get(&id).cloned();
+                if texture.is_none() && !icon_url.is_empty() && !self.extension_icon_pending.contains_key(&id) {
+                    if let Some(bytes) = self.extension_icon_bytes.get(&id).cloned() {
+                        if let Ok(image) = image::load_from_memory(&bytes) {
+                            let rgba = image.to_rgba8();
+                            let size = [rgba.width() as usize, rgba.height() as usize];
+                            let handle = ui.ctx().load_texture(format!("ext-{id}"), egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()), egui::TextureOptions::LINEAR);
+                            self.extension_icon_textures.insert(id.clone(), handle);
+                        }
                     } else {
-                        self.notify(format!("{} disabled", name));
+                        let (tx, rx) = std::sync::mpsc::channel();
+                        let url = icon_url.clone();
+                        std::thread::spawn(move || {
+                            let result = ureq::get(&url).set("User-Agent", "rust-code").call().map_err(|error| error.to_string()).and_then(|response| {
+                                let mut bytes = Vec::new();
+                                std::io::Read::read_to_end(&mut std::io::Read::take(&mut response.into_reader(), 2 * 1024 * 1024), &mut bytes).map_err(|error| error.to_string())?;
+                                Ok(bytes)
+                            });
+                            let _ = tx.send(result);
+                        });
+                        self.extension_icon_pending.insert(id.clone(), rx);
                     }
-                    self.extension_host.stop(&id);
-                    self.extension_installed.insert(id.to_string(), false);
-                    self.save_user_settings();
-                    if id == "rust-lang.rust-analyzer" {
-                        self.lsp = None;
-                        self.lsp_startup = None;
-                                        self.lsp_completions.clear();
-                    }
-                } else if !download_url.is_empty() {
-                    let (tx, rx) = std::sync::mpsc::channel();
-                    let extension_id = id.clone();
-                    let url = download_url.clone();
-                    std::thread::spawn(move || { let _ = tx.send(install_extension_vsix(&extension_id, &url)); });
-                    self.extension_installing.insert(id.clone());
-                    self.extension_install_rx = Some((id.clone(), rx));
-                    self.notify(format!("Installing {name}"));
-                } else {
-                    self.extension_installed.insert(id.to_string(), true);
-                    self.notify(format!("{} installed", name));
-                    self.save_user_settings();
                 }
-                if id == "rust-lang.rust-analyzer" && !installed && self.lsp.is_none() && self.lsp_startup.is_none() {
-                    let (tx, rx) = std::sync::mpsc::channel();
-                    let workspace = self.workspace.clone();
-                    std::thread::spawn(move || { let _ = tx.send(LspClient::spawn(&workspace)); });
-                    self.lsp_startup = Some(rx);
+                if let Some(texture) = texture {
+                    p.image(texture.id(), icon_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                } else {
+                    p.rect_filled(icon_rect, CornerRadius::same(5), Color32::from_rgb(0x2f, 0x79, 0xa5));
+                    p.text(icon_rect.center(), Align2::CENTER_CENTER, icons::EXTENSIONS.to_string(), font(16.0), Color32::WHITE);
+                }
+                let name_width = ui.fonts_mut(|fonts| fonts.layout_no_wrap(name.clone(), font(11.5), FG).size().x);
+                let max_name_width = row.width() - 53.0 - 70.0;
+                let display_name = if name_width > max_name_width {
+                    let mut truncated = name.clone();
+                    while truncated.len() > 3 && ui.fonts_mut(|fonts| fonts.layout_no_wrap(format!("{truncated}..."), font(11.5), FG).size().x) > max_name_width { truncated.pop(); }
+                    format!("{truncated}...")
+                } else { name.clone() };
+                p.text(row.left_top() + Vec2::new(53.0, 11.0), Align2::LEFT_CENTER, display_name, font(11.5), FG);
+                let desc_width_max = row.width() - 53.0 - 70.0;
+                let mut desc = description.clone();
+                while desc.len() > 3 && ui.fonts_mut(|fonts| fonts.layout_no_wrap(format!("{desc}..."), font(10.0), FG_DIM).size().x) > desc_width_max { desc.pop(); }
+                if desc != description { desc = format!("{desc}..."); }
+                p.text(row.left_top() + Vec2::new(53.0, 27.0), Align2::LEFT_CENTER, desc, font(10.0), FG_DIM);
+                let mut meta = publisher_display.clone();
+                if installs > 0.0 {
+                    let formatted = if installs >= 1_000_000.0 { format!("{:.1}M", installs / 1_000_000.0) } else if installs >= 1_000.0 { format!("{:.0}K", installs / 1_000.0) } else { format!("{}", installs as u64) };
+                    meta = format!("{meta}  {formatted}");
+                }
+                if rating > 0.0 { meta = format!("{meta}  \u{2605} {:.1}", rating); }
+                let _ = verified;
+                p.text(row.left_top() + Vec2::new(53.0, 43.0), Align2::LEFT_CENTER, meta, font(9.5), FG_DIM);
+                let safe_id: String = id.chars().map(|ch| if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_') { ch } else { '_' }).collect();
+                let extension_dir = config_dir().map(|path| path.join("extensions").join(&safe_id));
+                let can_uninstall = installed && extension_dir.as_ref().is_some_and(|path| path.exists());
+                let action = if installed { if can_uninstall { "Uninstall" } else { "Disable" } } else { "Install" };
+                let action_rect = Rect::from_min_size(Pos2::new(row.right() - 66.0, row.top() + 18.0), Vec2::new(55.0, 20.0));
+                let is_installing = self.extension_installing.contains(id.as_str());
+                let mut clicked_action = false;
+                if is_installing {
+                    p.text(action_rect.center(), Align2::CENTER_CENTER, "Installing", font(9.5), FG_DIM);
+                } else if Self::text_button(ui, action_rect, action, &format!("extension-action-{id}"), !installed) {
+                    clicked_action = true;
+                }
+                if clicked_action {
+                    if installed {
+                        if can_uninstall {
+                            if let Some(path) = extension_dir { let _ = fs::remove_dir_all(path); }
+                            if let Some(root) = config_dir() { let _ = fs::remove_file(root.join("extensions").join(format!("{safe_id}.vsix"))); }
+                            self.notify(format!("{} uninstalled", name));
+                        } else {
+                            self.notify(format!("{} disabled", name));
+                        }
+                        self.extension_host.stop(&id);
+                        self.extension_installed.insert(id.to_string(), false);
+                        self.save_user_settings();
+                        if id == "rust-lang.rust-analyzer" {
+                            self.lsp = None;
+                            self.lsp_startup = None;
+                            self.lsp_completions.clear();
+                        }
+                    } else if !download_url.is_empty() {
+                        let (tx, rx) = std::sync::mpsc::channel();
+                        let extension_id = id.clone();
+                        let url = download_url.clone();
+                        std::thread::spawn(move || { let _ = tx.send(install_extension_vsix(&extension_id, &url)); });
+                        self.extension_installing.insert(id.clone());
+                        self.extension_install_rx = Some((id.clone(), rx));
+                        self.notify(format!("Installing {name}"));
+                    } else {
+                        self.extension_installed.insert(id.to_string(), true);
+                        self.notify(format!("{} installed", name));
+                        self.save_user_settings();
+                    }
+                    if id == "rust-lang.rust-analyzer" && !installed && self.lsp.is_none() && self.lsp_startup.is_none() {
+                        let (tx, rx) = std::sync::mpsc::channel();
+                        let workspace = self.workspace.clone();
+                        std::thread::spawn(move || { let _ = tx.send(LspClient::spawn(&workspace)); });
+                        self.lsp_startup = Some(rx);
+                    }
+                }
+                let clicked_details = response.clicked() && !clicked_action && ui.input(|input| input.pointer.interact_pos()).is_none_or(|pos| !action_rect.contains(pos));
+                if clicked_details {
+                    let title = format!("Extension: {name}");
+                    if let Some(index) = self.tabs.iter().position(|tab| tab.title == title) {
+                        self.active_tab = index;
+                    } else {
+                        self.untitled_count += 1;
+                        let mut tab = EditorTab::untitled(self.untitled_count);
+                        tab.title = title;
+                        tab.content = format!("# {name}\n\n`{id}`\n\n{description}\n\n**Status:** {}\n\n**Marketplace:** https://marketplace.visualstudio.com/items?itemName={id}\n", if installed { "Installed" } else { "Not installed" });
+                        tab.saved = tab.content.clone();
+                        tab.language_override = Some("Markdown".into());
+                        tab.read_only = true;
+                        self.tabs.push(tab);
+                        self.active_tab = self.tabs.len() - 1;
+                    }
                 }
             }
-            let clicked_details = response.clicked() && ui.input(|input| input.pointer.interact_pos()).is_none_or(|pos| !action_rect.contains(pos));
-            if clicked_details {
-                let title = format!("Extension: {name}");
-                if let Some(index) = self.tabs.iter().position(|tab| tab.title == title) {
-                    self.active_tab = index;
-                } else {
-                    self.untitled_count += 1;
-                    let mut tab = EditorTab::untitled(self.untitled_count);
-                    tab.title = title;
-                    tab.content = format!("# {name}\n\n`{id}`\n\n{description}\n\n**Status:** {}\n\n**Marketplace:** https://marketplace.visualstudio.com/items?itemName={id}\n", if installed { "Installed" } else { "Not installed" });
-                    tab.saved = tab.content.clone();
-                    tab.language_override = Some("Markdown".into());
-                    tab.read_only = true;
-                    self.tabs.push(tab);
-                    self.active_tab = self.tabs.len() - 1;
-                }
+        }
+        let clip = Rect::from_min_max(Pos2::new(rect.left(), rect.top() + 70.0), rect.max);
+        let _ = clip;
+        if rect.contains(ui.input(|input| input.pointer.hover_pos()).unwrap_or_default()) {
+            let delta = ui.input(|input| input.smooth_scroll_delta.y);
+            if delta != 0.0 {
+                let max_scroll = (total_height - content_height).max(0.0);
+                self.extensions_scroll = (self.extensions_scroll - delta).clamp(0.0, max_scroll);
             }
-            y += 62.0;
         }
     }
 

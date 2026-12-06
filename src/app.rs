@@ -148,6 +148,7 @@ struct EditorTab {
     welcome: bool,
     settings_ui: bool,
     keybindings_ui: bool,
+    language_override: Option<String>,
     modified_time: Option<std::time::SystemTime>,
     cursor_line: usize,
     cursor_col: usize,
@@ -163,6 +164,7 @@ impl EditorTab {
             welcome: true,
             settings_ui: false,
             keybindings_ui: false,
+            language_override: None,
             modified_time: None,
             cursor_line: 0,
             cursor_col: 0,
@@ -180,6 +182,7 @@ impl EditorTab {
             welcome: false,
             settings_ui: false,
             keybindings_ui: false,
+            language_override: None,
             modified_time: fs::metadata(&path).and_then(|metadata| metadata.modified()).ok(),
             cursor_line: 0,
             cursor_col: 0,
@@ -195,6 +198,7 @@ impl EditorTab {
             welcome: false,
             settings_ui: false,
             keybindings_ui: false,
+            language_override: None,
             modified_time: None,
             cursor_line: 0,
             cursor_col: 0,
@@ -210,6 +214,7 @@ impl EditorTab {
             welcome: false,
             settings_ui: true,
             keybindings_ui: false,
+            language_override: None,
             modified_time: None,
             cursor_line: 0,
             cursor_col: 0,
@@ -225,6 +230,7 @@ impl EditorTab {
             welcome: false,
             settings_ui: false,
             keybindings_ui: true,
+            language_override: None,
             modified_time: None,
             cursor_line: 0,
             cursor_col: 0,
@@ -493,6 +499,7 @@ pub struct VSCodeClone {
     explorer_menu: Option<(PathBuf, Pos2)>,
     editor_menu: Option<Pos2>,
     tab_menu: Option<(usize, Pos2)>,
+    language_menu_open: bool,
     explorer_clipboard: Option<(PathBuf, bool)>,
     folder_dialog_open: bool,
     folder_path_input: String,
@@ -680,6 +687,7 @@ impl VSCodeClone {
             explorer_menu: None,
             editor_menu: None,
             tab_menu: None,
+            language_menu_open: false,
             explorer_clipboard: None,
             folder_dialog_open: false,
             folder_path_input: String::new(),
@@ -833,6 +841,7 @@ impl VSCodeClone {
                     if let Some(tab) = self.tabs.get_mut(self.active_tab) {
                         tab.cursor_line = file.get("line").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
                         tab.cursor_col = file.get("col").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
+                        tab.language_override = file.get("language").and_then(serde_json::Value::as_str).map(str::to_string);
                     }
                     opened = true;
                 }
@@ -862,6 +871,7 @@ impl VSCodeClone {
             "path": path.to_string_lossy(),
             "line": tab.cursor_line,
             "col": tab.cursor_col,
+            "language": tab.language_override,
         }))).collect();
         let activity = match self.activity {
             Activity::Explorer => "explorer",
@@ -1428,6 +1438,7 @@ impl VSCodeClone {
         self.draw_tab_menu(ui, rect);
         self.draw_folder_dialog(ui, rect);
         self.draw_trust_dialog(ui, rect);
+        self.draw_language_menu(ui, rect);
         self.draw_notifications(ui, rect);
     }
 
@@ -3043,7 +3054,7 @@ impl VSCodeClone {
         let scroll_target = self.editor_scroll_target.take();
         let completion_context = self.tabs.get(self.active_tab).and_then(|tab| {
             if tab.welcome || tab.settings_ui || tab.keybindings_ui { return None; }
-            let extension = tab.path.as_ref().and_then(|p| p.extension().map(|e| e.to_string_lossy().to_string())).unwrap_or_default();
+            let extension = Self::syntax_extension_for(tab);
             let cursor_byte = byte_index_at(&tab.content, tab.cursor_line, tab.cursor_col);
             let (prefix_start, prefix) = completion_prefix(&tab.content, cursor_byte);
             Some((extension, tab.content.clone(), cursor_byte, prefix_start, prefix, tab.cursor_line, tab.cursor_col))
@@ -3113,7 +3124,7 @@ impl VSCodeClone {
             }
         }
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-            let extension = tab.path.as_ref().and_then(|p| p.extension().map(|e| e.to_string_lossy().to_string())).unwrap_or_default();
+            let extension = Self::syntax_extension_for(tab);
             let is_rust_file = extension == "rs";
             let semantic_ranges: Vec<(usize, usize, Color32)> = tab.path.as_ref()
                 .and_then(|path| self.lsp_semantic_tokens.get(path))
@@ -4114,9 +4125,9 @@ Log (Extension Host): No extension host running".to_string(),
         }
 
         let (line, col, lang) = self.tabs.get(self.active_tab).map(|t| {
-            let lang = if t.welcome { "" } else if t.title.ends_with(".md") { "Markdown" } else if t.title.ends_with(".rs") { "Rust" } else { "Plain Text" };
+            let lang = if t.welcome { String::new() } else { Self::language_for(t) };
             (t.cursor_line + 1, t.cursor_col + 1, lang)
-        }).unwrap_or((1, 1, ""));
+        }).unwrap_or((1, 1, String::new()));
         let bell = Rect::from_center_size(rect.right_center() + Vec2::new(-26.0, 0.0), Vec2::splat(26.0));
         Self::draw_icon_button(ui, bell, icons::BELL, "status-bell", false);
         p.text(rect.right_center() + Vec2::new(-57.0, 0.0), Align2::CENTER_CENTER, icons::COPILOT.to_string(), font(12.0), FG_DIM);
@@ -4127,6 +4138,10 @@ Log (Extension Host): No extension host running".to_string(),
             p.text(Pos2::new(base - 244.0, rect.center().y - 1.5), Align2::LEFT_CENTER, "UTF-8", font(12.0), FG_DIM);
             p.text(Pos2::new(base - 193.0, rect.center().y - 1.5), Align2::LEFT_CENTER, "LF", font(12.0), FG_DIM);
             p.text(Pos2::new(base - 162.0, rect.center().y - 1.5), Align2::LEFT_CENTER, "{}", font(12.0), FG_DIM);
+            let lang_rect = Rect::from_min_size(Pos2::new(base - 145.0, rect.top() + 3.0), Vec2::new(78.0, rect.height() - 6.0));
+            let lang_response = Self::hover_response(ui, lang_rect, "status-language");
+            Self::paint_hover(ui, &lang_response, lang_rect, 3, 0x14);
+            if lang_response.clicked() { self.language_menu_open = true; }
             p.text(Pos2::new(base - 141.0, rect.center().y - 1.5), Align2::LEFT_CENTER, lang, font(12.0), FG_DIM);
         }
     }
@@ -4266,6 +4281,36 @@ Log (Extension Host): No extension host running".to_string(),
             }
             self.code_action_open = false;
         }
+    }
+
+    fn language_for(tab: &EditorTab) -> String {
+        if let Some(language) = &tab.language_override { return language.clone(); }
+        match tab.path.as_ref().and_then(|path| path.extension()).and_then(|extension| extension.to_str()).unwrap_or("") {
+            "rs" => "Rust",
+            "md" => "Markdown",
+            "py" => "Python",
+            "js" => "JavaScript",
+            "ts" => "TypeScript",
+            "json" => "JSON",
+            "toml" => "TOML",
+            _ => "Plain Text",
+        }.to_string()
+    }
+
+    fn syntax_extension_for(tab: &EditorTab) -> String {
+        if let Some(language) = &tab.language_override {
+            return match language.as_str() {
+                "Rust" => "rs",
+                "Markdown" => "md",
+                "Python" => "py",
+                "JavaScript" => "js",
+                "TypeScript" => "ts",
+                "JSON" => "json",
+                "TOML" => "toml",
+                _ => "txt",
+            }.to_string();
+        }
+        tab.path.as_ref().and_then(|path| path.extension().map(|extension| extension.to_string_lossy().to_string())).unwrap_or_default()
     }
 
     fn open_symbol_rename(&mut self) {
@@ -4558,6 +4603,33 @@ Log (Extension Host): No extension host running".to_string(),
         self.notifications.truncate(4);
     }
 
+    fn draw_language_menu(&mut self, ui: &mut Ui, root: Rect) {
+        if !self.language_menu_open { return; }
+        let languages = ["Plain Text", "Markdown", "Rust", "Python", "JavaScript", "TypeScript", "JSON", "TOML"];
+        let width = 230.0;
+        let height = languages.len() as f32 * 24.0 + 34.0;
+        let rect = Rect::from_min_size(Pos2::new(root.right() - width - 20.0, root.bottom() - height - 32.0), Vec2::new(width, height));
+        let p = ui.painter().clone();
+        p.rect_filled(rect, CornerRadius::same(5), PANEL_ALT);
+        p.rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, BORDER), StrokeKind::Inside);
+        p.text(rect.left_top() + Vec2::new(13.0, 17.0), Align2::LEFT_CENTER, "Select Language Mode", bold(11.5), FG);
+        let mut selected = None;
+        for (index, language) in languages.iter().enumerate() {
+            let row = Rect::from_min_size(Pos2::new(rect.left() + 4.0, rect.top() + 29.0 + index as f32 * 24.0), Vec2::new(width - 8.0, 23.0));
+            let response = Self::hover_response(ui, row, &format!("language-{language}"));
+            Self::paint_hover(ui, &response, row, 3, 0x14);
+            p.text(row.left_center() + Vec2::new(12.0, 0.0), Align2::LEFT_CENTER, *language, font(11.5), FG);
+            if response.clicked() { selected = Some((*language).to_string()); }
+        }
+        if let Some(language) = selected {
+            if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                tab.language_override = (language != "Plain Text").then_some(language);
+            }
+            self.language_menu_open = false;
+        }
+        if ui.input(|i| i.key_pressed(Key::Escape)) { self.language_menu_open = false; }
+    }
+
     fn draw_notifications(&mut self, ui: &mut Ui, root: Rect) {
         self.notifications.retain(|(_, at)| at.elapsed() < std::time::Duration::from_secs(5));
         let p = ui.painter().clone();
@@ -4817,6 +4889,7 @@ Log (Extension Host): No extension host running".to_string(),
                 ("Preferences: Open Settings", "settings"),
                 ("Preferences: Open User Settings (JSON)", "settings-json"),
                 ("Preferences: Open Keyboard Shortcuts", "keybindings"),
+                ("Change Language Mode", "language-mode"),
                 ("Terminal: Create New Terminal", "terminal"),
                 ("Markdown: Open Preview", "markdown-preview"),
                 ("Find", "find"),
@@ -4989,6 +5062,7 @@ Log (Extension Host): No extension host running".to_string(),
                 "settings" => self.open_settings(),
                 "settings-json" => self.open_user_settings_json(),
                 "keybindings" => self.open_keybindings(),
+                "language-mode" => self.language_menu_open = true,
                 "format-document" => self.format_active_document(),
                 "go-definition" => self.go_to_definition(),
                 "find-references" => self.find_references(),

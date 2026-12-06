@@ -155,6 +155,7 @@ pub struct ExtensionInfo {
     pub id: String,
     pub root: PathBuf,
     pub commands: Vec<(String, String)>,
+    pub keybindings: Vec<(String, String, String)>,
     pub activation_events: Vec<String>,
 }
 
@@ -289,6 +290,14 @@ pub fn scan_extensions(root: &Path) -> Vec<ExtensionInfo> {
                 Some((id.to_string(), title.to_string()))
             }).collect())
             .unwrap_or_default();
+        let keybindings = json.get("contributes").and_then(|value| value.get("keybindings")).and_then(Value::as_array)
+            .map(|bindings| bindings.iter().filter_map(|binding| {
+                let command = binding.get("command").and_then(Value::as_str)?.to_string();
+                let key = binding.get("key").and_then(Value::as_str)?.to_string();
+                let when = binding.get("when").and_then(Value::as_str).unwrap_or("").to_string();
+                Some((key, command, when))
+            }).collect())
+            .unwrap_or_default();
         let activation_events = json.get("activationEvents").and_then(Value::as_array)
             .map(|events| events.iter().filter_map(Value::as_str).map(str::to_string).collect())
             .unwrap_or_default();
@@ -296,6 +305,7 @@ pub fn scan_extensions(root: &Path) -> Vec<ExtensionInfo> {
             id: format!("{publisher}.{name}"),
             root: entry.path(),
             commands,
+            keybindings,
             activation_events,
         });
     }

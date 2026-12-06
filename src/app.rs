@@ -3604,6 +3604,21 @@ impl VSCodeClone {
                         self.ctrl_k_at = None;
                         continue;
                     }
+                    let extension_binding = self.extension_host.infos.iter().filter(|info| self.extension_installed.get(&info.id).copied().unwrap_or(true)).flat_map(|info| info.keybindings.iter()).find_map(|(key_text, command, when)| {
+                        let mut parts = key_text.split_whitespace();
+                        let first = parts.next().unwrap_or(key_text);
+                        let second = parts.next();
+                        let chord = second.is_some() && first.eq_ignore_ascii_case("ctrl+k");
+                        let effective = if chord { second? } else { key_text.as_str() };
+                        let (rule_modifiers, rule_key) = parse_keybinding_key(effective)?;
+                        let when_matches = keybinding_when_matches(when, self.editor_focused, self.terminal_focused, self.command_palette, self.sidebar_visible, self.panel_visible);
+                        (rule_key == *key && when_matches && (!chord || self.ctrl_k_at.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2))) && rule_modifiers.ctrl == modifiers.ctrl && rule_modifiers.shift == modifiers.shift && rule_modifiers.alt == modifiers.alt && rule_modifiers.command == modifiers.command).then(|| command.clone())
+                    });
+                    if let Some(command) = extension_binding {
+                        custom_commands.push(command);
+                        self.ctrl_k_at = None;
+                        continue;
+                    }
                     if modifiers.ctrl && *key == Key::K && !modifiers.shift { chord_k = true; }
                     if *key == Key::Enter && self.ctrl_k_at.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2)) {
                         if let Some(tab) = self.tabs.get_mut(self.active_tab) { tab.pinned = !tab.pinned; }
@@ -3909,7 +3924,9 @@ impl VSCodeClone {
                 "git.stash" => { let _ = crate::quiet_command("git").args(["stash", "push", "-u"]).current_dir(&self.workspace).output(); self.git_status_dirty = true; }
                 "git.stashPop" => { let _ = crate::quiet_command("git").args(["stash", "pop"]).current_dir(&self.workspace).output(); self.git_status_dirty = true; }
                 "editor.action.toggleTabFocusMode" => {},
-                _ => self.notify(format!("Unsupported keybinding command: {command}")),
+                _ => {
+                    if !self.extension_host.execute_command(&command) { self.notify(format!("Unsupported keybinding command: {command}")); }
+                },
             }
         }
         if select_word { self.select_word_pending = true; }

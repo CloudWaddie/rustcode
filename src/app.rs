@@ -1032,6 +1032,7 @@ pub struct VSCodeClone {
     previous_primary_cursor: usize,
     box_select_anchor: Option<(usize, usize)>,
     editor_focused: bool,
+    editor_focus_request: bool,
     auto_close_backtrack: usize,
     overtype_forward: usize,
     snippet_tabstops: Vec<(usize, usize)>,
@@ -1313,6 +1314,7 @@ impl VSCodeClone {
             previous_primary_cursor: 0,
             box_select_anchor: None,
             editor_focused: false,
+            editor_focus_request: false,
             auto_close_backtrack: 0,
             overtype_forward: 0,
             snippet_tabstops: Vec::new(),
@@ -1824,6 +1826,7 @@ impl VSCodeClone {
         self.recent_files.retain(|recent| *recent != path);
         self.recent_files.insert(0, path.clone());
         self.recent_files.truncate(20);
+        self.editor_focus_request = true;
         if let Some(index) = self.tabs.iter().position(|t| t.path.as_ref() == Some(&path)) {
             self.active_tab = index;
             return;
@@ -6119,6 +6122,10 @@ impl VSCodeClone {
                     state.cursor.set_char_range(Some(range));
                     state.store(ui.ctx(), output.response.id);
                     self.select_all_pending = false;
+                }
+                if self.editor_focus_request {
+                    output.response.request_focus();
+                    self.editor_focus_request = false;
                 }
                 self.editor_focused = output.response.has_focus();
                 if self.auto_close_backtrack > 0 || self.overtype_forward > 0 {

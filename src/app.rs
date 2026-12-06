@@ -3000,6 +3000,31 @@ impl VSCodeClone {
             }
         }
 
+        if first_line > 0 {
+            if let Some(path) = active_file.as_ref() {
+                if let Some(symbols) = self.lsp_symbols.get(path) {
+                    let sticky = symbols.iter().enumerate().rev().filter(|(_, (line, _, _, _))| *line <= first_line).find_map(|(index, symbol)| {
+                        let (_, _, _, depth) = symbol;
+                        let enclosed = symbols.iter().skip(index + 1).find(|(next_line, _, _, next_depth)| next_line > &first_line && next_depth <= depth).is_none();
+                        enclosed.then_some(symbol)
+                    });
+                    if let Some((symbol_line, name, _, _)) = sticky {
+                        let sticky_rect = Rect::from_min_size(Pos2::new(rect.left() + gutter_w, rect.top()), Vec2::new(rect.width() - gutter_w - 112.0, LINE_H));
+                        p.rect_filled(sticky_rect, CornerRadius::ZERO, EDITOR_BG);
+                        p.line_segment([sticky_rect.left_bottom(), sticky_rect.right_bottom()], Stroke::new(1.0, BORDER));
+                        if let Some(text) = editor_lines.get(*symbol_line) {
+                            p.text(sticky_rect.left_center() + Vec2::new(0.0, 0.5), Align2::LEFT_CENTER, text.chars().take(118).collect::<String>(), mono(14.0), EDITOR_FG);
+                        }
+                        let hit = ui.interact(sticky_rect, ui.id().with("sticky-scroll"), Sense::click());
+                        if hit.clicked() {
+                            self.editor_scroll_target = Some((*symbol_line as f32 * LINE_H).max(0.0));
+                        }
+                        let _ = name;
+                    }
+                }
+            }
+        }
+
         if let (Some(path), Some(line)) = (active_file, toggle_breakpoint) {
             let lines = self.breakpoints.entry(path).or_default();
             if !lines.remove(&line) { lines.insert(line); }

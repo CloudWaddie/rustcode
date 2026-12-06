@@ -5807,6 +5807,15 @@ impl VSCodeClone {
 
     fn poll_terminal(&mut self) {
         if self.bottom_tab == 3 && self.panel_visible { self.ensure_terminal(); }
+        for stored in self.terminal_sessions.iter_mut().flatten() {
+            let mut output = Vec::new();
+            if let Some(rx) = &stored.rx {
+                while let Ok(chunk) = rx.try_recv() { output.extend_from_slice(&chunk); }
+            }
+            if !output.is_empty() {
+                if let Ok(mut parser) = stored.parser.lock() { parser.process(&output); }
+            }
+        }
         if let Some(rx) = &self.terminal_rx {
             let mut output = Vec::new();
             while let Ok(chunk) = rx.try_recv() { output.extend_from_slice(&chunk); }

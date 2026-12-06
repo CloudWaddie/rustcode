@@ -163,8 +163,8 @@ fn install_windows(executable: &Path, new_path: &Path) -> Result<(), String> {
         executable.display()
     );
     fs::write(&script, contents).map_err(|e| e.to_string())?;
-    Command::new("cmd")
-        .args(["/C", "start", "", "/min"])
+    crate::quiet_command("cmd")
+        .args(["/C"])
         .arg(&script)
         .spawn()
         .map_err(|e| e.to_string())?;

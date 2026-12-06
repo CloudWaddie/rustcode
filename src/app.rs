@@ -530,6 +530,8 @@ pub struct VSCodeClone {
     search_case_sensitive: bool,
     search_whole_word: bool,
     search_regex: bool,
+    search_focus: bool,
+    search_replace_focus: bool,
     replace_query: String,
     find_visible: bool,
     find_replace_open: bool,
@@ -754,6 +756,8 @@ impl VSCodeClone {
             search_case_sensitive: false,
             search_whole_word: false,
             search_regex: false,
+            search_focus: false,
+            search_replace_focus: false,
             replace_query: String::new(),
             find_visible: false,
             find_replace_open: false,
@@ -1657,7 +1661,8 @@ impl VSCodeClone {
                     if modifiers.ctrl && *key == Key::B { sidebar = true; }
                     if modifiers.ctrl && *key == Key::J { panel = true; }
                     if modifiers.ctrl && *key == Key::W { close = true; }
-                    if modifiers.ctrl && modifiers.shift && (*key == Key::F || *key == Key::H) { find = true; }
+                    if modifiers.ctrl && modifiers.shift && *key == Key::F { find = true; self.search_focus = true; }
+                    if modifiers.ctrl && modifiers.shift && *key == Key::H { find = true; self.search_replace_focus = true; }
                     if modifiers.ctrl && !modifiers.shift && *key == Key::N { new_file = true; }
                     if modifiers.ctrl && modifiers.shift && *key == Key::E { explorer = true; }
                     if modifiers.ctrl && modifiers.shift && *key == Key::X { extensions = true; }
@@ -2835,7 +2840,8 @@ impl VSCodeClone {
         p.rect_filled(input, CornerRadius::same(2), BG);
         p.rect_stroke(input, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER), StrokeKind::Inside);
         ui.scope_builder(UiBuilder::new().max_rect(input.shrink2(Vec2::new(6.0, 2.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
-            ui.add(egui::TextEdit::singleline(&mut self.search_query).frame(Frame::NONE).margin(Margin::ZERO).font(font(11.5)).text_color(FG).hint_text("Search"));
+            let response = ui.add(egui::TextEdit::singleline(&mut self.search_query).frame(Frame::NONE).margin(Margin::ZERO).font(font(11.5)).text_color(FG).hint_text("Search"));
+            if self.search_focus { response.request_focus(); self.search_focus = false; }
         });
         for (i, icon) in [icons::CASE_SENSITIVE, icons::WHOLE_WORD, icons::REGEX].iter().enumerate() {
             let r = Rect::from_center_size(Pos2::new(input.right() - 51.0 + i as f32 * 17.0, input.center().y), Vec2::splat(16.0));
@@ -2848,7 +2854,8 @@ impl VSCodeClone {
         p.rect_filled(replace_input, CornerRadius::same(2), BG);
         p.rect_stroke(replace_input, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER), StrokeKind::Inside);
         ui.scope_builder(UiBuilder::new().max_rect(replace_input.shrink2(Vec2::new(6.0, 2.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
-            ui.add(egui::TextEdit::singleline(&mut self.replace_query).frame(Frame::NONE).margin(Margin::ZERO).font(font(11.5)).text_color(FG).hint_text("Replace"));
+            let response = ui.add(egui::TextEdit::singleline(&mut self.replace_query).frame(Frame::NONE).margin(Margin::ZERO).font(font(11.5)).text_color(FG).hint_text("Replace"));
+            if self.search_replace_focus { response.request_focus(); self.search_replace_focus = false; }
         });
         let replace_button = Rect::from_min_size(Pos2::new(replace_input.right() + 5.0, replace_input.top()), Vec2::new(71.0, 25.0));
         if Self::text_button(ui, replace_button, "Replace All", "replace-all", false) && !self.search_query.is_empty() {

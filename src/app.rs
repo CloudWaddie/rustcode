@@ -14387,9 +14387,7 @@ fn highlight_job(text: &str, extension: &str) -> egui::text::LayoutJob {
                     let bold_span = inline.map(|(_, _, bold, _, _)| *bold).unwrap_or(false);
                     let italic_span = inline.map(|(_, _, _, italic, _)| *italic).unwrap_or(false);
                     let strike_span = inline.map(|(_, _, _, _, strike)| *strike).unwrap_or(false);
-                    let delimiter_len = inline.map(|(sa, _, _, _, _)| if content[*sa..].starts_with("**") || content[*sa..].starts_with("__") || content[*sa..].starts_with("~~") { 2 } else { 1 }).unwrap_or(0);
-                    let in_inline_delimiter = inline.is_some_and(|(sa, sb, _, _, _)| a < *sa + delimiter_len || a >= sb.saturating_sub(delimiter_len));
-                    let color = if in_code { SYN_MD_HEADING } else if bullet && a == leading { SYN_TYPE } else if in_inline_delimiter { SYN_TYPE } else { base_color };
+                    let color = if in_code { SYN_MD_HEADING } else if bullet && a == leading { SYN_TYPE } else { base_color };
                     let font_id = if heading || bold_span { editor_mono_bold() } else { editor_mono() };
                     push_section_decorated(&mut job, cursor + a, cursor + b, color, font_id, italic_span, false, strike_span);
                 }

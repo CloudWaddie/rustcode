@@ -13495,13 +13495,14 @@ impl VSCodeClone {
                         }
                         if let Some(symbols) = self.lsp_symbols.get(&path) {
                             let mut stack: Vec<(usize, String)> = Vec::new();
-                            for (line, name, _kind, depth) in symbols {
+                            for (line, name, kind, depth) in symbols {
                                 while stack.last().is_some_and(|(d, _)| *d >= *depth) { stack.pop(); }
                                 let parent = stack.last().map(|(_, parent_name)| parent_name.clone());
                                 if symbol_filter.is_empty() || fuzzy_score(&symbol_filter, name).is_some() {
+                                    let icon = match kind { 5 | 23 => icons::SYMBOL_STRUCT, 6 | 9 | 12 => icons::SYMBOL_METHOD, 10 => icons::SYMBOL_ENUM, 11 => icons::SYMBOL_INTERFACE, 14 => icons::SYMBOL_CONSTANT, 8 => icons::SYMBOL_FIELD, 22 => icons::SYMBOL_ENUM_MEMBER, 13 => icons::SYMBOL_VARIABLE, _ => icons::SYMBOL_VARIABLE };
                                     let label = match parent {
-                                        Some(parent_name) => format!("{name}  {parent_name}"),
-                                        None => name.clone(),
+                                        Some(parent_name) => format!("{icon} {name}  {parent_name}"),
+                                        None => format!("{icon} {name}"),
                                     };
                                     entries.push((label, format!("symbol:{line}:0:{}", path.display())));
                                 }
@@ -13577,6 +13578,9 @@ impl VSCodeClone {
             out.request_focus();
         });
         p.rect_stroke(input_rect, CornerRadius::same(2), Stroke::new(1.0, ACCENT()), StrokeKind::Inside);
+        if query.starts_with('@') {
+            p.text(input_rect.right_center() + Vec2::new(-10.0, 0.0), Align2::RIGHT_CENTER, format!("symbols ({})", filtered.len()), font(10.5), FG_DIM());
+        }
         let mut run = None;
         for (i, (label, action)) in filtered.iter().take(15).enumerate() {
             let rr = Rect::from_min_size(Pos2::new(rect.left() + 2.0, rect.top() + 34.0 + i as f32 * 20.0), Vec2::new(rect.width() - 4.0, 20.0));

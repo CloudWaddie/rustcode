@@ -2227,7 +2227,8 @@ impl VSCodeClone {
         if settings { self.open_settings(); }
         if go_line { self.command_palette = true; self.command_query = ":".into(); self.command_selected = 0; }
         if let Some(index) = tab_number {
-            if index < self.tabs.len() { self.active_tab = index; }
+            if index == 0 { self.focused_editor_group = 0; }
+            if index == 1 && self.editor_split { self.focused_editor_group = 1; }
         }
     }
 

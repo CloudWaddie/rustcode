@@ -766,6 +766,7 @@ pub struct VSCodeClone {
     explorer_menu: Option<(PathBuf, Pos2)>,
     editor_menu: Option<Pos2>,
     peek_definition: Option<(PathBuf, usize, Vec<String>)>,
+    color_picker: Option<(usize, usize, Color32, Pos2)>,
     tab_menu: Option<(usize, Pos2)>,
     breadcrumb_file_menu: Option<Pos2>,
     language_menu_open: bool,
@@ -1031,6 +1032,7 @@ impl VSCodeClone {
             editor_menu: None,
             breadcrumb_file_menu: None,
             peek_definition: None,
+            color_picker: None,
             tab_menu: None,
             language_menu_open: false,
             explorer_clipboard: None,
@@ -2531,6 +2533,7 @@ impl VSCodeClone {
         self.draw_code_actions(ui, rect);
         self.draw_editor_menu(ui, rect);
         self.draw_peek_definition(ui, rect);
+        self.draw_color_picker(ui, rect);
         self.draw_breadcrumb_file_menu(ui, rect);
         self.draw_tab_menu(ui, rect);
         self.draw_folder_dialog(ui, rect);
@@ -4552,6 +4555,7 @@ impl VSCodeClone {
             })
         } else { None };
         let mut toggle_breakpoint = None;
+        let mut color_picker_click = None;
         for visual_line in 0..((rect.height() / LINE_H) as usize + 2) {
             let line = first_line + visual_line;
             if line >= line_count { break; }
@@ -4592,9 +4596,11 @@ impl VSCodeClone {
                 if self.custom_setting("editor.colorDecorators", true) {
                     for (column, color) in hex_color_spans(text) {
                         let x = rect.left() + gutter_w + column as f32 * indent_char_w - 11.0;
-                        let swatch = Rect::from_center_size(Pos2::new(x, y), Vec2::new(8.0, 8.0));
+                        let swatch = Rect::from_center_size(Pos2::new(x, y), Vec2::new(10.0, 10.0));
                         p.rect_filled(swatch, CornerRadius::same(2), color);
                         p.rect_stroke(swatch, CornerRadius::same(2), Stroke::new(0.7, BORDER), StrokeKind::Inside);
+                        let swatch_response = ui.interact(swatch, ui.id().with(("color-swatch", line, column)), Sense::click());
+                        if swatch_response.clicked() { color_picker_click = Some((line, column, color, swatch.center())); }
                     }
                 }
                 if self.custom_setting("editor.links", true) {
@@ -4635,6 +4641,9 @@ impl VSCodeClone {
             }
         }
 
+        if let Some((line, col, color, pos)) = color_picker_click {
+            self.color_picker = Some((line, col, color, pos));
+        }
         if let Some(url) = clicked_editor_link.clone() {
             #[cfg(windows)]
             let _ = crate::quiet_command("cmd").args(["/C", "start", "", &url]).spawn();
@@ -6973,6 +6982,49 @@ impl VSCodeClone {
         } else if ui.input(|i| i.pointer.any_click()) {
             if let Some(pointer) = ui.input(|i| i.pointer.interact_pos()) {
                 if !menu_rect.contains(pointer) { self.tab_menu = None; }
+            }
+        }
+    }
+
+    fn draw_color_picker(&mut self, ui: &mut Ui, root: Rect) {
+        let Some((target_line, target_col, current, pos)) = self.color_picker else { return; };
+        let colors = [
+            Color32::from_rgb(0xff, 0x00, 0x00), Color32::from_rgb(0xff, 0x80, 0x00), Color32::from_rgb(0xff, 0xff, 0x00), Color32::from_rgb(0x00, 0x80, 0x00),
+            Color32::from_rgb(0x00, 0xff, 0xff), Color32::from_rgb(0x00, 0x80, 0xff), Color32::from_rgb(0x80, 0x00, 0xff), Color32::from_rgb(0xff, 0x00, 0xff),
+            Color32::from_rgb(0xff, 0xff, 0xff), Color32::from_rgb(0xaa, 0xaa, 0xaa), Color32::from_rgb(0x00, 0x00, 0x00), Color32::from_rgb(0x8b, 0x45, 0x13),
+        ];
+        let rect = Rect::from_min_size(Pos2::new(pos.x.min(root.right() - 190.0), pos.y.min(root.bottom() - 112.0)), Vec2::new(182.0, 104.0));
+        let p = ui.painter().clone();
+        p.rect_filled(rect, CornerRadius::same(5), PANEL_ALT);
+        p.rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, BORDER), StrokeKind::Inside);
+        p.text(rect.left_top() + Vec2::new(12.0, 18.0), Align2::LEFT_CENTER, "Color Picker", bold(11.0), FG);
+        p.rect_filled(Rect::from_min_size(rect.right_top() + Vec2::new(-46.0, 10.0), Vec2::new(32.0, 16.0)), CornerRadius::same(2), current);
+        let mut chosen = None;
+        for (index, color) in colors.iter().enumerate() {
+            let x = rect.left() + 14.0 + (index % 6) as f32 * 27.0;
+            let y = rect.top() + 42.0 + (index / 6) as f32 * 27.0;
+            let swatch = Rect::from_min_size(Pos2::new(x, y), Vec2::new(22.0, 22.0));
+            let response = Self::hover_response(ui, swatch, &format!("color-choice-{index}"));
+            Self::paint_hover(ui, &response, swatch, 3, 0x20);
+            p.rect_filled(swatch.shrink(2.0), CornerRadius::same(2), *color);
+            if response.clicked() { chosen = Some(*color); }
+        }
+        if let Some(color) = chosen {
+            if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                let line_start: usize = tab.content.lines().take(target_line).map(|line| line.len() + 1).sum();
+                let start = line_start + target_col;
+                let end = (start + 7).min(tab.content.len());
+                if end <= tab.content.len() {
+                    let rgb = format!("#{:02x}{:02x}{:02x}", color.r(), color.g(), color.b());
+                    tab.content.replace_range(start..end, &rgb);
+                    self.last_edit_at = Some(std::time::Instant::now());
+                }
+            }
+            self.color_picker = None;
+        } else if ui.input(|i| i.key_pressed(Key::Escape)) { self.color_picker = None; }
+        else if ui.input(|i| i.pointer.any_click()) {
+            if let Some(pointer) = ui.input(|i| i.pointer.interact_pos()) {
+                if !rect.contains(pointer) { self.color_picker = None; }
             }
         }
     }

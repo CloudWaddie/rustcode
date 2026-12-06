@@ -2975,7 +2975,7 @@ impl VSCodeClone {
     }
 
     fn activate_extension_tree_view(&mut self, info: &crate::exthost::ExtensionInfo, view_id: &str) {
-        let activation = info.activation_events.iter().any(|event| event == "*" || *event == format!("onView:{view_id}") || event == "onStartupFinished");
+        let activation = true; // Contributed views implicitly activate their extension in VS Code.
         if activation { self.extension_host.start(info); }
     }
 

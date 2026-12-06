@@ -1863,6 +1863,23 @@ impl VSCodeClone {
         self.terminal_write_line(&command);
     }
 
+    fn run_without_debugging(&mut self) {
+        if !self.workspace_trusted {
+            self.notify("Trust this workspace to run programs");
+            return;
+        }
+        self.panel_visible = true;
+        self.bottom_tab = 3;
+        let command = if let Some((program, args)) = self.launch_configuration() {
+            format!("{} {}", shlex_quote(&program), args.iter().map(|arg| shlex_quote(arg)).collect::<Vec<_>>().join(" "))
+        } else if self.workspace.join("Cargo.toml").exists() {
+            "cargo run".to_string()
+        } else {
+            "echo Nothing to run".to_string()
+        };
+        self.terminal_write_line(&command);
+    }
+
     fn start_debugging(&mut self) {
         if !self.workspace_trusted {
             self.notify("Trust this workspace to start debugging");
@@ -4329,7 +4346,8 @@ Log (Extension Host): No extension host running".to_string(),
                 "Go to Symbol in Workspace..." => { self.command_palette = true; self.command_query = "#".into(); self.command_selected = 0; }
                 "Go to Definition" => self.go_to_definition(),
                 "Go to References" => self.find_references(),
-                "Start Debugging" | "Run Without Debugging" => self.start_debugging(),
+                "Start Debugging" => self.start_debugging(),
+                "Run Without Debugging" => self.run_without_debugging(),
                 "Run Build Task..." => self.run_build_task(),
                 "Toggle Breakpoint" => self.toggle_breakpoint(),
                 _ => {}
@@ -4988,6 +5006,7 @@ Log (Extension Host): No extension host running".to_string(),
                 ("View: Focus Source Control", "source-control"),
                 ("View: Focus Run and Debug", "run"),
                 ("Run: Start Debugging", "start-debugging"),
+                ("Run: Run Without Debugging", "run-without-debugging"),
                 ("Tasks: Run Build Task", "build-task"),
                 ("View: Focus Extensions", "extensions"),
                 ("Format Document", "format-document"),
@@ -5165,6 +5184,7 @@ Log (Extension Host): No extension host running".to_string(),
                 "source-control" => { self.activity = Activity::SourceControl; self.sidebar_visible = true; }
                 "run" => { self.activity = Activity::Run; self.sidebar_visible = true; }
                 "start-debugging" => self.start_debugging(),
+                "run-without-debugging" => self.run_without_debugging(),
                 "build-task" => self.run_build_task(),
                 "extensions" => { self.activity = Activity::Extensions; self.sidebar_visible = true; }
                 "settings" => self.open_settings(),

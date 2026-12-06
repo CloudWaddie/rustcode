@@ -1632,6 +1632,34 @@ impl VSCodeClone {
                 if let Some(egui::Event::Text(target)) = input.events.get_mut(event_index) { *target = text; }
             });
         }
+        let mut enter_edit: Option<(usize, String)> = None;
+        if self.editor_focused {
+            if let Some(tab) = self.tabs.get(self.active_tab) {
+                if !tab.read_only && !tab.welcome && !tab.settings_ui && !tab.keybindings_ui {
+                    let events = ctx.input(|i| i.events.clone());
+                    for (event_index, event) in events.iter().enumerate() {
+                        if let egui::Event::Key { key: Key::Enter, pressed: true, repeat: false, modifiers, .. } = event {
+                            if modifiers.is_none() && enter_edit.is_none() {
+                                let line = tab.content.lines().nth(tab.cursor_line).unwrap_or("");
+                                let mut indent: String = line.chars().take_while(|ch| *ch == ' ').collect();
+                                let before: String = line.chars().take(tab.cursor_col).collect();
+                                if before.trim_end().ends_with(['{', '[', '(']) {
+                                    indent.extend(std::iter::repeat(' ').take(self.tab_size));
+                                }
+                                enter_edit = Some((event_index, format!("\n{indent}")));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some((event_index, text)) = enter_edit {
+            ctx.input_mut(|input| {
+                if input.events.get(event_index).is_some() {
+                    input.events[event_index] = egui::Event::Text(text);
+                }
+            });
+        }
         let mut save = false;
         let mut save_all = false;
         let mut save_as = false;

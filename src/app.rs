@@ -800,6 +800,8 @@ pub struct VSCodeClone {
     renaming_path: Option<PathBuf>,
     rename_name: String,
     outline_expanded: bool,
+    timeline_expanded: bool,
+    timeline_cache: Vec<String>,
     sidebar_width: f32,
     chat_width: f32,
     panel_height: f32,
@@ -1065,6 +1067,8 @@ impl VSCodeClone {
             renaming_path: None,
             rename_name: String::new(),
             outline_expanded: false,
+            timeline_expanded: false,
+            timeline_cache: Vec::new(),
             sidebar_width: SIDEBAR_W,
             chat_width: CHAT_W,
             panel_height: 190.0,
@@ -3334,8 +3338,9 @@ impl VSCodeClone {
 
         let section_h = 27.0;
         let outline_h = if self.outline_expanded { 160.0 } else { section_h };
-        let outline = Rect::from_min_size(Pos2::new(rect.left(), rect.bottom() - section_h - outline_h), Vec2::new(rect.width(), outline_h));
-        let timeline = Rect::from_min_size(Pos2::new(rect.left(), rect.bottom() - section_h), Vec2::new(rect.width(), section_h));
+        let timeline_h = if self.timeline_expanded { 104.0 } else { section_h };
+        let outline = Rect::from_min_size(Pos2::new(rect.left(), rect.bottom() - timeline_h - outline_h), Vec2::new(rect.width(), outline_h));
+        let timeline = Rect::from_min_size(Pos2::new(rect.left(), rect.bottom() - timeline_h), Vec2::new(rect.width(), timeline_h));
         hline(&p, rect, outline.top(), BORDER);
         let header = Rect::from_min_size(outline.min, Vec2::new(rect.width(), section_h));
         let response = Self::hover_response(ui, header, "outline-header");
@@ -3402,8 +3407,29 @@ impl VSCodeClone {
             }
         }
         hline(&p, rect, timeline.top(), BORDER);
-        p.text(timeline.left_center() + Vec2::new(16.0, 0.0), Align2::CENTER_CENTER, icons::CHEVRON_RIGHT.to_string(), font(10.5), FG_DIM);
-        p.text(timeline.left_center() + Vec2::new(33.0, 0.0), Align2::LEFT_CENTER, "Timeline", font(11.5), FG_DIM);
+        let timeline_header = Rect::from_min_size(timeline.min, Vec2::new(rect.width(), section_h));
+        let response = Self::hover_response(ui, timeline_header, "timeline-header");
+        Self::paint_hover(ui, &response, timeline_header, 0, 0x10);
+        if response.clicked() {
+            self.timeline_expanded = !self.timeline_expanded;
+            if self.timeline_expanded && self.timeline_cache.is_empty() {
+                self.timeline_cache = crate::quiet_command("git").args(["log", "-5", "--pretty=format:%h %s"]).current_dir(&self.workspace).output().ok()
+                    .map(|output| String::from_utf8_lossy(&output.stdout).lines().map(str::to_string).collect()).unwrap_or_default();
+            }
+        }
+        p.text(timeline_header.left_center() + Vec2::new(16.0, 0.0), Align2::CENTER_CENTER, if self.timeline_expanded { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT }.to_string(), font(10.5), FG_DIM);
+        p.text(timeline_header.left_center() + Vec2::new(33.0, 0.0), Align2::LEFT_CENTER, "Timeline", font(11.5), FG_DIM);
+        if self.timeline_expanded {
+            if self.timeline_cache.is_empty() {
+                p.text(Pos2::new(rect.left() + 27.0, timeline_header.bottom() + 18.0), Align2::LEFT_CENTER, "No timeline entries", font(10.5), FG_DIM);
+            } else {
+                for (index, commit) in self.timeline_cache.clone().iter().take(4).enumerate() {
+                    let y = timeline_header.bottom() + 15.0 + index as f32 * 19.0;
+                    p.text(Pos2::new(rect.left() + 25.0, y), Align2::CENTER_CENTER, icons::HISTORY.to_string(), font(10.5), FG_DIM);
+                    p.text(Pos2::new(rect.left() + 43.0, y), Align2::LEFT_CENTER, commit.chars().take(38).collect::<String>(), font(10.5), FG);
+                }
+            }
+        }
     }
 
 

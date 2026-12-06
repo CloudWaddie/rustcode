@@ -44,6 +44,7 @@ const formattingProviders = new Map();
 const documentSymbolProviders = new Map();
 const definitionProviders = new Map();
 const referenceProviders = new Map();
+const renameProviders = new Map();
 let nextStatusBarItemId = 1;
 const activeEditorEmitter = new EventEmitter();
 const textDocumentEmitter = new EventEmitter();
@@ -289,6 +290,14 @@ const vscode = {
       send({ type: 'registerCompletionProvider', id, languages });
       return makeDisposable(() => { completionProviders.delete(id); send({ type: 'unregisterCompletionProvider', id }); });
     },
+    registerRenameProvider(selector, provider) {
+      const id = nextProviderId++;
+      const selectors = Array.isArray(selector) ? selector : [selector];
+      const languages = selectors.map((item) => typeof item === 'string' ? item : (item && item.language || '*')).filter(Boolean);
+      renameProviders.set(id, { provider, languages });
+      send({ type: 'registerRenameProvider', id, languages });
+      return makeDisposable(() => { renameProviders.delete(id); send({ type: 'unregisterRenameProvider', id }); });
+    },
     registerReferenceProvider(selector, provider) {
       const id = nextProviderId++;
       const selectors = Array.isArray(selector) ? selector : [selector];
@@ -401,6 +410,20 @@ pendingLines.on('line', (line) => {
     const contentChanges = oldText === undefined || oldText === text ? [] : documentContentChange(oldText, text);
     activeEditorEmitter.fire(activeEditor);
     textDocumentEmitter.fire({ document, contentChanges });
+  }
+  if (message.type === 'renameRequest') {
+    const entry = renameProviders.get(message.providerId);
+    if (!entry || !entry.provider || typeof entry.provider.provideRenameEdits !== 'function') {
+      send({ type: 'renameResult', requestId: message.requestId, entries: [] });
+    } else {
+      const text = message.text || '';
+      const document = { fileName: message.file || '', uri: Uri.file(message.file || ''), languageId: message.language || 'plaintext', getText() { return text; } };
+      const position = new vscode.Position(message.line || 0, message.character || 0);
+      const token = { isCancellationRequested: false, onCancellationRequested() { return makeDisposable(() => {}); } };
+      Promise.resolve(entry.provider.provideRenameEdits(document, position, message.newName || '', token)).then((result) => {
+        send({ type: 'renameResult', requestId: message.requestId, entries: result && typeof result.entries === 'function' ? result.entries() : [] });
+      }).catch(() => send({ type: 'renameResult', requestId: message.requestId, entries: [] }));
+    }
   }
   if (message.type === 'referencesRequest') {
     const entry = referenceProviders.get(message.providerId);

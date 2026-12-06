@@ -1695,6 +1695,8 @@ pub struct VSCodeClone {
     extension_hover_text: Option<(PathBuf, usize, usize, String)>,
     extension_hover_request: Option<u64>,
     extension_hover_position: Option<(PathBuf, usize, usize)>,
+    extension_rename_providers: Vec<(String, u64, Vec<String>)>,
+    extension_rename_request: Option<u64>,
     extension_reference_providers: Vec<(String, u64, Vec<String>)>,
     extension_reference_request: Option<u64>,
     extension_definition_providers: Vec<(String, u64, Vec<String>)>,
@@ -2128,6 +2130,8 @@ impl VSCodeClone {
             extension_hover_text: None,
             extension_hover_request: None,
             extension_hover_position: None,
+            extension_rename_providers: Vec::new(),
+            extension_rename_request: None,
             extension_reference_providers: Vec::new(),
             extension_reference_request: None,
             extension_definition_providers: Vec::new(),
@@ -2907,6 +2911,33 @@ impl VSCodeClone {
             "selectionEmpty": self.editor_selection_len == 0,
             "language": language
         }));
+    }
+
+    fn request_extension_rename(&mut self, path: &Path, line: usize, character: usize, new_name: &str) -> bool {
+        let language = path_lsp_language(path).unwrap_or("plaintext").to_string();
+        let providers: Vec<(String, u64)> = self.extension_rename_providers.iter()
+            .filter(|(_, _, languages)| languages.iter().any(|item| item == "*" || item == &language))
+            .map(|(extension, provider, _)| (extension.clone(), *provider))
+            .collect();
+        if providers.is_empty() { return false; }
+        let Some(text) = self.tabs.iter().find(|tab| tab.path.as_ref() == Some(&path.to_path_buf())).map(|tab| tab.content.clone()) else { return false; };
+        self.extension_completion_sequence += 1;
+        let request_id = self.extension_completion_sequence;
+        self.extension_rename_request = Some(request_id);
+        for (extension, provider_id) in providers {
+            self.extension_host.send_to(&extension, &serde_json::json!({
+                "type":"renameRequest",
+                "requestId":request_id,
+                "providerId":provider_id,
+                "file":path.to_string_lossy(),
+                "language":language,
+                "text":text,
+                "line":line,
+                "character":character,
+                "newName":new_name
+            }));
+        }
+        true
     }
 
     fn request_extension_references(&mut self, path: &Path, line: usize, character: usize) -> bool {
@@ -11079,6 +11110,11 @@ impl VSCodeClone {
         if cancelled { self.rename_symbol_open = false; return; }
         if confirmed && !self.rename_symbol_name.trim().is_empty() {
             if let Some((path, line, col)) = self.rename_symbol_origin.clone() {
+                let rename_target = self.rename_symbol_name.trim().to_string();
+                if self.request_extension_rename(&path, line, col, &rename_target) {
+                    self.rename_symbol_open = false;
+                    return;
+                }
                 let has_lsp = path_lsp_language(&path).is_some();
                 if has_lsp {
                     if let Some(lsp) = &mut self.lsp {
@@ -13082,6 +13118,21 @@ impl eframe::App for VSCodeClone {
                 "statusBarItemDisposed" => {
                     let id = event.value.get("id").and_then(serde_json::Value::as_u64).unwrap_or(0);
                     self.extension_status_items.remove(&format!("{}:{id}", event.extension));
+                }
+                "registerRenameProvider" => {
+                    let id = event.value.get("id").and_then(serde_json::Value::as_u64).unwrap_or(0);
+                    let languages = event.value.get("languages").and_then(serde_json::Value::as_array).map(|items| items.iter().filter_map(|item| item.as_str().map(str::to_string)).collect()).unwrap_or_default();
+                    self.extension_rename_providers.push((event.extension.clone(), id, languages));
+                }
+                "unregisterRenameProvider" => {
+                    let id = event.value.get("id").and_then(serde_json::Value::as_u64).unwrap_or(0);
+                    self.extension_rename_providers.retain(|(extension, provider, _)| !(extension == &event.extension && *provider == id));
+                }
+                "renameResult" => {
+                    if Some(event.value.get("requestId").and_then(serde_json::Value::as_u64).unwrap_or(0)) == self.extension_rename_request {
+                        self.extension_rename_request = None;
+                        self.apply_extension_workspace_edit(&event.value);
+                    }
                 }
                 "registerReferenceProvider" => {
                     let id = event.value.get("id").and_then(serde_json::Value::as_u64).unwrap_or(0);

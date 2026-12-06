@@ -83,7 +83,7 @@ Development executables under Cargo's `target/` directory are not overwritten. S
 - Interactive Settings editor with working minimap, line-number, and auto-save toggles.
 - Source-control sidebar with repository status, current-branch display, commit action, and editor gutter indicators for added/modified/deleted lines.
 - Bottom panel tabs and a PTY-backed terminal with ANSI/true-color rendering, shell interaction, control keys, cursor display, working-directory continuity, mouse-wheel scrollback, and resizable terminal geometry.
-- Run/debug support with gutter/F9 breakpoints, breakpoint list navigation, Cargo binary discovery, and GDB terminal launch; extensions browser facade, chat composer, Copilot enrollment card, independent split editor groups, and Markdown preview side-by-side layout.
+- Run/debug support with gutter/F9 breakpoints, F5/Command Palette start actions, breakpoint list navigation, Cargo binary discovery, `.vscode/launch.json` program/args support, and GDB terminal launch; extensions browser facade, chat composer, Copilot enrollment card, independent split editor groups, and Markdown preview side-by-side layout.
 
 ## Running
 

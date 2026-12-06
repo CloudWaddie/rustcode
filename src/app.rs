@@ -521,6 +521,43 @@ pub struct VSCodeClone {
     completion_explicit: bool,
 }
 
+fn strip_jsonc(text: &str) -> String {
+    let mut out = String::new();
+    let mut chars = text.chars().peekable();
+    let mut in_string = false;
+    let mut escaped = false;
+    while let Some(ch) = chars.next() {
+        if in_string {
+            out.push(ch);
+            if escaped { escaped = false; }
+            else if ch == '\\' { escaped = true; }
+            else if ch == '"' { in_string = false; }
+            continue;
+        }
+        if ch == '"' { in_string = true; out.push(ch); continue; }
+        if ch == '/' && chars.peek() == Some(&'/') {
+            for next in chars.by_ref() { if next == '\n' { out.push('\n'); break; } }
+            continue;
+        }
+        if ch == '/' && chars.peek() == Some(&'*') {
+            let mut previous = '\0';
+            for next in chars.by_ref() {
+                if previous == '*' && next == '/' { break; }
+                if next == '\n' { out.push('\n'); }
+                previous = next;
+            }
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn workspace_substitute(text: &str, workspace: &Path) -> String {
+    text.replace("${workspaceFolder}", &workspace.to_string_lossy().to_string())
+        .replace("${workspaceRoot}", &workspace.to_string_lossy().to_string())
+}
+
 impl VSCodeClone {
     pub fn new(workspace: PathBuf) -> Self {
         let original_workspace = workspace.clone();
@@ -909,6 +946,7 @@ impl VSCodeClone {
         let mut rename_symbol = false;
         let mut code_action = false;
         let mut breakpoint_toggle = false;
+        let mut start_debug = false;
         ctx.input(|input| {
             for event in &input.events {
                 if let egui::Event::Key { key, pressed: true, modifiers, .. } = event {
@@ -956,6 +994,7 @@ impl VSCodeClone {
                     if *key == Key::F2 { rename_symbol = true; }
                     if modifiers.ctrl && *key == Key::Period { code_action = true; }
                     if *key == Key::F9 { breakpoint_toggle = true; }
+                    if *key == Key::F5 { start_debug = true; }
                     if modifiers.alt && modifiers.shift && *key == Key::F { format_document = true; }
                     if *key == Key::Escape && self.find_visible { self.find_visible = false; }
                     else if *key == Key::Escape && self.command_palette { self.command_palette = false; }
@@ -968,6 +1007,7 @@ impl VSCodeClone {
         if find_references { self.find_references(); }
         if rename_symbol { self.open_symbol_rename(); }
         if code_action { self.request_code_actions(); }
+        if start_debug { self.start_debugging(); }
         if breakpoint_toggle {
             if let Some(tab) = self.tabs.get(self.active_tab) {
                 if let Some(path) = tab.path.clone() {
@@ -1369,6 +1409,25 @@ impl VSCodeClone {
         }
     }
 
+    fn launch_configuration(&self) -> Option<(String, Vec<String>)> {
+        let text = fs::read_to_string(self.workspace.join(".vscode/launch.json")).ok()?;
+        let stripped = strip_jsonc(&text);
+        let trailing_commas = regex::Regex::new(r",\s*([}\]])").ok()?;
+        let cleaned = trailing_commas.replace_all(&stripped, "$1");
+        let value: serde_json::Value = serde_json::from_str(&cleaned).ok()?;
+        let configurations = value.get("configurations").and_then(serde_json::Value::as_array)?;
+        for configuration in configurations {
+            let program = configuration.get("program").or_else(|| configuration.get("runtimeExecutable")).and_then(serde_json::Value::as_str);
+            if let Some(program) = program {
+                let args = configuration.get("args").and_then(serde_json::Value::as_array)
+                    .map(|args| args.iter().filter_map(serde_json::Value::as_str).map(|arg| workspace_substitute(arg, &self.workspace)).collect())
+                    .unwrap_or_default();
+                return Some((workspace_substitute(program, &self.workspace), args));
+            }
+        }
+        None
+    }
+
     fn debug_target(&self) -> Option<String> {
         let manifest = fs::read_to_string(self.workspace.join("Cargo.toml")).ok()?;
         let name = manifest.lines()
@@ -1378,7 +1437,8 @@ impl VSCodeClone {
     }
 
     fn debug_command(&self) -> String {
-        let Some(target) = self.debug_target() else { return "echo No Cargo binary target found".to_string(); };
+        let launch = self.launch_configuration();
+        let Some(target) = launch.as_ref().map(|(program, _)| program.clone()).or_else(|| self.debug_target()) else { return "echo No Cargo binary target found".to_string(); };
         let mut args = vec!["gdb".to_string(), "-q".to_string()];
         for (path, lines) in &self.breakpoints {
             let display_path = path.strip_prefix(&self.workspace).unwrap_or(path);
@@ -1390,8 +1450,18 @@ impl VSCodeClone {
         args.push("-ex".to_string());
         args.push(shlex_quote("run"));
         args.push("--args".to_string());
-        args.push(target);
+        args.push(shlex_quote(&target));
+        if let Some((_, program_args)) = launch {
+            args.extend(program_args.iter().map(|arg| shlex_quote(arg)));
+        }
         format!("cargo build && {}", args.join(" "))
+    }
+
+    fn start_debugging(&mut self) {
+        self.panel_visible = true;
+        self.bottom_tab = 3;
+        let command = if self.workspace.join("Cargo.toml").exists() { self.debug_command() } else { "echo Nothing to run".to_string() };
+        self.terminal_write_line(&command);
     }
 
     fn draw_run_sidebar(&mut self, ui: &mut Ui, rect: Rect) {
@@ -1399,10 +1469,7 @@ impl VSCodeClone {
         p.text(Pos2::new(rect.left() + 16.0, rect.top() + 16.0), Align2::LEFT_CENTER, "Run and Debug", bold(12.5), FG);
         let button = Rect::from_min_size(Pos2::new(rect.left() + 16.0, rect.top() + 43.0), Vec2::new(rect.width() - 32.0, 28.0));
         if Self::text_button(ui, button, "Run and Debug", "run-debug", true) {
-            self.panel_visible = true;
-            self.bottom_tab = 3;
-            let command = if self.workspace.join("Cargo.toml").exists() { self.debug_command() } else { "echo Nothing to run".to_string() };
-            self.terminal_write_line(&command);
+            self.start_debugging();
         }
         p.text(Pos2::new(rect.left() + 16.0, rect.top() + 91.0), Align2::LEFT_CENTER, "To customize Run and Debug,", font(11.0), FG_DIM);
         p.text(Pos2::new(rect.left() + 16.0, rect.top() + 108.0), Align2::LEFT_CENTER, "create a launch.json file.", font(11.0), FG_DIM);
@@ -3955,6 +4022,7 @@ Log (Extension Host): No extension host running".to_string(),
                 ("View: Focus Search", "search"),
                 ("View: Focus Source Control", "source-control"),
                 ("View: Focus Run and Debug", "run"),
+                ("Run: Start Debugging", "start-debugging"),
                 ("View: Focus Extensions", "extensions"),
                 ("Format Document", "format-document"),
                 ("Go to Definition", "go-definition"),
@@ -4059,6 +4127,7 @@ Log (Extension Host): No extension host running".to_string(),
                 "search" => { self.activity = Activity::Search; self.sidebar_visible = true; }
                 "source-control" => { self.activity = Activity::SourceControl; self.sidebar_visible = true; }
                 "run" => { self.activity = Activity::Run; self.sidebar_visible = true; }
+                "start-debugging" => self.start_debugging(),
                 "extensions" => { self.activity = Activity::Extensions; self.sidebar_visible = true; }
                 "settings" => self.open_settings(),
                 "format-document" => self.format_active_document(),

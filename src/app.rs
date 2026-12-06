@@ -737,6 +737,7 @@ pub struct VSCodeClone {
     select_next_occurrence_pending: bool,
     smart_home_pending: bool,
     smart_home_target: usize,
+    clipboard_line_mode: bool,
     select_line_pending: bool,
 }
 
@@ -978,6 +979,7 @@ impl VSCodeClone {
             select_next_occurrence_pending: false,
             smart_home_pending: false,
             smart_home_target: 0,
+            clipboard_line_mode: false,
             select_line_pending: false,
         };
         app.load_user_settings();
@@ -1408,6 +1410,7 @@ impl VSCodeClone {
         if start >= end || end > tab.content.len() { return; }
         let selected = tab.content[start..end].to_string();
         if let Ok(mut clipboard) = arboard::Clipboard::new() { let _ = clipboard.set_text(selected); }
+        self.clipboard_line_mode = false;
         if cut {
             tab.content.replace_range(start..end, "");
             tab.cursor_line = tab.content[..start].matches('\n').count();
@@ -1512,6 +1515,7 @@ impl VSCodeClone {
         if start >= end || end > tab.content.len() { return; }
         let text = tab.content[start..end].to_string();
         if let Ok(mut clipboard) = arboard::Clipboard::new() { let _ = clipboard.set_text(text); }
+        self.clipboard_line_mode = true;
         if cut {
             tab.content.replace_range(start..end, "");
             tab.cursor_line = tab.cursor_line.min(tab.content.lines().count().saturating_sub(1));
@@ -1730,6 +1734,28 @@ impl VSCodeClone {
                             if input.events.get(event_index).is_some() { input.events[event_index] = egui::Event::Text(String::new()); }
                         });
                         break;
+                    }
+                }
+            }
+        }
+        if self.editor_focused && !self.command_palette && self.clipboard_line_mode {
+            let events = ctx.input(|i| i.events.clone());
+            for (event_index, event) in events.iter().enumerate() {
+                if let egui::Event::Paste(text) = event {
+                    if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                        if !tab.read_only && !tab.welcome && !tab.settings_ui && !tab.keybindings_ui {
+                            if let Some((start, _, _)) = Self::active_line_range(&tab.content, tab.cursor_line) {
+                                let mut insert = text.clone();
+                                if !insert.ends_with('\n') { insert.push('\n'); }
+                                tab.content.insert_str(start, &insert);
+                                tab.cursor_col = 0;
+                                self.clipboard_line_mode = false;
+                                ctx.input_mut(|input| {
+                                    if input.events.get(event_index).is_some() { input.events[event_index] = egui::Event::Paste(String::new()); }
+                                });
+                                break;
+                            }
+                        }
                     }
                 }
             }

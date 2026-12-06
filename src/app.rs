@@ -85,9 +85,17 @@ fn file_icon(name: &str) -> (char, Color32) {
     else { icon(icons::SETI_FILE, rgb(0xd4, 0xd7, 0xd6)) }
 }
 
+fn config_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    { return std::env::var_os("APPDATA").map(PathBuf::from).map(|path| path.join("rust-code")); }
+    #[cfg(target_os = "macos")]
+    { return std::env::var_os("HOME").map(PathBuf::from).map(|path| path.join("Library/Application Support/rust-code")); }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    { return std::env::var_os("HOME").map(PathBuf::from).map(|path| path.join(".config/rust-code")); }
+}
+
 fn keybinding_file() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
-    Some(PathBuf::from(home).join(".config/rust-code/keybindings.json"))
+    config_dir().map(|path| path.join("keybindings.json"))
 }
 
 fn parse_keybinding_key(text: &str) -> Option<(egui::Modifiers, Key)> {
@@ -1372,8 +1380,7 @@ impl VSCodeClone {
     }
 
     fn settings_file() -> Option<PathBuf> {
-        let home = std::env::var_os("HOME")?;
-        Some(PathBuf::from(home).join(".config/rust-code/settings.json"))
+        config_dir().map(|path| path.join("settings.json"))
     }
 
     fn remember_workspace(&mut self) {
@@ -1440,8 +1447,7 @@ impl VSCodeClone {
     }
 
     fn open_user_keybindings_json(&mut self) {
-        let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) else { return; };
-        let file = PathBuf::from(home).join(".config/rust-code/keybindings.json");
+        let Some(file) = keybinding_file() else { return; };
         if let Some(parent) = file.parent() { let _ = fs::create_dir_all(parent); }
         if !file.exists() { let _ = fs::write(&file, "[]\n"); }
         self.open_file(file);

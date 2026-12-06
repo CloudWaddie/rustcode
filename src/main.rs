@@ -24,6 +24,10 @@ pub fn quiet_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Comm
 
 fn install_fonts(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
+    #[cfg(windows)]
+    if let Ok(segoe) = std::fs::read(r"C:\Windows\Fonts\segoeui.ttf") {
+        fonts.font_data.insert("Segoe UI".into(), Arc::new(FontData::from_owned(segoe)));
+    }
     fonts.font_data.insert(
         "DejaVuSans".into(),
         Arc::new(FontData::from_static(include_bytes!("../assets/DejaVuSans.ttf"))),
@@ -53,7 +57,9 @@ fn install_fonts(ctx: &egui::Context) {
         list.insert(0, "codicon".into());
         list.push("seti".into());
         if family == FontFamily::Proportional {
-            list.insert(1, "DejaVuSans".into());
+            #[cfg(windows)]
+            if fonts.font_data.contains_key("Segoe UI") { list.insert(1, "Segoe UI".into()); }
+            list.insert(if fonts.font_data.contains_key("Segoe UI") { 2 } else { 1 }, "DejaVuSans".into());
         } else {
             list.insert(1, "DejaVuSansMono".into());
         }

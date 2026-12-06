@@ -3355,7 +3355,10 @@ impl VSCodeClone {
         if find_references { self.find_references(); }
         if rename_symbol { self.open_symbol_rename(); }
         if code_action { self.request_code_actions(); }
-        if start_debug { self.start_debugging(); }
+        if start_debug {
+            if self.debug_active && self.debug_stopped { self.debug_control("continue"); }
+            else if !self.debug_active { self.start_debugging(); }
+        }
         if run_without_debug { self.run_without_debugging(); }
         if build_task { self.run_build_task(); }
         if reopen_closed {

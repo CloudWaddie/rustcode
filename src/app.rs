@@ -5242,7 +5242,7 @@ impl VSCodeClone {
             "Selection" => &[("Select All", "Ctrl+A"), ("Copy Line Down", "Shift+Alt+DownArrow"), ("Copy Line Up", "Shift+Alt+UpArrow"), ("Move Line Down", "Alt+DownArrow"), ("Move Line Up", "Alt+UpArrow"), ("Toggle Line Comment", "Ctrl+/")],
             "View" => &[("Command Palette...", "Ctrl+Shift+P"), ("Explorer", "Ctrl+Shift+E"), ("Search", "Ctrl+Shift+F"), ("Terminal", "Ctrl+`"), ("Toggle Side Bar", "Ctrl+B"), ("Toggle Panel", "Ctrl+J"), ("Chat", "Ctrl+Alt+I"), ("Word Wrap", "Alt+Z"), ("Minimap", ""), ("Split Editor", "Ctrl+\\")],
             "Go" => &[("Back", "Alt+LeftArrow"), ("Forward", "Alt+RightArrow"), ("Go to File...", "Ctrl+P"), ("Go to Symbol in Editor...", "Ctrl+Shift+O"), ("Go to Symbol in Workspace...", "Ctrl+T"), ("Go to Definition", "F12"), ("Go to References", "Shift+F12")],
-            "Run" => &[("Start Debugging", "F5"), ("Run Without Debugging", "Ctrl+F5"), ("Run Build Task...", "Ctrl+Shift+B"), ("Toggle Breakpoint", "F9")],
+            "Run" => &[("Start Debugging", "F5"), ("Run Without Debugging", "Ctrl+F5"), ("Step Over", "F10"), ("Step Into", "F11"), ("Step Out", "Shift+F11"), ("Restart", "Ctrl+Shift+F5"), ("Stop Debugging", "Shift+F5"), ("Run Build Task...", "Ctrl+Shift+B"), ("Toggle Breakpoint", "F9")],
             "gear" => &[("Settings", "Ctrl+,"), ("Extensions", "Ctrl+Shift+X"), ("Keyboard Shortcuts", "Ctrl+K Ctrl+S")],
             _ => &[("Command Palette...", "Ctrl+Shift+P"), ("Settings", ""), ("About", "")],
         };
@@ -5337,6 +5337,11 @@ impl VSCodeClone {
                 "Start Debugging" => self.start_debugging(),
                 "Run Without Debugging" => self.run_without_debugging(),
                 "Run Build Task..." => self.run_build_task(),
+                "Step Over" => self.terminal_write_line("next"),
+                "Step Into" => self.terminal_write_line("step"),
+                "Step Out" => self.terminal_write_line("finish"),
+                "Restart" => self.terminal_write_line("run"),
+                "Stop Debugging" => { self.terminal_write_line("quit"); self.debug_active = false; }
                 "Toggle Breakpoint" => self.toggle_breakpoint(),
                 _ => {}
             }

@@ -6158,6 +6158,7 @@ impl VSCodeClone {
             ("editor.inlayHints.enabled", "Editor: Inlay Hints Enabled", "Controls whether editor inlay hints are shown."),
             ("editor.lineNumbers", "Editor: Line Numbers", "Controls the display of line numbers."),
             ("files.autoSave", "Files: Auto Save", "Save dirty editors automatically."),
+            ("files.autoSaveDelay", "Files: Auto Save Delay", "Delay in milliseconds before dirty editors are saved."),
             ("workbench.colorTheme", "Workbench: Color Theme", "Specifies the color theme used in the workbench."),
             ("editor.smoothScrolling", "Editor: Smooth Scrolling", "Controls whether the editor scrolls with an animation."),
             ("editor.stickyScroll.enabled", "Editor: Sticky Scroll Enabled", "Shows the nested scopes at the top of the editor."),
@@ -6190,17 +6191,18 @@ impl VSCodeClone {
             Self::paint_hover(ui, &response, row, 3, 0x10);
             p.text(row.left_top() + Vec2::new(0.0, 14.0), Align2::LEFT_CENTER, label, bold(12.0), FG);
             p.text(row.left_top() + Vec2::new(0.0, 34.0), Align2::LEFT_CENTER, description, font(11.0), FG_DIM);
-            if id == "editor.tabSize" {
+            if matches!(id, "editor.tabSize" | "files.autoSaveDelay") {
                 let input_rect = Rect::from_min_size(Pos2::new(row.right() - 90.0, row.top() + 16.0), Vec2::new(72.0, 23.0));
                 p.rect_filled(input_rect, CornerRadius::same(2), BG);
                 p.rect_stroke(input_rect, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER), StrokeKind::Inside);
-                let mut value = self.tab_size.to_string();
+                let mut value = if id == "editor.tabSize" { self.tab_size.to_string() } else { self.auto_save_delay.to_string() };
                 let response = ui.scope_builder(UiBuilder::new().max_rect(input_rect.shrink2(Vec2::new(6.0, 2.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
                     ui.add(egui::TextEdit::singleline(&mut value).frame(Frame::NONE).margin(Margin::ZERO).font(font(11.0)).text_color(FG).desired_width(58.0))
                 }).inner;
                 if response.changed() {
                     if let Ok(size) = value.trim().parse::<usize>() {
-                        self.tab_size = size.clamp(1, 16);
+                        if id == "editor.tabSize" { self.tab_size = size.clamp(1, 16); }
+                        else { self.auto_save_delay = size.clamp(0, 60_000) as u64; }
                         self.save_user_settings();
                     }
                 }

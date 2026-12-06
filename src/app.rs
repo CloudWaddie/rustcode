@@ -6153,6 +6153,8 @@ impl VSCodeClone {
                         self.debug_client = Some(client);
                         self.debug_active = true;
                         self.debug_stopped = false;
+                        self.activity = Activity::Run;
+                        self.sidebar_visible = true;
                         self.notify("Debug session started");
                         self.output_log.push("Debug session started.".into());
                     }

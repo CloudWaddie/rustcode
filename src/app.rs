@@ -7684,8 +7684,10 @@ impl VSCodeClone {
         let p = ui.painter().clone();
         p.rect_filled(rect, CornerRadius::ZERO, EDITOR_BG);
         let cx = rect.left() + 78.0;
-        let top = rect.top() + 24.0;
-        let mut y = top + 8.0;
+        let top = rect.top() + 100.0;
+        p.text(Pos2::new(cx, top), Align2::LEFT_TOP, "Visual Studio Code", bold(24.0), FG);
+        p.text(Pos2::new(cx + 1.0, top + 31.0), Align2::LEFT_TOP, "Editing evolved", font(14.0), FG_DIM);
+        let mut y = top + 88.0;
         p.text(Pos2::new(cx, y), Align2::LEFT_CENTER, "Start", bold(14.0), FG);
         y += 26.0;
         let mut welcome_action = None;

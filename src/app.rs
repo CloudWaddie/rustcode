@@ -9894,8 +9894,8 @@ impl VSCodeClone {
     }
 
     fn draw_about_dialog(&mut self, ui: &mut Ui, root: Rect) {
-        if !self.about_open { return; }
-        let t = ui.ctx().animate_bool(ui.id().with("about-dialog"), true);
+        let t = ui.ctx().animate_bool(ui.id().with("about-dialog"), self.about_open);
+        if t <= 0.01 { return; }
         let rect = Rect::from_center_size(root.center() + Vec2::new(0.0, (1.0 - t) * 8.0), Vec2::new(410.0, 250.0) * (0.96 + 0.04 * t));
         let p = ui.painter().clone();
         p.rect_filled(root, CornerRadius::ZERO, Color32::from_black_alpha((70.0 * t) as u8));
@@ -9925,8 +9925,8 @@ impl VSCodeClone {
     }
 
     fn draw_trust_dialog(&mut self, ui: &mut Ui, root: Rect) {
-        if !self.trust_dialog_open { return; }
-        let t = ui.ctx().animate_bool(ui.id().with("trust-dialog"), true);
+        let t = ui.ctx().animate_bool(ui.id().with("trust-dialog"), self.trust_dialog_open);
+        if t <= 0.01 { return; }
         let rect = Rect::from_center_size(root.center() + Vec2::new(0.0, (1.0 - t) * 9.0), Vec2::new(510.0, 205.0) * (0.965 + 0.035 * t));
         let p = ui.painter().clone();
         p.rect_filled(root, CornerRadius::ZERO, Color32::from_black_alpha((70.0 * t) as u8));
@@ -9951,8 +9951,8 @@ impl VSCodeClone {
     }
 
     fn draw_folder_dialog(&mut self, ui: &mut Ui, root: Rect) {
-        if !self.folder_dialog_open { return; }
-        let t = ui.ctx().animate_bool(ui.id().with("folder-dialog"), true);
+        let t = ui.ctx().animate_bool(ui.id().with("folder-dialog"), self.folder_dialog_open);
+        if t <= 0.01 { return; }
         let rect = Rect::from_center_size(root.center() + Vec2::new(0.0, (1.0 - t) * 8.0), Vec2::new(500.0, 132.0) * (0.96 + 0.04 * t));
         let p = ui.painter().clone();
         p.rect_filled(root, CornerRadius::ZERO, Color32::from_black_alpha((60.0 * t) as u8));

@@ -3220,6 +3220,8 @@ impl VSCodeClone {
                 "editor.action.clipboardCopyAction" => self.editor_copy_selection(false),
                 "editor.action.clipboardCutAction" => self.editor_copy_selection(true),
                 "editor.action.clipboardPasteAction" => self.editor_paste(),
+                "undo" => {},
+                "redo" => {},
                 "editor.action.showHover" => self.keyboard_hover_until = Some(std::time::Instant::now()),
                 "editor.action.triggerParameterHints" => {
                     if let Some(tab) = self.tabs.get(self.active_tab) {

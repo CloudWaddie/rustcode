@@ -85,6 +85,13 @@ fn file_icon(name: &str) -> (char, Color32) {
     else { icon(icons::SETI_FILE, rgb(0xd4, 0xd7, 0xd6)) }
 }
 
+fn fold_target_line(lines: &[&str], cursor: usize, folded: &HashSet<usize>) -> Option<usize> {
+    if fold_region_end(lines, cursor).is_some() { return Some(cursor); }
+    folded.iter().copied().filter(|start| {
+        fold_region_end(lines, *start).is_some_and(|end| cursor > *start && cursor < end)
+    }).max()
+}
+
 fn indentation_width(line: &str) -> usize {
     line.chars().take_while(|ch| ch.is_whitespace() && *ch != '\n').map(|ch| if ch == '\t' { 4 } else { 1 }).sum()
 }
@@ -2309,6 +2316,8 @@ impl VSCodeClone {
         let mut go_implementation = false;
         let mut peek_definition = false;
         let mut format_document = false;
+        let mut fold_region = false;
+        let mut unfold_region = false;
         let mut find_references = false;
         let mut rename_symbol = false;
         let mut code_action = false;
@@ -2429,8 +2438,10 @@ impl VSCodeClone {
                     if modifiers.ctrl && modifiers.shift && *key == Key::K { delete_line = true; }
                     if modifiers.ctrl && !modifiers.shift && *key == Key::Enter && self.editor_focused && !self.completion_open && !self.command_palette { insert_line_below = true; }
                     if modifiers.ctrl && modifiers.shift && *key == Key::Enter && self.editor_focused && !self.completion_open && !self.command_palette { insert_line_above = true; }
-                    if modifiers.ctrl && !modifiers.shift && *key == Key::CloseBracket { indent_line = true; }
-                    if modifiers.ctrl && !modifiers.shift && *key == Key::OpenBracket { outdent_line = true; }
+                    if modifiers.ctrl && modifiers.shift && *key == Key::CloseBracket { unfold_region = true; }
+                    else if modifiers.ctrl && !modifiers.shift && *key == Key::CloseBracket { indent_line = true; }
+                    if modifiers.ctrl && modifiers.shift && *key == Key::OpenBracket { fold_region = true; }
+                    else if modifiers.ctrl && !modifiers.shift && *key == Key::OpenBracket { outdent_line = true; }
                     if modifiers.alt && modifiers.shift && *key == Key::ArrowDown { copy_line = Some(1); }
                     if modifiers.alt && modifiers.shift && *key == Key::ArrowUp { copy_line = Some(-1); }
                     if modifiers.alt && modifiers.shift && *key == Key::A { block_comment = true; }
@@ -2498,6 +2509,15 @@ impl VSCodeClone {
         if go_definition { self.go_to_definition(); }
         if go_implementation { self.go_to_implementation(); }
         if peek_definition { self.peek_definition_at_cursor(); }
+        if fold_region || unfold_region {
+            if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                let lines: Vec<&str> = tab.content.lines().collect();
+                if let Some(target) = fold_target_line(&lines, tab.cursor_line, &tab.folded_lines) {
+                    if fold_region && fold_region_end(&lines, target).is_some() { tab.folded_lines.insert(target); }
+                    if unfold_region { tab.folded_lines.remove(&target); }
+                }
+            }
+        }
         if format_document { self.format_active_document(); }
         if find_references { self.find_references(); }
         if rename_symbol { self.open_symbol_rename(); }

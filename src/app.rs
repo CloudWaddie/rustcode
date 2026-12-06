@@ -572,6 +572,7 @@ pub struct VSCodeClone {
     last_file_watch: std::time::Instant,
     ctrl_k_at: Option<std::time::Instant>,
     git_commit_message: String,
+    branch_menu_open: bool,
     debug_console_input: String,
     git_status_dirty: bool,
     chat_input: String,
@@ -799,6 +800,7 @@ impl VSCodeClone {
             last_file_watch: std::time::Instant::now(),
             ctrl_k_at: None,
             git_commit_message: String::new(),
+            branch_menu_open: false,
             debug_console_input: String::new(),
             git_status_dirty: true,
             chat_input: String::new(),
@@ -2819,7 +2821,35 @@ impl VSCodeClone {
             p.text(Pos2::new(rect.left() + 16.0, rect.top() + 56.0), Align2::LEFT_CENTER, "No source control providers registered.", font(11.5), FG_DIM);
             return;
         }
-        let input = Rect::from_min_size(Pos2::new(rect.left() + 14.0, rect.top() + 40.0), Vec2::new(rect.width() - 28.0, 54.0));
+        let branch_button = Rect::from_min_size(Pos2::new(rect.left() + 14.0, rect.top() + 36.0), Vec2::new(rect.width() - 28.0, 22.0));
+        let branch_response = Self::hover_response(ui, branch_button, "source-control-branch");
+        p.rect_filled(branch_button, CornerRadius::same(2), BG);
+        p.rect_stroke(branch_button, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER), StrokeKind::Inside);
+        Self::paint_hover(ui, &branch_response, branch_button, 2, 0x10);
+        p.text(branch_button.left_center() + Vec2::new(9.0, 0.0), Align2::LEFT_CENTER, format!("{} {}", icons::SOURCE_CONTROL, self.git_branch_cache), font(10.5), FG);
+        p.text(branch_button.right_center() + Vec2::new(-9.0, 0.0), Align2::CENTER_CENTER, icons::CHEVRON_DOWN.to_string(), font(9.0), FG_DIM);
+        if branch_response.clicked() { self.branch_menu_open = !self.branch_menu_open; }
+        if self.branch_menu_open {
+            if let Ok(output) = std::process::Command::new("git").args(["branch", "--format=%(refname:short)"]).current_dir(&self.workspace).output() {
+                let branches = String::from_utf8_lossy(&output.stdout).lines().map(str::to_string).collect::<Vec<_>>();
+                let menu = Rect::from_min_size(branch_button.left_bottom() + Vec2::new(0.0, 2.0), Vec2::new(branch_button.width(), branches.len().min(7) as f32 * 22.0 + 8.0));
+                p.rect_filled(menu, CornerRadius::same(3), PANEL_ALT);
+                p.rect_stroke(menu, CornerRadius::same(3), Stroke::new(1.0, BORDER), StrokeKind::Inside);
+                for (index, branch) in branches.iter().take(7).enumerate() {
+                    let row = Rect::from_min_size(Pos2::new(menu.left() + 3.0, menu.top() + 4.0 + index as f32 * 22.0), Vec2::new(menu.width() - 6.0, 21.0));
+                    let response = Self::hover_response(ui, row, &format!("branch-{branch}"));
+                    Self::paint_hover(ui, &response, row, 2, 0x12);
+                    p.text(row.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, branch, font(10.5), FG);
+                    if response.clicked() {
+                        let _ = std::process::Command::new("git").args(["checkout", branch]).current_dir(&self.workspace).output();
+                        self.branch_menu_open = false;
+                        self.git_status_dirty = true;
+                        self.notify(format!("Switched to branch {branch}"));
+                    }
+                }
+            }
+        }
+        let input = Rect::from_min_size(Pos2::new(rect.left() + 14.0, rect.top() + 64.0), Vec2::new(rect.width() - 28.0, 54.0));
         p.rect_filled(input, CornerRadius::same(2), BG);
         p.rect_stroke(input, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER), StrokeKind::Inside);
         ui.scope_builder(UiBuilder::new().max_rect(input.shrink2(Vec2::new(8.0, 5.0))).layout(Layout::top_down(Align::Min)), |ui| {

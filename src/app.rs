@@ -3034,7 +3034,8 @@ impl VSCodeClone {
                     if modifiers.ctrl && modifiers.alt && *key == Key::I { self.chat_visible = !self.chat_visible; }
                     if modifiers.ctrl && *key == Key::B { sidebar = true; }
                     if modifiers.ctrl && *key == Key::J { panel = true; }
-                    if modifiers.ctrl && !modifiers.shift && *key == Key::Backslash { split_editor = true; }
+                    if modifiers.ctrl && modifiers.shift && *key == Key::Backslash { self.jump_bracket_pending = true; }
+                    else if modifiers.ctrl && *key == Key::Backslash { split_editor = true; }
                     if modifiers.ctrl && !modifiers.shift && *key == Key::C && self.editor_focused && !self.terminal_focused && self.editor_selection_len == 0 { copy_empty_selection = Some(false); }
                     if modifiers.ctrl && !modifiers.shift && *key == Key::X && self.editor_focused && !self.terminal_focused && self.editor_selection_len == 0 { copy_empty_selection = Some(true); }
                     if modifiers.ctrl && modifiers.shift && *key == Key::W { ctx.send_viewport_cmd(ViewportCommand::Close); }

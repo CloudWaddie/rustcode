@@ -3466,6 +3466,7 @@ impl VSCodeClone {
 
     fn watch_workspace_files(&mut self) {
         let mut tree_changed = false;
+        let mut changed_paths = Vec::new();
         for tab in &mut self.tabs {
             let Some(path) = tab.path.clone() else { continue; };
             let Ok(metadata) = fs::metadata(&path) else { continue; };
@@ -3483,11 +3484,15 @@ impl VSCodeClone {
                 }
             }
             tab.modified_time = Some(modified);
+            changed_paths.push(path.clone());
             tree_changed = true;
         }
         let signature = self.workspace_tree_signature();
         if self.workspace_tree_signature.is_some_and(|old| old != signature) { tree_changed = true; }
         self.workspace_tree_signature = Some(signature);
+        for path in changed_paths {
+            self.extension_host.broadcast(&serde_json::json!({"type":"fileSystemEvent","kind":"change","file":path.to_string_lossy()}));
+        }
         if tree_changed { self.refresh_files(); }
     }
 

@@ -44,6 +44,7 @@ const formattingProviders = new Map();
 let nextStatusBarItemId = 1;
 const activeEditorEmitter = new EventEmitter();
 const textDocumentEmitter = new EventEmitter();
+const watchers = new Set();
 const pendingClipboardReads = new Map();
 const pendingEdits = new Map();
 const registeredCommands = new Map();
@@ -172,7 +173,19 @@ const vscode = {
     },
     asRelativePath(file) { const value = typeof file === 'string' ? file : (file && file.fsPath || ''); return path.relative(workspaceRoot, value) || path.basename(value); },
     getWorkspaceFolder(uri) { const value = typeof uri === 'string' ? uri : (uri && uri.fsPath || ''); return value.startsWith(workspaceRoot) ? this.workspaceFolders[0] : undefined; },
-    createFileSystemWatcher() { const emitter = new EventEmitter(); return { onDidCreate: emitter.event, onDidChange: emitter.event, onDidDelete: emitter.event, dispose() {} }; },
+    createFileSystemWatcher(pattern) {
+      const createEmitter = new EventEmitter();
+      const changeEmitter = new EventEmitter();
+      const deleteEmitter = new EventEmitter();
+      const watcher = { pattern, createEmitter, changeEmitter, deleteEmitter };
+      watchers.add(watcher);
+      return {
+        onDidCreate: createEmitter.event,
+        onDidChange: changeEmitter.event,
+        onDidDelete: deleteEmitter.event,
+        dispose() { watchers.delete(watcher); }
+      };
+    },
     registerTextDocumentContentProvider() { return makeDisposable(() => {}); }
   },
   languages: {
@@ -331,6 +344,15 @@ pendingLines.on('line', (line) => {
         const edits = (Array.isArray(result) ? result : []).map((edit) => ({ range: rangeValue(edit.range), newText: String(edit.newText || '') })).filter((edit) => edit.range);
         send({ type: 'formattingResult', requestId: message.requestId, edits });
       }).catch(() => send({ type: 'formattingResult', requestId: message.requestId, edits: [] }));
+    }
+  }
+  if (message.type === 'fileSystemEvent') {
+    const uri = Uri.file(message.file || '');
+    for (const watcher of watchers) {
+      const kind = message.kind || 'change';
+      if (kind === 'create') watcher.createEmitter.fire(uri);
+      else if (kind === 'delete') watcher.deleteEmitter.fire(uri);
+      else watcher.changeEmitter.fire(uri);
     }
   }
   if (message.type === 'editResult') {

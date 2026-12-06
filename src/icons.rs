@@ -64,6 +64,7 @@ pub const OPEN_PREVIEW: char = '\u{eb28}';
 pub const LAYOUT_CENTERED: char = '\u{ebf7}';
 pub const RECORD: char = '\u{eba7}';
 pub const CASE_SENSITIVE: char = '\u{eab1}';
+pub const PRESERVE_CASE: char = '\u{eb2e}';
 pub const WHOLE_WORD: char = '\u{eb7e}';
 pub const REGEX: char = '\u{eb38}';
 pub const REPLACE: char = '\u{eb3d}';

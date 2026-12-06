@@ -1367,6 +1367,7 @@ pub struct VSCodeClone {
     find_visible: bool,
     find_replace_open: bool,
     find_case_sensitive: bool,
+    find_preserve_case: bool,
     find_whole_word: bool,
     find_regex: bool,
     find_query: String,
@@ -1665,6 +1666,23 @@ fn workspace_substitute(text: &str, workspace: &Path) -> String {
         .replace("${workspaceRoot}", &workspace.to_string_lossy().to_string())
 }
 
+fn preserve_case_replacement(original: &str, replacement: &str) -> String {
+    if !original.is_empty() && original.chars().all(|ch| !ch.is_alphabetic() || ch.is_uppercase()) {
+        return replacement.to_uppercase();
+    }
+    let mut original_chars = original.chars();
+    if original_chars.next().is_some_and(|ch| ch.is_uppercase()) {
+        let mut chars = replacement.chars();
+        if let Some(first) = chars.next() {
+            return first.to_uppercase().collect::<String>() + chars.as_str();
+        }
+    }
+    if original.chars().all(|ch| !ch.is_alphabetic() || ch.is_lowercase()) {
+        return replacement.to_lowercase();
+    }
+    replacement.to_string()
+}
+
 impl VSCodeClone {
     pub fn new(workspace: PathBuf) -> Self {
         let original_workspace = workspace.clone();
@@ -1735,6 +1753,7 @@ impl VSCodeClone {
             find_visible: false,
             find_replace_open: false,
             find_case_sensitive: false,
+            find_preserve_case: false,
             find_whole_word: false,
             find_regex: false,
             find_query: String::new(),
@@ -7829,10 +7848,17 @@ impl VSCodeClone {
     fn replace_find_match(&mut self, all: bool) {
         let Some(regex) = self.find_regex_object() else { return; };
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            let replacement_template = self.replace_query.clone();
+            let preserve_case = self.find_preserve_case;
+            let replacer = |caps: &regex::Captures| {
+                let mut replacement = String::new();
+                caps.expand(&replacement_template, &mut replacement);
+                if preserve_case { preserve_case_replacement(caps.get(0).map(|m| m.as_str()).unwrap_or_default(), &replacement) } else { replacement }
+            };
             if all {
-                tab.content = regex.replace_all(&tab.content, self.replace_query.as_str()).to_string();
-            } else if let Some(found) = regex.find(&tab.content) {
-                tab.content.replace_range(found.range(), &self.replace_query);
+                tab.content = regex.replace_all(&tab.content, replacer).to_string();
+            } else {
+                tab.content = regex.replace(&tab.content, replacer).to_string();
             }
         }
     }
@@ -7894,12 +7920,12 @@ impl VSCodeClone {
         if self.find_match_index >= matches { self.find_match_index = 0; }
         let label = if self.find_query.is_empty() { "No results".into() } else { format!("{} of {}", if matches > 0 { self.find_match_index + 1 } else { 0 }, matches) };
         p.text(Pos2::new(input.right() + 8.0, widget.center().y), Align2::LEFT_CENTER, label, font(10.5), FG_DIM);
-        for (i, icon) in [icons::CASE_SENSITIVE, icons::WHOLE_WORD, icons::REGEX].iter().enumerate() {
-            let center = Pos2::new(input.right() - 45.0 + i as f32 * 17.0, input.center().y);
+        for (i, icon) in [icons::CASE_SENSITIVE, icons::WHOLE_WORD, icons::REGEX, icons::PRESERVE_CASE].iter().enumerate() {
+            let center = Pos2::new(input.right() - 62.0 + i as f32 * 17.0, input.center().y);
             let r = Rect::from_center_size(center, Vec2::splat(16.0));
-            let active = match i { 0 => self.find_case_sensitive, 1 => self.find_whole_word, _ => self.find_regex };
+            let active = match i { 0 => self.find_case_sensitive, 1 => self.find_whole_word, 2 => self.find_regex, _ => self.find_preserve_case };
             if Self::draw_icon_button_sized(ui, r, *icon, &format!("find-mode-{i}"), active, 9.5) {
-                match i { 0 => self.find_case_sensitive = !self.find_case_sensitive, 1 => self.find_whole_word = !self.find_whole_word, _ => self.find_regex = !self.find_regex }
+                match i { 0 => self.find_case_sensitive = !self.find_case_sensitive, 1 => self.find_whole_word = !self.find_whole_word, 2 => self.find_regex = !self.find_regex, _ => self.find_preserve_case = !self.find_preserve_case }
                 self.find_match_index = 0;
             }
         }

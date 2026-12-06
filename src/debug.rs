@@ -88,6 +88,9 @@ impl GdbMiClient {
     pub fn clear_breakpoint(&mut self, file: &str, line: usize) -> u64 {
         self.command(&format!("-interpreter-exec console \"clear {}:{}\"", mi_escape(file), line))
     }
+    pub fn clear_function_breakpoint(&mut self, function: &str) -> u64 {
+        self.command(&format!("-interpreter-exec console \"clear {}\"", mi_escape(function)))
+    }
     pub fn exit(&mut self) -> u64 { self.command("-gdb-exit") }
 
     pub fn try_recv(&self) -> Option<String> { self.rx.try_recv().ok() }

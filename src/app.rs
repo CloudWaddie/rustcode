@@ -4871,7 +4871,8 @@ impl VSCodeClone {
                             y += 21.0;
                         }
                         if let Some(index) = remove_function_breakpoint {
-                            self.function_breakpoints.remove(index);
+                            let function = self.function_breakpoints.remove(index);
+                            if let Some(client) = &mut self.debug_client { client.clear_function_breakpoint(&function); }
                             self.save_workspace_state();
                         }
                         let mut entries = Vec::new();

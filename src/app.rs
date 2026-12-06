@@ -6077,8 +6077,19 @@ impl VSCodeClone {
 
     fn format_active_document(&mut self) {
         let Some(tab) = self.tabs.get_mut(self.active_tab) else { return; };
-        let is_rust = tab.path.as_ref().and_then(|path| path.extension()).is_some_and(|extension| extension == "rs");
-        if !is_rust || tab.welcome || tab.settings_ui || tab.keybindings_ui { return; }
+        let extension = tab.path.as_ref().and_then(|path| path.extension()).map(|extension| extension.to_string_lossy().to_string()).unwrap_or_default();
+        if tab.welcome || tab.settings_ui || tab.keybindings_ui { return; }
+        if extension == "json" {
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&tab.content) {
+                if let Ok(mut formatted) = serde_json::to_string_pretty(&value) {
+                    formatted.push('\n');
+                    tab.content = formatted;
+                }
+            }
+            return;
+        }
+        let is_rust = extension == "rs";
+        if !is_rust { return; }
         let Ok(mut child) = std::process::Command::new("rustfmt")
             .arg("--emit").arg("stdout")
             .stdin(std::process::Stdio::piped())

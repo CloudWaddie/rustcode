@@ -41,6 +41,7 @@ let nextProviderId = 1;
 const completionProviders = new Map();
 const hoverProviders = new Map();
 const formattingProviders = new Map();
+let nextStatusBarItemId = 1;
 const pendingClipboardReads = new Map();
 const pendingEdits = new Map();
 const registeredCommands = new Map();
@@ -90,6 +91,25 @@ function applyEditOperations(callback) {
 }
 let userSettings = {};
 try { userSettings = JSON.parse(fs.readFileSync(settingsFile, 'utf8')); } catch (_) {}
+class ExtensionStatusBarItem {
+  constructor() {
+    this.id = nextStatusBarItemId++;
+    this._text = '';
+    this._tooltip = '';
+    this._command = '';
+    this._visible = false;
+  }
+  update() { send({ type: 'statusBarItem', id: this.id, text: this._text, tooltip: this._tooltip, command: typeof this._command === 'string' ? this._command : (this._command && this._command.command || ''), visible: this._visible }); }
+  get text() { return this._text; }
+  set text(value) { this._text = String(value); this.update(); }
+  get tooltip() { return this._tooltip; }
+  set tooltip(value) { this._tooltip = value && value.value || String(value || ''); this.update(); }
+  get command() { return this._command; }
+  set command(value) { this._command = value; this.update(); }
+  show() { this._visible = true; this.update(); }
+  hide() { this._visible = false; this.update(); }
+  dispose() { this._visible = false; send({ type: 'statusBarItemDisposed', id: this.id }); }
+}
 const vscode = {
   version: '1.96.0',
   EventEmitter,
@@ -123,7 +143,7 @@ const vscode = {
       return { name, dispose() {}, hide() {}, show() {}, sendText(text) { send({ type: 'terminalText', name, message: String(text) }); } };
     },
     registerTreeDataProvider() { return makeDisposable(() => {}); },
-    createStatusBarItem() { return { show() {}, hide() {}, dispose() {}, text: '', tooltip: '', command: undefined }; },
+    createStatusBarItem() { return new ExtensionStatusBarItem(); },
     withProgress(_options, task) { return Promise.resolve(task({ report() {} })); }
   },
   workspace: {

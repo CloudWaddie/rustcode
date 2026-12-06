@@ -20,6 +20,49 @@ const CODE_ICON_PNG: &[u8] = include_bytes!("../assets/code-32.png");
 
 type MarketplaceExtension = (String, String, String, String);
 
+fn codicon_markup(text: &str) -> String {
+    fn icon(name: &str) -> Option<char> {
+        Some(match name {
+            "files" => icons::FILES, "search" => icons::SEARCH, "source-control" => icons::SOURCE_CONTROL,
+            "run" => icons::RUN, "extensions" => icons::EXTENSIONS, "account" => icons::ACCOUNT,
+            "gear" | "settings-gear" => icons::SETTINGS_GEAR, "chevron-down" => icons::CHEVRON_DOWN,
+            "chevron-up" => icons::CHEVRON_UP, "chevron-right" => icons::CHEVRON_RIGHT,
+            "file" => icons::FILE, "folder" => icons::FOLDER, "folder-opened" => icons::FOLDER_OPENED,
+            "close" | "x" => icons::CLOSE, "add" | "plus" => icons::ADD, "ellipsis" => icons::ELLIPSIS,
+            "arrow-left" => icons::ARROW_LEFT, "arrow-right" => icons::ARROW_RIGHT, "bell" => icons::BELL,
+            "error" => icons::ERROR, "warning" => icons::WARNING, "sync" => icons::SYNC,
+            "cloud-upload" => icons::CLOUD_UPLOAD, "check" => icons::CHECK, "terminal" => icons::TERMINAL,
+            "menu" => icons::MENU, "keyboard" => icons::KEYBOARD, "markdown" => icons::MARKDOWN,
+            "copilot" => icons::COPILOT, "send" => icons::SEND, "pinned" => icons::PINNED,
+            "history" => icons::HISTORY, "edit" | "pencil" => icons::EDIT, "save" => icons::SAVE,
+            "refresh" => icons::REFRESH, "collapse-all" => icons::COLLAPSE_ALL, "new-file" => icons::NEW_FILE,
+            "new-folder" => icons::NEW_FOLDER, "git-branch" => icons::GIT_BRANCH, "remote" => icons::REMOTE,
+            "heart" => icons::HEART, "window" => icons::WINDOW, "comment" => icons::COMMENT,
+            "plug" => icons::PLUG, "code" => icons::CODE, "info" => icons::INFO, "shield" => icons::SHIELD,
+            "zap" => icons::ZAP, "lightbulb" => icons::LIGHTBULB, "go-to-file" => icons::GO_TO_FILE,
+            "github-inverted" => icons::GITHUB_INVERTED, "sparkle" => icons::SPARKLE,
+            _ => return None,
+        })
+    }
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("$(") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        if let Some(end) = after.find(')') {
+            let name = &after[..end];
+            if let Some(icon) = icon(name) { out.push(icon); } else { out.push_str(&rest[start..start + 3 + end]); }
+            rest = &after[end + 1..];
+        } else {
+            out.push_str(&rest[start..]);
+            rest = "";
+            break;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 fn marketplace_search(query: &str) -> Result<Vec<MarketplaceExtension>, String> {
     let body = serde_json::json!({
         "filters": [{"criteria": [{"filterType": 10, "value": query}], "pageNumber": 1, "pageSize": 20, "sortBy": 0, "sortOrder": 0}],
@@ -1619,6 +1662,7 @@ pub struct VSCodeClone {
     extension_hover_position: Option<(PathBuf, usize, usize)>,
     extension_format_providers: Vec<(String, u64, Vec<String>)>,
     extension_format_request: Option<(u64, PathBuf)>,
+    extension_status_items: HashMap<String, (String, String, bool, String)>,
     custom_settings: HashMap<String, bool>,
     editor_font_size: f32,
     editor_line_height: f32,
@@ -2041,6 +2085,7 @@ impl VSCodeClone {
             extension_hover_position: None,
             extension_format_providers: Vec::new(),
             extension_format_request: None,
+            extension_status_items: HashMap::new(),
             custom_settings: HashMap::new(),
             editor_font_size: 14.0,
             editor_line_height: 19.0,
@@ -10439,6 +10484,20 @@ impl VSCodeClone {
         Self::paint_hover(ui, &problems_response, problems_rect, 3, 0x14);
         if problems_response.clicked() { self.panel_visible = true; self.bottom_tab = 0; }
         p.text(rect.left_center() + Vec2::new(status_x, 0.0), Align2::LEFT_CENTER, format!("{} {}   {} {}", icons::ERROR, problem_count, icons::WARNING, warning_count), font(13.0), FG_DIM);
+        status_x += 76.0;
+        let mut status_items: Vec<(String, String, bool, String)> = self.extension_status_items.values().cloned().collect();
+        status_items.sort();
+        for (text, tooltip, visible, command) in status_items {
+            if !visible || text.is_empty() { continue; }
+            let width = text.chars().count() as f32 * 6.4 + 13.0;
+            let item_rect = Rect::from_min_size(Pos2::new(rect.left() + status_x - 3.0, rect.top() + 3.0), Vec2::new(width, rect.height() - 6.0));
+            let response = Self::hover_response(ui, item_rect, &format!("extension-status-{text}"));
+            Self::paint_hover(ui, &response, item_rect, 3, 0x14);
+            if !tooltip.is_empty() { response.clone().on_hover_text(tooltip); }
+            if response.clicked() && !command.is_empty() { self.extension_host.execute_command(&command); }
+            p.text(rect.left_center() + Vec2::new(status_x, 0.0), Align2::LEFT_CENTER, codicon_markup(&text), font(11.0), FG_DIM);
+            status_x += width + 5.0;
+        }
         if let Ok(update) = self.update_state.lock() {
             if update.update_ready {
                 let update_rect = Rect::from_min_size(Pos2::new(rect.left() + 252.0, rect.top() + 3.0), Vec2::new(190.0, rect.height() - 6.0));
@@ -12698,6 +12757,19 @@ impl eframe::App for VSCodeClone {
                 "unregisterCompletionProvider" => {
                     let id = event.value.get("id").and_then(serde_json::Value::as_u64).unwrap_or(0);
                     self.extension_completion_providers.retain(|(extension, provider, _)| !(extension == &event.extension && *provider == id));
+                }
+                "statusBarItem" => {
+                    let id = event.value.get("id").and_then(serde_json::Value::as_u64).unwrap_or(0);
+                    let key = format!("{}:{id}", event.extension);
+                    let text = event.value.get("text").and_then(serde_json::Value::as_str).unwrap_or_default().to_string();
+                    let tooltip = event.value.get("tooltip").and_then(serde_json::Value::as_str).unwrap_or_default().to_string();
+                    let command = event.value.get("command").and_then(serde_json::Value::as_str).unwrap_or_default().to_string();
+                    let visible = event.value.get("visible").and_then(serde_json::Value::as_bool).unwrap_or(false);
+                    self.extension_status_items.insert(key, (text, tooltip, visible, command));
+                }
+                "statusBarItemDisposed" => {
+                    let id = event.value.get("id").and_then(serde_json::Value::as_u64).unwrap_or(0);
+                    self.extension_status_items.remove(&format!("{}:{id}", event.extension));
                 }
                 "registerFormattingProvider" => {
                     let id = event.value.get("id").and_then(serde_json::Value::as_u64).unwrap_or(0);

@@ -2630,7 +2630,33 @@ impl VSCodeClone {
         self.navigation_index = target_index;
     }
 
+    fn activate_language_extensions(&mut self, path: &Path) {
+        let lower = path.file_name().map(|name| name.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+        let mut languages = Vec::new();
+        if lower.ends_with(".rs") { languages.push("rust"); }
+        if lower.ends_with(".js") || lower.ends_with(".jsx") || lower.ends_with(".mjs") || lower.ends_with(".cjs") { languages.push("javascript"); }
+        if lower.ends_with(".ts") || lower.ends_with(".mts") || lower.ends_with(".cts") { languages.push("typescript"); }
+        if lower.ends_with(".tsx") { languages.push("typescriptreact"); }
+        if lower.ends_with(".jsx") { languages.push("javascriptreact"); }
+        if lower.ends_with(".py") || lower.ends_with(".pyi") { languages.push("python"); }
+        if lower.ends_with(".html") || lower.ends_with(".htm") { languages.push("html"); }
+        if lower.ends_with(".css") { languages.push("css"); }
+        if lower.ends_with(".scss") { languages.push("scss"); }
+        if lower.ends_with(".less") { languages.push("less"); }
+        if lower.ends_with(".json") || lower.ends_with(".jsonc") { languages.push("json"); }
+        if lower.ends_with(".md") || lower.ends_with(".markdown") { languages.push("markdown"); }
+        if languages.is_empty() { return; }
+        for info in self.extension_host.infos.clone() {
+            if !self.extension_installed.get(&info.id).copied().unwrap_or(true) { continue; }
+            let activate = info.activation_events.iter().any(|event| {
+                event == "onLanguage:*" || event.strip_prefix("onLanguage:").is_some_and(|language| languages.contains(&language))
+            });
+            if activate { self.extension_host.start(&info); }
+        }
+    }
+
     fn open_file(&mut self, path: PathBuf) {
+        self.activate_language_extensions(&path);
         self.record_navigation();
         self.recent_files.retain(|recent| *recent != path);
         self.recent_files.insert(0, path.clone());

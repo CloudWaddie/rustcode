@@ -7665,11 +7665,17 @@ impl VSCodeClone {
             self.keybinding_scroll = (self.keybinding_scroll - ui.input(|i| i.smooth_scroll_delta.y)).max(0.0);
         }
         let query = self.keybinding_query.to_lowercase();
+        rows.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
+        rows.dedup_by(|a, b| a.0 == b.0 && a.2 == b.2);
         let mut y = rect.top() + 88.0 - self.keybinding_scroll;
         let content_x = x + 12.0;
-        p.text(Pos2::new(content_x, y), Align2::LEFT_CENTER, "Keybinding", bold(10.5), FG_DIM);
-        p.text(Pos2::new(content_x + 145.0, y), Align2::LEFT_CENTER, "Command", bold(10.5), FG_DIM);
-        p.text(Pos2::new(content_x + 500.0, y), Align2::LEFT_CENTER, "Command ID", bold(10.5), FG_DIM);
+        let kb_x = content_x + 335.0;
+        let when_x = content_x + 555.0;
+        let src_x = when_x + 210.0;
+        p.text(Pos2::new(content_x, y), Align2::LEFT_CENTER, "Command", bold(10.5), FG_DIM);
+        p.text(Pos2::new(kb_x, y), Align2::LEFT_CENTER, "Keybinding", bold(10.5), FG_DIM);
+        p.text(Pos2::new(when_x, y), Align2::LEFT_CENTER, "When", bold(10.5), FG_DIM);
+        p.text(Pos2::new(src_x, y), Align2::LEFT_CENTER, "Source", bold(10.5), FG_DIM);
         y += 24.0;
         for (id, command, binding) in rows {
             if !query.is_empty() && !command.to_lowercase().contains(&query) && !id.contains(&query) && !binding.to_lowercase().contains(&query) { continue; }
@@ -7681,9 +7687,36 @@ impl VSCodeClone {
                 self.keybinding_edit = Some((id.clone(), command.clone(), binding.clone()));
                 self.keybinding_capture = binding.clone();
             }
-            p.text(Pos2::new(content_x, y), Align2::LEFT_CENTER, binding, font(10.5), FG);
-            p.text(Pos2::new(content_x + 145.0, y), Align2::LEFT_CENTER, command, font(10.5), FG);
-            p.text(Pos2::new(content_x + 500.0, y), Align2::LEFT_CENTER, id, font(10.0), FG_DIM);
+            let is_user = binding.starts_with("user:");
+            let binding = binding.strip_prefix("user:").unwrap_or(&binding).to_string();
+            p.text(Pos2::new(content_x, y), Align2::LEFT_CENTER, &command, font(11.0), FG);
+            let mut cap_x = kb_x;
+            if binding.is_empty() {
+                y += 23.0;
+                continue;
+            }
+            let tokens: Vec<&str> = binding.split('+').filter(|t| !t.is_empty()).collect();
+            for (ti, token) in tokens.iter().enumerate() {
+                let token = *token;
+                if token.is_empty() { continue; }
+                let label = match token {
+                    "Ctrl" => "Ctrl", "Shift" => "Shift", "Alt" => "Alt",
+                    "Up" => "UpArrow", "Down" => "DownArrow", "Left" => "LeftArrow", "Right" => "RightArrow",
+                    other => other,
+                };
+                let width = label.len() as f32 * 5.8 + 10.0;
+                let cap = Rect::from_min_size(Pos2::new(cap_x, y - 7.0), Vec2::new(width, 15.0));
+                p.rect_filled(cap, CornerRadius::same(3), Color32::from_rgb(0x30, 0x31, 0x32));
+                p.rect_stroke(cap, CornerRadius::same(3), Stroke::new(1.0, Color32::from_rgb(0x3c, 0x3d, 0x3e)), StrokeKind::Inside);
+                p.text(cap.center(), Align2::CENTER_CENTER, label, font(9.5), FG_DIM);
+                cap_x += width + 11.0;
+                if ti + 1 < tokens.len() {
+                    p.text(Pos2::new(cap_x - 8.0, y), Align2::LEFT_CENTER, "+", font(9.0), FG_DISABLED);
+                }
+            }
+            let when = if id.starts_with("editor.action") { "editorTextFocus" } else { "" };
+            p.text(Pos2::new(when_x, y), Align2::LEFT_CENTER, when, font(10.0), FG_DIM);
+            p.text(Pos2::new(src_x, y), Align2::LEFT_CENTER, if is_user { "User" } else { "System" }, font(10.0), FG_DIM);
             y += 23.0;
         }
     }

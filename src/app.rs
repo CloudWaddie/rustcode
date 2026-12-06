@@ -7714,16 +7714,15 @@ impl VSCodeClone {
         let content_x = rect.left() + 230.0;
         let mut y = rect.top() + 125.0 - self.settings_scroll;
         p.text(Pos2::new(x, y), Align2::LEFT_CENTER, "Commonly Used", bold(12.5), FG);
-        p.text(Pos2::new(x, y + 29.0), Align2::LEFT_CENTER, "Editor", bold(11.5), FG_DIM);
-        p.text(Pos2::new(x, y + 57.0), Align2::LEFT_CENTER, "Files", bold(11.5), FG_DIM);
         for (index, category) in ["Text Editor", "Workbench", "Window", "Chat", "Features", "Application", "Security", "Extensions"].iter().enumerate() {
-            p.text(Pos2::new(x, y + 85.0 + index as f32 * 24.0), Align2::LEFT_CENTER, *category, bold(11.5), FG_DIM);
+            p.text(Pos2::new(x, y + 33.0 + index as f32 * 22.0), Align2::LEFT_CENTER, format!("{}  {}", icons::CHEVRON_RIGHT, category), font(11.0), FG_DIM);
         }
         let query = self.settings_query.to_lowercase();
         let rows: &[(&str, &str, &str)] = &[
             ("editor.fontSize", "Editor: Font Size", "Controls the font size in pixels."),
             ("editor.formatOnSave", "Editor: Format On Save", "Format a file on save. A formatter must be available, the file must not be saved after delay, and the editor must not be shutting down."),
             ("files.autoSave", "Files: Auto Save", "Controls auto save of editors that have unsaved changes."),
+            ("editor.defaultFormatter", "Editor: Default Formatter", "Defines a default formatter which takes precedence over all other formatter settings."),
             ("editor.fontFamily", "Editor: Font Family", "Controls the font family."),
             ("editor.fontWeight", "Editor: Font Weight", "Controls the font weight. Accepts normal, bold, or numeric weights."),
             ("editor.lineHeight", "Editor: Line Height", "Controls the line height in pixels. Use 0 for the computed default."),
@@ -7813,6 +7812,12 @@ impl VSCodeClone {
                         self.save_user_settings();
                     }
                 }
+            } else if id == "editor.defaultFormatter" {
+                let fmt_rect = Rect::from_min_size(Pos2::new(row.left(), row.top() + 50.0), Vec2::new(240.0, 23.0));
+                p.rect_filled(fmt_rect, CornerRadius::same(2), BG);
+                p.rect_stroke(fmt_rect, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER), StrokeKind::Inside);
+                p.text(fmt_rect.left_center() + Vec2::new(9.0, 0.0), Align2::LEFT_CENTER, "None", font(11.0), FG);
+                p.text(fmt_rect.right_center() + Vec2::new(-13.0, 0.0), Align2::CENTER_CENTER, icons::CHEVRON_DOWN.to_string(), font(10.0), FG_DIM);
             } else if id == "files.autoSave" {
                 let mode_rect = Rect::from_min_size(Pos2::new(row.left(), row.top() + 50.0), Vec2::new(240.0, 23.0));
                 let mode_response = Self::hover_response(ui, mode_rect, "settings-auto-save-mode");

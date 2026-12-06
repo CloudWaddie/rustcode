@@ -6651,7 +6651,8 @@ impl VSCodeClone {
         for (staged_section, line) in entries.iter().take(24) {
             if current_section != Some(*staged_section) {
                 current_section = Some(*staged_section);
-                let conflicted = line.starts_with("UU") || line.starts_with("AA") || line.starts_with("DD") || line.starts_with("U") || line.starts_with("A") && line.contains("U");
+                let xy = &line[..2.min(line.len())];
+                let conflicted = xy.contains('U') || xy == "AA" || xy == "DD";
                 let heading = if conflicted && !*staged_section { "Merge Changes" } else if *staged_section { "Staged Changes" } else { "Changes" };
                 p.text(Pos2::new(rect.left() + 14.0, y), Align2::LEFT_CENTER, heading, font(10.5), FG_DIM);
                 let all_rect = Rect::from_center_size(Pos2::new(rect.right() - 24.0, y), Vec2::splat(17.0));

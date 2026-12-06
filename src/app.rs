@@ -6911,7 +6911,7 @@ impl VSCodeClone {
         }).unwrap_or_default();
         if cursor_line < line_count {
             let y = rect.top() + cursor_visual_line as f32 * editor_line_height() - self.editor_scroll;
-            p.rect_filled(Rect::from_min_size(Pos2::new(rect.left(), y), Vec2::new(rect.width(), editor_line_height())), CornerRadius::ZERO, LINE_HIGHLIGHT);
+            p.rect_filled(Rect::from_min_size(Pos2::new(text_left + 5.0, y), Vec2::new(rect.right() - text_left - 5.0, editor_line_height())), CornerRadius::ZERO, LINE_HIGHLIGHT);
         }
         let first_line = (self.editor_scroll / editor_line_height()).floor().max(0.0) as usize;
         let inlay_path = self.tabs.get(self.active_tab).and_then(|tab| tab.path.clone()).filter(|path| path_lsp_language(path).is_some());
@@ -7057,7 +7057,7 @@ impl VSCodeClone {
                 p.rect_filled(Rect::from_min_size(Pos2::new(rect.left() + 52.0, y - editor_line_height() * 0.5), Vec2::new(rect.width() - 52.0, editor_line_height())), CornerRadius::ZERO, Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 5));
             }
             if self.line_numbers_enabled {
-                p.text(Pos2::new(rect.left() + 46.0, y + 1.0), Align2::RIGHT_CENTER, (line + 1).to_string(), mono(12.0), if active { EDITOR_FG } else { Color32::from_rgb(0x85, 0x88, 0x89) });
+                p.text(Pos2::new(rect.left() + 44.0, y + 1.0), Align2::RIGHT_CENTER, (line + 1).to_string(), mono(12.0), if active { EDITOR_FG } else { Color32::from_rgb(0x85, 0x88, 0x89) });
             }
             if overlay_folding_enabled {
                 if let Some(end) = folding_region_end(&editor_lines, line, &active_lsp_folds) {

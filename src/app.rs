@@ -761,19 +761,24 @@ impl VSCodeClone {
         self.inlay_hints_enabled = value.get("editor.inlayHints.enabled").and_then(serde_json::Value::as_bool).unwrap_or(self.inlay_hints_enabled);
         self.line_numbers_enabled = value.get("editor.lineNumbers").and_then(serde_json::Value::as_str).map(|value| value != "off").unwrap_or(self.line_numbers_enabled);
         self.auto_save = value.get("files.autoSave").and_then(serde_json::Value::as_str).map(|value| value != "off").unwrap_or(self.auto_save);
+        if let Some(installed) = value.get("extensions.installed").and_then(serde_json::Value::as_object) {
+            for (id, enabled) in installed {
+                if let Some(enabled) = enabled.as_bool() { self.extension_installed.insert(id.clone(), enabled); }
+            }
+        }
     }
 
     fn save_user_settings(&self) {
         let Some(file) = Self::settings_file() else { return; };
         if let Some(parent) = file.parent() { let _ = fs::create_dir_all(parent); }
-        let value = serde_json::json!({
-            "editor.minimap.enabled": self.minimap_enabled,
-            "editor.inlayHints.enabled": self.inlay_hints_enabled,
-            "editor.lineNumbers": if self.line_numbers_enabled { "on" } else { "off" },
-            "files.autoSave": if self.auto_save { "afterDelay" } else { "off" },
-            "workbench.colorTheme": "2026 Dark",
-        });
-        if let Ok(text) = serde_json::to_string_pretty(&value) { let _ = fs::write(file, text); }
+        let mut root = serde_json::Map::new();
+        root.insert("editor.minimap.enabled".into(), serde_json::json!(self.minimap_enabled));
+        root.insert("editor.inlayHints.enabled".into(), serde_json::json!(self.inlay_hints_enabled));
+        root.insert("editor.lineNumbers".into(), serde_json::json!(if self.line_numbers_enabled { "on" } else { "off" }));
+        root.insert("files.autoSave".into(), serde_json::json!(if self.auto_save { "afterDelay" } else { "off" }));
+        root.insert("workbench.colorTheme".into(), serde_json::json!("2026 Dark"));
+        root.insert("extensions.installed".into(), serde_json::json!(self.extension_installed));
+        if let Ok(text) = serde_json::to_string_pretty(&serde_json::Value::Object(root)) { let _ = fs::write(file, text); }
     }
 
     fn open_user_settings_json(&mut self) {
@@ -2326,6 +2331,7 @@ impl VSCodeClone {
             if Self::text_button(ui, action_rect, action, &format!("extension-action-{id}"), !installed) {
                 let now_installed = !installed;
                 self.extension_installed.insert(id.to_string(), now_installed);
+                self.save_user_settings();
                 if id == "rust-lang.rust-analyzer" {
                     if now_installed && self.lsp.is_none() && self.lsp_startup.is_none() {
                         let (tx, rx) = std::sync::mpsc::channel();
@@ -2334,6 +2340,7 @@ impl VSCodeClone {
                         self.lsp_startup = Some(rx);
                     } else if !now_installed {
                         self.lsp = None;
+                        self.lsp_startup = None;
                         self.lsp_diagnostics.clear();
                         self.lsp_completions.clear();
                     }

@@ -360,7 +360,7 @@ struct StoredTerminal {
     size: (u16, u16),
     scrollback: usize,
     shell: String,
-    commands: Vec<(u16, i32)>,
+    commands: Vec<(u16, i32, String)>,
 }
 
 fn seti_theme() -> &'static serde_json::Value {
@@ -908,7 +908,7 @@ fn terminal_find_count(screen: &vt100::Screen, rows: u16, cols: u16, query: &str
     (0..rows).map(|row| terminal_line_text(screen, row, cols).to_lowercase().match_indices(&needle).count()).sum()
 }
 
-fn paint_terminal_surface(p: &egui::Painter, parser: &std::sync::Arc<std::sync::Mutex<vt100::Parser>>, rect: Rect, focused: bool, blinking: bool, selection: Option<((usize, usize), (usize, usize))>, find: Option<(&str, usize)>, commands: &[(u16, i32)]) {
+fn paint_terminal_surface(p: &egui::Painter, parser: &std::sync::Arc<std::sync::Mutex<vt100::Parser>>, rect: Rect, focused: bool, blinking: bool, selection: Option<((usize, usize), (usize, usize))>, find: Option<(&str, usize)>, commands: &[(u16, i32, String)]) {
     let char_w = 7.0;
     let row_h = 16.0;
     let rows = ((rect.height() - 9.0) / row_h).floor().max(1.0) as u16;
@@ -975,7 +975,7 @@ fn paint_terminal_surface(p: &egui::Painter, parser: &std::sync::Arc<std::sync::
                 p.line_segment([Pos2::new(x, y), Pos2::new(x + (end - start) as f32 * char_w, y)], Stroke::new(1.0, LINK()));
             }
         }
-        for (command_row, code) in commands {
+        for (command_row, code, _) in commands {
             if *command_row < rows {
                 let center = Pos2::new(rect.left() + 5.5, origin.y + *command_row as f32 * row_h + row_h / 2.0);
                 let color = if *code == i32::MIN { Color32::from_rgb(0x39, 0x94, 0xbc) } else if *code == 0 { FG_DIM() } else { Color32::from_rgb(0xe5, 0x14, 0x28) };
@@ -2030,7 +2030,7 @@ pub struct VSCodeClone {
     chat_input: String,
     chat_messages: Vec<(String, String)>,
     terminal_cwd: PathBuf,
-    terminal_commands: Vec<(u16, i32)>,
+    terminal_commands: Vec<(u16, i32, String)>,
     terminal_prompt_row: u16,
     terminal_command_col: u16,
     terminal_recent: Vec<String>,
@@ -11303,7 +11303,7 @@ impl VSCodeClone {
                                 match kind {
                                     b'A' => {
                                         self.terminal_prompt_row = row;
-                                        self.terminal_commands.retain(|(r, _)| *r <= row + 1);
+                                        self.terminal_commands.retain(|(r, _, _)| *r <= row + 1);
                                     }
                                     b'B' => {
                                         let (_, col) = parser.screen().cursor_position();
@@ -11320,7 +11320,8 @@ impl VSCodeClone {
                                             self.terminal_recent.push(text);
                                             if self.terminal_recent.len() > 50 { self.terminal_recent.remove(0); }
                                         }
-                                        self.terminal_commands.push((anchor, i32::MIN));
+                                        let prefix: String = line.chars().take(40).collect();
+                                        self.terminal_commands.push((anchor, i32::MIN, prefix));
                                         if self.terminal_commands.len() > 200 { self.terminal_commands.remove(0); }
                                     }
                                     b'D' => {
@@ -11917,7 +11918,30 @@ impl VSCodeClone {
                 }
             }
             let cursor_blinking = self.custom_setting("terminal.integrated.cursorBlinking", true);
-            paint_terminal_surface(&p, &self.terminal_parser, active_terminal_body, self.terminal_focused, cursor_blinking, self.terminal_selection, self.terminal_find_visible.then_some((self.terminal_find_query.as_str(), self.terminal_find_match)), &self.terminal_commands);
+            {
+                let cols = ((active_terminal_body.width() - 24.0) / 7.0).floor().max(1.0) as u16;
+                let parser = self.terminal_parser.clone();
+                let mut verified = Vec::new();
+                if let Ok(parser) = parser.lock() {
+                    let rows_total = parser.screen().size().0;
+                    for entry in self.terminal_commands.iter_mut() {
+                        if entry.2.trim().is_empty() { continue; }
+                        let needle = entry.2.trim_end().to_string();
+                        let mut found = None;
+                        for delta in 0..=8u16 {
+                            let Some(row) = entry.0.checked_sub(delta) else { break; };
+                            let line = terminal_line_text(parser.screen(), row, cols);
+                            if line.trim_end().starts_with(&needle) { found = Some(row); break; }
+                        }
+                        if let Some(row) = found {
+                            entry.0 = row;
+                            if row < rows_total { verified.push(entry.clone()); }
+                        }
+                    }
+                }
+                self.terminal_commands.retain(|entry| verified.iter().any(|v| v.0 == entry.0 && v.2 == entry.2));
+                paint_terminal_surface(&p, &self.terminal_parser, active_terminal_body, self.terminal_focused, cursor_blinking, self.terminal_selection, self.terminal_find_visible.then_some((self.terminal_find_query.as_str(), self.terminal_find_match)), &self.terminal_commands);
+            }
             if self.terminal_find_visible {
                 let find_rect = Rect::from_min_size(Pos2::new(active_terminal_body.right() - 310.0, active_terminal_body.top() + 4.0), Vec2::new(300.0, 29.0));
                 p.rect_filled(find_rect, CornerRadius::same(4), PANEL_ALT());
@@ -11973,13 +11997,14 @@ impl VSCodeClone {
                 let mut chosen = None;
                 for (index, command) in entries.iter().enumerate() {
                     let row = Rect::from_min_size(Pos2::new(popup.left() + 4.0, popup.top() + 28.0 + index as f32 * row_h2), Vec2::new(popup.width() - 8.0, row_h2 - 1.0));
+                    let response = Self::hover_response(ui, row, &format!("terminal-recent-{index}"));
                     if index == self.terminal_recent_selected {
                         p.rect_filled(row, CornerRadius::same(3), ACTIVE());
                     } else {
-                        let response = Self::hover_response(ui, row, &format!("terminal-recent-{index}"));
                         Self::paint_hover(ui, &response, row, 3, 0x12);
-                        if response.clicked() { chosen = Some(command.clone()); }
+                        if response.hovered() { self.terminal_recent_selected = index; }
                     }
+                    if response.clicked() { chosen = Some(command.clone()); }
                     p.text(row.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, command.chars().take(90).collect::<String>(), mono(11.0), FG());
                 }
                 if entries.is_empty() {

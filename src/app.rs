@@ -4205,7 +4205,7 @@ impl VSCodeClone {
                 if let Some(offset) = scroll_target { scroll_area = scroll_area.vertical_scroll_offset(offset); }
                 let scroll_output = scroll_area.show(ui, |ui| {
                         egui::TextEdit::multiline(&mut tab.content)
-                            .interactive(!tab.read_only)
+                            .interactive(!tab.read_only && !self.command_palette)
                             .frame(Frame::NONE)
                             .margin(Margin::ZERO)
                             .font(mono(14.0))

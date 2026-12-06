@@ -7837,7 +7837,7 @@ impl VSCodeClone {
                 self.tab_size = match self.tab_size { 2 => 4, 4 => 8, _ => 2 };
                 self.save_user_settings();
             }
-            p.text(Pos2::new(base - 318.0, rect.center().y - 1.5), Align2::LEFT_CENTER, format!("Spaces: {}", self.tab_size), font(12.0), FG_DIM);
+            p.text(Pos2::new(base - 318.0, rect.center().y - 1.5), Align2::LEFT_CENTER, if self.insert_spaces { format!("Spaces: {}", self.tab_size) } else { format!("Tab Size: {}", self.tab_size) }, font(12.0), FG_DIM);
             p.text(Pos2::new(base - 244.0, rect.center().y - 1.5), Align2::LEFT_CENTER, "UTF-8", font(12.0), FG_DIM);
             let line_ending_rect = Rect::from_min_size(Pos2::new(base - 196.0, rect.top() + 3.0), Vec2::new(42.0, rect.height() - 6.0));
             let line_ending_response = Self::hover_response(ui, line_ending_rect, "status-line-ending");

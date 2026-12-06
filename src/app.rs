@@ -1634,6 +1634,7 @@ pub struct VSCodeClone {
     confirm_discard: Option<PathBuf>,
     confirm_git_sync: bool,
     notifications: Vec<(String, std::time::Instant)>,
+    extension_notifications: Vec<(String, u64, String, Vec<String>, std::time::Instant)>,
     notification_history: Vec<String>,
     output_log: Vec<String>,
     notification_center_open: bool,
@@ -2057,6 +2058,7 @@ impl VSCodeClone {
             confirm_discard: None,
             confirm_git_sync: false,
             notifications: Vec::new(),
+            extension_notifications: Vec::new(),
             notification_history: Vec::new(),
             output_log: vec!["rust-code workbench started".into()],
             notification_center_open: false,
@@ -11530,7 +11532,8 @@ impl VSCodeClone {
 
     fn draw_notifications(&mut self, ui: &mut Ui, root: Rect) {
         self.notifications.retain(|(_, at)| at.elapsed() < std::time::Duration::from_secs(5));
-        if !self.notifications.is_empty() { ui.ctx().request_repaint(); }
+        self.extension_notifications.retain(|(_, _, _, _, at)| at.elapsed() < std::time::Duration::from_secs(8));
+        if !self.notifications.is_empty() || !self.extension_notifications.is_empty() { ui.ctx().request_repaint(); }
         let p = ui.painter().clone();
         let mut close_index = None;
         fn faded(color: Color32, opacity: f32) -> Color32 {
@@ -11556,6 +11559,44 @@ impl VSCodeClone {
             if response.clicked() { close_index = Some(index); }
         }
         if let Some(index) = close_index { self.notifications.remove(index); }
+        let mut notification_action: Option<(usize, Option<usize>)> = None;
+        let base_index = self.notifications.len();
+        for (index, (_, _, message, items, at)) in self.extension_notifications.iter().enumerate() {
+            let elapsed = at.elapsed().as_secs_f32();
+            let enter = (elapsed / 0.18).clamp(0.0, 1.0);
+            let exit = ((8.0 - elapsed) / 0.35).clamp(0.0, 1.0);
+            let opacity = enter * exit;
+            let width = 330.0;
+            let height = 74.0;
+            let slide = (1.0 - enter) * 26.0;
+            let rect = Rect::from_min_size(Pos2::new(root.right() - width - 18.0 + slide, root.bottom() - 42.0 - (base_index + index + 1) as f32 * 82.0), Vec2::new(width, height));
+            p.rect_filled(rect, CornerRadius::same(5), faded(PANEL_ALT, opacity));
+            p.rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, faded(BORDER, opacity)), StrokeKind::Inside);
+            p.text(rect.left_top() + Vec2::new(14.0, 18.0), Align2::LEFT_CENTER, message.chars().take(54).collect::<String>(), font(11.0), faded(FG, opacity));
+            let mut button_x = rect.left() + 12.0;
+            for (item_index, item) in items.iter().take(3).enumerate() {
+                let width = item.chars().count() as f32 * 6.2 + 18.0;
+                let button = Rect::from_min_size(Pos2::new(button_x, rect.bottom() - 31.0), Vec2::new(width, 21.0));
+                let response = Self::hover_response(ui, button, &format!("extension-notification-{index}-{item_index}"));
+                if opacity > 0.95 { Self::paint_hover(ui, &response, button, 3, 0x18); }
+                p.rect_stroke(button, CornerRadius::same(3), Stroke::new(1.0, faded(BORDER, opacity)), StrokeKind::Inside);
+                p.text(button.center(), Align2::CENTER_CENTER, item, font(9.8), faded(FG, opacity));
+                if response.clicked() { notification_action = Some((index, Some(item_index))); }
+                button_x += width + 7.0;
+            }
+            let close = Rect::from_center_size(rect.right_top() + Vec2::new(-15.0, 15.0), Vec2::splat(18.0));
+            let response = Self::hover_response(ui, close, &format!("extension-notification-close-{index}"));
+            if opacity > 0.95 { Self::paint_hover(ui, &response, close, 3, 0x18); }
+            p.text(close.center(), Align2::CENTER_CENTER, icons::CLOSE.to_string(), font(10.0), faded(FG_DIM, opacity));
+            if response.clicked() { notification_action = Some((index, None)); }
+        }
+        if let Some((index, item_index)) = notification_action {
+            if let Some((extension, id, _, _, _)) = self.extension_notifications.get(index).cloned() {
+                let result = item_index.map(|index| serde_json::json!(index)).unwrap_or(serde_json::Value::Null);
+                self.extension_host.send_to(&extension, &serde_json::json!({"type":"uiResult","id":id,"value":result}));
+            }
+            self.extension_notifications.remove(index);
+        }
     }
 
     fn draw_about_dialog(&mut self, ui: &mut Ui, root: Rect) {
@@ -12736,8 +12777,14 @@ impl eframe::App for VSCodeClone {
             let kind = event.value.get("type").and_then(serde_json::Value::as_str).unwrap_or("");
             match kind {
                 "message" => {
-                    let message = event.value.get("message").and_then(serde_json::Value::as_str).unwrap_or("Extension message");
-                    self.notify(message.to_string());
+                    let message = event.value.get("message").and_then(serde_json::Value::as_str).unwrap_or("Extension message").to_string();
+                    let items = event.value.get("items").and_then(serde_json::Value::as_array).map(|items| items.iter().filter_map(|item| item.as_str().map(str::to_string)).collect::<Vec<_>>()).unwrap_or_default();
+                    let id = event.value.get("id").and_then(serde_json::Value::as_u64);
+                    if let Some(id) = id.filter(|_| !items.is_empty()) {
+                        self.extension_notifications.push((event.extension.clone(), id, message, items, std::time::Instant::now()));
+                    } else {
+                        self.notify(message);
+                    }
                 }
                 "output" => {
                     let name = event.value.get("name").and_then(serde_json::Value::as_str).unwrap_or("Extension");

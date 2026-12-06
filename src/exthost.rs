@@ -114,6 +114,16 @@ class ExtensionStatusBarItem {
   hide() { this._visible = false; this.update(); }
   dispose() { this._visible = false; send({ type: 'statusBarItemDisposed', id: this.id }); }
 }
+function showMessage(level, message, items) {
+  const labels = (items || []).map((item) => typeof item === 'string' ? item : (item && item.title || String(item)));
+  if (labels.length === 0) {
+    send({ type: 'message', level, message: String(message), items: [] });
+    return Promise.resolve(undefined);
+  }
+  const id = nextUiRequestId++;
+  send({ type: 'message', level, message: String(message), items: labels, id });
+  return new Promise((resolve) => pendingUiRequests.set(id, (index) => index == null || index < 0 ? undefined : (items || [])[index]));
+}
 const vscode = {
   version: '1.96.0',
   EventEmitter,
@@ -138,9 +148,9 @@ const vscode = {
     showTextDocument(document) { const file = typeof document === 'string' ? document : (document && (document.fsPath || document.fileName || (document.uri && document.uri.fsPath)) || ''); send({ type: 'openFile', file }); return Promise.resolve(undefined); },
     showInputBox(options) { const id = nextUiRequestId++; send({ type: 'inputBox', id, prompt: options && options.prompt || '', placeHolder: options && options.placeHolder || '', value: options && options.value || '' }); return new Promise((resolve) => pendingUiRequests.set(id, resolve)); },
     showQuickPick(items, options) { const id = nextUiRequestId++; const labels = (items || []).map((item) => typeof item === 'string' ? item : (item && (item.label || item.description || item.detail) || String(item))); send({ type: 'quickPick', id, items: labels, placeHolder: options && options.placeHolder || '' }); return new Promise((resolve) => pendingUiRequests.set(id, (index) => index == null || index < 0 ? undefined : (items || [])[index])); },
-    showInformationMessage(message) { send({ type: 'message', level: 'info', message: String(message) }); return Promise.resolve(undefined); },
-    showWarningMessage(message) { send({ type: 'message', level: 'warning', message: String(message) }); return Promise.resolve(undefined); },
-    showErrorMessage(message) { send({ type: 'message', level: 'error', message: String(message) }); return Promise.resolve(undefined); },
+    showInformationMessage(message, ...items) { return showMessage('info', message, items); },
+    showWarningMessage(message, ...items) { return showMessage('warning', message, items); },
+    showErrorMessage(message, ...items) { return showMessage('error', message, items); },
     createOutputChannel: outputChannel,
     createTerminal(options) {
       const name = typeof options === 'string' ? options : (options && options.name || 'Extension Terminal');

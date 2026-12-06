@@ -1615,7 +1615,7 @@ impl VSCodeClone {
                     if modifiers.ctrl && *key == Key::B { sidebar = true; }
                     if modifiers.ctrl && *key == Key::J { panel = true; }
                     if modifiers.ctrl && *key == Key::W { close = true; }
-                    if modifiers.ctrl && modifiers.shift && *key == Key::F { find = true; }
+                    if modifiers.ctrl && modifiers.shift && (*key == Key::F || *key == Key::H) { find = true; }
                     if modifiers.ctrl && !modifiers.shift && *key == Key::N { new_file = true; }
                     if modifiers.ctrl && modifiers.shift && *key == Key::E { explorer = true; }
                     if modifiers.ctrl && modifiers.shift && *key == Key::X { extensions = true; }

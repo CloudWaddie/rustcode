@@ -6372,6 +6372,12 @@ impl VSCodeClone {
     fn draw_language_menu(&mut self, ui: &mut Ui, root: Rect) {
         if !self.language_menu_open { return; }
         let languages = ["Plain Text", "Markdown", "Rust", "Python", "JavaScript", "TypeScript", "JSON", "TOML"];
+        if self.language_menu_selected == 0 {
+            if let Some(tab) = self.tabs.get(self.active_tab) {
+                let current = Self::language_for(tab);
+                if let Some(index) = languages.iter().position(|language| language.eq_ignore_ascii_case(&current)) { self.language_menu_selected = index; }
+            }
+        }
         let width = 230.0;
         let height = languages.len() as f32 * 24.0 + 34.0;
         let rect = Rect::from_min_size(Pos2::new(root.right() - width - 20.0, root.bottom() - height - 32.0), Vec2::new(width, height));

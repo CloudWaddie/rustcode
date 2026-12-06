@@ -6034,13 +6034,11 @@ impl VSCodeClone {
         let input = Rect::from_min_size(rect.left_top() + Vec2::new(11.0, 30.0), Vec2::new(width - 22.0, 24.0));
         p.rect_filled(input, CornerRadius::same(2), BG);
         p.rect_stroke(input, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER), StrokeKind::Inside);
-        let mut confirmed = false;
-        let mut cancelled = false;
+        let confirmed = ui.input(|i| i.key_pressed(Key::Enter));
+        let cancelled = ui.input(|i| i.key_pressed(Key::Escape));
         ui.scope_builder(UiBuilder::new().max_rect(input.shrink2(Vec2::new(7.0, 2.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
             let output = ui.add(egui::TextEdit::singleline(&mut self.rename_symbol_name).frame(Frame::NONE).margin(Margin::ZERO).font(mono(11.5)).text_color(FG).desired_width(input.width() - 14.0).id_salt("symbol-rename-input"));
             if !output.has_focus() { output.request_focus(); }
-            confirmed = ui.input(|i| i.key_pressed(Key::Enter));
-            cancelled = ui.input(|i| i.key_pressed(Key::Escape));
         });
         if cancelled { self.rename_symbol_open = false; return; }
         if confirmed && !self.rename_symbol_name.trim().is_empty() {

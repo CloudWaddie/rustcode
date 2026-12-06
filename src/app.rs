@@ -91,7 +91,14 @@ fn keybinding_file() -> Option<PathBuf> {
 }
 
 fn parse_keybinding_key(text: &str) -> Option<(egui::Modifiers, Key)> {
-    let parts: Vec<String> = text.split('+').map(|part| part.trim().to_ascii_lowercase()).filter(|part| !part.is_empty()).collect();
+    let normalized = text.trim().to_ascii_lowercase();
+    let parts: Vec<String> = if normalized.ends_with("++") {
+        let mut parts: Vec<String> = normalized.trim_end_matches('+').split('+').map(str::to_string).collect();
+        parts.push("+".into());
+        parts
+    } else {
+        normalized.split('+').map(|part| part.trim().to_string()).filter(|part| !part.is_empty()).collect()
+    };
     let key_name = parts.last()?.as_str();
     let mut modifiers = egui::Modifiers::NONE;
     for part in &parts[..parts.len().saturating_sub(1)] {

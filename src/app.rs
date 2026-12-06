@@ -12861,37 +12861,50 @@ impl VSCodeClone {
         let options = [
             ("Indent Using Spaces", "spaces"),
             ("Indent Using Tabs", "tabs"),
+            ("Change Tab Display Size", "tab-size"),
+            ("Detect Indentation from Content", "detect"),
             ("Convert Indentation to Spaces", "convert-spaces"),
             ("Convert Indentation to Tabs", "convert-tabs"),
+            ("Trim Trailing Whitespace", "trim"),
         ];
-        let width = 250.0;
-        let height = options.len() as f32 * 24.0 + 34.0;
-        let rect = Rect::from_min_size(Pos2::new(root.right() - width - 20.0, root.bottom() - height - 32.0), Vec2::new(width, height));
+        let width = 560.0f32.min(root.width() - 160.0);
+        let height = 38.0 + options.len() as f32 * 22.0 + 8.0;
+        let rect = Rect::from_min_size(Pos2::new(root.center().x - width / 2.0, root.top() + 46.0), Vec2::new(width, height));
         let p = ui.painter().clone();
         p.rect_filled(rect, CornerRadius::same(5), PANEL_ALT());
         p.rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
-        p.text(rect.left_top() + Vec2::new(13.0, 17.0), Align2::LEFT_CENTER, "Select Indentation", bold(11.5), FG());
+        let input_rect = Rect::from_min_size(Pos2::new(rect.left() + 6.0, rect.top() + 5.0), Vec2::new(width - 12.0, 26.0));
+        p.rect_filled(input_rect, CornerRadius::same(2), BG());
+        p.rect_stroke(input_rect, CornerRadius::same(2), Stroke::new(1.0, ACCENT()), StrokeKind::Inside);
+        p.text(input_rect.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, "Select Action", font(11.5), FG_DIM());
+        p.text(input_rect.right_center() + Vec2::new(-8.0, 0.0), Align2::RIGHT_CENTER, "change view", font(10.0), ACCENT());
         let mut selected = None;
         for (index, (label, action)) in options.iter().enumerate() {
-            let row = Rect::from_min_size(Pos2::new(rect.left() + 4.0, rect.top() + 29.0 + index as f32 * 24.0), Vec2::new(width - 8.0, 23.0));
+            let row = Rect::from_min_size(Pos2::new(rect.left() + 4.0, rect.top() + 36.0 + index as f32 * 22.0), Vec2::new(width - 8.0, 21.0));
             let response = Self::hover_response(ui, row, &format!("indentation-option-{action}"));
-            Self::paint_hover(ui, &response, row, 3, 0x14);
-            let current = (*action == "spaces" && self.insert_spaces) || (*action == "tabs" && !self.insert_spaces);
-            if current { p.text(row.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, icons::CHECK.to_string(), font(9.0), ACCENT()); }
-            p.text(row.left_center() + Vec2::new(24.0, 0.0), Align2::LEFT_CENTER, *label, font(11.5), FG());
+            if index == 0 { p.rect_filled(row, CornerRadius::same(3), BUTTON()); } else { Self::paint_hover(ui, &response, row, 3, 0x14); }
+            p.text(row.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, *label, font(11.5), FG());
             if response.clicked() { selected = Some(*action); }
         }
+        if ui.input(|i| i.key_pressed(Key::Enter)) { selected = Some(options[0].1); }
         if let Some(action) = selected {
             match action {
                 "spaces" => self.insert_spaces = true,
                 "tabs" => self.insert_spaces = false,
                 "convert-spaces" => self.convert_indentation(true),
-                _ => self.convert_indentation(false),
+                "convert-tabs" => self.convert_indentation(false),
+                "trim" => self.trim_trailing_whitespace(),
+                _ => {}
             }
             self.save_user_settings();
             self.indentation_menu_open = false;
         }
         if ui.input(|i| i.key_pressed(Key::Escape)) { self.indentation_menu_open = false; }
+        if ui.input(|i| i.pointer.any_click()) {
+            if let Some(pointer) = ui.input(|i| i.pointer.interact_pos()) {
+                if !rect.contains(pointer) { self.indentation_menu_open = false; }
+            }
+        }
     }
 
     fn draw_notification_center(&mut self, ui: &mut Ui, root: Rect) {

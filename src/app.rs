@@ -1401,6 +1401,7 @@ pub struct VSCodeClone {
     watch_values: HashMap<String, String>,
     watch_input_open: bool,
     watch_input: String,
+    run_section_expanded: HashMap<String, bool>,
     terminal_size: (u16, u16),
     terminal_scrollback: usize,
     terminal_selection: Option<((usize, usize), (usize, usize))>,
@@ -1756,6 +1757,7 @@ impl VSCodeClone {
             watch_values: HashMap::new(),
             watch_input_open: false,
             watch_input: String::new(),
+            run_section_expanded: HashMap::new(),
             terminal_size: (24, 100),
             terminal_scrollback: 0,
             terminal_selection: None,
@@ -4568,9 +4570,12 @@ impl VSCodeClone {
         if create_response.clicked() { self.create_or_open_launch_json(); }
         let mut y = rect.top() + 145.0;
         for section in ["Variables", "Watch", "Call Stack", "Breakpoints"] {
-            let expanded = (section == "Breakpoints" && (!self.breakpoints.is_empty() || !self.function_breakpoints.is_empty() || self.function_breakpoint_input_open))
-                || (self.debug_active && matches!(section, "Variables" | "Watch" | "Call Stack"));
+            let expanded = self.run_section_expanded.get(section).copied().unwrap_or(true);
             hline(&p, rect, y - 10.0, BORDER);
+            let header = Rect::from_min_size(Pos2::new(rect.left(), y - 10.0), Vec2::new(rect.width(), 25.0));
+            let response = Self::hover_response(ui, header, &format!("run-section-{section}"));
+            Self::paint_hover(ui, &response, header, 0, 0x10);
+            if response.clicked() { self.run_section_expanded.insert(section.to_string(), !expanded); }
             p.text(Pos2::new(rect.left() + 17.0, y), Align2::CENTER_CENTER, if expanded { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT }.to_string(), font(10.5), FG_DIM);
             p.text(Pos2::new(rect.left() + 34.0, y), Align2::LEFT_CENTER, section, font(11.5), FG_DIM);
             if expanded && section == "Breakpoints" {

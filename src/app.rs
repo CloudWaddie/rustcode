@@ -2626,6 +2626,8 @@ impl VSCodeClone {
             match command.as_str() {
                 "workbench.action.showCommands" => { palette = true; palette_command_mode = true; }
                 "workbench.action.quickOpen" => palette = true,
+                "workbench.action.nextEditor" => next_tab = true,
+                "workbench.action.previousEditor" => previous_tab = true,
                 "workbench.action.files.save" => save = true,
                 "workbench.action.files.saveAll" => save_all = true,
                 "workbench.action.files.saveAs" => save_as = true,

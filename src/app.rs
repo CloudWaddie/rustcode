@@ -2495,6 +2495,8 @@ impl VSCodeClone {
         let mut select_word = false;
         let mut add_cursor_direction = 0isize;
         let mut select_all_occurrences = false;
+        let mut undo_cursor = false;
+        let mut clear_cursors = false;
         let mut select_line = false;
         let mut expand_selection = false;
         let mut shrink_selection = false;
@@ -2587,6 +2589,8 @@ impl VSCodeClone {
                             _ => None,
                         };
                     }
+                    if *key == Key::Escape && !modifiers.ctrl && !modifiers.alt && !modifiers.shift { clear_cursors = true; }
+                    if modifiers.ctrl && !modifiers.shift && *key == Key::U { undo_cursor = true; }
                     if modifiers.ctrl && !modifiers.shift && *key == Key::P { palette = true; }
                     if modifiers.ctrl && modifiers.alt && *key == Key::I { self.chat_visible = !self.chat_visible; }
                     if modifiers.ctrl && *key == Key::B { sidebar = true; }
@@ -2773,6 +2777,17 @@ impl VSCodeClone {
                 "git.stashPop" => { let _ = crate::quiet_command("git").args(["stash", "pop"]).current_dir(&self.workspace).output(); self.git_status_dirty = true; }
                 "editor.action.toggleTabFocusMode" => {},
                 _ => self.notify(format!("Unsupported keybinding command: {command}")),
+            }
+        }
+        if clear_cursors {
+            if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                tab.extra_cursors.clear();
+                tab.extra_selections.clear();
+            }
+        }
+        if undo_cursor {
+            if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                if tab.extra_selections.pop().is_none() { let _ = tab.extra_cursors.pop(); }
             }
         }
         if add_cursor_direction != 0 {
@@ -5593,7 +5608,18 @@ impl VSCodeClone {
                     let before = tab.content.chars().take(ccursor.index.0).collect::<String>();
                     tab.cursor_line = before.matches('\n').count();
                     tab.cursor_col = before.rsplit('\n').next().map(|s| s.chars().count()).unwrap_or(0);
-                    let primary_after_edit = ccursor.index.0;
+                    let mut primary_after_edit = ccursor.index.0;
+                    if output.response.clicked() && ui.input(|i| i.modifiers.alt) {
+                        if primary_after_edit != self.previous_primary_cursor && !tab.extra_cursors.contains(&primary_after_edit) {
+                            tab.extra_cursors.push(primary_after_edit);
+                            tab.extra_cursors.sort_unstable();
+                            tab.extra_cursors.dedup();
+                        }
+                        primary_after_edit = self.previous_primary_cursor;
+                        let mut state = output.state.clone();
+                        state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(primary_after_edit))));
+                        state.store(ui.ctx(), output.response.id);
+                    }
                     if output.response.changed() && (!tab.extra_cursors.is_empty() || !tab.extra_selections.is_empty()) {
                         let (diff_start, old_end, new_end) = char_diff_range(&content_before_edit, &tab.content);
                         let inserted: String = tab.content.chars().skip(diff_start).take(new_end.saturating_sub(diff_start)).collect();

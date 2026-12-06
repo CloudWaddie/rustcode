@@ -709,6 +709,9 @@ impl VSCodeClone {
         self.sidebar_visible = value.get("sidebarVisible").and_then(serde_json::Value::as_bool).unwrap_or(self.sidebar_visible);
         self.chat_visible = value.get("chatVisible").and_then(serde_json::Value::as_bool).unwrap_or(self.chat_visible);
         self.panel_visible = value.get("panelVisible").and_then(serde_json::Value::as_bool).unwrap_or(self.panel_visible);
+        self.sidebar_width = value.get("sidebarWidth").and_then(serde_json::Value::as_f64).unwrap_or(self.sidebar_width as f64) as f32;
+        self.chat_width = value.get("chatWidth").and_then(serde_json::Value::as_f64).unwrap_or(self.chat_width as f64) as f32;
+        self.panel_height = value.get("panelHeight").and_then(serde_json::Value::as_f64).unwrap_or(self.panel_height as f64) as f32;
         self.activity = match value.get("activity").and_then(serde_json::Value::as_str).unwrap_or("explorer") {
             "search" => Activity::Search,
             "source-control" => Activity::SourceControl,
@@ -718,10 +721,17 @@ impl VSCodeClone {
         };
         if let Some(files) = value.get("files").and_then(serde_json::Value::as_array) {
             let mut opened = false;
-            for file in files.iter().filter_map(serde_json::Value::as_str) {
-                let path = PathBuf::from(file);
+            for file in files {
+                let path_text = file.as_str().map(str::to_string)
+                    .or_else(|| file.get("path").and_then(serde_json::Value::as_str).map(str::to_string));
+                let Some(path_text) = path_text else { continue; };
+                let path = PathBuf::from(path_text);
                 if path.is_file() {
                     self.open_file(path);
+                    if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                        tab.cursor_line = file.get("line").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
+                        tab.cursor_col = file.get("col").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
+                    }
                     opened = true;
                 }
             }
@@ -746,7 +756,11 @@ impl VSCodeClone {
     fn save_workspace_state(&mut self) {
         let Some(file) = self.state_file() else { return; };
         if let Some(parent) = file.parent() { let _ = fs::create_dir_all(parent); }
-        let files: Vec<String> = self.tabs.iter().filter_map(|tab| tab.path.as_ref().map(|path| path.to_string_lossy().to_string())).collect();
+        let files: Vec<serde_json::Value> = self.tabs.iter().filter_map(|tab| tab.path.as_ref().map(|path| serde_json::json!({
+            "path": path.to_string_lossy(),
+            "line": tab.cursor_line,
+            "col": tab.cursor_col,
+        }))).collect();
         let activity = match self.activity {
             Activity::Explorer => "explorer",
             Activity::Search => "search",
@@ -761,13 +775,16 @@ impl VSCodeClone {
         }).collect::<Vec<_>>();
         let active_file = self.tabs.get(self.active_tab)
             .and_then(|tab| tab.path.as_ref())
-            .and_then(|active| files.iter().position(|path| path == &active.to_string_lossy()))
+            .and_then(|active| files.iter().position(|file| file.get("path").and_then(serde_json::Value::as_str) == Some(active.to_string_lossy().as_ref())))
             .unwrap_or(0);
         let value = serde_json::json!({
             "version": 1,
             "sidebarVisible": self.sidebar_visible,
             "chatVisible": self.chat_visible,
             "panelVisible": self.panel_visible,
+            "sidebarWidth": self.sidebar_width,
+            "chatWidth": self.chat_width,
+            "panelHeight": self.panel_height,
             "activity": activity,
             "files": files,
             "activeFile": active_file,

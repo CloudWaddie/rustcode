@@ -9849,12 +9849,28 @@ impl VSCodeClone {
         if let Some(language) = &tab.language_override { return language.clone(); }
         match tab.path.as_ref().and_then(|path| path.extension()).and_then(|extension| extension.to_str()).unwrap_or("") {
             "rs" => "Rust",
-            "md" => "Markdown",
-            "py" => "Python",
-            "js" => "JavaScript",
-            "ts" => "TypeScript",
+            "md" | "markdown" => "Markdown",
+            "py" | "pyi" => "Python",
+            "js" | "mjs" | "cjs" => "JavaScript",
+            "jsx" => "JavaScript React",
+            "ts" | "mts" | "cts" => "TypeScript",
+            "tsx" => "TypeScript React",
             "json" => "JSON",
+            "jsonc" => "JSON with Comments",
             "toml" => "TOML",
+            "yaml" | "yml" => "YAML",
+            "html" | "htm" => "HTML",
+            "xml" | "svg" => "XML",
+            "css" => "CSS",
+            "scss" => "SCSS",
+            "less" => "Less",
+            "c" | "h" => "C",
+            "cpp" | "cc" | "cxx" | "hpp" => "C++",
+            "cs" => "C#",
+            "go" => "Go",
+            "java" => "Java",
+            "sh" | "bash" | "zsh" => "Shell Script",
+            "sql" => "SQL",
             _ => "Plain Text",
         }.to_string()
     }
@@ -9869,6 +9885,22 @@ impl VSCodeClone {
                 "TypeScript" => "ts",
                 "JSON" => "json",
                 "TOML" => "toml",
+                "YAML" => "yaml",
+                "HTML" => "html",
+                "XML" => "xml",
+                "CSS" => "css",
+                "SCSS" => "scss",
+                "Less" => "less",
+                "C" => "c",
+                "C++" => "cpp",
+                "C#" => "cs",
+                "Go" => "go",
+                "Java" => "java",
+                "Shell Script" => "sh",
+                "SQL" => "sql",
+                "JavaScript React" => "jsx",
+                "TypeScript React" => "tsx",
+                "JSON with Comments" => "jsonc",
                 "Diff" => "diff",
                 _ => "txt",
             }.to_string();
@@ -10330,7 +10362,7 @@ impl VSCodeClone {
 
     fn draw_language_menu(&mut self, ui: &mut Ui, root: Rect) {
         if !self.language_menu_open { return; }
-        let languages = ["Plain Text", "Markdown", "Rust", "Python", "JavaScript", "TypeScript", "HTML", "CSS", "JSON", "TOML"];
+        let languages = ["Plain Text", "Markdown", "Rust", "Python", "JavaScript", "JavaScript React", "TypeScript", "TypeScript React", "HTML", "CSS", "SCSS", "Less", "JSON", "JSON with Comments", "TOML", "YAML", "XML", "C", "C++", "C#", "Go", "Java", "Shell Script", "SQL"];
         if self.language_menu_selected == 0 {
             if let Some(tab) = self.tabs.get(self.active_tab) {
                 let current = Self::language_for(tab);

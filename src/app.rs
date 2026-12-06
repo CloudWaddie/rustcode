@@ -2669,8 +2669,12 @@ impl VSCodeClone {
                 "editor.action.moveLinesUpAction" => move_line = Some(-1),
                 "editor.action.startFindAction" => { self.find_visible = true; self.find_needs_focus = true; }
                 "editor.action.startFindReplaceAction" => { self.find_visible = true; self.find_replace_open = true; self.find_needs_focus = true; }
+                "editor.action.insertLineAfter" => insert_line_below = true,
+                "editor.action.insertLineBefore" => insert_line_above = true,
+                "editor.action.selectHighlights" => select_word = true,
                 "editor.action.smartSelect.expand" => expand_selection = true,
                 "editor.action.smartSelect.shrink" => shrink_selection = true,
+                "editor.action.expandLineSelection" => select_line = true,
                 "editor.action.fold" => fold_region = true,
                 "editor.action.unfold" => unfold_region = true,
                 "editor.action.foldAll" => self.fold_all_regions(),

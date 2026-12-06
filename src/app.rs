@@ -3831,8 +3831,20 @@ impl VSCodeClone {
             }
         }
 
+        let mut show_code_actions = false;
         {
             let char_w = ui.fonts_mut(|f| f.glyph_width(&mono(14.0), 'm'));
+            let cursor_line = self.tabs.get(self.active_tab).map(|tab| tab.cursor_line).unwrap_or(0);
+            let diagnostic_lines: HashSet<usize> = self.active_diagnostics().iter().map(|diagnostic| diagnostic.0).collect();
+            if diagnostic_lines.contains(&cursor_line) {
+                let y = rect.top() + cursor_line as f32 * LINE_H - self.editor_scroll + LINE_H * 0.5;
+                if y > rect.top() && y < rect.bottom() {
+                    let bulb = Rect::from_center_size(Pos2::new(rect.left() + gutter_w - 8.0, y), Vec2::splat(15.0));
+                    let response = Self::hover_response(ui, bulb, "diagnostic-lightbulb");
+                    p.text(bulb.center(), Align2::CENTER_CENTER, icons::LIGHTBULB.to_string(), font(11.0), Color32::from_rgb(0xe5, 0xba, 0x7d));
+                    if response.clicked() { show_code_actions = true; }
+                }
+            }
             for (line, col, end_line, end_col, _, severity) in self.active_diagnostics() {
                 if end_line != line { continue; }
                 let width = ((end_col.saturating_sub(col)).max(1) as f32 * char_w).max(12.0);
@@ -3850,6 +3862,7 @@ impl VSCodeClone {
                 }
             }
         }
+        if show_code_actions { self.request_code_actions(); }
         let scroll_target = self.editor_scroll_target.take();
         let completion_context = self.tabs.get(self.active_tab).and_then(|tab| {
             if tab.welcome || tab.settings_ui || tab.keybindings_ui { return None; }

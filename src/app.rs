@@ -9380,6 +9380,7 @@ impl VSCodeClone {
             p.text(pill.left_center() + Vec2::new(31.0, 0.0), Align2::LEFT_CENTER, "Restricted Mode", font(11.0), Color32::WHITE);
         }
         let problem_count = self.active_diagnostics().iter().filter(|diagnostic| diagnostic.5 == 1).count();
+        let warning_count = self.active_diagnostics().iter().filter(|diagnostic| diagnostic.5 == 2).count();
         let _ = self.git_status();
         let branch = self.git_branch_cache.clone();
         let mut status_x = 177.0;
@@ -9416,7 +9417,7 @@ impl VSCodeClone {
         let problems_response = Self::hover_response(ui, problems_rect, "status-problems");
         Self::paint_hover(ui, &problems_response, problems_rect, 3, 0x14);
         if problems_response.clicked() { self.panel_visible = true; self.bottom_tab = 0; }
-        p.text(rect.left_center() + Vec2::new(status_x, 0.0), Align2::LEFT_CENTER, format!("{} {}   {} 0", icons::ERROR, problem_count, icons::WARNING), font(13.0), FG_DIM);
+        p.text(rect.left_center() + Vec2::new(status_x, 0.0), Align2::LEFT_CENTER, format!("{} {}   {} {}", icons::ERROR, problem_count, icons::WARNING, warning_count), font(13.0), FG_DIM);
         if let Ok(update) = self.update_state.lock() {
             if update.update_ready {
                 let update_rect = Rect::from_min_size(Pos2::new(rect.left() + 252.0, rect.top() + 3.0), Vec2::new(190.0, rect.height() - 6.0));

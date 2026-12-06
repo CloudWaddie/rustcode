@@ -127,6 +127,8 @@ def capture_active(path):
         out = subprocess.run(["xdotool", "getactivewindow"], env={**os.environ, "DISPLAY": DISPLAY}, stdout=subprocess.PIPE, text=True)
         wid = out.stdout.strip()
     if wid:
+        subprocess.run(["wmctrl", "-i", "-a", wid], env={**os.environ, "DISPLAY": DISPLAY}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(0.7)
         subprocess.run(["timeout", "6s", "import", "-display", DISPLAY, "-window", wid, str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
@@ -264,7 +266,7 @@ SCENARIOS = [
     ("indentation-menu", "Indentation status menu", open_file("sample.rs") + [("click", (1215, 885)), ("sleep", 0.45)]),
     ("encoding-menu", "Encoding status menu", open_file("sample.rs") + [("click", (1255, 885)), ("sleep", 0.45)]),
     ("eol-menu", "Line ending status menu", open_file("sample.rs") + [("click", (1290, 885)), ("sleep", 0.45)]),
-    ("file-picker", "Native file open dialog", [("key", "ctrl+o"), ("sleep", 2.8)]),
+    ("file-picker", "Native file open dialog", [("key", "ctrl+o"), ("sleep", 4.0)]),
     ("terminal-output", "Terminal command output", [("key", "ctrl+shift+grave"), ("click", (650, 820)), ("type", "printf 'hello terminal\\n'"), ("key", "Return"), ("sleep", 0.8)]),
     ("settings-control", "Settings control states", [("key", "ctrl+comma"), ("sleep", 0.7), ("click", (690, 160)), ("sleep", 0.45)]),
     ("color-theme-picker", "Color theme picker", [("key", "ctrl+shift+p"), ("type", "color theme"), ("key", "Return"), ("sleep", 0.8)]),

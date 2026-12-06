@@ -4336,7 +4336,7 @@ impl VSCodeClone {
             hline(&p, rect, y - 10.0, BORDER);
             p.text(Pos2::new(rect.left() + 17.0, y), Align2::CENTER_CENTER, if expanded { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT }.to_string(), font(10.5), FG_DIM);
             p.text(Pos2::new(rect.left() + 34.0, y), Align2::LEFT_CENTER, section, font(11.5), FG_DIM);
-            if expanded {
+            if expanded && section == "Breakpoints" {
                 p.text(Pos2::new(rect.right() - 22.0, y), Align2::RIGHT_CENTER, self.breakpoints.values().map(HashSet::len).sum::<usize>().to_string(), font(10.5), FG_DIM);
             }
             y += 27.0;

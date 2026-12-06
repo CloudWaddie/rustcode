@@ -119,6 +119,36 @@ fn seti_font(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("seti".into()))
 }
 
+fn default_terminal_shell() -> String {
+    #[cfg(windows)]
+    { "powershell.exe".to_string() }
+    #[cfg(not(windows))]
+    { std::env::var("SHELL").unwrap_or_else(|_| "bash".to_string()) }
+}
+
+fn terminal_shell_name(shell: &str) -> String {
+    shell.rsplit(|ch| ch == '\\' || ch == '/').next().unwrap_or(shell).trim_end_matches(".exe").to_string()
+}
+
+fn available_terminal_profiles() -> Vec<String> {
+    #[cfg(windows)]
+    {
+        let mut profiles = vec!["powershell.exe".to_string(), "cmd.exe".to_string()];
+        for shell in ["pwsh.exe", r"C:\Program Files\Git\bin\bash.exe"] {
+            if std::path::Path::new(shell).exists() || shell == "pwsh.exe" { profiles.push(shell.to_string()); }
+        }
+        profiles
+    }
+    #[cfg(not(windows))]
+    {
+        let mut profiles = Vec::new();
+        for shell in [std::env::var("SHELL").unwrap_or_else(|_| "bash".to_string()), "/bin/bash".into(), "/usr/bin/zsh".into(), "/bin/sh".into(), "/usr/bin/fish".into()] {
+            if !profiles.contains(&shell) && (std::path::Path::new(&shell).exists() || shell == "bash") { profiles.push(shell); }
+        }
+        profiles
+    }
+}
+
 struct StoredTerminal {
     child: Option<Box<dyn portable_pty::Child + Send + Sync>>,
     master: Option<Box<dyn portable_pty::MasterPty + Send>>,
@@ -128,6 +158,7 @@ struct StoredTerminal {
     cwd: PathBuf,
     size: (u16, u16),
     scrollback: usize,
+    shell: String,
 }
 
 fn seti_theme() -> &'static serde_json::Value {
@@ -1499,6 +1530,8 @@ pub struct VSCodeClone {
     terminal_mouse_right_down: bool,
     terminal_mouse_last_cell: Option<(usize, usize)>,
     terminal_sessions: Vec<Option<StoredTerminal>>,
+    terminal_shell: String,
+    terminal_profile_menu_open: bool,
     terminal_explicitly_closed: bool,
     terminal_split: bool,
     active_terminal: usize,
@@ -1897,6 +1930,8 @@ impl VSCodeClone {
             terminal_mouse_right_down: false,
             terminal_mouse_last_cell: None,
             terminal_sessions: Vec::new(),
+            terminal_shell: default_terminal_shell(),
+            terminal_profile_menu_open: false,
             terminal_explicitly_closed: false,
             terminal_split: false,
             active_terminal: 0,
@@ -8755,6 +8790,7 @@ impl VSCodeClone {
             cwd: self.terminal_cwd.clone(),
             size: self.terminal_size,
             scrollback: self.terminal_scrollback,
+            shell: self.terminal_shell.clone(),
         }
     }
 
@@ -8767,6 +8803,7 @@ impl VSCodeClone {
         self.terminal_parser = std::sync::Arc::new(std::sync::Mutex::new(vt100::Parser::new(rows.max(1), cols.max(1), 1000)));
         self.terminal_scrollback = 0;
         self.terminal_cwd = self.workspace.clone();
+        self.terminal_shell = default_terminal_shell();
     }
 
     fn store_active_terminal(&mut self) {
@@ -8790,13 +8827,20 @@ impl VSCodeClone {
         self.terminal_size = stored.size;
         self.terminal_scrollback = stored.scrollback;
         if let Ok(mut parser) = self.terminal_parser.lock() { parser.set_scrollback(self.terminal_scrollback); }
+        self.terminal_shell = stored.shell;
     }
 
     fn create_terminal(&mut self) {
+        let shell = default_terminal_shell();
+        self.create_terminal_with_shell(shell);
+    }
+
+    fn create_terminal_with_shell(&mut self, shell: String) {
         self.terminal_explicitly_closed = false;
         self.terminal_focused = true;
         self.store_active_terminal();
         self.clear_active_terminal_state();
+        self.terminal_shell = shell;
         self.active_terminal = self.terminal_sessions.len();
         self.terminal_sessions.push(None);
         self.ensure_terminal();
@@ -8867,10 +8911,7 @@ impl VSCodeClone {
                 return;
             }
         };
-        #[cfg(windows)]
-        let shell = "powershell.exe".to_string();
-        #[cfg(not(windows))]
-        let shell = std::env::var("SHELL").unwrap_or_else(|_| "bash".to_string());
+        let shell = self.terminal_shell.clone();
         let mut command = portable_pty::CommandBuilder::new(shell);
         command.cwd(&self.terminal_cwd);
         command.env("TERM", "xterm-256color");
@@ -9402,7 +9443,26 @@ impl VSCodeClone {
         if let Some(tab) = clicked_tab { self.bottom_tab = tab; }
         if self.bottom_tab == 3 {
             let new_terminal = Rect::from_center_size(Pos2::new(rect.right() - 143.0, rect.top() + 19.0), Vec2::splat(24.0));
+            let new_response = ui.interact(new_terminal, ui.id().with("terminal-new-hit"), Sense::click());
             if Self::draw_icon_button(ui, new_terminal, icons::ADD, "terminal-new", false) { self.create_terminal(); }
+            if new_response.secondary_clicked() { self.terminal_profile_menu_open = !self.terminal_profile_menu_open; }
+            if self.terminal_profile_menu_open {
+                let profiles = available_terminal_profiles();
+                let menu = Rect::from_min_size(Pos2::new(new_terminal.left() - 110.0, rect.top() + 39.0), Vec2::new(170.0, profiles.len() as f32 * 24.0 + 9.0));
+                p.rect_filled(menu, CornerRadius::same(4), PANEL_ALT);
+                p.rect_stroke(menu, CornerRadius::same(4), Stroke::new(1.0, BORDER), StrokeKind::Inside);
+                for (index, shell) in profiles.iter().enumerate() {
+                    let row = Rect::from_min_size(Pos2::new(menu.left() + 3.0, menu.top() + 4.0 + index as f32 * 24.0), Vec2::new(menu.width() - 6.0, 23.0));
+                    let response = Self::hover_response(ui, row, &format!("terminal-profile-{shell}"));
+                    Self::paint_hover(ui, &response, row, 3, 0x16);
+                    p.text(row.left_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER, terminal_shell_name(shell), font(11.0), FG);
+                    if response.clicked() {
+                        self.create_terminal_with_shell(shell.clone());
+                        self.terminal_profile_menu_open = false;
+                    }
+                }
+                if ui.input(|i| i.key_pressed(Key::Escape)) { self.terminal_profile_menu_open = false; }
+            }
             let split_terminal = Rect::from_center_size(Pos2::new(rect.right() - 113.0, rect.top() + 19.0), Vec2::splat(24.0));
             if Self::draw_icon_button(ui, split_terminal, icons::SPLIT_HORIZONTAL, "terminal-split", self.terminal_split) {
                 if self.terminal_sessions.iter().filter(|stored| stored.is_some()).count() == 0 && self.terminal_sessions.len() <= 1 {
@@ -9564,10 +9624,12 @@ impl VSCodeClone {
                 } else {
                     Self::paint_hover(ui, &response, row, 3, 0x12);
                 }
-                #[cfg(windows)]
-                let shell_name = "powershell";
-                #[cfg(not(windows))]
-                let shell_name = std::env::var("SHELL").ok().and_then(|shell| shell.rsplit('/').next().map(str::to_string)).unwrap_or_else(|| "bash".into());
+                let shell = if index == self.active_terminal {
+                    self.terminal_shell.clone()
+                } else {
+                    self.terminal_sessions.get(index).and_then(|stored| stored.as_ref()).map(|stored| stored.shell.clone()).unwrap_or_else(default_terminal_shell)
+                };
+                let shell_name = terminal_shell_name(&shell);
                 p.text(row.left_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER, format!("{}: {shell_name}", index + 1), font(11.0), if index == self.active_terminal { FG } else { FG_DIM });
                 if response.clicked() { switch_to = Some(index); }
                 let kill = Rect::from_center_size(row.right_center() + Vec2::new(-13.0, 0.0), Vec2::splat(18.0));

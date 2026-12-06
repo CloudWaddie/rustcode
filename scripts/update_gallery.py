@@ -8,12 +8,12 @@ GALLERY = ROOT / "docs" / "gallery"
 OUT = ROOT / "GALLERY.md"
 
 GROUPS = [
-    ("Workbench and navigation", {"welcome", "quick-open", "command-palette", "file-menu", "editor-context-menu", "language-menu", "split-editor"}),
-    ("Editor and language intelligence", {"markdown-editor", "rust-editor", "python-editor", "javascript-editor", "json-editor", "css-editor", "autocomplete", "markdown-preview", "find-widget", "replace-widget"}),
-    ("Workbench editors and settings", {"settings-editor", "keyboard-shortcuts"}),
-    ("Sidebars and source control", {"explorer-sidebar", "search-sidebar", "source-control-sidebar", "extensions-sidebar"}),
-    ("Panels, terminal, and debugging", {"terminal-panel", "terminal-output", "problems-panel", "output-panel", "debug-console", "debug-python", "debug-variables", "debug-call-stack"}),
-    ("File and workspace state", {"file-picker", "save-dialog", "trust-dialog", "git-pull-available", "git-ahead-behind", "git-merge-conflict", "git-clean"}),
+    ("Workbench and navigation", {"welcome", "quick-open", "command-palette", "file-menu", "editor-context-menu", "language-menu", "split-editor", "command-center", "notification-center", "zen-mode", "color-theme-picker"}),
+    ("Editor and language intelligence", {"markdown-editor", "rust-editor", "python-editor", "javascript-editor", "json-editor", "css-editor", "autocomplete", "markdown-preview", "find-widget", "replace-widget", "hover-info", "signature-help", "document-symbols", "workspace-symbols", "rename-symbol", "references-peek", "definition-peek", "code-action", "editor-selection", "multi-cursor"}),
+    ("Workbench editors and settings", {"settings-editor", "keyboard-shortcuts", "settings-control", "indentation-menu", "encoding-menu", "eol-menu", "tab-context-menu"}),
+    ("Sidebars and source control", {"explorer-sidebar", "search-sidebar", "source-control-sidebar", "extensions-sidebar", "explorer-context-menu"}),
+    ("Panels, terminal, and debugging", {"terminal-panel", "terminal-output", "problems-panel", "output-panel", "debug-console", "debug-python", "debug-stepped", "debug-variables", "debug-call-stack"}),
+    ("File and workspace state", {"file-picker", "save-dialog", "trust-dialog", "git-pull-available", "git-ahead", "git-dirty", "git-staged", "git-merge-conflict", "git-clean"}),
 ]
 
 

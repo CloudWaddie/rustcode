@@ -3308,6 +3308,12 @@ impl VSCodeClone {
                 Self::paint_hover(ui, &response, row_rect, 4, 0x14);
             }
             let indent = 18.0 + row.depth as f32 * 14.0;
+            if self.custom_setting("workbench.tree.renderIndentGuides", true) && row.depth > 0 {
+                for guide in 1..=row.depth {
+                    let x = row_rect.left() + 18.0 + (guide - 1) as f32 * 14.0;
+                    p.line_segment([Pos2::new(x, row_rect.top() + 2.0), Pos2::new(x, row_rect.bottom() - 2.0)], Stroke::new(1.0, Color32::from_white_alpha(10)));
+                }
+            }
             if row.is_dir {
                 let expanded = self.expanded.contains(&row.path);
                 p.text(Pos2::new(row_rect.left() + indent, row_rect.center().y), Align2::CENTER_CENTER, if expanded { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT }.to_string(), font(10.5), FG_DIM);

@@ -7213,6 +7213,10 @@ impl eframe::App for VSCodeClone {
         if let Some(path) = self.pending_workspace.take() {
             *self = VSCodeClone::new(path);
         }
+        for file in ctx.input(|i| i.raw.dropped_files.clone()) {
+            let path = file.path();
+            if path.is_file() { self.open_file(path.to_path_buf()); }
+        }
         let focus_right = self.editor_split && self.focused_editor_group == 1;
         if focus_right { self.swap_editor_groups(); }
         self.handle_keys(ctx);

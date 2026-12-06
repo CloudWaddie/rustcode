@@ -690,8 +690,43 @@ impl VSCodeClone {
             completion_selected: 0,
             completion_explicit: false,
         };
+        app.load_user_settings();
         app.load_workspace_state();
         app
+    }
+
+    fn settings_file() -> Option<PathBuf> {
+        let home = std::env::var_os("HOME")?;
+        Some(PathBuf::from(home).join(".config/rust-code/settings.json"))
+    }
+
+    fn load_user_settings(&mut self) {
+        let Some(file) = Self::settings_file() else { return; };
+        let Ok(text) = fs::read_to_string(file) else { return; };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&strip_jsonc(&text)) else { return; };
+        self.minimap_enabled = value.get("editor.minimap.enabled").and_then(serde_json::Value::as_bool).unwrap_or(self.minimap_enabled);
+        self.inlay_hints_enabled = value.get("editor.inlayHints.enabled").and_then(serde_json::Value::as_bool).unwrap_or(self.inlay_hints_enabled);
+        self.line_numbers_enabled = value.get("editor.lineNumbers").and_then(serde_json::Value::as_str).map(|value| value != "off").unwrap_or(self.line_numbers_enabled);
+        self.auto_save = value.get("files.autoSave").and_then(serde_json::Value::as_str).map(|value| value != "off").unwrap_or(self.auto_save);
+    }
+
+    fn save_user_settings(&self) {
+        let Some(file) = Self::settings_file() else { return; };
+        if let Some(parent) = file.parent() { let _ = fs::create_dir_all(parent); }
+        let value = serde_json::json!({
+            "editor.minimap.enabled": self.minimap_enabled,
+            "editor.inlayHints.enabled": self.inlay_hints_enabled,
+            "editor.lineNumbers": if self.line_numbers_enabled { "on" } else { "off" },
+            "files.autoSave": if self.auto_save { "afterDelay" } else { "off" },
+            "workbench.colorTheme": "2026 Dark",
+        });
+        if let Ok(text) = serde_json::to_string_pretty(&value) { let _ = fs::write(file, text); }
+    }
+
+    fn open_user_settings_json(&mut self) {
+        let Some(file) = Self::settings_file() else { return; };
+        if !file.exists() { self.save_user_settings(); }
+        self.open_file(file);
     }
 
     fn state_file(&self) -> Option<PathBuf> {
@@ -2388,6 +2423,7 @@ impl VSCodeClone {
                         "editor.inlayHints.enabled" => self.inlay_hints_enabled = !self.inlay_hints_enabled,
                         _ => self.auto_save = !self.auto_save,
                     }
+                    self.save_user_settings();
                 }
             }
             y += 59.0;
@@ -4169,6 +4205,7 @@ Log (Extension Host): No extension host running".to_string(),
                 ("References: Find All References", "find-references"),
                 ("Rename Symbol", "rename-symbol"),
                 ("Preferences: Open Settings", "settings"),
+                ("Preferences: Open User Settings (JSON)", "settings-json"),
                 ("Terminal: Create New Terminal", "terminal"),
                 ("Markdown: Open Preview", "markdown-preview"),
                 ("Find", "find"),
@@ -4271,6 +4308,7 @@ Log (Extension Host): No extension host running".to_string(),
                 "build-task" => self.run_build_task(),
                 "extensions" => { self.activity = Activity::Extensions; self.sidebar_visible = true; }
                 "settings" => self.open_settings(),
+                "settings-json" => self.open_user_settings_json(),
                 "format-document" => self.format_active_document(),
                 "go-definition" => self.go_to_definition(),
                 "find-references" => self.find_references(),

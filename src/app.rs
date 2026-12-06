@@ -4053,19 +4053,49 @@ impl VSCodeClone {
         } else {
             let input_rect = Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - 28.0), rect.max);
             let body = Rect::from_min_max(Pos2::new(rect.left(), rect.top() + 38.0), Pos2::new(rect.right(), input_rect.top()));
-            let body_text = match self.bottom_tab {
-                0 => {
-                    let diagnostics = self.active_diagnostics();
-                    if diagnostics.is_empty() { "No problems have been detected in the workspace.".to_string() } else {
-                        diagnostics.iter().take(12).map(|(line, col, _, _, message, _)| format!("{} [Ln {}, Col {}]", message, line + 1, col + 1)).collect::<Vec<_>>().join("\n")
+            if self.bottom_tab == 0 {
+                let mut problems: Vec<(PathBuf, usize, usize, String, u64)> = Vec::new();
+                for (path, diagnostics) in &self.lsp_diagnostics {
+                    for (line, col, _, _, message, severity) in diagnostics {
+                        problems.push((path.clone(), *line, *col, message.clone(), *severity));
                     }
                 }
-                1 => "Log (Window): Ready
+                problems.sort_by_key(|(path, line, col, _, _)| (path.clone(), *line, *col));
+                if problems.is_empty() {
+                    p.text(body.left_top() + Vec2::new(18.0, 8.0), Align2::LEFT_TOP, "No problems have been detected in the workspace.", mono(11.5), FG_DIM);
+                } else {
+                    let mut y = body.top() + 5.0;
+                    let mut open_problem = None;
+                    for (index, (path, line, col, message, severity)) in problems.iter().take(14).enumerate() {
+                        let row = Rect::from_min_size(Pos2::new(body.left() + 5.0, y), Vec2::new(body.width() - 10.0, 20.0));
+                        let response = Self::hover_response(ui, row, &format!("problem-{index}"));
+                        Self::paint_hover(ui, &response, row, 2, 0x10);
+                        let color = if *severity == 1 { Color32::from_rgb(0xe5, 0x14, 0x28) } else { Color32::from_rgb(0xe5, 0xba, 0x7d) };
+                        let relative = path.strip_prefix(&self.workspace).unwrap_or(path).to_string_lossy();
+                        p.text(row.left_center() + Vec2::new(13.0, 0.0), Align2::CENTER_CENTER, if *severity == 1 { icons::ERROR } else { icons::WARNING }.to_string(), font(10.5), color);
+                        p.text(row.left_center() + Vec2::new(31.0, 0.0), Align2::LEFT_CENTER, message.chars().take(72).collect::<String>(), font(10.5), FG);
+                        p.text(row.right_center() + Vec2::new(-12.0, 0.0), Align2::RIGHT_CENTER, format!("{} [{}, {}]", relative, line + 1, col + 1), font(10.0), FG_DIM);
+                        if response.clicked() { open_problem = Some((path.clone(), *line, *col)); }
+                        y += 20.0;
+                    }
+                    if let Some((path, line, col)) = open_problem {
+                        self.open_file(path);
+                        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                            tab.cursor_line = line;
+                            tab.cursor_col = col;
+                        }
+                        self.editor_scroll_target = Some((line as f32 * LINE_H - 95.0).max(0.0));
+                    }
+                }
+            } else {
+                let body_text = match self.bottom_tab {
+                    1 => "Log (Window): Ready
 Log (Extension Host): No extension host running".to_string(),
-                2 => "Debug console is ready. Start a debug session to evaluate expressions.".to_string(),
-                _ => "No ports are currently forwarded.".to_string(),
-            };
-            p.text(body.left_top() + Vec2::new(18.0, 8.0), Align2::LEFT_TOP, body_text, mono(11.5), FG_DIM);
+                    2 => "Debug console is ready. Start a debug session to evaluate expressions.".to_string(),
+                    _ => "No ports are currently forwarded.".to_string(),
+                };
+                p.text(body.left_top() + Vec2::new(18.0, 8.0), Align2::LEFT_TOP, body_text, mono(11.5), FG_DIM);
+            }
         }
     }
 

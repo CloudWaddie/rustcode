@@ -10077,73 +10077,37 @@ impl VSCodeClone {
     }
 
     fn open_save_as_picker(&mut self) {
-        #[cfg(target_os = "linux")]
-        if crate::quiet_command("kdialog").arg("--version").output().is_ok() {
-            let (tx, rx) = std::sync::mpsc::channel();
-            let start = self.workspace.clone();
-            std::thread::spawn(move || {
-                if let Ok(output) = crate::quiet_command("kdialog")
-                    .arg("--getsavefilename")
-                    .arg(start)
-                    .output()
-                {
-                    if output.status.success() {
-                        let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                        if !path.is_empty() { let _ = tx.send(path); }
-                    }
-                }
-            });
-            self.save_as_rx = Some(rx);
-        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let start = self.workspace.clone();
+        let file_name = self.tabs.get(self.active_tab).map(|tab| tab.title.clone()).unwrap_or_else(|| "untitled".into());
+        std::thread::spawn(move || {
+            if let Some(path) = rfd::FileDialog::new().set_directory(&start).set_file_name(&file_name).save_file() {
+                let _ = tx.send(path.to_string_lossy().to_string());
+            }
+        });
+        self.save_as_rx = Some(rx);
     }
 
     fn open_file_picker(&mut self) {
-        #[cfg(target_os = "linux")]
-        if crate::quiet_command("kdialog").arg("--version").output().is_ok() {
-            let (tx, rx) = std::sync::mpsc::channel();
-            let start = self.workspace.clone();
-            std::thread::spawn(move || {
-                if let Ok(output) = crate::quiet_command("kdialog")
-                    .arg("--getopenfilename")
-                    .arg(start)
-                    .output()
-                {
-                    if output.status.success() {
-                        let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                        if !path.is_empty() { let _ = tx.send(path); }
-                    }
-                }
-            });
-            self.file_picker_rx = Some(rx);
-            return;
-        }
-        self.command_palette = true;
-        self.command_query.clear();
-        self.command_selected = 0;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let start = self.workspace.clone();
+        std::thread::spawn(move || {
+            if let Some(path) = rfd::FileDialog::new().set_directory(&start).pick_file() {
+                let _ = tx.send(path.to_string_lossy().to_string());
+            }
+        });
+        self.file_picker_rx = Some(rx);
     }
 
     fn open_folder_picker(&mut self) {
-        #[cfg(target_os = "linux")]
-        if crate::quiet_command("kdialog").arg("--version").output().is_ok() {
-            let (tx, rx) = std::sync::mpsc::channel();
-            let start = self.workspace.clone();
-            std::thread::spawn(move || {
-                if let Ok(output) = crate::quiet_command("kdialog")
-                    .arg("--getexistingdirectory")
-                    .arg(start)
-                    .output()
-                {
-                    if output.status.success() {
-                        let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                        if !path.is_empty() { let _ = tx.send(path); }
-                    }
-                }
-            });
-            self.folder_picker_rx = Some(rx);
-            return;
-        }
-        self.folder_dialog_open = true;
-        self.folder_path_input = self.workspace.to_string_lossy().to_string();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let start = self.workspace.clone();
+        std::thread::spawn(move || {
+            if let Some(path) = rfd::FileDialog::new().set_directory(&start).pick_folder() {
+                let _ = tx.send(path.to_string_lossy().to_string());
+            }
+        });
+        self.folder_picker_rx = Some(rx);
     }
 
     fn notify(&mut self, message: impl Into<String>) {

@@ -2898,8 +2898,11 @@ impl VSCodeClone {
             }
             let viewport_y = minimap.top() + (self.editor_scroll / LINE_H) * 2.0;
             let viewport_h = (rect.height() / LINE_H) * 2.0;
-            p.rect_filled(Rect::from_min_size(Pos2::new(minimap.left(), viewport_y), Vec2::new(minimap.width(), viewport_h)), CornerRadius::ZERO, Color32::from_white_alpha(8));
-            p.rect_stroke(Rect::from_min_size(Pos2::new(minimap.left(), viewport_y), Vec2::new(minimap.width(), viewport_h)), CornerRadius::ZERO, Stroke::new(1.0, Color32::from_white_alpha(15)), StrokeKind::Inside);
+            let viewport_rect = Rect::from_min_size(Pos2::new(minimap.left(), viewport_y), Vec2::new(minimap.width(), viewport_h));
+            if ui.interact(minimap, ui.id().with("minimap-hover"), Sense::hover()).hovered() {
+                p.rect_filled(viewport_rect, CornerRadius::ZERO, Color32::from_white_alpha(5));
+                p.rect_stroke(viewport_rect, CornerRadius::ZERO, Stroke::new(1.0, Color32::from_white_alpha(10)), StrokeKind::Inside);
+            }
             if let Some(path) = tab.path.as_ref() {
                 if let Some(diagnostics) = self.lsp_diagnostics.get(path) {
                     for (line, _, _, _, _, severity) in diagnostics {

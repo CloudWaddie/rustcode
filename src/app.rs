@@ -12021,20 +12021,57 @@ impl VSCodeClone {
         let Some((tab_index, pos)) = self.tab_menu else { return; };
         if ui.input(|i| i.key_pressed(Key::Escape)) { self.tab_menu = None; return; }
         let pinned = self.tabs.get(tab_index).is_some_and(|tab| tab.pinned);
-        let entries = [("Close", "close"), (if pinned { "Unpin" } else { "Pin" }, "pin"), ("Close Others", "close-others"), ("Close to the Right", "close-right"), ("Close All", "close-all"), ("Copy Path", "copy-path"), ("Copy Relative Path", "copy-relative-path"), ("Reveal in Explorer", "reveal")];
-        let width = 205.0;
-        let height = entries.len() as f32 * 25.0 + 10.0;
+        let has_right = tab_index + 1 < self.tabs.len();
+        let entries: Vec<(&str, &str, &str, bool)> = vec![
+            ("Close", "close", "Ctrl+W", true),
+            ("Close Others", "close-others", "", true),
+            ("Close to the Right", "close-right", "", has_right),
+            ("Close Saved", "close-saved", "Ctrl+K U", true),
+            ("Close All", "close-all", "Ctrl+K W", true),
+            ("", "sep", "", false),
+            ("Copy Path", "copy-path", "Ctrl+Alt+C", true),
+            ("Copy Relative Path", "copy-relative-path", "Ctrl+Shift+Alt+C", true),
+            ("", "sep", "", false),
+            ("Reopen Editor With...", "reopen-with", "", true),
+            ("Add File to Chat", "add-to-chat", "", true),
+            ("", "sep", "", false),
+            ("Open Containing Folder", "open-containing", "Ctrl+Alt+R", true),
+            ("Reveal in Explorer View", "reveal", "", true),
+            ("", "sep", "", false),
+            ("Keep Open", "keep-open", "Ctrl+K Enter", false),
+            (if pinned { "Unpin" } else { "Pin" }, "pin", "Ctrl+K Shift+Enter", true),
+            ("", "sep", "", false),
+            ("Split Right", "split-right", "Ctrl+\\", true),
+            ("Split & Move", "split-move", "", true),
+            ("", "sep", "", false),
+            ("Move into New Window", "move-new-window", "", false),
+            ("Copy into New Window", "copy-new-window", "Ctrl+K O", false),
+        ];
+        let width = 235.0;
+        let height = entries.len() as f32 * 23.0 + 10.0;
         let menu_rect = Rect::from_min_size(Pos2::new(pos.x.min(root.right() - width - 8.0), pos.y.min(root.bottom() - height - 8.0)), Vec2::new(width, height));
         let p = ui.painter().clone();
         p.rect_filled(menu_rect, CornerRadius::same(4), Color32::from_rgb(0x25, 0x26, 0x27));
         p.rect_stroke(menu_rect, CornerRadius::same(4), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
         let mut action = None;
-        for (index, (label, id)) in entries.iter().enumerate() {
-            let row = Rect::from_min_size(Pos2::new(menu_rect.left() + 4.0, menu_rect.top() + 5.0 + index as f32 * 25.0), Vec2::new(width - 8.0, 24.0));
+        for (index, (label, id, keybinding, enabled)) in entries.iter().enumerate() {
+            let row_y = menu_rect.top() + 5.0 + index as f32 * 23.0;
+            if *id == "sep" {
+                p.line_segment([Pos2::new(menu_rect.left() + 10.0, row_y + 11.0), Pos2::new(menu_rect.right() - 10.0, row_y + 11.0)], Stroke::new(1.0, BORDER()));
+                continue;
+            }
+            let row = Rect::from_min_size(Pos2::new(menu_rect.left() + 4.0, row_y), Vec2::new(width - 8.0, 22.0));
             let response = Self::hover_response(ui, row, &format!("tab-menu-{id}"));
-            Self::paint_hover(ui, &response, row, 3, 0x14);
-            p.text(row.left_center() + Vec2::new(12.0, 0.0), Align2::LEFT_CENTER, *label, font(11.5), FG());
-            if response.clicked() { action = Some(*id); }
+            if *enabled { Self::paint_hover(ui, &response, row, 3, 0x14); }
+            let color = if *enabled { FG() } else { FG_DISABLED() };
+            p.text(row.left_center() + Vec2::new(12.0, 0.0), Align2::LEFT_CENTER, *label, font(11.5), color);
+            if !keybinding.is_empty() {
+                p.text(row.right_center() + Vec2::new(-10.0, 0.0), Align2::RIGHT_CENTER, *keybinding, font(9.5), FG_DIM());
+            }
+            if *id == "split-move" {
+                p.text(row.right_center() + Vec2::new(-8.0, 0.0), Align2::RIGHT_CENTER, icons::CHEVRON_RIGHT.to_string(), font(9.5), color);
+            }
+            if response.clicked() && *enabled { action = Some(*id); }
         }
         if let Some(action) = action {
             match action {
@@ -12054,6 +12091,29 @@ impl VSCodeClone {
                         ui.ctx().copy_text(relative);
                     }
                 }
+                "close-saved" => {
+                    let dirty: HashSet<usize> = self.tabs.iter().enumerate().filter(|(_, tab)| tab.content != tab.saved).map(|(index, _)| index).collect();
+                    let mut index = self.tabs.len();
+                    while index > 0 {
+                        index -= 1;
+                        if !dirty.contains(&index) { self.close_tab(index); }
+                    }
+                }
+                "open-containing" => {
+                    if let Some(path) = self.tabs.get(tab_index).and_then(|tab| tab.path.clone()) {
+                        if let Some(parent) = path.parent() {
+                            #[cfg(all(unix, not(target_os = "macos")))]
+                            let _ = crate::quiet_command("xdg-open").arg(parent).spawn();
+                            #[cfg(target_os = "macos")]
+                            let _ = crate::quiet_command("open").arg(parent).spawn();
+                            #[cfg(windows)]
+                            let _ = crate::quiet_command("explorer").arg(parent).spawn();
+                        }
+                    }
+                }
+                "split-right" | "split-move" => self.toggle_editor_split(),
+                "keep-open" => {}
+                "reopen-with" | "add-to-chat" | "move-new-window" | "copy-new-window" => {}
                 "reveal" => {
                     if let Some(path) = self.tabs.get(tab_index).and_then(|tab| tab.path.clone()) {
                         self.reveal_in_explorer(&path);

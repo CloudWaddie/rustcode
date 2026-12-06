@@ -2113,6 +2113,7 @@ pub struct VSCodeClone {
     settings_auto_save_menu_open: bool,
     auto_save_delay: u64,
     editor_focused_before: bool,
+    palette_open_before: bool,
     window_focused_before: bool,
     format_on_save: bool,
     tab_size: usize,
@@ -2592,6 +2593,7 @@ impl VSCodeClone {
             settings_auto_save_menu_open: false,
             auto_save_delay: 1000,
             editor_focused_before: false,
+            palette_open_before: false,
             window_focused_before: false,
             format_on_save: false,
             tab_size: 4,
@@ -15290,6 +15292,8 @@ impl eframe::App for VSCodeClone {
             }
             if self.tabs.iter().all(|tab| !tab.dirty()) { self.last_edit_at = None; }
         }
+        if self.palette_open_before && !self.command_palette && self.active_tab < self.tabs.len() { self.editor_focus_request = true; }
+        self.palette_open_before = self.command_palette;
         self.editor_focused_before = self.editor_focused;
         self.window_focused_before = window_focused;
         if focus_right { self.swap_editor_groups(); }

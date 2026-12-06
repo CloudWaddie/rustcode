@@ -4047,7 +4047,7 @@ impl VSCodeClone {
                 }
                 results.sort();
                 results.dedup();
-                self.reference_results = Some(results);
+                self.reference_results = if results.is_empty() { None } else { Some(results) };
                 self.lsp_references_request = None;
             }
             if let Some((request_id, _)) = self.lsp_definition_request {

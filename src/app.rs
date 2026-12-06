@@ -1596,6 +1596,7 @@ impl VSCodeClone {
                         };
                     }
                     if modifiers.ctrl && !modifiers.shift && *key == Key::P { palette = true; }
+                    if modifiers.ctrl && modifiers.alt && *key == Key::I { self.chat_visible = !self.chat_visible; }
                     if modifiers.ctrl && *key == Key::B { sidebar = true; }
                     if modifiers.ctrl && *key == Key::J { panel = true; }
                     if modifiers.ctrl && *key == Key::W { close = true; }

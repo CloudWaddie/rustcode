@@ -578,6 +578,7 @@ pub struct VSCodeClone {
     lsp_last_completion: Option<(PathBuf, usize, usize)>,
     lsp_completions: Vec<(String, &'static str)>,
     lsp_completion_edits: HashMap<String, String>,
+    lsp_completion_docs: HashMap<String, String>,
     lsp_diagnostics: HashMap<PathBuf, Vec<(usize, usize, usize, usize, String, u64)>>,
     lsp_hover_request: Option<(u64, PathBuf, usize, usize)>,
     lsp_hover_last: Option<(PathBuf, usize, usize)>,
@@ -771,6 +772,7 @@ impl VSCodeClone {
             lsp_last_completion: None,
             lsp_completions: Vec::new(),
             lsp_completion_edits: HashMap::new(),
+            lsp_completion_docs: HashMap::new(),
             lsp_diagnostics: HashMap::new(),
             lsp_hover_request: None,
             lsp_hover_last: None,
@@ -3492,6 +3494,23 @@ impl VSCodeClone {
                             completion_apply = Some((*popup_prefix_start, *popup_cursor_byte, item.clone()));
                         }
                     }
+                    if let Some((item, _)) = items.get(self.completion_selected) {
+                        let documentation = self.lsp_completion_docs.get(item).cloned()
+                            .or_else(|| completion_documentation(item).map(|(signature, documentation)| format!("{signature}
+{documentation}")));
+                        if let Some(documentation) = documentation.filter(|text| !text.is_empty()) {
+                            let lines: Vec<String> = documentation.lines().map(str::to_string).collect();
+                            let doc_width = 315.0;
+                            let doc_height = 20.0 + lines.len().min(8) as f32 * 16.0;
+                            let doc_x = (popup.right() + 5.0).min(rect.right() - doc_width - 8.0);
+                            let doc_rect = Rect::from_min_size(Pos2::new(doc_x, popup.top()), Vec2::new(doc_width, doc_height));
+                            p.rect_filled(doc_rect, CornerRadius::same(4), Color32::from_rgb(0x25, 0x26, 0x27));
+                            p.rect_stroke(doc_rect, CornerRadius::same(4), Stroke::new(1.0, BORDER), StrokeKind::Inside);
+                            for (line_index, line) in lines.iter().take(8).enumerate() {
+                                p.text(doc_rect.left_top() + Vec2::new(10.0, 13.0 + line_index as f32 * 16.0), Align2::LEFT_CENTER, line.chars().take(58).collect::<String>(), if line_index == 0 { mono(10.5) } else { font(10.0) }, if line_index == 0 { EDITOR_FG } else { FG_DIM });
+                            }
+                        }
+                    }
                 }
                 if let Some((start, end, item)) = completion_apply {
                     let raw_item = self.lsp_completion_edits.get(&item).cloned().unwrap_or(item);
@@ -3729,6 +3748,7 @@ impl VSCodeClone {
                 if id == Some(request_id) {
                     let mut items = Vec::new();
                     let mut edits = HashMap::new();
+                    let mut docs = HashMap::new();
                     let result = message.get("result").cloned().unwrap_or(serde_json::Value::Null);
                     let list = if result.is_array() { result.as_array().cloned().unwrap_or_default() } else { result.get("items").and_then(serde_json::Value::as_array).cloned().unwrap_or_default() };
                     for item in list {
@@ -3743,11 +3763,18 @@ impl VSCodeClone {
                             .or_else(|| item.get("insertText").and_then(serde_json::Value::as_str))
                             .unwrap_or(label);
                         edits.insert(label.to_string(), insert_text.to_string());
+                        let documentation = item.get("documentation").cloned().unwrap_or(serde_json::Value::Null);
+                        let documentation = plain_hover_text(&lsp_markup_text(&documentation));
+                        let detail = item.get("detail").and_then(serde_json::Value::as_str).unwrap_or("");
+                        let text = if documentation.is_empty() { detail.to_string() } else if detail.is_empty() { documentation } else { format!("{detail}
+{documentation}") };
+                        if !text.is_empty() { docs.insert(label.to_string(), text); }
                         items.push((label.to_string(), kind));
                         if items.len() >= 30 { break; }
                     }
                     self.lsp_completions = items;
                     self.lsp_completion_edits = edits;
+                    self.lsp_completion_docs = docs;
                     self.lsp_completion_request = None;
                 }
             }

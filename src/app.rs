@@ -454,6 +454,8 @@ pub struct VSCodeClone {
     command_palette: bool,
     confirm_close: Option<usize>,
     notifications: Vec<(String, std::time::Instant)>,
+    notification_history: Vec<String>,
+    notification_center_open: bool,
     command_query: String,
     command_selected: usize,
     search_query: String,
@@ -644,6 +646,8 @@ impl VSCodeClone {
             command_palette: false,
             confirm_close: None,
             notifications: Vec::new(),
+            notification_history: Vec::new(),
+            notification_center_open: false,
             command_query: String::new(),
             command_selected: 0,
             search_query: String::new(),
@@ -1474,6 +1478,7 @@ impl VSCodeClone {
         self.draw_trust_dialog(ui, rect);
         self.draw_language_menu(ui, rect);
         self.draw_notifications(ui, rect);
+        self.draw_notification_center(ui, rect);
     }
 
     fn draw_titlebar(&mut self, ui: &mut Ui, rect: Rect) {
@@ -4279,7 +4284,9 @@ Log (Extension Host): No extension host running".to_string(),
             (t.cursor_line + 1, t.cursor_col + 1, lang)
         }).unwrap_or((1, 1, String::new()));
         let bell = Rect::from_center_size(rect.right_center() + Vec2::new(-26.0, 0.0), Vec2::splat(26.0));
-        Self::draw_icon_button(ui, bell, icons::BELL, "status-bell", false);
+        if Self::draw_icon_button(ui, bell, icons::BELL, "status-bell", false) {
+            self.notification_center_open = !self.notification_center_open;
+        }
         let copilot_rect = Rect::from_center_size(rect.right_center() + Vec2::new(-57.0, 0.0), Vec2::splat(25.0));
         let copilot_response = Self::hover_response(ui, copilot_rect, "status-copilot");
         Self::paint_hover(ui, &copilot_response, copilot_rect, 3, 0x14);
@@ -4758,7 +4765,10 @@ Log (Extension Host): No extension host running".to_string(),
     }
 
     fn notify(&mut self, message: impl Into<String>) {
-        self.notifications.push((message.into(), std::time::Instant::now()));
+        let message = message.into();
+        self.notification_history.push(message.clone());
+        self.notification_history.truncate(30);
+        self.notifications.push((message, std::time::Instant::now()));
         self.notifications.truncate(4);
     }
 
@@ -4787,6 +4797,32 @@ Log (Extension Host): No extension host running".to_string(),
             self.language_menu_open = false;
         }
         if ui.input(|i| i.key_pressed(Key::Escape)) { self.language_menu_open = false; }
+    }
+
+    fn draw_notification_center(&mut self, ui: &mut Ui, root: Rect) {
+        if !self.notification_center_open { return; }
+        let width = 320.0;
+        let height = 260.0;
+        let rect = Rect::from_min_size(Pos2::new(root.right() - width - 18.0, root.bottom() - height - 34.0), Vec2::new(width, height));
+        let p = ui.painter().clone();
+        p.rect_filled(rect, CornerRadius::same(5), PANEL_ALT);
+        p.rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, BORDER), StrokeKind::Inside);
+        p.text(rect.left_top() + Vec2::new(14.0, 19.0), Align2::LEFT_CENTER, "Notifications", bold(12.0), FG);
+        let clear = Rect::from_min_size(Pos2::new(rect.right() - 70.0, rect.top() + 7.0), Vec2::new(56.0, 22.0));
+        if Self::text_button(ui, clear, "Clear", "clear-notifications", false) {
+            self.notification_history.clear();
+            self.notifications.clear();
+        }
+        if self.notification_history.is_empty() {
+            p.text(rect.left_top() + Vec2::new(14.0, 52.0), Align2::LEFT_CENTER, "No new notifications", font(11.0), FG_DIM);
+        } else {
+            let mut y = rect.top() + 45.0;
+            for message in self.notification_history.iter().rev().take(9) {
+                p.text(Pos2::new(rect.left() + 14.0, y), Align2::LEFT_CENTER, message.chars().take(48).collect::<String>(), font(10.5), FG);
+                y += 22.0;
+            }
+        }
+        if ui.input(|i| i.key_pressed(Key::Escape)) { self.notification_center_open = false; }
     }
 
     fn draw_notifications(&mut self, ui: &mut Ui, root: Rect) {

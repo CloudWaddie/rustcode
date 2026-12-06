@@ -4061,6 +4061,29 @@ impl VSCodeClone {
                         }
                     }
                 }
+                if !tab.welcome && !tab.settings_ui && !tab.keybindings_ui {
+                    let char_w = ui.fonts_mut(|f| f.glyph_width(&mono(14.0), 'm'));
+                    for (line, text) in tab.content.lines().enumerate().skip(first_line).take((rect.height() / LINE_H) as usize + 3) {
+                        let chars: Vec<char> = text.chars().collect();
+                        for col in 0..chars.len() {
+                            if chars[col] != '#' { continue; }
+                            let hex_len = if col + 7 <= chars.len() && chars[col + 1..col + 7].iter().all(|ch| ch.is_ascii_hexdigit()) { 6 }
+                                else if col + 4 <= chars.len() && chars[col + 1..col + 4].iter().all(|ch| ch.is_ascii_hexdigit()) { 3 } else { continue; };
+                            let hex: String = chars[col + 1..col + 1 + hex_len].iter().collect();
+                            let parse = |start, len| u8::from_str_radix(&hex[start..start + len], 16).unwrap_or(0);
+                            let (r, g, b) = if hex_len == 6 { (parse(0, 2), parse(2, 2), parse(4, 2)) } else {
+                                (parse(0, 1) * 17, parse(1, 1) * 17, parse(2, 1) * 17)
+                            };
+                            let x = rect.left() + gutter_w + col as f32 * char_w - 10.0;
+                            let y = rect.top() + line as f32 * LINE_H - self.editor_scroll + LINE_H * 0.5;
+                            if y > rect.top() && y < rect.bottom() && x > rect.left() + gutter_w - 2.0 {
+                                let swatch = Rect::from_center_size(Pos2::new(x, y), Vec2::splat(7.0));
+                                p.rect_filled(swatch, CornerRadius::same(1), Color32::from_rgb(r, g, b));
+                                p.rect_stroke(swatch, CornerRadius::same(1), Stroke::new(1.0, BORDER), StrokeKind::Inside);
+                            }
+                        }
+                    }
+                }
                 for (hint_line, hint_col, hint_text) in visible_inlay_hints.iter().take(if self.inlay_hints_enabled { 80 } else { 0 }) {
                     let char_w = ui.fonts_mut(|f| f.glyph_width(&mono(14.0), 'm'));
                     let x = rect.left() + gutter_w + *hint_col as f32 * char_w + 2.0;

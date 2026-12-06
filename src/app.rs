@@ -12446,7 +12446,7 @@ fn highlight_job(text: &str, extension: &str) -> egui::text::LayoutJob {
                     let (a, b) = (pair[0], pair[1]);
                     if a >= b { continue; }
                     let in_code = code_spans.iter().any(|(ca, cb)| a >= *ca && b <= *cb);
-                    let inline = inline_spans.iter().find(|(sa, sb, _, _, _)| a >= *sa && b <= *sb);
+                    let inline = inline_spans.iter().filter(|(sa, sb, _, _, _)| a >= *sa && b <= *sb).min_by_key(|(sa, sb, _, _, _)| sb - sa);
                     let bold_span = inline.map(|(_, _, bold, _, _)| *bold).unwrap_or(false);
                     let italic_span = inline.map(|(_, _, _, italic, _)| *italic).unwrap_or(false);
                     let strike_span = inline.map(|(_, _, _, _, strike)| *strike).unwrap_or(false);
@@ -12759,27 +12759,64 @@ fn push_section_with_format(job: &mut egui::text::LayoutJob, start: usize, end: 
 }
 
 fn markdown_inline_spans(content: &str) -> Vec<(usize, usize, bool, bool, bool)> {
-    let mut spans = Vec::new();
-    let delimiters: [(&str, bool, bool, bool); 5] = [("**", true, false, false), ("__", true, false, false), ("~~", false, false, true), ("*", false, true, false), ("_", false, true, false)];
-    let mut cursor = 0usize;
-    while cursor < content.len() {
-        let mut matched = false;
-        for (delimiter, bold, italic, strike) in delimiters {
-            if !content[cursor..].starts_with(delimiter) { continue; }
-            let inner_start = cursor + delimiter.len();
-            if inner_start >= content.len() { break; }
-            if let Some(close_rel) = content[inner_start..].find(delimiter) {
-                let close = inner_start + close_rel;
-                if close > inner_start {
-                    let end = close + delimiter.len();
-                    spans.push((cursor, end, bold, italic, strike));
-                    cursor = end;
-                    matched = true;
+    fn collect(content: &str, start: usize, end: usize, bold: bool, italic: bool, strike: bool, depth: usize, spans: &mut Vec<(usize, usize, bool, bool, bool)>) {
+        if depth > 8 { return; }
+        let delimiters: [(&str, bool, bool, bool); 5] = [("**", true, false, false), ("__", true, false, false), ("~~", false, false, true), ("*", false, true, false), ("_", false, true, false)];
+        let mut cursor = start;
+        while cursor < end {
+            let mut opener = None;
+            for (delimiter, add_bold, add_italic, add_strike) in delimiters {
+                if cursor + delimiter.len() <= end && content[cursor..end].starts_with(delimiter) {
+                    opener = Some((delimiter, add_bold, add_italic, add_strike));
                     break;
                 }
             }
+            let Some((delimiter, add_bold, add_italic, add_strike)) = opener else {
+                cursor += 1;
+                continue;
+            };
+            let inner_start = cursor + delimiter.len();
+            if inner_start >= end { break; }
+            let Some(close_rel) = content[inner_start..end].find(delimiter) else {
+                cursor = inner_start;
+                continue;
+            };
+            let close = inner_start + close_rel;
+            if close == inner_start {
+                cursor = inner_start;
+                continue;
+            }
+            let span_end = close + delimiter.len();
+            let next_bold = bold || add_bold;
+            let next_italic = italic || add_italic;
+            let next_strike = strike || add_strike;
+            spans.push((cursor, span_end, next_bold, next_italic, next_strike));
+            collect(content, inner_start, close, next_bold, next_italic, next_strike, depth + 1, spans);
+            cursor = span_end;
         }
-        if !matched { cursor += 1; }
     }
+    let mut spans = Vec::new();
+    collect(content, 0, content.len(), false, false, false, 0, &mut spans);
+    spans.sort_unstable_by_key(|(start, end, _, _, _)| (*start, usize::MAX - (*end - *start)));
     spans
+}
+
+#[cfg(test)]
+mod markdown_style_tests {
+    use super::markdown_inline_spans;
+
+    #[test]
+    fn parses_inline_markdown_styles() {
+        let spans = markdown_inline_spans("Normal **bold** *italic* ~~strike~~");
+        assert!(spans.iter().any(|(a, b, bold, _, _)| *bold && &"Normal **bold** *italic* ~~strike~~"[*a..*b] == "**bold**"));
+        assert!(spans.iter().any(|(a, b, _, italic, _)| *italic && &"Normal **bold** *italic* ~~strike~~"[*a..*b] == "*italic*"));
+        assert!(spans.iter().any(|(a, b, _, _, strike)| *strike && &"Normal **bold** *italic* ~~strike~~"[*a..*b] == "~~strike~~"));
+    }
+
+    #[test]
+    fn nested_inline_styles_accumulate() {
+        let text = "**bold *italic* text**";
+        let spans = markdown_inline_spans(text);
+        assert!(spans.iter().any(|(a, b, bold, italic, _)| *bold && *italic && &text[*a..*b] == "*italic*"));
+    }
 }

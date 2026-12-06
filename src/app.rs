@@ -15074,7 +15074,9 @@ fn highlight_job(text: &str, extension: &str) -> egui::text::LayoutJob {
             } else if extension == "md" && trimmed.starts_with('#') {
                 final_sections.push((s + word_start, s + word_end, SYN_KEYWORD()));
             } else {
-                final_sections.push((s + word_start, s + word_end, EDITOR_FG()));
+                let is_identifier = !trimmed.is_empty() && trimmed.chars().all(|c| c == '_' || c == '$' || c.is_ascii_alphanumeric()) && trimmed.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_' || c == '$');
+                let word_color = if is_identifier && !matches!(extension, "md" | "txt") { SYN_VARIABLE() } else { EDITOR_FG() };
+                final_sections.push((s + word_start, s + word_end, word_color));
             }
         }
     }

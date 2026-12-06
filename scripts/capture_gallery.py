@@ -115,6 +115,16 @@ def panel_open(wid):
     return sorted(samples)[1] > 21.5
 
 
+def capture_active(path):
+    out = subprocess.run(["xdotool", "getactivewindow"], env={**os.environ, "DISPLAY": DISPLAY}, stdout=subprocess.PIPE, text=True)
+    wid = out.stdout.strip()
+    if wid:
+        subprocess.run(["timeout", "6s", "import", "-display", DISPLAY, "-window", wid, str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+DIALOG_SLUGS = {"file-picker", "save-dialog"}
+
+
 SAMPLE_REPO = Path(os.environ.get("GALLERY_SAMPLE_REPO", "/home/ubuntu/repos/vscode-clone-sample"))
 
 
@@ -245,6 +255,7 @@ SCENARIOS = [
     ("indentation-menu", "Indentation status menu", open_file("sample.rs") + [("click", (1215, 885)), ("sleep", 0.45)]),
     ("encoding-menu", "Encoding status menu", open_file("sample.rs") + [("click", (1255, 885)), ("sleep", 0.45)]),
     ("eol-menu", "Line ending status menu", open_file("sample.rs") + [("click", (1290, 885)), ("sleep", 0.45)]),
+    ("file-picker", "Native file open dialog", [("key", "ctrl+o"), ("sleep", 1.2)]),
     ("terminal-output", "Terminal command output", [("key", "ctrl+shift+grave"), ("click", (650, 820)), ("type", "printf 'hello terminal\\n'"), ("key", "Return"), ("sleep", 0.8)]),
     ("settings-control", "Settings control states", [("key", "ctrl+comma"), ("sleep", 0.7), ("click", (690, 160)), ("sleep", 0.45)]),
     ("color-theme-picker", "Color theme picker", [("key", "ctrl+shift+p"), ("type", "color theme"), ("key", "Return"), ("sleep", 0.8)]),
@@ -281,9 +292,16 @@ def main():
         output = OUT / f"{slug}.png"
         prepare_capture_state(slug)
         perform(ref, actions)
-        capture(ref, ref_png)
+        if slug in DIALOG_SLUGS: capture_active(ref_png)
+        else: capture(ref, ref_png)
+        # dismiss any native dialog before driving the clone
+        if slug in DIALOG_SLUGS:
+            perform(ref, [("key", "Escape")])
         perform(clone, actions)
-        capture(clone, clone_png)
+        if slug in DIALOG_SLUGS: capture_active(clone_png)
+        else: capture(clone, clone_png)
+        if slug in DIALOG_SLUGS:
+            perform(clone, [("key", "Escape")])
         cleanup_capture_state(slug)
         if slug == "keyboard-shortcuts":
             for wid in (ref, clone):

@@ -1132,6 +1132,33 @@ impl VSCodeClone {
                 self.active_tab = (active + usize::from(welcome_visible)).min(self.tabs.len().saturating_sub(1));
             }
         }
+        self.editor_split = value.get("editorSplit").and_then(serde_json::Value::as_bool).unwrap_or(false);
+        self.focused_editor_group = value.get("focusedEditorGroup").and_then(serde_json::Value::as_u64).unwrap_or(0).min(1) as usize;
+        if self.editor_split {
+            if let Some(files) = value.get("rightFiles").and_then(serde_json::Value::as_array) {
+                self.right_tabs.clear();
+                for file in files {
+                    let Some(path_text) = file.get("path").and_then(serde_json::Value::as_str) else { continue; };
+                    let path = PathBuf::from(path_text);
+                    if !path.is_file() { continue; }
+                    let mut tab = EditorTab::file(path);
+                    tab.cursor_line = file.get("line").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
+                    tab.cursor_col = file.get("col").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
+                    tab.language_override = file.get("language").and_then(serde_json::Value::as_str).map(str::to_string);
+                    if let Some(content) = file.get("unsavedContent").and_then(serde_json::Value::as_str) {
+                        tab.content = content.replace("\r\n", "\n");
+                        tab.saved = fs::read_to_string(tab.path.as_ref().unwrap()).unwrap_or_default().replace("\r\n", "\n");
+                    }
+                    self.right_tabs.push(tab);
+                }
+                self.right_active_tab = value.get("rightActiveFile").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
+                self.right_active_tab = self.right_active_tab.min(self.right_tabs.len().saturating_sub(1));
+            }
+            if self.right_tabs.is_empty() && !self.tabs.is_empty() {
+                self.right_tabs = self.tabs.clone();
+                self.right_active_tab = self.active_tab;
+            }
+        }
         if let Some(items) = value.get("breakpoints").and_then(serde_json::Value::as_array) {
             for item in items {
                 let Some(path) = item.get("path").and_then(serde_json::Value::as_str).map(PathBuf::from) else { continue; };
@@ -1168,6 +1195,13 @@ impl VSCodeClone {
             .and_then(|tab| tab.path.as_ref())
             .and_then(|active| files.iter().position(|file| file.get("path").and_then(serde_json::Value::as_str) == Some(active.to_string_lossy().as_ref())))
             .unwrap_or(0);
+        let right_files: Vec<serde_json::Value> = self.right_tabs.iter().filter_map(|tab| tab.path.as_ref().map(|path| serde_json::json!({
+            "path": path.to_string_lossy(),
+            "line": tab.cursor_line,
+            "col": tab.cursor_col,
+            "language": tab.language_override,
+            "unsavedContent": tab.dirty().then_some(tab.content.as_str()),
+        }))).collect();
         let value = serde_json::json!({
             "version": 1,
             "sidebarVisible": self.sidebar_visible,
@@ -1180,6 +1214,10 @@ impl VSCodeClone {
             "files": files,
             "recentFiles": self.recent_files.iter().map(|path| path.to_string_lossy()).collect::<Vec<_>>(),
             "activeFile": active_file,
+            "editorSplit": self.editor_split,
+            "rightFiles": right_files,
+            "rightActiveFile": self.right_active_tab,
+            "focusedEditorGroup": self.focused_editor_group,
             "welcomeVisible": self.tabs.iter().any(|tab| tab.welcome),
             "workspaceTrusted": self.workspace_trusted,
             "launchConfigurationSelected": self.launch_configuration_selected,

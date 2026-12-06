@@ -2082,8 +2082,8 @@ impl VSCodeClone {
                     if modifiers.alt && !modifiers.shift && *key == Key::ArrowUp { move_line = Some(-1); }
                     if modifiers.ctrl && modifiers.shift && *key == Key::Backtick { self.create_terminal(); self.panel_visible = true; self.bottom_tab = 3; }
                     else if modifiers.ctrl && *key == Key::Backtick { terminal_toggle = true; }
-                    if modifiers.ctrl && modifiers.shift && (*key == Key::Tab || *key == Key::PageUp) { previous_tab = true; }
-                    if modifiers.ctrl && !modifiers.shift && (*key == Key::Tab || *key == Key::PageDown) { next_tab = true; }
+                    if modifiers.ctrl && modifiers.shift && (*key == Key::Tab || *key == Key::PageUp) && !self.terminal_focused { previous_tab = true; }
+                    if modifiers.ctrl && !modifiers.shift && (*key == Key::Tab || *key == Key::PageDown) && !self.terminal_focused { next_tab = true; }
                     if modifiers.ctrl && *key == Key::Comma { settings = true; }
                     if modifiers.ctrl && !modifiers.shift && *key == Key::G { go_line = true; }
                     if modifiers.ctrl && !modifiers.shift {
@@ -5551,6 +5551,16 @@ impl VSCodeClone {
                 egui::Event::Text(text) | egui::Event::Paste(text) => bytes.extend_from_slice(text.as_bytes()),
                 egui::Event::Key { key, pressed: true, modifiers, .. } => {
                     if modifiers.ctrl {
+                        if !modifiers.shift && key == Key::PageDown {
+                            let count = self.terminal_sessions.len().max(self.active_terminal + 1);
+                            if count > 1 { self.switch_terminal((self.active_terminal + 1) % count); }
+                            continue;
+                        }
+                        if !modifiers.shift && key == Key::PageUp {
+                            let count = self.terminal_sessions.len().max(self.active_terminal + 1);
+                            if count > 1 { self.switch_terminal((self.active_terminal + count - 1) % count); }
+                            continue;
+                        }
                         match key {
                             Key::C => {
                                 if modifiers.shift {

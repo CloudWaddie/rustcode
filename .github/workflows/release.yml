@@ -10,7 +10,7 @@ permissions:
 
 concurrency:
   group: release-main
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   version:
@@ -24,19 +24,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          latest="$(git ls-remote --tags origin 'refs/tags/v[0-9]*.[0-9]*.[0-9]*' | awk -F/ '{print $3}' | sort -V | tail -n 1)"
-          if [ -z "$latest" ]; then
-            major=0
-            minor=1
-            patch=0
-          else
-            IFS=. read -r major minor patch <<< "${latest#v}"
-          fi
-          patch=$((patch + 1))
-          if [ "${{ github.run_number }}" -gt "$patch" ]; then
-            patch="${{ github.run_number }}"
-          fi
-          version="${major}.${minor}.${patch}"
+          version="0.1.${{ github.run_number }}"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "tag=v$version" >> "$GITHUB_OUTPUT"
 

@@ -565,6 +565,7 @@ pub struct VSCodeClone {
     trust_dialog_open: bool,
     task_picker_open: bool,
     task_picker_selected: usize,
+    language_menu_selected: usize,
     tabs: Vec<EditorTab>,
     active_tab: usize,
     open_menu: Option<&'static str>,
@@ -887,6 +888,7 @@ impl VSCodeClone {
             new_file_name: String::new(),
             creating_file: false,
             task_picker_selected: 0,
+            language_menu_selected: 0,
             creating_folder: false,
             explorer_menu: None,
             editor_menu: None,
@@ -6373,10 +6375,15 @@ impl VSCodeClone {
         p.rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, BORDER), StrokeKind::Inside);
         p.text(rect.left_top() + Vec2::new(13.0, 17.0), Align2::LEFT_CENTER, "Select Language Mode", bold(11.5), FG);
         let mut selected = None;
+        self.language_menu_selected = self.language_menu_selected.min(languages.len() - 1);
+        if ui.input(|i| i.key_pressed(Key::ArrowDown)) { self.language_menu_selected = (self.language_menu_selected + 1) % languages.len(); }
+        if ui.input(|i| i.key_pressed(Key::ArrowUp)) { self.language_menu_selected = (self.language_menu_selected + languages.len() - 1) % languages.len(); }
+        if ui.input(|i| i.key_pressed(Key::Enter)) { selected = Some(languages[self.language_menu_selected].to_string()); }
         for (index, language) in languages.iter().enumerate() {
             let row = Rect::from_min_size(Pos2::new(rect.left() + 4.0, rect.top() + 29.0 + index as f32 * 24.0), Vec2::new(width - 8.0, 23.0));
             let response = Self::hover_response(ui, row, &format!("language-{language}"));
-            Self::paint_hover(ui, &response, row, 3, 0x14);
+            if index == self.language_menu_selected { p.rect_filled(row, CornerRadius::same(3), Color32::from_rgb(0x04, 0x3f, 0x5e)); }
+            else { Self::paint_hover(ui, &response, row, 3, 0x14); }
             p.text(row.left_center() + Vec2::new(12.0, 0.0), Align2::LEFT_CENTER, *language, font(11.5), FG);
             if response.clicked() { selected = Some((*language).to_string()); }
         }

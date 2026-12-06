@@ -15,7 +15,7 @@ use portable_pty::PtySystem;
 
 const CODE_ICON_PNG: &[u8] = include_bytes!("../assets/code-32.png");
 
-type MarketplaceExtension = (String, String, String);
+type MarketplaceExtension = (String, String, String, String);
 
 fn marketplace_search(query: &str) -> Result<Vec<MarketplaceExtension>, String> {
     let body = serde_json::json!({
@@ -37,11 +37,38 @@ fn marketplace_search(query: &str) -> Result<Vec<MarketplaceExtension>, String> 
         let extension_name = extension.get("extensionName").and_then(serde_json::Value::as_str).unwrap_or("");
         let publisher = extension.get("publisher").and_then(|publisher| publisher.get("publisherName")).and_then(serde_json::Value::as_str).unwrap_or("");
         let description = extension.get("shortDescription").and_then(serde_json::Value::as_str).unwrap_or("Visual Studio Code extension");
+        let download = extension.get("versions").and_then(|versions| versions.as_array().and_then(|items| items.first()))
+            .and_then(|version| version.get("files")).and_then(serde_json::Value::as_array)
+            .and_then(|files| files.iter().find(|file| file.get("assetType").and_then(serde_json::Value::as_str) == Some("Microsoft.VisualStudio.Services.VSIXPackage")))
+            .and_then(|file| file.get("source")).and_then(serde_json::Value::as_str).unwrap_or("");
         if !extension_name.is_empty() && !publisher.is_empty() {
-            extensions.push((name.to_string(), format!("{publisher}.{extension_name}"), description.to_string()));
+            extensions.push((name.to_string(), format!("{publisher}.{extension_name}"), description.to_string(), download.to_string()));
         }
     }
     Ok(extensions)
+}
+
+fn install_extension_vsix(id: &str, url: &str) -> Result<(), String> {
+    let response = ureq::get(url).set("User-Agent", "rust-code").call().map_err(|error| error.to_string())?;
+    let mut bytes = Vec::new();
+    let mut reader = response.into_reader();
+    let mut limited = std::io::Read::take(&mut reader, 96 * 1024 * 1024);
+    std::io::Read::read_to_end(&mut limited, &mut bytes).map_err(|error| error.to_string())?;
+    if bytes.len() < 100 { return Err("downloaded extension package is empty".into()); }
+    let safe_id: String = id.chars().map(|ch| if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_') { ch } else { '_' }).collect();
+    let Some(root) = config_dir().map(|path| path.join("extensions")) else { return Err("extension directory unavailable".into()); };
+    let package_dir = root.join(&safe_id);
+    fs::create_dir_all(&package_dir).map_err(|error| error.to_string())?;
+    let package = root.join(format!("{safe_id}.vsix"));
+    fs::write(&package, bytes).map_err(|error| error.to_string())?;
+    let output = crate::quiet_command("tar")
+        .arg("-xf").arg(&package)
+        .arg("-C").arg(&package_dir)
+        .output()
+        .map_err(|error| error.to_string())?;
+    if !output.status.success() { return Err(String::from_utf8_lossy(&output.stderr).trim().to_string()); }
+    if !package_dir.join("extension/package.json").is_file() { return Err("extension package did not contain extension/package.json".into()); }
+    Ok(())
 }
 
 fn font(size: f32) -> FontId {
@@ -1038,6 +1065,8 @@ pub struct VSCodeClone {
     extension_results: Vec<MarketplaceExtension>,
     extension_search_rx: Option<std::sync::mpsc::Receiver<Result<Vec<MarketplaceExtension>, String>>>,
     extension_search_query: String,
+    extension_installing: HashSet<String>,
+    extension_install_rx: Option<(String, std::sync::mpsc::Receiver<Result<(), String>>)>,
     custom_settings: HashMap<String, bool>,
     recent_workspaces: Vec<PathBuf>,
     search_case_sensitive: bool,
@@ -1323,6 +1352,8 @@ impl VSCodeClone {
             extension_results: Vec::new(),
             extension_search_rx: None,
             extension_search_query: String::new(),
+            extension_installing: HashSet::new(),
+            extension_install_rx: None,
             custom_settings: HashMap::new(),
             recent_workspaces: Vec::new(),
             search_case_sensitive: false,
@@ -4491,6 +4522,21 @@ impl VSCodeClone {
             ui.add(egui::TextEdit::singleline(&mut self.extensions_query).frame(Frame::NONE).margin(Margin::ZERO).font(font(11.5)).text_color(FG).hint_text("Search Extensions in Marketplace").desired_width(input.width()));
         });
         p.rect_stroke(input, CornerRadius::same(3), Stroke::new(1.0, INPUT_BORDER), StrokeKind::Inside);
+        if let Some((installing_id, rx)) = &self.extension_install_rx {
+            if let Ok(result) = rx.try_recv() {
+                let installing_id = installing_id.clone();
+                self.extension_installing.remove(&installing_id);
+                self.extension_install_rx = None;
+                match result {
+                    Ok(()) => {
+                        self.extension_installed.insert(installing_id.clone(), true);
+                        self.save_user_settings();
+                        self.notify(format!("{installing_id} installed"));
+                    }
+                    Err(error) => self.notify(format!("Extension install failed: {error}")),
+                }
+            }
+        }
         let query_text = self.extensions_query.trim().to_string();
         if let Some(rx) = &self.extension_search_rx {
             if let Ok(result) = rx.try_recv() {
@@ -4505,19 +4551,19 @@ impl VSCodeClone {
             self.extension_search_rx = Some(rx);
             self.extension_search_query = query_text.clone();
         }
-        let mut items: Vec<(String, String, String, bool)> = vec![
-            ("Rust Analyzer".into(), "rust-lang.rust-analyzer".into(), "Rust language support".into(), true),
-            ("Python".into(), "ms-python.python".into(), "Python language support".into(), false),
-            ("C/C++".into(), "ms-vscode.cpptools".into(), "C/C++ language support".into(), false),
-            ("GitHub Copilot".into(), "github.copilot".into(), "AI pair programmer".into(), false),
-            ("Prettier".into(), "esbenp.prettier-vscode".into(), "Code formatter".into(), false),
+        let mut items: Vec<(String, String, String, String, bool)> = vec![
+            ("Rust Analyzer".into(), "rust-lang.rust-analyzer".into(), "Rust language support".into(), String::new(), true),
+            ("Python".into(), "ms-python.python".into(), "Python language support".into(), String::new(), false),
+            ("C/C++".into(), "ms-vscode.cpptools".into(), "C/C++ language support".into(), String::new(), false),
+            ("GitHub Copilot".into(), "github.copilot".into(), "AI pair programmer".into(), String::new(), false),
+            ("Prettier".into(), "esbenp.prettier-vscode".into(), "Code formatter".into(), String::new(), false),
         ];
         if query_text.chars().count() >= 2 && !self.extension_results.is_empty() {
-            items = self.extension_results.iter().map(|(name, id, description)| (name.clone(), id.clone(), description.clone(), id == "rust-lang.rust-analyzer")).collect();
+            items = self.extension_results.iter().map(|(name, id, description, download)| (name.clone(), id.clone(), description.clone(), download.clone(), id == "rust-lang.rust-analyzer")).collect();
         }
         let query = self.extensions_query.to_lowercase();
         let mut y = rect.top() + 78.0;
-        for (name, id, description, default_installed) in items {
+        for (name, id, description, download_url, default_installed) in items {
             let installed = *self.extension_installed.get(id.as_str()).unwrap_or(&default_installed);
             if query_text.chars().count() < 2 && !query.is_empty() && !name.to_lowercase().contains(&query) && !id.to_lowercase().contains(&query) { continue; }
             let row = Rect::from_min_size(Pos2::new(rect.left() + 7.0, y), Vec2::new(rect.width() - 14.0, 58.0));
@@ -4529,23 +4575,38 @@ impl VSCodeClone {
             p.text(row.left_top() + Vec2::new(53.0, 31.0), Align2::LEFT_CENTER, description.as_str(), font(10.0), FG_DIM);
             let action = if installed { "Disable" } else { "Install" };
             let action_rect = Rect::from_min_size(Pos2::new(row.right() - 66.0, row.top() + 16.0), Vec2::new(55.0, 20.0));
-            if Self::text_button(ui, action_rect, action, &format!("extension-action-{id}"), !installed) {
-                let now_installed = !installed;
-                self.extension_installed.insert(id.to_string(), now_installed);
-                self.notify(format!("{} {}", name, if now_installed { "installed" } else { "disabled" }));
-                self.save_user_settings();
-                if id == "rust-lang.rust-analyzer" {
-                    if now_installed && self.lsp.is_none() && self.lsp_startup.is_none() {
-                        let (tx, rx) = std::sync::mpsc::channel();
-                        let workspace = self.workspace.clone();
-                        std::thread::spawn(move || { let _ = tx.send(LspClient::spawn(&workspace)); });
-                        self.lsp_startup = Some(rx);
-                    } else if !now_installed {
+            let is_installing = self.extension_installing.contains(id.as_str());
+            if is_installing {
+                p.text(action_rect.center(), Align2::CENTER_CENTER, "Installing", font(9.5), FG_DIM);
+            } else if Self::text_button(ui, action_rect, action, &format!("extension-action-{id}"), !installed) {
+                if installed {
+                    self.extension_installed.insert(id.to_string(), false);
+                    self.notify(format!("{} disabled", name));
+                    self.save_user_settings();
+                    if id == "rust-lang.rust-analyzer" {
                         self.lsp = None;
                         self.lsp_startup = None;
                         self.lsp_diagnostics.clear();
                         self.lsp_completions.clear();
                     }
+                } else if !download_url.is_empty() {
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    let extension_id = id.clone();
+                    let url = download_url.clone();
+                    std::thread::spawn(move || { let _ = tx.send(install_extension_vsix(&extension_id, &url)); });
+                    self.extension_installing.insert(id.clone());
+                    self.extension_install_rx = Some((id.clone(), rx));
+                    self.notify(format!("Installing {name}"));
+                } else {
+                    self.extension_installed.insert(id.to_string(), true);
+                    self.notify(format!("{} installed", name));
+                    self.save_user_settings();
+                }
+                if id == "rust-lang.rust-analyzer" && !installed && self.lsp.is_none() && self.lsp_startup.is_none() {
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    let workspace = self.workspace.clone();
+                    std::thread::spawn(move || { let _ = tx.send(LspClient::spawn(&workspace)); });
+                    self.lsp_startup = Some(rx);
                 }
             }
             y += 62.0;

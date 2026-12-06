@@ -34,6 +34,8 @@ class Uri {
 }
 let activeEditor;
 let nextEditId = 1;
+let nextClipboardId = 1;
+const pendingClipboardReads = new Map();
 const pendingEdits = new Map();
 const registeredCommands = new Map();
 const pendingCommands = [];
@@ -150,7 +152,7 @@ const vscode = {
   debug: { registerDebugConfigurationProvider() { return makeDisposable(() => {}); }, registerDebugAdapterDescriptorFactory() { return makeDisposable(() => {}); } },
   tasks: { registerTaskProvider() { return makeDisposable(() => {}); } },
   extensions: { all: [], getExtension() { return undefined; } },
-  env: { machineId: 'rust-code', sessionId: String(process.pid), language: 'en', appName: 'rust-code', clipboard: { writeText() { return Promise.resolve(); }, readText() { return Promise.resolve(''); } } },
+  env: { machineId: 'rust-code', sessionId: String(process.pid), language: 'en', appName: 'rust-code', clipboard: { writeText(text) { send({ type: 'clipboardWrite', text: String(text) }); return Promise.resolve(); }, readText() { const id = nextClipboardId++; send({ type: 'clipboardRead', id }); return new Promise((resolve) => pendingClipboardReads.set(id, resolve)); } } },
   Position: class Position { constructor(line, character) { this.line = line; this.character = character; } },
   Range: class Range { constructor(startLine, startCharacter, endLine, endCharacter) { if (typeof startLine === 'object') { this.start = startLine; this.end = startCharacter; } else { this.start = new vscode.Position(startLine, startCharacter); this.end = new vscode.Position(endLine, endCharacter); } } },
   ThemeColor: class ThemeColor { constructor(id) { this.id = id; } },
@@ -197,6 +199,11 @@ pendingLines.on('line', (line) => {
     const resolve = pendingEdits.get(message.id);
     pendingEdits.delete(message.id);
     if (resolve) resolve(Boolean(message.success));
+  }
+  if (message.type === 'clipboardResult') {
+    const resolve = pendingClipboardReads.get(message.id);
+    pendingClipboardReads.delete(message.id);
+    if (resolve) resolve(String(message.text || ''));
   }
   if (message.type === 'shutdown') process.exit(0);
 });

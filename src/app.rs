@@ -12483,6 +12483,15 @@ impl eframe::App for VSCodeClone {
                     self.terminal_write_bytes(message.as_bytes());
                     self.terminal_write_bytes(b"\n");
                 }
+                "clipboardWrite" => {
+                    let text = event.value.get("text").and_then(serde_json::Value::as_str).unwrap_or_default();
+                    if let Ok(mut clipboard) = arboard::Clipboard::new() { let _ = clipboard.set_text(text); }
+                }
+                "clipboardRead" => {
+                    let id = event.value.get("id").and_then(serde_json::Value::as_u64).unwrap_or(0);
+                    let text = arboard::Clipboard::new().ok().and_then(|mut clipboard| clipboard.get_text().ok()).unwrap_or_default();
+                    self.extension_host.send_to(&event.extension, &serde_json::json!({"type":"clipboardResult","id":id,"text":text}));
+                }
                 "configurationChanged" => self.load_user_settings(),
                 "editActive" => self.apply_extension_edit(&event.extension, &event.value),
                 "saveActive" => self.save_active(),

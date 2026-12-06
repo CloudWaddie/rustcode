@@ -14,6 +14,7 @@ const path = require('path');
 const Module = require('module');
 const readline = require('readline');
 const extensionRoot = process.argv[2];
+const workspaceRoot = process.argv[3] || process.cwd();
 const prefix = '__RUST_CODE_EXTENSION_HOST__';
 function send(value) {
   try { process.stdout.write(prefix + JSON.stringify(value) + '\n'); } catch (_) {}
@@ -65,6 +66,7 @@ const vscode = {
   window: {
     activeTextEditor: undefined,
     visibleTextEditors: [],
+    showTextDocument(document) { const file = typeof document === 'string' ? document : (document && (document.fsPath || document.fileName || (document.uri && document.uri.fsPath)) || ''); send({ type: 'openFile', file }); return Promise.resolve(undefined); },
     showInformationMessage(message) { send({ type: 'message', level: 'info', message: String(message) }); return Promise.resolve(undefined); },
     showWarningMessage(message) { send({ type: 'message', level: 'warning', message: String(message) }); return Promise.resolve(undefined); },
     showErrorMessage(message) { send({ type: 'message', level: 'error', message: String(message) }); return Promise.resolve(undefined); },
@@ -79,8 +81,8 @@ const vscode = {
     withProgress(_options, task) { return Promise.resolve(task({ report() {} })); }
   },
   workspace: {
-    workspaceFolders: [],
-    rootPath: undefined,
+    workspaceFolders: [{ uri: Uri.file(workspaceRoot), name: path.basename(workspaceRoot), index: 0 }],
+    rootPath: workspaceRoot,
     getConfiguration(section) { return { section, get(_key, fallback) { return fallback; }, has() { return false; }, update() { return Promise.resolve(); } }; },
     openTextDocument(file) {
       const filename = typeof file === 'string' ? file : (file && file.fsPath || '');
@@ -170,6 +172,7 @@ pub struct ExtensionHostManager {
     root: PathBuf,
     pub infos: Vec<ExtensionInfo>,
     hosts: HashMap<String, HostProcess>,
+    workspace: Option<PathBuf>,
     tx: Sender<HostEvent>,
     rx: Receiver<HostEvent>,
 }
@@ -177,9 +180,13 @@ pub struct ExtensionHostManager {
 impl ExtensionHostManager {
     pub fn new(root: PathBuf) -> Self {
         let (tx, rx) = channel();
-        let mut manager = Self { root, infos: Vec::new(), hosts: HashMap::new(), tx, rx };
+        let mut manager = Self { root, infos: Vec::new(), hosts: HashMap::new(), workspace: None, tx, rx };
         manager.refresh();
         manager
+    }
+
+    pub fn set_workspace(&mut self, workspace: PathBuf) {
+        self.workspace = Some(workspace);
     }
 
     pub fn refresh(&mut self) {
@@ -200,7 +207,7 @@ impl ExtensionHostManager {
         if fs::write(&script, HOST_SCRIPT).is_err() { return false; }
         let extension_dir = info.root.join("extension");
         let mut command = crate::quiet_command("node");
-        command.arg(script).arg(&extension_dir)
+        command.arg(script).arg(&extension_dir).arg(self.workspace.as_deref().unwrap_or_else(|| extension_dir.as_path()))
             .current_dir(&extension_dir)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

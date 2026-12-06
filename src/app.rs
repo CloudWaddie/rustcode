@@ -2243,6 +2243,7 @@ impl VSCodeClone {
         if app.extension_installed.get("rust-lang.rust-analyzer") == Some(&false) {
             app.lsp_startup = None;
         }
+        app.extension_host.set_workspace(app.workspace.clone());
         let startup_extensions = app.extension_host.infos.clone();
         for info in startup_extensions {
             let enabled = app.extension_installed.get(&info.id).copied().unwrap_or(true);
@@ -12354,6 +12355,10 @@ impl eframe::App for VSCodeClone {
                 "terminalText" => {
                     let message = event.value.get("message").and_then(serde_json::Value::as_str).unwrap_or_default();
                     self.terminal_write_bytes(message.as_bytes());
+                }
+                "openFile" => {
+                    let file = event.value.get("file").and_then(serde_json::Value::as_str).unwrap_or_default();
+                    if !file.is_empty() { self.open_file(PathBuf::from(file)); }
                 }
                 "error" => {
                     let message = event.value.get("message").and_then(serde_json::Value::as_str).unwrap_or("extension host error");

@@ -7461,6 +7461,17 @@ fn highlight_job(text: &str, extension: &str) -> egui::text::LayoutJob {
         "md" => &[],
         "js" | "ts" | "tsx" | "jsx" => &["function", "const", "let", "var", "return", "if", "else", "for", "while", "import", "export", "from", "class", "new", "async", "await"],
         "py" => &["def", "class", "return", "if", "else", "elif", "for", "while", "import", "from", "as", "with", "try", "except", "lambda", "None", "True", "False"],
+        "json" | "jsonc" => &["true", "false", "null"],
+        "yaml" | "yml" | "toml" => &["true", "false"],
+        "c" | "h" => &["auto", "break", "case", "char", "const", "continue", "default", "do", "double", "else", "enum", "extern", "float", "for", "goto", "if", "inline", "int", "long", "register", "return", "short", "signed", "sizeof", "static", "struct", "switch", "typedef", "union", "unsigned", "void", "volatile", "while"],
+        "cpp" | "cc" | "cxx" | "hpp" => &["class", "namespace", "template", "typename", "using", "public", "private", "protected", "virtual", "override", "new", "delete", "this", "auto", "bool", "true", "false", "constexpr", "noexcept", "operator", "try", "catch", "throw"],
+        "cs" => &["using", "namespace", "class", "struct", "interface", "enum", "public", "private", "protected", "internal", "static", "readonly", "void", "int", "string", "bool", "true", "false", "null", "new", "return", "if", "else", "for", "foreach", "while", "switch", "case", "break", "async", "await", "var"],
+        "go" => &["package", "import", "func", "var", "const", "type", "struct", "interface", "map", "chan", "go", "defer", "return", "if", "else", "for", "range", "switch", "case", "default", "break", "continue", "nil", "true", "false"],
+        "java" => &["package", "import", "class", "interface", "enum", "extends", "implements", "public", "private", "protected", "static", "final", "void", "int", "long", "boolean", "true", "false", "null", "new", "return", "if", "else", "for", "while", "switch", "case", "break", "try", "catch", "throw", "throws"],
+        "sh" | "bash" | "zsh" => &["if", "then", "else", "elif", "fi", "for", "while", "do", "done", "case", "esac", "function", "in", "echo", "export", "local", "return", "cd", "source"],
+        "sql" => &["select", "from", "where", "insert", "into", "values", "update", "set", "delete", "create", "table", "alter", "drop", "join", "left", "right", "inner", "outer", "group", "by", "order", "having", "limit", "and", "or", "not", "null"],
+        "html" | "xml" => &["html", "head", "body", "div", "span", "script", "style", "link", "meta", "title", "true", "false"],
+        "css" | "scss" | "less" => &["import", "media", "keyframes", "font-face", "important", "inherit", "initial", "none", "auto", "true", "false"],
         _ => &[],
     };
     let mut sections: Vec<(usize, usize, Color32)> = Vec::new();

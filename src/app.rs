@@ -694,6 +694,7 @@ pub struct VSCodeClone {
     terminal_explicitly_closed: bool,
     active_terminal: usize,
     status_save_flash: f32,
+    last_edit_at: Option<std::time::Instant>,
     new_file_name: String,
     creating_file: bool,
     creating_folder: bool,
@@ -945,6 +946,7 @@ impl VSCodeClone {
             terminal_explicitly_closed: false,
             active_terminal: 0,
             status_save_flash: 0.0,
+            last_edit_at: None,
             new_file_name: String::new(),
             creating_file: false,
             task_picker_selected: 0,
@@ -4685,6 +4687,7 @@ impl VSCodeClone {
                     });
                 self.editor_scroll = scroll_output.state.clamped_offset().y;
                 let mut output = scroll_output.inner;
+                if output.response.changed() { self.last_edit_at = Some(std::time::Instant::now()); }
                 if output.response.clicked() && ui.input(|i| i.modifiers.ctrl) && clicked_editor_link.is_none() { self.pending_go_definition = true; }
                 if output.response.secondary_clicked() {
                     self.editor_menu = ui.input(|i| i.pointer.interact_pos());
@@ -7825,7 +7828,7 @@ impl eframe::App for VSCodeClone {
             let rect = ui.max_rect();
             self.draw_root(ui, rect);
         });
-        if self.auto_save {
+        if self.auto_save && self.last_edit_at.is_some_and(|at| at.elapsed() >= std::time::Duration::from_millis(1000)) {
             for tab in &mut self.tabs {
                 if tab.dirty() {
                     if let Some(path) = &tab.path {
@@ -7833,6 +7836,7 @@ impl eframe::App for VSCodeClone {
                     }
                 }
             }
+            if self.tabs.iter().all(|tab| !tab.dirty()) { self.last_edit_at = None; }
         }
         if focus_right { self.swap_editor_groups(); }
         self.sync_split_editor_documents();

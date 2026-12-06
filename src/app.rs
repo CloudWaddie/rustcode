@@ -4256,9 +4256,17 @@ Log (Extension Host): No extension host running".to_string(),
         let branch = self.git_branch_cache.clone();
         let mut status_x = 177.0;
         if !branch.is_empty() {
+            let branch_rect = Rect::from_min_size(Pos2::new(rect.left() + status_x - 4.0, rect.top() + 3.0), Vec2::new(34.0 + branch.len() as f32 * 6.5, rect.height() - 6.0));
+            let branch_response = Self::hover_response(ui, branch_rect, "status-branch");
+            Self::paint_hover(ui, &branch_response, branch_rect, 3, 0x14);
+            if branch_response.clicked() { self.activity = Activity::SourceControl; self.sidebar_visible = true; }
             p.text(rect.left_center() + Vec2::new(status_x, 0.0), Align2::LEFT_CENTER, format!("{} {}", icons::SOURCE_CONTROL, branch), font(11.5), FG_DIM);
             status_x += 30.0 + branch.len() as f32 * 6.5;
         }
+        let problems_rect = Rect::from_min_size(Pos2::new(rect.left() + status_x - 5.0, rect.top() + 3.0), Vec2::new(72.0, rect.height() - 6.0));
+        let problems_response = Self::hover_response(ui, problems_rect, "status-problems");
+        Self::paint_hover(ui, &problems_response, problems_rect, 3, 0x14);
+        if problems_response.clicked() { self.panel_visible = true; self.bottom_tab = 0; }
         p.text(rect.left_center() + Vec2::new(status_x, 0.0), Align2::LEFT_CENTER, format!("{} {}   {} 0", icons::ERROR, problem_count, icons::WARNING), font(13.0), FG_DIM);
         if let Ok(update) = self.update_state.lock() {
             if update.update_ready {
@@ -4272,9 +4280,17 @@ Log (Extension Host): No extension host running".to_string(),
         }).unwrap_or((1, 1, String::new()));
         let bell = Rect::from_center_size(rect.right_center() + Vec2::new(-26.0, 0.0), Vec2::splat(26.0));
         Self::draw_icon_button(ui, bell, icons::BELL, "status-bell", false);
+        let copilot_rect = Rect::from_center_size(rect.right_center() + Vec2::new(-57.0, 0.0), Vec2::splat(25.0));
+        let copilot_response = Self::hover_response(ui, copilot_rect, "status-copilot");
+        Self::paint_hover(ui, &copilot_response, copilot_rect, 3, 0x14);
+        if copilot_response.clicked() { self.chat_visible = !self.chat_visible; }
         p.text(rect.right_center() + Vec2::new(-57.0, 0.0), Align2::CENTER_CENTER, icons::COPILOT.to_string(), font(12.0), FG_DIM);
         if !lang.is_empty() {
             let base = rect.right();
+            let position_rect = Rect::from_min_size(Pos2::new(base - 402.0, rect.top() + 3.0), Vec2::new(78.0, rect.height() - 6.0));
+            let position_response = Self::hover_response(ui, position_rect, "status-position");
+            Self::paint_hover(ui, &position_response, position_rect, 3, 0x14);
+            if position_response.clicked() { self.command_palette = true; self.command_query = ":".into(); self.command_selected = 0; }
             p.text(Pos2::new(base - 398.0, rect.center().y - 1.5), Align2::LEFT_CENTER, format!("Ln {}, Col {}", line, col), font(12.0), FG_DIM);
             p.text(Pos2::new(base - 318.0, rect.center().y - 1.5), Align2::LEFT_CENTER, "Spaces: 4", font(12.0), FG_DIM);
             p.text(Pos2::new(base - 244.0, rect.center().y - 1.5), Align2::LEFT_CENTER, "UTF-8", font(12.0), FG_DIM);

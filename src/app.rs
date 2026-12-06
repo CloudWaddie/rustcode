@@ -994,6 +994,12 @@ impl VSCodeClone {
         }
     }
 
+    fn close_all_editors(&mut self) {
+        self.tabs.retain(|tab| !tab.welcome && tab.content != tab.saved);
+        if self.tabs.is_empty() { self.tabs.push(EditorTab::welcome()); }
+        self.active_tab = self.active_tab.min(self.tabs.len() - 1);
+    }
+
     fn close_tabs_to_right(&mut self) {
         let active = self.active_tab;
         for index in (active + 1..self.tabs.len()).rev() {
@@ -4588,6 +4594,7 @@ Log (Extension Host): No extension host running".to_string(),
                 ("File: Open File...", "open-file"),
                 ("File: Open Folder...", "open-folder"),
                 ("File: Close Editor", "close"),
+                ("View: Close All Editors", "close-all"),
                 ("View: Close Other Editors", "close-others"),
                 ("View: Close Editors to the Right", "close-right"),
                 ("File: Revert File", "revert"),
@@ -4767,6 +4774,7 @@ Log (Extension Host): No extension host running".to_string(),
                 "panel" => self.panel_visible = !self.panel_visible,
                 "chat" => self.chat_visible = !self.chat_visible,
                 "close" => { let ix = self.active_tab; self.close_tab(ix); }
+                "close-all" => self.close_all_editors(),
                 "close-others" => self.close_other_tabs(),
                 "close-right" => self.close_tabs_to_right(),
                 "terminal" => { self.panel_visible = true; self.bottom_tab = 3; }

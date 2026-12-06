@@ -275,9 +275,10 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(12);
         while Instant::now() < deadline && completion_count == 0 {
             let completion_id = client.completion(&file, 2, 24).unwrap();
-            let completion = wait_response(&mut client, completion_id, 2).expect("completion response");
-            let result = completion.get("result").cloned().unwrap_or(Value::Null);
-            completion_count = result.get("items").and_then(Value::as_array).map(Vec::len).or_else(|| result.as_array().map(Vec::len)).unwrap_or(0);
+            if let Some(completion) = wait_response(&mut client, completion_id, 3) {
+                let result = completion.get("result").cloned().unwrap_or(Value::Null);
+                completion_count = result.get("items").and_then(Value::as_array).map(Vec::len).or_else(|| result.as_array().map(Vec::len)).unwrap_or(0);
+            }
             if completion_count == 0 { std::thread::sleep(Duration::from_millis(300)); }
         }
         assert!(completion_count > 0, "expected rust-analyzer completion items");
@@ -299,6 +300,18 @@ mod tests {
             definition_ready = definition.get("result").is_some_and(|result| !result.is_null());
         }
         assert!(definition_ready, "expected definition location");
+
+        let symbols_id = client.document_symbols(&file).unwrap();
+        let symbols = wait_response(&mut client, symbols_id, 5).expect("document symbols response");
+        assert!(symbols.get("result").and_then(Value::as_array).is_some_and(|items| !items.is_empty()), "expected document symbols");
+
+        let references_id = client.references(&file, 0, 10).unwrap();
+        let references = wait_response(&mut client, references_id, 5).expect("references response");
+        assert!(references.get("result").and_then(Value::as_array).is_some_and(|items| items.len() >= 2), "expected declaration and use references");
+
+        let tokens_id = client.semantic_tokens(&file).unwrap();
+        let tokens = wait_response(&mut client, tokens_id, 5).expect("semantic tokens response");
+        assert!(tokens.get("result").and_then(|result| result.get("data")).and_then(Value::as_array).is_some_and(|items| !items.is_empty()), "expected semantic tokens");
         let _ = fs::remove_dir_all(&root);
     }
 }

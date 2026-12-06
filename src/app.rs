@@ -3243,7 +3243,7 @@ impl VSCodeClone {
 
         let active_path = self.tabs.get(self.active_tab).and_then(|t| t.path.clone());
         for row in rows {
-            if y > rect.bottom() - 62.0 { break; }
+            if y > rect.bottom() - 202.0 { break; }
             let row_rect = Rect::from_min_size(Pos2::new(rect.left() + 7.0, y), Vec2::new(rect.width() - 15.0, row_h));
             let selected = active_path.as_ref() == Some(&row.path);
             let response = Self::hover_response(ui, row_rect, &format!("row-{}", row.path.display()));
@@ -3280,6 +3280,45 @@ impl VSCodeClone {
                 self.explorer_menu = Some((row.path.clone(), response.interact_pointer_pos().unwrap_or(row_rect.center())));
             }
             y += row_h;
+        }
+
+        if rect.height() > 360.0 {
+            let outline_top = rect.bottom() - 190.0;
+            p.line_segment([Pos2::new(rect.left() + 1.0, outline_top), Pos2::new(rect.right() - 1.0, outline_top)], Stroke::new(1.0, BORDER));
+            p.text(Pos2::new(rect.left() + 17.0, outline_top + 16.0), Align2::CENTER_CENTER, icons::CHEVRON_DOWN.to_string(), font(10.0), FG_DIM);
+            p.text(Pos2::new(rect.left() + 33.0, outline_top + 16.0), Align2::LEFT_CENTER, "OUTLINE", bold(10.0), FG_DIM);
+            let symbols = active_path.as_ref().and_then(|path| self.lsp_symbols.get(path)).cloned().unwrap_or_default();
+            if symbols.is_empty() {
+                p.text(Pos2::new(rect.left() + 27.0, outline_top + 45.0), Align2::LEFT_CENTER, "No symbols found", font(10.5), FG_DIM);
+            } else {
+                for (index, (line, name, kind, depth)) in symbols.iter().take(7).enumerate() {
+                    let y = outline_top + 34.0 + index as f32 * 21.0;
+                    if y > rect.bottom() - 18.0 { break; }
+                    let row = Rect::from_min_size(Pos2::new(rect.left() + 8.0, y - 10.0), Vec2::new(rect.width() - 16.0, 20.0));
+                    let response = Self::hover_response(ui, row, &format!("outline-symbol-{line}-{name}"));
+                    Self::paint_hover(ui, &response, row, 3, 0x12);
+                    let icon = match kind {
+                        5 | 11 | 23 => icons::SYMBOL_KEYWORD,
+                        6 | 12 => icons::SYMBOL_METHOD,
+                        _ => icons::SYMBOL_VARIABLE,
+                    };
+                    let icon_color = match kind {
+                        5 | 11 | 23 => Color32::from_rgb(0xc5, 0x86, 0xc0),
+                        6 | 12 => Color32::from_rgb(0xdc, 0xdc, 0xaa),
+                        _ => Color32::from_rgb(0x9c, 0xdc, 0xfe),
+                    };
+                    let indent = 18.0 + (*depth as f32).min(4.0) * 10.0;
+                    p.text(Pos2::new(row.left() + indent, y), Align2::CENTER_CENTER, icon.to_string(), font(12.0), icon_color);
+                    p.text(Pos2::new(row.left() + indent + 18.0, y), Align2::LEFT_CENTER, name, font(11.0), FG);
+                    if response.clicked() {
+                        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                            tab.cursor_line = *line;
+                            tab.cursor_col = 0;
+                        }
+                        self.editor_scroll_target = Some((*line as f32 * LINE_H - 95.0).max(0.0));
+                    }
+                }
+            }
         }
 
         let mut menu_action = None;

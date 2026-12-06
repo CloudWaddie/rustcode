@@ -13310,7 +13310,7 @@ impl VSCodeClone {
                 if !parent.is_empty() && parent != "." {
                     p.text(rr.left_center() + Vec2::new(text_x + name_w + 7.0, 0.0), Align2::LEFT_CENTER, parent, font(11.0), FG_DIM);
                 }
-                if query.is_empty() && self.recent_files.iter().any(|recent| recent == &path_buf) {
+                if query.is_empty() && i == 0 && self.recent_files.iter().any(|recent| recent == &path_buf) {
                     p.text(rr.right_center() + Vec2::new(-10.0, 0.0), Align2::RIGHT_CENTER, "recently opened", font(10.0), FG_DIM);
                 }
                 drew_file = true;

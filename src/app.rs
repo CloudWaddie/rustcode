@@ -2107,6 +2107,7 @@ impl VSCodeClone {
                     else if modifiers.ctrl && !modifiers.shift && *key == Key::T { workspace_symbols = true; }
                     if modifiers.ctrl && modifiers.shift && *key == Key::O { document_symbols = true; }
                     if modifiers.alt && modifiers.shift && *key == Key::F { format_document = true; }
+                    if *key == Key::Escape { self.editor_menu = None; self.tab_menu = None; self.explorer_menu = None; }
                     if *key == Key::Escape && self.find_visible { self.find_visible = false; }
                     else if *key == Key::Escape && self.command_palette { self.command_palette = false; }
                 }

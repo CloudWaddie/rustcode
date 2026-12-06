@@ -1049,6 +1049,7 @@ impl VSCodeClone {
         let mut code_action = false;
         let mut breakpoint_toggle = false;
         let mut start_debug = false;
+        let mut build_task = false;
         ctx.input(|input| {
             for event in &input.events {
                 if let egui::Event::Key { key, pressed: true, modifiers, .. } = event {
@@ -1097,6 +1098,7 @@ impl VSCodeClone {
                     if modifiers.ctrl && *key == Key::Period { code_action = true; }
                     if *key == Key::F9 { breakpoint_toggle = true; }
                     if *key == Key::F5 { start_debug = true; }
+                    if modifiers.ctrl && modifiers.shift && *key == Key::B { build_task = true; }
                     if modifiers.alt && modifiers.shift && *key == Key::F { format_document = true; }
                     if *key == Key::Escape && self.find_visible { self.find_visible = false; }
                     else if *key == Key::Escape && self.command_palette { self.command_palette = false; }
@@ -1110,6 +1112,7 @@ impl VSCodeClone {
         if rename_symbol { self.open_symbol_rename(); }
         if code_action { self.request_code_actions(); }
         if start_debug { self.start_debugging(); }
+        if build_task { self.run_build_task(); }
         if breakpoint_toggle {
             if let Some(tab) = self.tabs.get(self.active_tab) {
                 if let Some(path) = tab.path.clone() {
@@ -1557,6 +1560,40 @@ impl VSCodeClone {
             args.extend(program_args.iter().map(|arg| shlex_quote(arg)));
         }
         format!("cargo build && {}", args.join(" "))
+    }
+
+    fn task_command(&self, wanted_group: &str) -> Option<String> {
+        let text = fs::read_to_string(self.workspace.join(".vscode/tasks.json")).ok()?;
+        let stripped = strip_jsonc(&text);
+        let trailing_commas = regex::Regex::new(r",\s*([}\]])").ok()?;
+        let cleaned = trailing_commas.replace_all(&stripped, "$1");
+        let value: serde_json::Value = serde_json::from_str(&cleaned).ok()?;
+        let tasks = value.get("tasks").and_then(serde_json::Value::as_array)?;
+        let matches_group = |task: &serde_json::Value| {
+            match task.get("group") {
+                Some(group) if group.as_str() == Some(wanted_group) => true,
+                Some(group) => group.get("kind").and_then(serde_json::Value::as_str) == Some(wanted_group),
+                None => false,
+            }
+        };
+        let task = tasks.iter().find(|task| {
+            matches_group(task) && task.get("group").and_then(|group| group.get("isDefault")).and_then(serde_json::Value::as_bool).unwrap_or(false)
+        }).or_else(|| tasks.iter().find(|task| matches_group(task))).or_else(|| tasks.first())?;
+        let command = task.get("command").and_then(serde_json::Value::as_str)?;
+        let mut parts = vec![workspace_substitute(command, &self.workspace)];
+        if let Some(args) = task.get("args").and_then(serde_json::Value::as_array) {
+            parts.extend(args.iter().filter_map(serde_json::Value::as_str).map(|arg| shlex_quote(&workspace_substitute(arg, &self.workspace))));
+        }
+        Some(parts.join(" "))
+    }
+
+    fn run_build_task(&mut self) {
+        self.panel_visible = true;
+        self.bottom_tab = 3;
+        let command = self.task_command("build")
+            .or_else(|| self.workspace.join("Cargo.toml").exists().then(|| "cargo build".to_string()))
+            .unwrap_or_else(|| "echo No build task configured".to_string());
+        self.terminal_write_line(&command);
     }
 
     fn start_debugging(&mut self) {
@@ -4125,6 +4162,7 @@ Log (Extension Host): No extension host running".to_string(),
                 ("View: Focus Source Control", "source-control"),
                 ("View: Focus Run and Debug", "run"),
                 ("Run: Start Debugging", "start-debugging"),
+                ("Tasks: Run Build Task", "build-task"),
                 ("View: Focus Extensions", "extensions"),
                 ("Format Document", "format-document"),
                 ("Go to Definition", "go-definition"),
@@ -4230,6 +4268,7 @@ Log (Extension Host): No extension host running".to_string(),
                 "source-control" => { self.activity = Activity::SourceControl; self.sidebar_visible = true; }
                 "run" => { self.activity = Activity::Run; self.sidebar_visible = true; }
                 "start-debugging" => self.start_debugging(),
+                "build-task" => self.run_build_task(),
                 "extensions" => { self.activity = Activity::Extensions; self.sidebar_visible = true; }
                 "settings" => self.open_settings(),
                 "format-document" => self.format_active_document(),

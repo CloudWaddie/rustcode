@@ -1314,6 +1314,13 @@ impl VSCodeClone {
         }
     }
 
+    fn trim_trailing_whitespace(&mut self) {
+        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            tab.content = tab.content.lines().map(|line| line.trim_end()).collect::<Vec<_>>().join("\n");
+            if tab.saved.ends_with('\n') && !tab.content.is_empty() { tab.content.push('\n'); }
+        }
+    }
+
     fn toggle_block_comment(&mut self) {
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
             let total = tab.content.chars().count();
@@ -1559,6 +1566,7 @@ impl VSCodeClone {
         let mut select_line = false;
         let mut block_comment = false;
         let mut reopen_closed = false;
+        let mut trim_whitespace = false;
         let mut markdown_preview = false;
         let mut document_symbols = false;
         ctx.input(|input| {
@@ -1582,6 +1590,9 @@ impl VSCodeClone {
                     }
                     if (*key == Key::C || *key == Key::U) && modifiers.ctrl && self.ctrl_k_at.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2)) {
                         toggle_comment = true;
+                    }
+                    if *key == Key::X && modifiers.ctrl && !modifiers.shift && self.ctrl_k_at.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2)) {
+                        trim_whitespace = true;
                     }
                     if modifiers.ctrl && (*key == Key::Plus || *key == Key::Equals) { zoom_delta = 1; }
                     if modifiers.ctrl && *key == Key::Minus { zoom_delta = -1; }
@@ -1728,6 +1739,7 @@ impl VSCodeClone {
         if let Some(tab) = bottom_panel_tab { self.panel_visible = true; self.bottom_tab = tab; }
         if next_tab && !self.tabs.is_empty() { self.active_tab = (self.active_tab + 1) % self.tabs.len(); }
         if previous_tab && !self.tabs.is_empty() { self.active_tab = (self.active_tab + self.tabs.len() - 1) % self.tabs.len(); }
+        if trim_whitespace { self.trim_trailing_whitespace(); }
         if block_comment { self.toggle_block_comment(); }
         if toggle_comment { self.toggle_active_line_comment(); }
         if delete_line { self.delete_active_line(); }

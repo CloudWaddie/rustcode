@@ -790,6 +790,8 @@ pub struct VSCodeClone {
     smart_home_target: usize,
     clipboard_line_mode: bool,
     select_line_pending: bool,
+    expand_selection_pending: bool,
+    shrink_selection_pending: bool,
 }
 
 fn strip_jsonc(text: &str) -> String {
@@ -1039,6 +1041,8 @@ impl VSCodeClone {
             smart_home_target: 0,
             clipboard_line_mode: false,
             select_line_pending: false,
+            expand_selection_pending: false,
+            shrink_selection_pending: false,
         };
         app.load_user_settings();
         if app.extension_installed.get("rust-lang.rust-analyzer") == Some(&false) {
@@ -2074,6 +2078,8 @@ impl VSCodeClone {
         let mut workspace_symbols = false;
         let mut select_word = false;
         let mut select_line = false;
+        let mut expand_selection = false;
+        let mut shrink_selection = false;
         let mut block_comment = false;
         let mut insert_line_below = false;
         let mut insert_line_above = false;
@@ -2185,6 +2191,8 @@ impl VSCodeClone {
                     if modifiers.alt && !modifiers.shift && *key == Key::Z { toggle_word_wrap = true; }
                     if modifiers.alt && !modifiers.shift && *key == Key::ArrowLeft { navigate_history = -1; }
                     if modifiers.alt && !modifiers.shift && *key == Key::ArrowRight { navigate_history = 1; }
+                    if modifiers.alt && modifiers.shift && *key == Key::ArrowRight { expand_selection = true; }
+                    if modifiers.alt && modifiers.shift && *key == Key::ArrowLeft { shrink_selection = true; }
                     if modifiers.alt && !modifiers.shift && *key == Key::ArrowDown { move_line = Some(1); }
                     if modifiers.alt && !modifiers.shift && *key == Key::ArrowUp { move_line = Some(-1); }
                     if modifiers.ctrl && modifiers.shift && *key == Key::Backtick { self.create_terminal(); self.panel_visible = true; self.bottom_tab = 3; }
@@ -4876,6 +4884,32 @@ impl VSCodeClone {
                         }
                     }
                     self.snippet_advance_pending = false;
+                }
+                if self.expand_selection_pending || self.shrink_selection_pending {
+                    let line_start: usize = tab.content.lines().take(tab.cursor_line).map(|line| line.chars().count() + 1).sum();
+                    let line_len = tab.content.lines().nth(tab.cursor_line).map(|line| line.chars().count()).unwrap_or(0);
+                    let total_len = tab.content.chars().count();
+                    let selection_len = self.editor_selection_len;
+                    let range = if self.expand_selection_pending {
+                        if selection_len == 0 {
+                            word_span_at(&tab.content, tab.cursor_line, tab.cursor_col).map(|(start, end, _)| (line_start + start, line_start + end))
+                        } else if selection_len < line_len {
+                            Some((line_start, line_start + line_len))
+                        } else {
+                            Some((0, total_len))
+                        }
+                    } else if selection_len >= total_len {
+                        Some((line_start, line_start + line_len))
+                    } else if selection_len > 0 {
+                        word_span_at(&tab.content, tab.cursor_line, tab.cursor_col).map(|(start, end, _)| (line_start + start, line_start + end))
+                    } else { None };
+                    if let Some((start, end)) = range.filter(|(start, end)| end > start) {
+                        let mut state = output.state.clone();
+                        state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(start), egui::text::CCursor::new(end))));
+                        state.store(ui.ctx(), output.response.id);
+                    }
+                    self.expand_selection_pending = false;
+                    self.shrink_selection_pending = false;
                 }
                 if self.select_line_pending {
                     let line_count = tab.content.lines().count();

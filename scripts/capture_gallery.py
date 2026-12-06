@@ -143,13 +143,13 @@ def git(*args):
 
 
 def prepare_capture_state(slug):
-    if not slug.startswith("git-"):
+    if not (slug.startswith("git-") or slug == "diff-editor"):
         return
     subprocess.run(["git", "checkout", "master"], cwd=SAMPLE_REPO, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     subprocess.run(["git", "reset", "--hard", "origin/master"], cwd=SAMPLE_REPO, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     target = SAMPLE_REPO / "sample.rs"
     original = subprocess.check_output(["git", "show", "HEAD:sample.rs"], cwd=SAMPLE_REPO, text=True)
-    if slug in {"git-dirty", "git-staged", "git-ahead", "git-pull-available", "git-merge-conflict"}:
+    if slug in {"git-dirty", "git-staged", "git-ahead", "git-pull-available", "git-merge-conflict", "diff-editor"}:
         target.write_text(original + "\n// gallery change\n")
     if slug in {"git-staged", "git-ahead"}:
         git("add", "sample.rs")
@@ -233,6 +233,8 @@ SCENARIOS = [
     ("search-sidebar", "Search sidebar", [("key", "ctrl+shift+f"), ("sleep", 0.5)]),
     ("source-control-sidebar", "Source Control sidebar", [("key", "ctrl+shift+g"), ("sleep", 0.5)]),
     ("git-clean", "Git clean source control state", [("key", "ctrl+shift+g"), ("sleep", 0.8)]),
+    ("editor-context-menu", "Editor right-click context menu", open_file("sample.rs") + [("rightclick", (700, 300)), ("sleep", 0.7)]),
+    ("diff-editor", "Side-by-side working tree diff", open_file("sample.rs") + [("key", "ctrl+shift+g"), ("sleep", 0.7), ("click", (180, 253)), ("sleep", 1.0)]),
     ("git-dirty", "Git dirty file state", [("key", "ctrl+shift+g"), ("sleep", 0.8)]),
     ("git-staged", "Git staged change state", [("key", "ctrl+shift+g"), ("sleep", 0.8)]),
     ("git-ahead", "Git ahead outgoing commit state", [("key", "ctrl+shift+g"), ("sleep", 0.8)]),

@@ -1314,6 +1314,38 @@ impl VSCodeClone {
         }
     }
 
+    fn editor_copy_selection(&mut self, cut: bool) {
+        if self.editor_selection_len == 0 { return; }
+        let Some(tab) = self.tabs.get_mut(self.active_tab) else { return; };
+        let byte_at = |chars: usize| tab.content.char_indices().nth(chars).map(|(index, _)| index).unwrap_or(tab.content.len());
+        let (start, end) = (byte_at(self.editor_selection_start), byte_at(self.editor_selection_end));
+        if start >= end || end > tab.content.len() { return; }
+        let selected = tab.content[start..end].to_string();
+        if let Ok(mut clipboard) = arboard::Clipboard::new() { let _ = clipboard.set_text(selected); }
+        if cut {
+            tab.content.replace_range(start..end, "");
+            tab.cursor_line = tab.content[..start].matches('\n').count();
+            tab.cursor_col = tab.content[..start].rsplit('\n').next().map(|text| text.chars().count()).unwrap_or(0);
+        }
+    }
+
+    fn editor_paste(&mut self) {
+        let Ok(mut clipboard) = arboard::Clipboard::new() else { return; };
+        let Ok(text) = clipboard.get_text() else { return; };
+        let Some(tab) = self.tabs.get_mut(self.active_tab) else { return; };
+        if tab.read_only { return; }
+        let byte_at = |chars: usize| tab.content.char_indices().nth(chars).map(|(index, _)| index).unwrap_or(tab.content.len());
+        let (mut start, mut end) = if self.editor_selection_len > 0 { (byte_at(self.editor_selection_start), byte_at(self.editor_selection_end)) } else {
+            let cursor = byte_index_at(&tab.content, tab.cursor_line, tab.cursor_col);
+            (cursor, cursor)
+        };
+        if start > end { std::mem::swap(&mut start, &mut end); }
+        tab.content.replace_range(start..end, &text);
+        let cursor = start + text.len();
+        tab.cursor_line = tab.content[..cursor].matches('\n').count();
+        tab.cursor_col = tab.content[..cursor].rsplit('\n').next().map(|text| text.chars().count()).unwrap_or(0);
+    }
+
     fn trim_trailing_whitespace(&mut self) {
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
             tab.content = tab.content.lines().map(|line| line.trim_end()).collect::<Vec<_>>().join("\n");
@@ -5224,6 +5256,9 @@ impl VSCodeClone {
                 "Move Line Up" => self.move_active_line(-1),
                 "Toggle Line Comment" => self.toggle_active_line_comment(),
                 "Select All" => self.select_all_pending = true,
+                "Copy" => self.editor_copy_selection(false),
+                "Cut" => self.editor_copy_selection(true),
+                "Paste" => self.editor_paste(),
                 "Go to File..." => { self.command_palette = true; self.command_query.clear(); self.command_selected = 0; }
                 "Go to Symbol in Editor..." => { self.command_palette = true; self.command_query = "@".into(); self.command_selected = 0; }
                 "Go to Symbol in Workspace..." => { self.command_palette = true; self.command_query = "#".into(); self.command_selected = 0; }

@@ -2832,6 +2832,7 @@ dependencies = [
 name = "rust-code"
 version = "0.1.0"
 dependencies = [
+ "arboard",
  "eframe",
  "egui",
  "image",

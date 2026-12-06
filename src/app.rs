@@ -5237,7 +5237,7 @@ impl VSCodeClone {
     fn draw_menu_overlay(&mut self, ui: &mut Ui, root: Rect) {
         let Some(menu) = self.open_menu else { return; };
         let menus: &[(&str, &str)] = match menu {
-            "File" => &[("New Text File", "Ctrl+N"), ("New File...", ""), ("Open File...", "Ctrl+O"), ("Open Folder...", "Ctrl+K Ctrl+O"), ("Save", "Ctrl+S"), ("Save As...", "Ctrl+Shift+S"), ("Save All", "Ctrl+K S"), ("Close Editor", "Ctrl+W")],
+            "File" => &[("New Text File", "Ctrl+N"), ("New File...", ""), ("Open File...", "Ctrl+O"), ("Open Folder...", "Ctrl+K Ctrl+O"), ("Save", "Ctrl+S"), ("Save As...", "Ctrl+Shift+S"), ("Save All", "Ctrl+K S"), ("Close Editor", "Ctrl+W"), ("Reopen Closed Editor", "Ctrl+Shift+T"), ("Exit", "Alt+F4")],
             "Edit" => &[("Undo", "Ctrl+Z"), ("Redo", "Ctrl+Y"), ("Cut", "Ctrl+X"), ("Copy", "Ctrl+C"), ("Paste", "Ctrl+V"), ("Find", "Ctrl+F")],
             "Selection" => &[("Select All", "Ctrl+A"), ("Copy Line Down", "Shift+Alt+DownArrow"), ("Copy Line Up", "Shift+Alt+UpArrow"), ("Move Line Down", "Alt+DownArrow"), ("Move Line Up", "Alt+UpArrow"), ("Toggle Line Comment", "Ctrl+/")],
             "View" => &[("Command Palette...", "Ctrl+Shift+P"), ("Explorer", "Ctrl+Shift+E"), ("Search", "Ctrl+Shift+F"), ("Toggle Side Bar", "Ctrl+B"), ("Toggle Panel", "Ctrl+J"), ("Chat", "Ctrl+Alt+I")],
@@ -5286,6 +5286,10 @@ impl VSCodeClone {
                 "Explorer" => { self.activity = Activity::Explorer; self.sidebar_visible = true; }
                 "Toggle Panel" => self.panel_visible = !self.panel_visible,
                 "Close Editor" => { let ix = self.active_tab; self.close_tab(ix); }
+                "Reopen Closed Editor" => {
+                    if let Some(path) = self.closed_files.pop().filter(|path| path.is_file()) { self.open_file(path); }
+                }
+                "Exit" => ui.ctx().send_viewport_cmd(ViewportCommand::Close),
                 "Search" => { self.activity = Activity::Search; self.sidebar_visible = true; }
                 "Find" => { self.find_visible = true; self.find_needs_focus = true; }
                 "Undo" | "Redo" => {

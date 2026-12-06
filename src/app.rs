@@ -1425,6 +1425,7 @@ pub struct VSCodeClone {
     smart_home_target: usize,
     clipboard_line_mode: bool,
     select_line_pending: bool,
+    select_line_target: Option<usize>,
     jump_bracket_pending: bool,
     expand_selection_pending: bool,
     shrink_selection_pending: bool,
@@ -1727,6 +1728,7 @@ impl VSCodeClone {
             smart_home_target: 0,
             clipboard_line_mode: false,
             select_line_pending: false,
+            select_line_target: None,
             jump_bracket_pending: false,
             expand_selection_pending: false,
             shrink_selection_pending: false,
@@ -5858,6 +5860,7 @@ impl VSCodeClone {
             })
         } else { None };
         let mut toggle_breakpoint = None;
+        let mut line_number_select = None;
         let mut color_picker_click = None;
         let mut toggle_fold_line = None;
         for visual_line in 0..((rect.height() / LINE_H) as usize + 2) {
@@ -5868,6 +5871,8 @@ impl VSCodeClone {
             let gutter_hit = Rect::from_min_size(Pos2::new(rect.left(), y - LINE_H * 0.5), Vec2::new(24.0, LINE_H));
             let gutter_response = ui.interact(gutter_hit, ui.id().with(("breakpoint", line)), Sense::click());
             if gutter_response.clicked() && active_file.is_some() { toggle_breakpoint = Some(line + 1); }
+            let number_hit = Rect::from_min_size(Pos2::new(rect.left() + 24.0, y - LINE_H * 0.5), Vec2::new(28.0, LINE_H));
+            if ui.interact(number_hit, ui.id().with(("line-number", line)), Sense::click()).clicked() { line_number_select = Some(line); }
             if active_file.as_ref().and_then(|path| self.breakpoints.get(path)).is_some_and(|lines| lines.contains(&(line + 1))) {
                 p.circle_filled(Pos2::new(rect.left() + 10.5, y), 3.7, Color32::from_rgb(0xe5, 0x14, 0x28));
                 p.circle_stroke(Pos2::new(rect.left() + 10.5, y), 3.7, Stroke::new(0.8, Color32::from_rgb(0x8f, 0x24, 0x2d)));
@@ -6026,6 +6031,10 @@ impl VSCodeClone {
             }
         }
 
+        if let Some(line) = line_number_select {
+            self.select_line_target = Some(line);
+            self.select_line_pending = true;
+        }
         if let (Some(path), Some(line)) = (active_file, toggle_breakpoint) {
             let lines = self.breakpoints.entry(path).or_default();
             if !lines.remove(&line) { lines.insert(line); }
@@ -6854,9 +6863,12 @@ impl VSCodeClone {
                 }
                 if self.select_line_pending {
                     let line_count = tab.content.lines().count();
-                    if tab.cursor_line < line_count {
-                        let line_start: usize = tab.content.lines().take(tab.cursor_line).map(|line| line.chars().count() + 1).sum();
-                        let line_len = tab.content.lines().nth(tab.cursor_line).map(|line| line.chars().count() + 1).unwrap_or(0);
+                    let target_line = self.select_line_target.take().unwrap_or(tab.cursor_line);
+                    if target_line < line_count {
+                        tab.cursor_line = target_line;
+                        tab.cursor_col = 0;
+                        let line_start: usize = tab.content.lines().take(target_line).map(|line| line.chars().count() + 1).sum();
+                        let line_len = tab.content.lines().nth(target_line).map(|line| line.chars().count() + 1).unwrap_or(0);
                         let range = egui::text::CCursorRange::two(egui::text::CCursor::new(line_start), egui::text::CCursor::new(line_start + line_len));
                         let mut state = output.state.clone();
                         state.cursor.set_char_range(Some(range));

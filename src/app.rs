@@ -8499,6 +8499,12 @@ impl VSCodeClone {
                 ("View: Toggle Word Wrap", "word-wrap"),
                 ("View: Toggle Minimap", "minimap"),
                 ("Selection: Select Line", "select-line"),
+                ("View: Toggle Status Bar Visibility", "toggle-statusbar"),
+                ("View: Zoom In", "zoom-in"),
+                ("View: Zoom Out", "zoom-out"),
+                ("View: Reset Zoom", "zoom-reset"),
+                ("View: Toggle Full Screen", "fullscreen"),
+                ("Help: About", "about"),
                 ("View: Toggle Zen Mode", "toggle-zen"),
                 ("View: Toggle Centered Layout", "toggle-centered"),
                 ("Go to Definition", "go-definition"),
@@ -8516,6 +8522,9 @@ impl VSCodeClone {
                 ("Terminal: Focus Next Terminal", "terminal-next"),
                 ("Terminal: Focus Previous Terminal", "terminal-previous"),
                 ("Terminal: Kill the Active Terminal Instance", "terminal-kill"),
+                ("Terminal: Clear", "terminal-clear"),
+                ("Terminal: Restart", "terminal-restart"),
+                ("Terminal: Split Terminal", "terminal-split"),
                 ("Git: Open Changes", "git-open-changes"),
                 ("Markdown: Open Preview", "markdown-preview"),
                 ("Find", "find"),
@@ -8705,6 +8714,23 @@ impl VSCodeClone {
                     if count > 1 { self.switch_terminal((self.active_terminal + count - 1) % count); }
                 }
                 "terminal-kill" => { self.kill_active_terminal(); }
+                "terminal-clear" => {
+                    self.panel_visible = true; self.bottom_tab = 3;
+                    if let Ok(mut parser) = self.terminal_parser.lock() { parser.process(b"\x1b[2J\x1b[H"); }
+                    self.terminal_write_bytes(b"\x0c");
+                }
+                "terminal-restart" => { self.panel_visible = true; self.bottom_tab = 3; self.restart_terminal(); }
+                "terminal-split" => { self.panel_visible = true; self.bottom_tab = 3; self.terminal_split = !self.terminal_split; }
+                "toggle-statusbar" => {
+                    let enabled = !self.custom_setting("workbench.statusBar.visible", true);
+                    self.custom_settings.insert("workbench.statusBar.visible".into(), enabled);
+                    self.save_user_settings();
+                }
+                "zoom-in" => { self.zoom_level = (self.zoom_level + 1).min(8); self.save_user_settings(); }
+                "zoom-out" => { self.zoom_level = (self.zoom_level - 1).max(-5); self.save_user_settings(); }
+                "zoom-reset" => { self.zoom_level = 0; self.save_user_settings(); }
+                "fullscreen" => ui.ctx().send_viewport_cmd(ViewportCommand::Fullscreen(!ui.input(|i| i.viewport().fullscreen.unwrap_or(false)))),
+                "about" => self.about_open = true,
                 "explorer" => { self.activity = Activity::Explorer; self.sidebar_visible = true; }
                 "search" => { self.activity = Activity::Search; self.sidebar_visible = true; }
                 "source-control" => { self.activity = Activity::SourceControl; self.sidebar_visible = true; }

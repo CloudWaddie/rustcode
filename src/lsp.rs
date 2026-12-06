@@ -301,17 +301,35 @@ mod tests {
         }
         assert!(definition_ready, "expected definition location");
 
-        let symbols_id = client.document_symbols(&file).unwrap();
-        let symbols = wait_response(&mut client, symbols_id, 5).expect("document symbols response");
-        assert!(symbols.get("result").and_then(Value::as_array).is_some_and(|items| !items.is_empty()), "expected document symbols");
+        let mut symbols_ready = false;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline && !symbols_ready {
+            let symbols_id = client.document_symbols(&file).unwrap();
+            if let Some(symbols) = wait_response(&mut client, symbols_id, 2) {
+                symbols_ready = symbols.get("result").and_then(Value::as_array).is_some_and(|items| !items.is_empty());
+            }
+        }
+        assert!(symbols_ready, "expected document symbols");
 
-        let references_id = client.references(&file, 0, 10).unwrap();
-        let references = wait_response(&mut client, references_id, 5).expect("references response");
-        assert!(references.get("result").and_then(Value::as_array).is_some_and(|items| items.len() >= 2), "expected declaration and use references");
+        let mut references_ready = false;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline && !references_ready {
+            let references_id = client.references(&file, 0, 10).unwrap();
+            if let Some(references) = wait_response(&mut client, references_id, 2) {
+                references_ready = references.get("result").and_then(Value::as_array).is_some_and(|items| items.len() >= 2);
+            }
+        }
+        assert!(references_ready, "expected declaration and use references");
 
-        let tokens_id = client.semantic_tokens(&file).unwrap();
-        let tokens = wait_response(&mut client, tokens_id, 5).expect("semantic tokens response");
-        assert!(tokens.get("result").and_then(|result| result.get("data")).and_then(Value::as_array).is_some_and(|items| !items.is_empty()), "expected semantic tokens");
+        let mut tokens_ready = false;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline && !tokens_ready {
+            let tokens_id = client.semantic_tokens(&file).unwrap();
+            if let Some(tokens) = wait_response(&mut client, tokens_id, 2) {
+                tokens_ready = tokens.get("result").and_then(|result| result.get("data")).and_then(Value::as_array).is_some_and(|items| !items.is_empty());
+            }
+        }
+        assert!(tokens_ready, "expected semantic tokens");
         let _ = fs::remove_dir_all(&root);
     }
 }

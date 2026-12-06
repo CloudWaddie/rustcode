@@ -546,6 +546,7 @@ pub struct VSCodeClone {
     terminal_rx: Option<std::sync::mpsc::Receiver<Vec<u8>>>,
     terminal_parser: std::sync::Arc<std::sync::Mutex<vt100::Parser>>,
     terminal_focused: bool,
+    debug_active: bool,
     terminal_size: (u16, u16),
     terminal_scrollback: usize,
     status_save_flash: f32,
@@ -748,6 +749,7 @@ impl VSCodeClone {
             terminal_rx: None,
             terminal_parser: std::sync::Arc::new(std::sync::Mutex::new(vt100::Parser::new(24, 100, 1000))),
             terminal_focused: false,
+            debug_active: false,
             terminal_size: (24, 100),
             terminal_scrollback: 0,
             status_save_flash: 0.0,
@@ -1610,6 +1612,7 @@ impl VSCodeClone {
         let content = Rect::from_min_max(Pos2::new(rect.left(), y), Pos2::new(rect.right(), status_y));
         self.draw_workbench(ui, content);
         self.draw_statusbar(ui, Rect::from_min_max(Pos2::new(rect.left(), status_y), rect.max));
+        self.draw_debug_toolbar(ui, content);
         self.draw_menu_overlay(ui, rect);
         self.draw_command_palette(ui, rect);
         self.draw_confirm_close(ui, rect);
@@ -1624,6 +1627,29 @@ impl VSCodeClone {
         self.draw_task_picker(ui, rect);
         self.draw_notifications(ui, rect);
         self.draw_notification_center(ui, rect);
+    }
+
+    fn draw_debug_toolbar(&mut self, ui: &mut Ui, content: Rect) {
+        if !self.debug_active { return; }
+        let items = [("▶", "continue", "continue"), ("↷", "step-over", "next"), ("↓", "step-into", "step"), ("↑", "step-out", "finish"), ("⟳", "restart", "run"), ("■", "stop", "quit")];
+        let width = items.len() as f32 * 31.0 + 8.0;
+        let rect = Rect::from_min_size(Pos2::new(content.center().x - width / 2.0, content.top() + 7.0), Vec2::new(width, 29.0));
+        let p = ui.painter().clone();
+        p.rect_filled(rect, CornerRadius::same(5), Color32::from_rgb(0x25, 0x26, 0x27));
+        p.rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, BORDER), StrokeKind::Inside);
+        let mut command = None;
+        for (index, (icon, salt, gdb_command)) in items.iter().enumerate() {
+            let button = Rect::from_min_size(Pos2::new(rect.left() + 4.0 + index as f32 * 31.0, rect.top() + 3.0), Vec2::new(28.0, 23.0));
+            let response = Self::hover_response(ui, button, &format!("debug-{salt}"));
+            Self::paint_hover(ui, &response, button, 4, 0x18);
+            let color = if *salt == "stop" { Color32::from_rgb(0xf4, 0x87, 0x71) } else { FG };
+            p.text(button.center(), Align2::CENTER_CENTER, icon.to_string(), font(12.5), color);
+            if response.clicked() { command = Some(*gdb_command); }
+        }
+        if let Some(command) = command {
+            self.terminal_write_line(command);
+            if command == "quit" { self.debug_active = false; }
+        }
     }
 
     fn draw_titlebar(&mut self, ui: &mut Ui, rect: Rect) {

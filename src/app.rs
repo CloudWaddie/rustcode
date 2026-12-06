@@ -548,6 +548,7 @@ pub struct VSCodeClone {
     git_status_cache: String,
     git_branch_cache: String,
     git_diff_cache: HashMap<PathBuf, Vec<(usize, char)>>,
+    workspace_tree_signature: Option<u64>,
     breakpoints: HashMap<PathBuf, HashSet<usize>>,
     launch_configuration_selected: usize,
     last_state_save: std::time::Instant,
@@ -762,6 +763,7 @@ impl VSCodeClone {
             git_status_cache: String::new(),
             git_branch_cache: String::new(),
             git_diff_cache: HashMap::new(),
+            workspace_tree_signature: None,
             breakpoints: HashMap::new(),
             launch_configuration_selected: 0,
             last_state_save: std::time::Instant::now(),
@@ -1401,6 +1403,24 @@ impl VSCodeClone {
         }
     }
 
+    fn workspace_tree_signature(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        for path in self.workspace_files() {
+            path.hash(&mut hasher);
+            if let Ok(metadata) = fs::metadata(&path) {
+                metadata.len().hash(&mut hasher);
+                if let Ok(modified) = metadata.modified() {
+                    if let Ok(duration) = modified.duration_since(std::time::UNIX_EPOCH) {
+                        duration.as_secs().hash(&mut hasher);
+                        duration.subsec_nanos().hash(&mut hasher);
+                    }
+                }
+            }
+        }
+        hasher.finish()
+    }
+
     fn watch_workspace_files(&mut self) {
         let mut tree_changed = false;
         for tab in &mut self.tabs {
@@ -1420,6 +1440,9 @@ impl VSCodeClone {
             tab.modified_time = Some(modified);
             tree_changed = true;
         }
+        let signature = self.workspace_tree_signature();
+        if self.workspace_tree_signature.is_some_and(|old| old != signature) { tree_changed = true; }
+        self.workspace_tree_signature = Some(signature);
         if tree_changed { self.refresh_files(); }
     }
 

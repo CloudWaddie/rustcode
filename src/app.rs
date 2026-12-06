@@ -6480,20 +6480,24 @@ impl VSCodeClone {
                         Some(trimmed.trim_start_matches('#').trim().to_string())
                     } else { None };
                     if let Some(name) = name.filter(|name| !name.is_empty()) {
-                        let marker = if trimmed.starts_with('#') { "H" } else { "ƒ" };
+                        let marker = if trimmed.starts_with('#') { "keyword" } else { "method" };
                         symbols.push((line_index, name, marker.to_string(), 0));
                     }
                 }
                 if let Some(semantic) = semantic_symbols.filter(|semantic| !semantic.is_empty()) {
                     symbols = semantic.into_iter().map(|(line, name, kind, depth)| {
                         let marker = match kind {
-                            5 | 23 => "S",
-                            6 | 12 => "ƒ",
-                            10 | 22 => "E",
-                            11 => "I",
-                            7 | 8 | 13 => "○",
-                            14 => "C",
-                            _ => "□",
+                            5 | 23 => "class",
+                            6 | 12 => "method",
+                            10 | 22 => "enum",
+                            11 => "interface",
+                            7 | 8 => "module",
+                            13 => "constant",
+                            14 => "const",
+                            9 => "event",
+                            25 => "struct",
+                            24 => "enum-member",
+                            _ => "variable",
                         };
                         (line, name, marker.to_string(), depth)
                     }).collect();
@@ -6504,7 +6508,20 @@ impl VSCodeClone {
                     let response = Self::hover_response(ui, row, &format!("outline-{line_index}-{depth}"));
                     Self::paint_hover(ui, &response, row, 3, 0x12);
                     let indentation = 16.0 + depth as f32 * 14.0;
-                    p.text(row.left_center() + Vec2::new(indentation, 0.0), Align2::LEFT_CENTER, format!("{marker}  {name}"), font(11.0), if marker == "H" { FG() } else { FG_DIM() });
+                    let (glyph, icon_color) = match marker.as_str() {
+                        "method" => (icons::SYMBOL_METHOD, Color32::from_rgb(0xbb, 0x88, 0xc3)),
+                        "class" => (icons::SYMBOL_CLASS, Color32::from_rgb(0x4e, 0x94, 0xce)),
+                        "struct" => (icons::SYMBOL_STRUCT, Color32::from_rgb(0x4e, 0x94, 0xce)),
+                        "enum" => (icons::SYMBOL_ENUM, Color32::from_rgb(0xd7, 0x9b, 0x6c)),
+                        "enum-member" => (icons::SYMBOL_ENUM_MEMBER, Color32::from_rgb(0xd7, 0x9b, 0x6c)),
+                        "interface" => (icons::SYMBOL_INTERFACE, Color32::from_rgb(0x4e, 0x94, 0xce)),
+                        "module" => (icons::SYMBOL_MODULE, Color32::from_rgb(0xd4, 0xd4, 0xd4)),
+                        "constant" | "const" => (icons::SYMBOL_CONSTANT, Color32::from_rgb(0x4f, 0xc1, 0xb0)),
+                        "keyword" => (icons::SYMBOL_KEYWORD, FG_DIM()),
+                        _ => (icons::SYMBOL_VARIABLE, Color32::from_rgb(0x9c, 0xdc, 0xfe)),
+                    };
+                    p.text(row.left_center() + Vec2::new(indentation - 4.0, 0.0), Align2::CENTER_CENTER, glyph.to_string(), font(11.0), icon_color);
+                    p.text(row.left_center() + Vec2::new(indentation + 9.0, 0.0), Align2::LEFT_CENTER, name, font(11.0), FG());
                     if response.clicked() {
                         if let Some(tab) = self.tabs.get_mut(self.active_tab) { tab.cursor_line = line_index; tab.cursor_col = 0; }
                         self.editor_scroll_target = Some((line_index as f32 * editor_line_height() - 95.0).max(0.0));

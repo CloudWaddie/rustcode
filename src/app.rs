@@ -1685,7 +1685,7 @@ impl VSCodeClone {
             if path.is_file() { self.open_file(path); }
             else if path.is_dir() { self.pending_workspace = Some(path); }
         }
-        if self.editor_focused && !self.snippet_tabstops.is_empty() {
+        if self.editor_focused && !self.command_palette && !self.snippet_tabstops.is_empty() {
             let events = ctx.input(|i| i.events.clone());
             for (event_index, event) in events.iter().enumerate() {
                 if let egui::Event::Key { key: Key::Tab, pressed: true, repeat: false, modifiers, .. } = event {
@@ -1717,7 +1717,7 @@ impl VSCodeClone {
             }
         }
         let mut suppress_backspace = None;
-        if self.editor_focused {
+        if self.editor_focused && !self.command_palette {
             let events = ctx.input(|i| i.events.clone());
             for (event_index, event) in events.iter().enumerate() {
                 if let egui::Event::Key { key: Key::Backspace, pressed: true, repeat: false, modifiers, .. } = event {
@@ -1746,7 +1746,7 @@ impl VSCodeClone {
             });
         }
         let mut replacement_text: Option<(usize, String)> = None;
-        if self.editor_focused {
+        if self.editor_focused && !self.command_palette {
             let events = ctx.input(|i| i.events.clone());
             if let Some(tab) = self.tabs.get(self.active_tab) {
                 if !tab.read_only && !tab.welcome && !tab.settings_ui && !tab.keybindings_ui {
@@ -1784,7 +1784,7 @@ impl VSCodeClone {
             });
         }
         let mut enter_edit: Option<(usize, String)> = None;
-        if self.editor_focused {
+        if self.editor_focused && !self.command_palette {
             if let Some(tab) = self.tabs.get(self.active_tab) {
                 if !tab.read_only && !tab.welcome && !tab.settings_ui && !tab.keybindings_ui {
                     let events = ctx.input(|i| i.events.clone());

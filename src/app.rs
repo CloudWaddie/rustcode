@@ -817,6 +817,23 @@ fn decode_file_text(bytes: &[u8]) -> (String, FileEncoding) {
     (String::from_utf8_lossy(bytes).to_string(), FileEncoding::Utf8)
 }
 
+fn decode_file_text_as(bytes: &[u8], encoding: FileEncoding) -> String {
+    match encoding {
+        FileEncoding::Utf8 => String::from_utf8_lossy(bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes)).to_string(),
+        FileEncoding::Utf8Bom => String::from_utf8_lossy(bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes)).to_string(),
+        FileEncoding::Utf16Le => {
+            let bytes = bytes.strip_prefix(&[0xff, 0xfe]).unwrap_or(bytes);
+            let units: Vec<u16> = bytes.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect();
+            String::from_utf16_lossy(&units)
+        }
+        FileEncoding::Utf16Be => {
+            let bytes = bytes.strip_prefix(&[0xfe, 0xff]).unwrap_or(bytes);
+            let units: Vec<u16> = bytes.chunks_exact(2).map(|pair| u16::from_be_bytes([pair[0], pair[1]])).collect();
+            String::from_utf16_lossy(&units)
+        }
+    }
+}
+
 impl EditorTab {
     fn welcome() -> Self {
         Self {
@@ -10417,25 +10434,42 @@ impl VSCodeClone {
             ("UTF-16 LE", FileEncoding::Utf16Le),
             ("UTF-16 BE", FileEncoding::Utf16Be),
         ];
-        let width = 210.0;
-        let height = entries.len() as f32 * 24.0 + 34.0;
+        let width = 230.0;
+        let height = entries.len() as f32 * 48.0 + 60.0;
         let rect = Rect::from_min_size(Pos2::new(root.right() - width - 105.0, root.bottom() - height - STATUS_H - 4.0), Vec2::new(width, height));
         let p = ui.painter().clone();
         p.rect_filled(rect, CornerRadius::same(4), PANEL_ALT);
         p.rect_stroke(rect, CornerRadius::same(4), Stroke::new(1.0, BORDER), StrokeKind::Inside);
-        p.text(rect.left_top() + Vec2::new(12.0, 15.0), Align2::LEFT_CENTER, "Save with Encoding", bold(11.0), FG_DIM);
         let mut chosen = None;
-        for (index, (label, encoding)) in entries.iter().enumerate() {
-            let row = Rect::from_min_size(Pos2::new(rect.left() + 3.0, rect.top() + 28.0 + index as f32 * 24.0), Vec2::new(rect.width() - 6.0, 23.0));
-            let response = Self::hover_response(ui, row, &format!("encoding-{label}"));
-            Self::paint_hover(ui, &response, row, 3, 0x16);
-            let active = self.tabs.get(self.active_tab).is_some_and(|tab| tab.encoding == *encoding);
-            if active { p.text(row.left_center() + Vec2::new(10.0, 0.0), Align2::CENTER_CENTER, icons::CHECK.to_string(), font(9.5), FG); }
-            p.text(row.left_center() + Vec2::new(24.0, 0.0), Align2::LEFT_CENTER, *label, font(11.0), if active { FG } else { FG_DIM });
-            if response.clicked() { chosen = Some(*encoding); }
+        let mut y = rect.top() + 7.0;
+        for (section_index, section) in ["Reopen with Encoding", "Save with Encoding"].iter().enumerate() {
+            p.text(Pos2::new(rect.left() + 12.0, y + 8.0), Align2::LEFT_CENTER, section, bold(10.5), FG_DIM);
+            y += 24.0;
+            for (index, (label, encoding)) in entries.iter().enumerate() {
+                let row = Rect::from_min_size(Pos2::new(rect.left() + 3.0, y), Vec2::new(rect.width() - 6.0, 22.0));
+                let response = Self::hover_response(ui, row, &format!("encoding-{section_index}-{label}"));
+                Self::paint_hover(ui, &response, row, 3, 0x16);
+                let active = self.tabs.get(self.active_tab).is_some_and(|tab| tab.encoding == *encoding);
+                if active { p.text(row.left_center() + Vec2::new(10.0, 0.0), Align2::CENTER_CENTER, icons::CHECK.to_string(), font(9.5), FG); }
+                p.text(row.left_center() + Vec2::new(24.0, 0.0), Align2::LEFT_CENTER, *label, font(11.0), if active { FG } else { FG_DIM });
+                if response.clicked() { chosen = Some((*encoding, section_index == 0)); }
+                y += 23.0;
+            }
+            y += 9.0;
         }
-        if let Some(encoding) = chosen {
+        if let Some((encoding, reopen)) = chosen {
             if let Some(tab) = self.tabs.get_mut(self.active_tab).filter(|tab| !tab.welcome && !tab.settings_ui && !tab.keybindings_ui) {
+                if reopen {
+                    if let Some(path) = tab.path.clone() {
+                        if let Ok(bytes) = fs::read(&path) {
+                            let decoded = decode_file_text_as(&bytes, encoding);
+                            tab.crlf = decoded.contains("\r\n");
+                            let normalized = decoded.replace("\r\n", "\n");
+                            tab.content = normalized.clone();
+                            tab.saved = normalized;
+                        }
+                    }
+                }
                 tab.encoding = encoding;
             }
             self.encoding_menu_open = false;

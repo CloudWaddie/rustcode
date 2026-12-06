@@ -147,6 +147,7 @@ struct EditorTab {
     saved: String,
     welcome: bool,
     settings_ui: bool,
+    keybindings_ui: bool,
     modified_time: Option<std::time::SystemTime>,
     cursor_line: usize,
     cursor_col: usize,
@@ -161,6 +162,7 @@ impl EditorTab {
             saved: String::new(),
             welcome: true,
             settings_ui: false,
+            keybindings_ui: false,
             modified_time: None,
             cursor_line: 0,
             cursor_col: 0,
@@ -177,6 +179,7 @@ impl EditorTab {
             content,
             welcome: false,
             settings_ui: false,
+            keybindings_ui: false,
             modified_time: fs::metadata(&path).and_then(|metadata| metadata.modified()).ok(),
             cursor_line: 0,
             cursor_col: 0,
@@ -191,6 +194,7 @@ impl EditorTab {
             saved: String::new(),
             welcome: false,
             settings_ui: false,
+            keybindings_ui: false,
             modified_time: None,
             cursor_line: 0,
             cursor_col: 0,
@@ -205,6 +209,22 @@ impl EditorTab {
             saved: String::new(),
             welcome: false,
             settings_ui: true,
+            keybindings_ui: false,
+            modified_time: None,
+            cursor_line: 0,
+            cursor_col: 0,
+        }
+    }
+
+    fn keybindings() -> Self {
+        Self {
+            title: "Keyboard Shortcuts".into(),
+            path: None,
+            content: String::new(),
+            saved: String::new(),
+            welcome: false,
+            settings_ui: false,
+            keybindings_ui: true,
             modified_time: None,
             cursor_line: 0,
             cursor_col: 0,
@@ -488,6 +508,7 @@ pub struct VSCodeClone {
     right_editor_scroll_target: Option<f32>,
     logo_texture: Option<egui::TextureHandle>,
     settings_query: String,
+    keybinding_query: String,
     minimap_enabled: bool,
     inlay_hints_enabled: bool,
     line_numbers_enabled: bool,
@@ -667,6 +688,7 @@ impl VSCodeClone {
             right_editor_scroll_target: None,
             logo_texture: None,
             settings_query: String::new(),
+            keybinding_query: String::new(),
             minimap_enabled: true,
             inlay_hints_enabled: false,
             line_numbers_enabled: true,
@@ -905,6 +927,15 @@ impl VSCodeClone {
             self.active_tab = index;
         } else {
             self.tabs.push(EditorTab::settings());
+            self.active_tab = self.tabs.len() - 1;
+        }
+    }
+
+    fn open_keybindings(&mut self) {
+        if let Some(index) = self.tabs.iter().position(|tab| tab.keybindings_ui) {
+            self.active_tab = index;
+        } else {
+            self.tabs.push(EditorTab::keybindings());
             self.active_tab = self.tabs.len() - 1;
         }
     }
@@ -2343,8 +2374,9 @@ impl VSCodeClone {
         let crumb_rect = Rect::from_min_size(Pos2::new(rect.left() + 1.0, rect.top() + TAB_H + 1.0), Vec2::new(rect.width() - 1.0, CRUMB_H - 1.0));
         p.rect_filled(crumb_rect, CornerRadius::ZERO, EDITOR_BG);
         let settings_tab = self.tabs.get(self.active_tab).map(|t| t.settings_ui).unwrap_or(false);
+        let keybindings_tab = self.tabs.get(self.active_tab).map(|t| t.keybindings_ui).unwrap_or(false);
         if let Some(tab) = self.tabs.get(self.active_tab) {
-            if !tab.welcome && !tab.settings_ui {
+            if !tab.welcome && !tab.settings_ui && !tab.keybindings_ui {
                 let (icon, icon_color) = file_icon(&tab.title);
                 p.text(crumb_rect.left_center() + Vec2::new(28.0, 0.0), Align2::CENTER_CENTER, icon.to_string(), seti_font(16.0), icon_color);
                 let title_x = 44.0;
@@ -2359,12 +2391,14 @@ impl VSCodeClone {
             }
         }
 
-        let body_top = if settings_tab { crumb_rect.top() } else { crumb_rect.bottom() };
+        let body_top = if settings_tab || keybindings_tab { crumb_rect.top() } else { crumb_rect.bottom() };
         let editor_body = Rect::from_min_max(Pos2::new(rect.left() + 5.0, body_top), Pos2::new(rect.right(), rect.bottom()));
         if self.tabs.get(self.active_tab).map(|t| t.welcome).unwrap_or(true) {
             self.draw_welcome(ui, editor_body);
         } else if settings_tab {
             self.draw_settings_editor(ui, editor_body);
+        } else if keybindings_tab {
+            self.draw_keybindings_editor(ui, editor_body);
         } else {
             if self.preview_visible {
                 let half = editor_body.width() * 0.5;
@@ -2382,7 +2416,7 @@ impl VSCodeClone {
         let scrollbar_left = rect.right() - 25.0;
         let lane_left = rect.right() - 11.0;
         let minimap = Rect::from_min_max(Pos2::new(minimap_left, crumb_rect.bottom()), Pos2::new(scrollbar_left, rect.bottom()));
-        let show_editor_chrome = self.tabs.get(self.active_tab).map(|t| !t.welcome && !t.settings_ui && self.minimap_enabled).unwrap_or(false);
+        let show_editor_chrome = self.tabs.get(self.active_tab).map(|t| !t.welcome && !t.settings_ui && !t.keybindings_ui && self.minimap_enabled).unwrap_or(false);
         if show_editor_chrome {
             p.rect_filled(minimap, CornerRadius::ZERO, EDITOR_BG);
         }
@@ -2429,6 +2463,63 @@ impl VSCodeClone {
         }
     }
 
+
+    fn draw_keybindings_editor(&mut self, ui: &mut Ui, rect: Rect) {
+        let p = ui.painter().clone();
+        p.rect_filled(rect, CornerRadius::ZERO, EDITOR_BG);
+        let x = rect.left() + 30.0;
+        p.text(Pos2::new(x, rect.top() + 26.0), Align2::LEFT_CENTER, "Keyboard Shortcuts", bold(18.0), FG);
+        let search = Rect::from_min_size(Pos2::new(x, rect.top() + 47.0), Vec2::new(470.0, 27.0));
+        p.rect_filled(search, CornerRadius::same(2), BG);
+        p.rect_stroke(search, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER), StrokeKind::Inside);
+        ui.scope_builder(UiBuilder::new().max_rect(search.shrink2(Vec2::new(9.0, 4.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
+            ui.add(egui::TextEdit::singleline(&mut self.keybinding_query).frame(Frame::NONE).margin(Margin::ZERO).font(font(11.5)).text_color(FG).hint_text("Type to search in keybindings").desired_width(search.width()));
+        });
+        let rows: [(&str, &str, &str); 24] = [
+            ("workbench.action.showCommands", "Show All Commands", "Ctrl+Shift+P"),
+            ("workbench.action.quickOpen", "Go to File...", "Ctrl+P"),
+            ("workbench.action.openGlobalKeybindings", "Open Keyboard Shortcuts", "Ctrl+K Ctrl+S"),
+            ("workbench.action.files.save", "Save", "Ctrl+S"),
+            ("workbench.action.files.saveAll", "Save All", "Ctrl+K S"),
+            ("workbench.action.closeActiveEditor", "Close Editor", "Ctrl+W"),
+            ("workbench.action.toggleSidebarVisibility", "Toggle Primary Side Bar", "Ctrl+B"),
+            ("workbench.action.togglePanel", "Toggle Panel", "Ctrl+J"),
+            ("workbench.action.splitEditor", "Split Editor", "Ctrl+\\"),
+            ("workbench.action.terminal.toggleTerminal", "Toggle Terminal", "Ctrl+`"),
+            ("workbench.action.gotoSymbol", "Go to Symbol in Editor...", "Ctrl+Shift+O"),
+            ("workbench.action.showAllSymbols", "Go to Symbol in Workspace...", "Ctrl+T"),
+            ("editor.action.revealDefinition", "Go to Definition", "F12"),
+            ("editor.action.referenceSearch.trigger", "Find All References", "Shift+F12"),
+            ("editor.action.rename", "Rename Symbol", "F2"),
+            ("editor.action.quickFix", "Quick Fix...", "Ctrl+."),
+            ("editor.action.formatDocument", "Format Document", "Shift+Alt+F"),
+            ("editor.action.commentLine", "Toggle Line Comment", "Ctrl+/"),
+            ("editor.action.deleteLines", "Delete Line", "Ctrl+Shift+K"),
+            ("editor.action.copyLinesDownAction", "Copy Line Down", "Shift+Alt+Down"),
+            ("editor.action.copyLinesUpAction", "Copy Line Up", "Shift+Alt+Up"),
+            ("editor.action.moveLinesDownAction", "Move Line Down", "Alt+Down"),
+            ("editor.action.moveLinesUpAction", "Move Line Up", "Alt+Up"),
+            ("workbench.action.debug.start", "Start Debugging", "F5"),
+        ];
+        let query = self.keybinding_query.to_lowercase();
+        let mut y = rect.top() + 88.0;
+        let content_x = x + 12.0;
+        p.text(Pos2::new(content_x, y), Align2::LEFT_CENTER, "Keybinding", bold(10.5), FG_DIM);
+        p.text(Pos2::new(content_x + 145.0, y), Align2::LEFT_CENTER, "Command", bold(10.5), FG_DIM);
+        p.text(Pos2::new(content_x + 500.0, y), Align2::LEFT_CENTER, "Command ID", bold(10.5), FG_DIM);
+        y += 24.0;
+        for (id, command, binding) in rows {
+            if !query.is_empty() && !command.to_lowercase().contains(&query) && !id.contains(&query) && !binding.to_lowercase().contains(&query) { continue; }
+            if y > rect.bottom() - 20.0 { break; }
+            let row = Rect::from_min_size(Pos2::new(x, y - 10.0), Vec2::new(rect.width() - 60.0, 22.0));
+            let response = Self::hover_response(ui, row, &format!("keybinding-{id}"));
+            Self::paint_hover(ui, &response, row, 2, 0x10);
+            p.text(Pos2::new(content_x, y), Align2::LEFT_CENTER, binding, font(10.5), FG);
+            p.text(Pos2::new(content_x + 145.0, y), Align2::LEFT_CENTER, command, font(10.5), FG);
+            p.text(Pos2::new(content_x + 500.0, y), Align2::LEFT_CENTER, id, font(10.0), FG_DIM);
+            y += 23.0;
+        }
+    }
 
     fn draw_settings_editor(&mut self, ui: &mut Ui, rect: Rect) {
         let p = ui.painter().clone();
@@ -2800,7 +2891,7 @@ impl VSCodeClone {
         }
         let scroll_target = self.editor_scroll_target.take();
         let completion_context = self.tabs.get(self.active_tab).and_then(|tab| {
-            if tab.welcome || tab.settings_ui { return None; }
+            if tab.welcome || tab.settings_ui || tab.keybindings_ui { return None; }
             let extension = tab.path.as_ref().and_then(|p| p.extension().map(|e| e.to_string_lossy().to_string())).unwrap_or_default();
             let cursor_byte = byte_index_at(&tab.content, tab.cursor_line, tab.cursor_col);
             let (prefix_start, prefix) = completion_prefix(&tab.content, cursor_byte);
@@ -3946,6 +4037,7 @@ Log (Extension Host): No extension host running".to_string(),
                 "Open Folder..." => self.open_folder_picker(),
                 "New File..." => { self.creating_file = true; self.creating_folder = false; self.new_file_name.clear(); self.sidebar_visible = true; self.activity = Activity::Explorer; }
                 "Settings" => self.open_settings(),
+                "Keyboard Shortcuts" => self.open_keybindings(),
                 _ => {}
             }
             self.open_menu = None;
@@ -4279,7 +4371,7 @@ Log (Extension Host): No extension host running".to_string(),
     fn format_active_document(&mut self) {
         let Some(tab) = self.tabs.get_mut(self.active_tab) else { return; };
         let is_rust = tab.path.as_ref().and_then(|path| path.extension()).is_some_and(|extension| extension == "rs");
-        if !is_rust || tab.welcome || tab.settings_ui { return; }
+        if !is_rust || tab.welcome || tab.settings_ui || tab.keybindings_ui { return; }
         let Ok(mut child) = std::process::Command::new("rustfmt")
             .arg("--emit").arg("stdout")
             .stdin(std::process::Stdio::piped())
@@ -4431,6 +4523,7 @@ Log (Extension Host): No extension host running".to_string(),
                 ("Rename Symbol", "rename-symbol"),
                 ("Preferences: Open Settings", "settings"),
                 ("Preferences: Open User Settings (JSON)", "settings-json"),
+                ("Preferences: Open Keyboard Shortcuts", "keybindings"),
                 ("Terminal: Create New Terminal", "terminal"),
                 ("Markdown: Open Preview", "markdown-preview"),
                 ("Find", "find"),
@@ -4598,6 +4691,7 @@ Log (Extension Host): No extension host running".to_string(),
                 "extensions" => { self.activity = Activity::Extensions; self.sidebar_visible = true; }
                 "settings" => self.open_settings(),
                 "settings-json" => self.open_user_settings_json(),
+                "keybindings" => self.open_keybindings(),
                 "format-document" => self.format_active_document(),
                 "go-definition" => self.go_to_definition(),
                 "find-references" => self.find_references(),

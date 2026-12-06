@@ -301,7 +301,9 @@ pub fn scan_extensions(root: &Path) -> Vec<ExtensionInfo> {
             .map(|commands| commands.iter().filter_map(|command| {
                 let id = command.get("command").and_then(Value::as_str)?;
                 let title = command.get("title").and_then(Value::as_str).unwrap_or(id);
-                Some((id.to_string(), title.to_string()))
+                let category = command.get("category").and_then(Value::as_str).unwrap_or("");
+                let label = if category.is_empty() || title.starts_with(category) { title.to_string() } else { format!("{category}: {title}") };
+                Some((id.to_string(), label))
             }).collect())
             .unwrap_or_default();
         let keybindings = json.get("contributes").and_then(|value| value.get("keybindings")).and_then(Value::as_array)

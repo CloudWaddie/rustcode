@@ -1599,6 +1599,35 @@ impl VSCodeClone {
             if path.is_file() { self.open_file(path); }
             else if path.is_dir() { self.pending_workspace = Some(path); }
         }
+        let mut suppress_backspace = None;
+        if self.editor_focused {
+            let events = ctx.input(|i| i.events.clone());
+            for (event_index, event) in events.iter().enumerate() {
+                if let egui::Event::Key { key: Key::Backspace, pressed: true, repeat: false, modifiers, .. } = event {
+                    if !modifiers.is_none() || suppress_backspace.is_some() { continue; }
+                    if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                        if tab.read_only || tab.welcome || tab.settings_ui || tab.keybindings_ui || self.editor_selection_len > 0 { continue; }
+                        let cursor = byte_index_at(&tab.content, tab.cursor_line, tab.cursor_col);
+                        let bytes = tab.content.as_bytes();
+                        if cursor > 0 && cursor < bytes.len() {
+                            let pair = matches!((bytes[cursor - 1], bytes[cursor]), (b'(', b')') | (b'[', b']') | (b'{', b'}') | (b'\'', b'\'') | (b'"', b'"'));
+                            if pair {
+                                tab.content.replace_range(cursor - 1..cursor + 1, "");
+                                let before_cursor = cursor - 1;
+                                tab.cursor_line = tab.content[..before_cursor].matches('\n').count();
+                                tab.cursor_col = tab.content[..before_cursor].rsplit('\n').next().map(|text| text.chars().count()).unwrap_or(0);
+                                suppress_backspace = Some(event_index);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(event_index) = suppress_backspace {
+            ctx.input_mut(|input| {
+                if input.events.get(event_index).is_some() { input.events[event_index] = egui::Event::Text(String::new()); }
+            });
+        }
         let mut replacement_text: Option<(usize, String)> = None;
         if self.editor_focused {
             let events = ctx.input(|i| i.events.clone());

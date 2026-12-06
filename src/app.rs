@@ -5962,6 +5962,19 @@ impl VSCodeClone {
         self.ensure_terminal();
     }
 
+    fn kill_terminal_at(&mut self, index: usize) {
+        if index == self.active_terminal {
+            self.kill_active_terminal();
+            return;
+        }
+        if index >= self.terminal_sessions.len() { return; }
+        if let Some(mut stored) = self.terminal_sessions.get_mut(index).and_then(Option::take) {
+            if let Some(child) = &mut stored.child { let _ = child.kill(); }
+        }
+        self.terminal_sessions.remove(index);
+        if self.active_terminal > index { self.active_terminal -= 1; }
+    }
+
     fn kill_active_terminal(&mut self) {
         if let Some(child) = &mut self.terminal_child { let _ = child.kill(); }
         self.clear_active_terminal_state();
@@ -6461,15 +6474,13 @@ impl VSCodeClone {
                 let shell_name = std::env::var("SHELL").ok().and_then(|shell| shell.rsplit('/').next().map(str::to_string)).unwrap_or_else(|| "bash".into());
                 p.text(row.left_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER, format!("{}: {shell_name}", index + 1), font(11.0), if index == self.active_terminal { FG } else { FG_DIM });
                 if response.clicked() { switch_to = Some(index); }
-                if index == self.active_terminal {
-                    let kill = Rect::from_center_size(row.right_center() + Vec2::new(-13.0, 0.0), Vec2::splat(18.0));
-                    let kill_response = Self::hover_response(ui, kill, &format!("terminal-kill-{index}"));
-                    Self::paint_hover(ui, &kill_response, kill, 3, 0x18);
-                    p.text(kill.center(), Align2::CENTER_CENTER, icons::CLOSE.to_string(), font(10.0), FG_DIM);
-                    if kill_response.clicked() { kill_terminal = Some(index); }
-                }
+                let kill = Rect::from_center_size(row.right_center() + Vec2::new(-13.0, 0.0), Vec2::splat(18.0));
+                let kill_response = Self::hover_response(ui, kill, &format!("terminal-kill-{index}"));
+                Self::paint_hover(ui, &kill_response, kill, 3, 0x18);
+                p.text(kill.center(), Align2::CENTER_CENTER, icons::CLOSE.to_string(), font(10.0), if index == self.active_terminal || kill_response.hovered() { FG_DIM } else { Color32::from_white_alpha(28) });
+                if kill_response.clicked() { kill_terminal = Some(index); }
             }
-            if let Some(index) = kill_terminal { self.kill_active_terminal(); }
+            if let Some(index) = kill_terminal { self.kill_terminal_at(index); }
             else if let Some(index) = switch_to { self.switch_terminal(index); }
         } else {
             let input_rect = Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - 28.0), rect.max);

@@ -11425,7 +11425,12 @@ impl eframe::App for VSCodeClone {
         }
         let mut filesystem_changed = false;
         while let Ok(event) = self.fs_watch_rx.try_recv() {
-            if event.is_ok() { filesystem_changed = true; }
+            if let Ok(event) = event {
+                filesystem_changed |= event.paths.iter().any(|path| {
+                    let relative = path.strip_prefix(&self.workspace).unwrap_or(path);
+                    !relative.components().any(|component| matches!(component.as_os_str().to_str(), Some(".git" | "target" | "node_modules")))
+                });
+            }
         }
         if filesystem_changed { self.refresh_files(); }
         if self.custom_setting("git.autofetch", true) && self.last_git_fetch.map_or(true, |time| time.elapsed() > std::time::Duration::from_secs(300)) {

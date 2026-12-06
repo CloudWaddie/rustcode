@@ -3828,7 +3828,7 @@ impl VSCodeClone {
                 p.text(crumb_rect.left_center() + Vec2::new(chev_x, 0.0), Align2::CENTER_CENTER, icons::CHEVRON_RIGHT.to_string(), font(10.0), FG_DIM);
                 p.text(crumb_rect.left_center() + Vec2::new(chev_x + 14.0, 0.0), Align2::LEFT_CENTER, "abc", bold(8.0), FG_DIM);
                 let symbol_hit = Rect::from_min_size(Pos2::new(crumb_rect.left() + chev_x + 10.0, crumb_rect.top() + 4.0), Vec2::new(28.0, crumb_rect.height() - 8.0));
-                let symbol_response = Self::hover_response(ui, symbol_hit, "breadcrumb-symbol");
+                let symbol_response = Self::hover_response(ui, symbol_hit, "breadcrumb-kind");
                 Self::paint_hover(ui, &symbol_response, symbol_hit, 3, 0x10);
                 if symbol_response.clicked() {
                     self.command_palette = true;

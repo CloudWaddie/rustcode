@@ -14310,6 +14310,11 @@ fn highlight_job_with_tokens(text: &str, extension: &str, tokens: &[(usize, usiz
 }
 
 fn highlight_job(text: &str, extension: &str) -> egui::text::LayoutJob {
+    let (syn_string, syn_number, syn_function) = if extension == "py" {
+        (Color32::from_rgb(0xce, 0x91, 0x78), Color32::from_rgb(0xb5, 0xce, 0xa8), Color32::from_rgb(0xdc, 0xdc, 0xaa))
+    } else {
+        (SYN_STRING, SYN_NUMBER, SYN_FUNCTION)
+    };
     use egui::text::{ByteIndex, LayoutJob, LayoutSection, TextFormat, TextWrapping};
     let mut job = LayoutJob {
         text: text.to_string(),
@@ -14418,7 +14423,7 @@ fn highlight_job(text: &str, extension: &str) -> egui::text::LayoutJob {
                     i += 1;
                 }
                 i = (i + 1).min(bytes.len());
-                push_section(&mut job, start, i, SYN_STRING);
+                push_section(&mut job, start, i, syn_string);
                 continue;
             }
             if byte == b'{' {
@@ -14436,7 +14441,7 @@ fn highlight_job(text: &str, extension: &str) -> egui::text::LayoutJob {
             if byte.is_ascii_digit() {
                 i += 1;
                 while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'.' | b'%')) { i += 1; }
-                push_section(&mut job, start, i, SYN_NUMBER);
+                push_section(&mut job, start, i, syn_number);
                 continue;
             }
             if byte.is_ascii_alphabetic() || matches!(byte, b'#' | b'.' | b'-' | b'_' | b'@') {
@@ -14507,7 +14512,7 @@ fn highlight_job(text: &str, extension: &str) -> egui::text::LayoutJob {
                         inner += 1;
                         while inner < end && bytes[inner] != quote { inner += 1; }
                         inner = (inner + 1).min(end);
-                        push_section(&mut job, string_start, inner, SYN_STRING);
+                        push_section(&mut job, string_start, inner, syn_string);
                         continue;
                     }
                     if bytes[inner] == b'=' {
@@ -14588,7 +14593,7 @@ fn highlight_job(text: &str, extension: &str) -> egui::text::LayoutJob {
         } else if state != 1 && b as u8 == state && bytes.get(i.wrapping_sub(1)) != Some(&b'\\') {
             let mut lookahead = i + 1;
             while lookahead < bytes.len() && bytes[lookahead].is_ascii_whitespace() { lookahead += 1; }
-            let string_color = if extension == "json" && bytes.get(lookahead) == Some(&b':') { SYN_PROPERTY } else { SYN_STRING };
+            let string_color = if extension == "json" && bytes.get(lookahead) == Some(&b':') { SYN_PROPERTY } else { syn_string };
             sections.push((start, i + 1, string_color));
             i += 1;
             start = i;
@@ -14597,7 +14602,7 @@ fn highlight_job(text: &str, extension: &str) -> egui::text::LayoutJob {
         }
         i += 1;
     }
-    if start < bytes.len() { sections.push((start, bytes.len(), if state == 0 { EDITOR_FG } else if state == 1 { SYN_COMMENT } else { SYN_STRING })); }
+    if start < bytes.len() { sections.push((start, bytes.len(), if state == 0 { EDITOR_FG } else if state == 1 { SYN_COMMENT } else { syn_string })); }
 
     let mut final_sections = Vec::new();
     for (s, e, color) in sections {
@@ -14617,10 +14622,10 @@ fn highlight_job(text: &str, extension: &str) -> egui::text::LayoutJob {
                 if word_start < punct_start { final_sections.push((s + word_start, s + punct_start, SYN_KEYWORD)); }
                 if punct_start < word_end { final_sections.push((s + punct_start, s + word_end, EDITOR_FG)); }
             } else if trimmed.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false) {
-                if word_start < punct_start { final_sections.push((s + word_start, s + punct_start, SYN_NUMBER)); }
+                if word_start < punct_start { final_sections.push((s + word_start, s + punct_start, syn_number)); }
                 if punct_start < word_end { final_sections.push((s + punct_start, s + word_end, EDITOR_FG)); }
             } else if !trimmed.is_empty() && word[trimmed.len()..].starts_with(['(', '!']) {
-                if word_start < punct_start { final_sections.push((s + word_start, s + punct_start, SYN_FUNCTION)); }
+                if word_start < punct_start { final_sections.push((s + word_start, s + punct_start, syn_function)); }
                 if punct_start < word_end { final_sections.push((s + punct_start, s + word_end, EDITOR_FG)); }
             } else if !word.trim().is_empty() && word.trim().chars().all(|c| matches!(c, '{' | '}')) {
                 final_sections.push((s + word_start, s + word_end, SYN_BRACKET));

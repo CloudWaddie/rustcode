@@ -5483,15 +5483,24 @@ impl VSCodeClone {
             p.text(row.left_top() + Vec2::new(26.0, 25.0), Align2::CENTER_CENTER, icons::EXTENSIONS.to_string(), font(18.0), Color32::WHITE);
             p.text(row.left_top() + Vec2::new(53.0, 13.0), Align2::LEFT_CENTER, name.as_str(), font(11.5), FG);
             p.text(row.left_top() + Vec2::new(53.0, 31.0), Align2::LEFT_CENTER, description.as_str(), font(10.0), FG_DIM);
-            let action = if installed { "Disable" } else { "Install" };
+            let safe_id: String = id.chars().map(|ch| if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_') { ch } else { '_' }).collect();
+            let extension_dir = config_dir().map(|path| path.join("extensions").join(&safe_id));
+            let can_uninstall = installed && extension_dir.as_ref().is_some_and(|path| path.exists());
+            let action = if installed { if can_uninstall { "Uninstall" } else { "Disable" } } else { "Install" };
             let action_rect = Rect::from_min_size(Pos2::new(row.right() - 66.0, row.top() + 16.0), Vec2::new(55.0, 20.0));
             let is_installing = self.extension_installing.contains(id.as_str());
             if is_installing {
                 p.text(action_rect.center(), Align2::CENTER_CENTER, "Installing", font(9.5), FG_DIM);
             } else if Self::text_button(ui, action_rect, action, &format!("extension-action-{id}"), !installed) {
                 if installed {
+                    if can_uninstall {
+                        if let Some(path) = extension_dir { let _ = fs::remove_dir_all(path); }
+                        if let Some(root) = config_dir() { let _ = fs::remove_file(root.join("extensions").join(format!("{safe_id}.vsix"))); }
+                        self.notify(format!("{} uninstalled", name));
+                    } else {
+                        self.notify(format!("{} disabled", name));
+                    }
                     self.extension_installed.insert(id.to_string(), false);
-                    self.notify(format!("{} disabled", name));
                     self.save_user_settings();
                     if id == "rust-lang.rust-analyzer" {
                         self.lsp = None;

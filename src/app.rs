@@ -1903,6 +1903,7 @@ impl VSCodeClone {
         let mut close = false;
         let mut find = false;
         let mut new_file = false;
+        let mut new_window = false;
         let mut explorer = false;
         let mut extensions = false;
         let mut settings = false;
@@ -2008,7 +2009,8 @@ impl VSCodeClone {
                     else if modifiers.ctrl && *key == Key::W { close = true; }
                     if modifiers.ctrl && modifiers.shift && *key == Key::F { find = true; self.search_focus = true; }
                     if modifiers.ctrl && modifiers.shift && *key == Key::H { find = true; self.search_replace_focus = true; }
-                    if modifiers.ctrl && !modifiers.shift && *key == Key::N { new_file = true; }
+                    if modifiers.ctrl && modifiers.shift && *key == Key::N { new_window = true; }
+                    else if modifiers.ctrl && !modifiers.shift && *key == Key::N { new_file = true; }
                     if modifiers.ctrl && modifiers.shift && *key == Key::E { explorer = true; }
                     if modifiers.ctrl && modifiers.shift && *key == Key::X { extensions = true; }
                     if modifiers.ctrl && modifiers.shift && *key == Key::G { source_control = true; }

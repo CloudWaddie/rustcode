@@ -1971,6 +1971,10 @@ impl VSCodeClone {
             for event in &input.events {
                 if let egui::Event::Key { key, pressed: true, modifiers, .. } = event {
                     if modifiers.ctrl && *key == Key::K && !modifiers.shift { chord_k = true; }
+                    if *key == Key::Enter && self.ctrl_k_at.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2)) {
+                        if let Some(tab) = self.tabs.get_mut(self.active_tab) { tab.pinned = !tab.pinned; }
+                        self.ctrl_k_at = None;
+                    }
                     if *key == Key::S && self.ctrl_k_at.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2)) {
                         if modifiers.ctrl { keybindings = true; } else { save_all = true; }
                     } else if modifiers.ctrl && modifiers.shift && *key == Key::S {

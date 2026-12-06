@@ -1508,6 +1508,14 @@ impl VSCodeClone {
         }
     }
 
+    fn selected_editor_text(&self) -> Option<String> {
+        if self.editor_selection_len == 0 { return None; }
+        let tab = self.tabs.get(self.active_tab)?;
+        let byte_at = |chars: usize| tab.content.char_indices().nth(chars).map(|(index, _)| index).unwrap_or(tab.content.len());
+        let (start, end) = (byte_at(self.editor_selection_start), byte_at(self.editor_selection_end));
+        (start < end && end <= tab.content.len()).then(|| tab.content[start..end].to_string())
+    }
+
     fn copy_active_line_to_clipboard(&mut self, cut: bool) {
         let Some(tab) = self.tabs.get_mut(self.active_tab) else { return; };
         if tab.welcome || tab.settings_ui || tab.keybindings_ui || tab.read_only { return; }
@@ -2007,7 +2015,11 @@ impl VSCodeClone {
                     if modifiers.ctrl && !modifiers.shift && *key == Key::X && self.editor_focused && !self.terminal_focused && self.editor_selection_len == 0 { copy_empty_selection = Some(true); }
                     if modifiers.ctrl && modifiers.shift && *key == Key::W { ctx.send_viewport_cmd(ViewportCommand::Close); }
                     else if modifiers.ctrl && *key == Key::W { close = true; }
-                    if modifiers.ctrl && modifiers.shift && *key == Key::F { find = true; self.search_focus = true; }
+                    if modifiers.ctrl && modifiers.shift && *key == Key::F {
+                        find = true;
+                        self.search_focus = true;
+                        if let Some(text) = self.selected_editor_text() { self.search_query = text; }
+                    }
                     if modifiers.ctrl && modifiers.shift && *key == Key::H { find = true; self.search_replace_focus = true; }
                     if modifiers.ctrl && modifiers.shift && *key == Key::N { new_window = true; }
                     else if modifiers.ctrl && !modifiers.shift && *key == Key::N { new_file = true; }
@@ -2057,7 +2069,11 @@ impl VSCodeClone {
                             _ => tab_number,
                         };
                     }
-                    if modifiers.ctrl && !modifiers.shift && *key == Key::F { self.find_visible = true; self.find_needs_focus = true; }
+                    if modifiers.ctrl && !modifiers.shift && *key == Key::F {
+                        self.find_visible = true;
+                        self.find_needs_focus = true;
+                        if let Some(text) = self.selected_editor_text() { self.find_query = text; self.find_match_index = 0; }
+                    }
                     if modifiers.ctrl && !modifiers.shift && *key == Key::H { self.find_visible = true; self.find_replace_open = true; self.find_needs_focus = true; }
                     if *key == Key::F3 { find_direction = if modifiers.shift { -1 } else { 1 }; }
                     if modifiers.shift && *key == Key::F12 { find_references = true; }

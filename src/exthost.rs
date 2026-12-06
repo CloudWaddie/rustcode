@@ -42,6 +42,8 @@ const completionProviders = new Map();
 const hoverProviders = new Map();
 const formattingProviders = new Map();
 let nextStatusBarItemId = 1;
+const activeEditorEmitter = new EventEmitter();
+const textDocumentEmitter = new EventEmitter();
 const pendingClipboardReads = new Map();
 const pendingEdits = new Map();
 const registeredCommands = new Map();
@@ -129,6 +131,7 @@ const vscode = {
   },
   window: {
     get activeTextEditor() { return activeEditor; },
+    onDidChangeActiveTextEditor: activeEditorEmitter.event,
     get visibleTextEditors() { return activeEditor ? [activeEditor] : []; },
     showTextDocument(document) { const file = typeof document === 'string' ? document : (document && (document.fsPath || document.fileName || (document.uri && document.uri.fsPath)) || ''); send({ type: 'openFile', file }); return Promise.resolve(undefined); },
     showInputBox(options) { const id = nextUiRequestId++; send({ type: 'inputBox', id, prompt: options && options.prompt || '', placeHolder: options && options.placeHolder || '', value: options && options.value || '' }); return new Promise((resolve) => pendingUiRequests.set(id, resolve)); },
@@ -149,6 +152,7 @@ const vscode = {
   workspace: {
     workspaceFolders: [{ uri: Uri.file(workspaceRoot), name: path.basename(workspaceRoot), index: 0 }],
     rootPath: workspaceRoot,
+    onDidChangeTextDocument: textDocumentEmitter.event,
     getConfiguration(section) {
       const prefix = section ? section + '.' : '';
       return {
@@ -259,6 +263,8 @@ pendingLines.on('line', (line) => {
         return new Promise((resolve) => pendingEdits.set(id, resolve));
       }
     };
+    activeEditorEmitter.fire(activeEditor);
+    textDocumentEmitter.fire({ document, contentChanges: [] });
   }
   if (message.type === 'completionRequest') {
     const entry = completionProviders.get(message.providerId);

@@ -7515,6 +7515,36 @@ impl VSCodeClone {
                         p.text(Pos2::new(x, y), Align2::LEFT_CENTER, hint_text, font(10.5), Color32::from_rgb(0x8a, 0x8e, 0x91));
                     }
                 }
+                if self.debug_stopped && !self.debug_variables.is_empty() {
+                    let char_w = ui.fonts_mut(|f| f.glyph_width(&mono(14.0), 'm'));
+                    let first_visible = first_line;
+                    let last_visible = (first_line + (rect.height() / LINE_H) as usize + 3).min(tab.content.lines().count());
+                    let mut lines_with_values = HashSet::new();
+                    for (line_index, text) in tab.content.lines().enumerate().take(last_visible).skip(first_visible) {
+                        if hidden_editor_lines.contains(&line_index) || lines_with_values.contains(&line_index) { continue; }
+                        let mut best: Option<(usize, usize, &str)> = None;
+                        for (name, value) in &self.debug_variables {
+                            if name.len() < 2 { continue; }
+                            for (start, _) in text.match_indices(name) {
+                                let before = text[..start].chars().last().is_none_or(|ch| !ch.is_alphanumeric() && ch != '_');
+                                let after_index = start + name.len();
+                                let after = text[after_index..].chars().next().is_none_or(|ch| !ch.is_alphanumeric() && ch != '_');
+                                if before && after && best.is_none_or(|(best_start, _, _)| start < best_start) {
+                                    best = Some((start, after_index, value));
+                                }
+                            }
+                        }
+                        if let Some((_, end, value)) = best {
+                            let Some(visual_line) = visual_line_index(line_index, &hidden_editor_lines) else { continue; };
+                            let x = rect.left() + gutter_w + end as f32 * char_w + 13.0;
+                            let y = rect.top() + visual_line as f32 * LINE_H - self.editor_scroll + LINE_H * 0.5;
+                            if x < rect.right() - 100.0 && y > rect.top() && y < rect.bottom() {
+                                p.text(Pos2::new(x, y), Align2::LEFT_CENTER, format!(" = {}", value.chars().take(28).collect::<String>()), mono(10.5), Color32::from_rgb(0x7f, 0x87, 0x8e));
+                                lines_with_values.insert(line_index);
+                            }
+                        }
+                    }
+                }
                 if completion_popup.is_none() {
                     if let Some(line_text) = tab.content.lines().nth(tab.cursor_line) {
                         let before_cursor: String = line_text.chars().take(tab.cursor_col).collect();

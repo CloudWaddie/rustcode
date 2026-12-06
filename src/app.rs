@@ -3217,6 +3217,9 @@ impl VSCodeClone {
                 "editor.action.jumpToBracket" => self.jump_bracket_pending = true,
                 "editor.action.triggerSuggest" => { self.completion_open = true; self.completion_explicit = true; self.completion_selected = 0; }
                 "editor.action.selectAll" => self.select_all_pending = true,
+                "editor.action.clipboardCopyAction" => self.editor_copy_selection(false),
+                "editor.action.clipboardCutAction" => self.editor_copy_selection(true),
+                "editor.action.clipboardPasteAction" => self.editor_paste(),
                 "editor.action.showHover" => self.keyboard_hover_until = Some(std::time::Instant::now()),
                 "editor.action.triggerParameterHints" => {
                     if let Some(tab) = self.tabs.get(self.active_tab) {
@@ -5360,6 +5363,9 @@ impl VSCodeClone {
             ("editor.action.triggerParameterHints".to_string(), "Trigger Parameter Hints".to_string(), "Ctrl+Shift+Space".to_string()),
             ("editor.action.showHover".to_string(), "Show Hover".to_string(), "Ctrl+K Ctrl+I".to_string()),
             ("editor.action.selectAll".to_string(), "Select All".to_string(), "Ctrl+A".to_string()),
+            ("editor.action.clipboardCopyAction".to_string(), "Copy".to_string(), "Ctrl+C".to_string()),
+            ("editor.action.clipboardCutAction".to_string(), "Cut".to_string(), "Ctrl+X".to_string()),
+            ("editor.action.clipboardPasteAction".to_string(), "Paste".to_string(), "Ctrl+V".to_string()),
             ("workbench.action.quickOpen".to_string(), "Go to File...".to_string(), "Ctrl+P".to_string()),
             ("workbench.action.showCommands".to_string(), "Show All Commands".to_string(), "Ctrl+Shift+P".to_string()),
             ("editor.action.startFindAction".to_string(), "Find".to_string(), "Ctrl+F".to_string()),

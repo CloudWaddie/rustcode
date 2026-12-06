@@ -5577,6 +5577,8 @@ impl VSCodeClone {
         command.cwd(&self.terminal_cwd);
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
+        #[cfg(not(windows))]
+        command.env("PROMPT_COMMAND", "printf '\\033]1337;CurrentDir=%s\\007' \"$PWD\"");
         let child = match pair.slave.spawn_command(command) {
             Ok(child) => child,
             Err(error) => {
@@ -5630,6 +5632,18 @@ impl VSCodeClone {
             let mut output = Vec::new();
             while let Ok(chunk) = rx.try_recv() { output.extend_from_slice(&chunk); }
             if !output.is_empty() {
+                let marker = b"\x1b]1337;CurrentDir=";
+                let mut scan = 0usize;
+                while scan + marker.len() < output.len() {
+                    let Some(relative) = output[scan..].windows(marker.len()).position(|window| window == marker) else { break; };
+                    let start = scan + relative + marker.len();
+                    let end = output[start..].iter().position(|byte| *byte == 7).map(|position| start + position).unwrap_or(output.len());
+                    if let Ok(path) = std::str::from_utf8(&output[start..end]) {
+                        let path = PathBuf::from(path);
+                        if path.is_dir() { self.terminal_cwd = path; }
+                    }
+                    scan = end.saturating_add(1).min(output.len());
+                }
                 if let Ok(mut parser) = self.terminal_parser.lock() {
                     parser.process(&output);
                     self.terminal_scrollback = 0;

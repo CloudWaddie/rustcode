@@ -426,6 +426,7 @@ pub struct VSCodeClone {
     git_status_cache: String,
     git_branch_cache: String,
     git_diff_cache: HashMap<PathBuf, Vec<(usize, char)>>,
+    breakpoints: HashMap<PathBuf, HashSet<usize>>,
     git_commit_message: String,
     git_status_dirty: bool,
     chat_input: String,
@@ -553,6 +554,7 @@ impl VSCodeClone {
             git_status_cache: String::new(),
             git_branch_cache: String::new(),
             git_diff_cache: HashMap::new(),
+            breakpoints: HashMap::new(),
             git_commit_message: String::new(),
             git_status_dirty: true,
             chat_input: String::new(),
@@ -886,6 +888,7 @@ impl VSCodeClone {
         let mut find_references = false;
         let mut rename_symbol = false;
         let mut code_action = false;
+        let mut breakpoint_toggle = false;
         ctx.input(|input| {
             for event in &input.events {
                 if let egui::Event::Key { key, pressed: true, modifiers, .. } = event {
@@ -932,6 +935,7 @@ impl VSCodeClone {
                     else if *key == Key::F12 { go_definition = true; }
                     if *key == Key::F2 { rename_symbol = true; }
                     if modifiers.ctrl && *key == Key::Period { code_action = true; }
+                    if *key == Key::F9 { breakpoint_toggle = true; }
                     if modifiers.alt && modifiers.shift && *key == Key::F { format_document = true; }
                     if *key == Key::Escape && self.find_visible { self.find_visible = false; }
                     else if *key == Key::Escape && self.command_palette { self.command_palette = false; }
@@ -944,6 +948,15 @@ impl VSCodeClone {
         if find_references { self.find_references(); }
         if rename_symbol { self.open_symbol_rename(); }
         if code_action { self.request_code_actions(); }
+        if breakpoint_toggle {
+            if let Some(tab) = self.tabs.get(self.active_tab) {
+                if let Some(path) = tab.path.clone() {
+                    let line = tab.cursor_line + 1;
+                    let lines = self.breakpoints.entry(path).or_default();
+                    if !lines.remove(&line) { lines.insert(line); }
+                }
+            }
+        }
         if palette {
             self.command_palette = !self.command_palette;
             self.command_selected = 0;
@@ -1336,6 +1349,31 @@ impl VSCodeClone {
         }
     }
 
+    fn debug_target(&self) -> Option<String> {
+        let manifest = fs::read_to_string(self.workspace.join("Cargo.toml")).ok()?;
+        let name = manifest.lines()
+            .map(str::trim)
+            .find_map(|line| line.strip_prefix("name").and_then(|rest| rest.split_once('=')).and_then(|(_, value)| value.trim().trim_matches('"').split_whitespace().next().map(str::to_string)))?;
+        Some(format!("target/debug/{name}"))
+    }
+
+    fn debug_command(&self) -> String {
+        let Some(target) = self.debug_target() else { return "echo No Cargo binary target found".to_string(); };
+        let mut args = vec!["gdb".to_string(), "-q".to_string()];
+        for (path, lines) in &self.breakpoints {
+            let display_path = path.strip_prefix(&self.workspace).unwrap_or(path);
+            for line in lines {
+                args.push("-ex".to_string());
+                args.push(shlex_quote(&format!("break {}:{}", display_path.display(), line)));
+            }
+        }
+        args.push("-ex".to_string());
+        args.push(shlex_quote("run"));
+        args.push("--args".to_string());
+        args.push(target);
+        format!("cargo build && {}", args.join(" "))
+    }
+
     fn draw_run_sidebar(&mut self, ui: &mut Ui, rect: Rect) {
         let p = ui.painter().clone();
         p.text(Pos2::new(rect.left() + 16.0, rect.top() + 16.0), Align2::LEFT_CENTER, "Run and Debug", bold(12.5), FG);
@@ -1343,17 +1381,41 @@ impl VSCodeClone {
         if Self::text_button(ui, button, "Run and Debug", "run-debug", true) {
             self.panel_visible = true;
             self.bottom_tab = 3;
-            let command = if self.workspace.join("Cargo.toml").exists() { "cargo run" } else { "echo Nothing to run" };
-            self.terminal_write_line(command);
+            let command = if self.workspace.join("Cargo.toml").exists() { self.debug_command() } else { "echo Nothing to run".to_string() };
+            self.terminal_write_line(&command);
         }
         p.text(Pos2::new(rect.left() + 16.0, rect.top() + 91.0), Align2::LEFT_CENTER, "To customize Run and Debug,", font(11.0), FG_DIM);
         p.text(Pos2::new(rect.left() + 16.0, rect.top() + 108.0), Align2::LEFT_CENTER, "create a launch.json file.", font(11.0), FG_DIM);
         let mut y = rect.top() + 145.0;
         for section in ["Variables", "Watch", "Call Stack", "Breakpoints"] {
+            let expanded = section == "Breakpoints" && !self.breakpoints.is_empty();
             hline(&p, rect, y - 10.0, BORDER);
-            p.text(Pos2::new(rect.left() + 17.0, y), Align2::CENTER_CENTER, icons::CHEVRON_RIGHT.to_string(), font(10.5), FG_DIM);
+            p.text(Pos2::new(rect.left() + 17.0, y), Align2::CENTER_CENTER, if expanded { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT }.to_string(), font(10.5), FG_DIM);
             p.text(Pos2::new(rect.left() + 34.0, y), Align2::LEFT_CENTER, section, font(11.5), FG_DIM);
+            if expanded {
+                p.text(Pos2::new(rect.right() - 22.0, y), Align2::RIGHT_CENTER, self.breakpoints.values().map(HashSet::len).sum::<usize>().to_string(), font(10.5), FG_DIM);
+            }
             y += 27.0;
+            if expanded {
+                let mut entries = Vec::new();
+                for (path, lines) in &self.breakpoints {
+                    for line in lines { entries.push((path.clone(), *line)); }
+                }
+                entries.sort();
+                for (path, line) in entries.into_iter().take(8) {
+                    let row = Rect::from_min_size(Pos2::new(rect.left() + 10.0, y - 10.0), Vec2::new(rect.width() - 20.0, 21.0));
+                    let response = Self::hover_response(ui, row, &format!("breakpoint-{path:?}-{line}"));
+                    Self::paint_hover(ui, &response, row, 3, 0x12);
+                    p.circle_filled(row.left_center() + Vec2::new(15.0, 0.0), 4.0, Color32::from_rgb(0xe5, 0x14, 0x28));
+                    p.text(row.left_center() + Vec2::new(28.0, 0.0), Align2::LEFT_CENTER, format!("{}:{line}", path.file_name().unwrap_or_default().to_string_lossy()), font(11.0), FG);
+                    if response.clicked() {
+                        self.open_file(path.clone());
+                        if let Some(tab) = self.tabs.get_mut(self.active_tab) { tab.cursor_line = line.saturating_sub(1); tab.cursor_col = 0; }
+                        self.editor_scroll_target = Some((line.saturating_sub(1) as f32 * LINE_H - 95.0).max(0.0));
+                    }
+                    y += 21.0;
+                }
+            }
         }
     }
 
@@ -2279,11 +2341,20 @@ impl VSCodeClone {
             .cloned()
             .unwrap_or_default();
         let line_scroll_remainder = self.editor_scroll - first_line as f32 * LINE_H;
+        let active_file = self.tabs.get(self.active_tab).and_then(|tab| tab.path.clone());
+        let mut toggle_breakpoint = None;
         for visual_line in 0..((rect.height() / LINE_H) as usize + 2) {
             let line = first_line + visual_line;
             if line >= line_count { break; }
             let y = rect.top() + visual_line as f32 * LINE_H - line_scroll_remainder + LINE_H * 0.5;
             let active = line == cursor_line;
+            let gutter_hit = Rect::from_min_size(Pos2::new(rect.left(), y - LINE_H * 0.5), Vec2::new(24.0, LINE_H));
+            let gutter_response = ui.interact(gutter_hit, ui.id().with(("breakpoint", line)), Sense::click());
+            if gutter_response.clicked() && active_file.is_some() { toggle_breakpoint = Some(line + 1); }
+            if active_file.as_ref().and_then(|path| self.breakpoints.get(path)).is_some_and(|lines| lines.contains(&(line + 1))) {
+                p.circle_filled(Pos2::new(rect.left() + 10.5, y), 3.7, Color32::from_rgb(0xe5, 0x14, 0x28));
+                p.circle_stroke(Pos2::new(rect.left() + 10.5, y), 3.7, Stroke::new(0.8, Color32::from_rgb(0x8f, 0x24, 0x2d)));
+            }
             if let Some((_, marker)) = diff_marks.iter().find(|(changed, marker)| (*marker == '-' && *changed == line) || (*marker != '-' && *changed == line + 1)) {
                 let color = match *marker {
                     '+' => Color32::from_rgb(0x4d, 0x78, 0x37),
@@ -2295,6 +2366,11 @@ impl VSCodeClone {
             if self.line_numbers_enabled {
                 p.text(Pos2::new(rect.left() + 46.0, y + 1.0), Align2::RIGHT_CENTER, (line + 1).to_string(), mono(12.0), if active { EDITOR_FG } else { Color32::from_rgb(0x85, 0x88, 0x89) });
             }
+        }
+
+        if let (Some(path), Some(line)) = (active_file, toggle_breakpoint) {
+            let lines = self.breakpoints.entry(path).or_default();
+            if !lines.remove(&line) { lines.insert(line); }
         }
 
         let space_w = ui.fonts_mut(|f| f.glyph_width(&mono(14.0), ' '));

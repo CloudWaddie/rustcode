@@ -1849,6 +1849,7 @@ pub struct VSCodeClone {
     activity: Activity,
     sidebar_visible: bool,
     zen_mode: bool,
+    zen_fullscreen_request: bool,
     centered_layout: bool,
     chat_visible: bool,
     panel_visible: bool,
@@ -2329,6 +2330,7 @@ impl VSCodeClone {
             activity: Activity::Explorer,
             sidebar_visible: true,
             zen_mode: false,
+            zen_fullscreen_request: false,
             centered_layout: false,
             chat_visible: true,
             panel_visible: false,
@@ -4385,6 +4387,7 @@ impl VSCodeClone {
         let mut keyboard_hover = false;
         let mut zoom_reset = false;
         let mut chord_k = false;
+        let mut swallow_chord_text = false;
         let mut palette = false;
         let mut menu_mnemonic: Option<&'static str> = None;
         let mut palette_command_mode = false;
@@ -4478,7 +4481,7 @@ impl VSCodeClone {
                         self.ctrl_k_at = None;
                         continue;
                     }
-                    if modifiers.ctrl && *key == Key::K && !modifiers.shift { chord_k = true; }
+                    if modifiers.ctrl && *key == Key::K && !modifiers.shift { chord_k = true; self.ctrl_k_at = Some(std::time::Instant::now()); }
                     if *key == Key::Enter && self.ctrl_k_at.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2)) {
                         if let Some(tab) = self.tabs.get_mut(self.active_tab) { tab.pinned = !tab.pinned; }
                         self.ctrl_k_at = None;
@@ -4520,10 +4523,12 @@ impl VSCodeClone {
                     if *key == Key::W && modifiers.ctrl && self.ctrl_k_at.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2)) {
                         self.close_all_editors();
                         self.ctrl_k_at = None;
+                        swallow_chord_text = true;
                     }
-                    if *key == Key::Z && self.ctrl_k_at.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2)) {
+                    if *key == Key::Z && !modifiers.ctrl && self.ctrl_k_at.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2)) {
                         self.toggle_zen_mode();
                         self.ctrl_k_at = None;
+                        swallow_chord_text = true;
                     }
                     if *key == Key::R && modifiers.ctrl && self.ctrl_k_at.is_none() {
                         self.command_palette = true;
@@ -4885,6 +4890,9 @@ impl VSCodeClone {
         }
         if let Some(menu) = menu_mnemonic { self.open_menu = Some(menu); self.mark_popup_open(ctx); }
         if chord_k { self.ctrl_k_at = Some(std::time::Instant::now()); }
+        if swallow_chord_text {
+            ctx.input_mut(|i| i.events.retain(|event| !matches!(event, egui::Event::Text(text) if text.len() == 1 && !text.chars().next().unwrap().is_control())));
+        }
         if keybindings { self.open_keybindings(); self.ctrl_k_at = None; }
         if save_all { self.save_all(); self.ctrl_k_at = None; }
         if save_as { self.open_save_as_picker(); }
@@ -5030,8 +5038,9 @@ impl VSCodeClone {
         let window_focused = ui.input(|i| i.viewport().focused).unwrap_or(true);
         painter.rect_filled(rect, CornerRadius::ZERO, if window_focused { BG() } else { EDITOR_BG() });
 
-        self.draw_titlebar(ui, Rect::from_min_size(rect.min, Vec2::new(rect.width(), TITLE_H)));
-        let mut y = rect.top() + TITLE_H;
+        let title_h = if self.zen_mode && self.custom_setting("zenMode.hideActivityBar", true) { 0.0 } else { TITLE_H };
+        if title_h > 0.0 { self.draw_titlebar(ui, Rect::from_min_size(rect.min, Vec2::new(rect.width(), TITLE_H))); }
+        let mut y = rect.top() + title_h;
         if self.info_visible && !self.workspace_trusted && !self.zen_mode {
             self.draw_info_bar(ui, Rect::from_min_size(Pos2::new(rect.left(), y), Vec2::new(rect.width(), INFO_H)));
             y += INFO_H;
@@ -5327,6 +5336,7 @@ impl VSCodeClone {
 
     fn toggle_zen_mode(&mut self) {
         self.zen_mode = !self.zen_mode;
+        if self.custom_setting("zenMode.fullScreen", true) { self.zen_fullscreen_request = true; }
     }
 
     fn toggle_centered_layout(&mut self) {
@@ -5407,7 +5417,7 @@ impl VSCodeClone {
         }
         let editor_bottom = if bottom_panel_h > 0.5 { panel_top - gap } else { surface_bottom };
         let mut editor_rect = Rect::from_min_max(Pos2::new(x, rect.top()), Pos2::new(editor_right, editor_bottom));
-        if self.centered_layout && editor_rect.width() > 1010.0 {
+        if (self.centered_layout || (self.zen_mode && self.custom_setting("zenMode.centerLayout", true))) && editor_rect.width() > 1010.0 {
             let content_width = 980.0;
             let left = editor_rect.center().x - content_width * 0.5;
             editor_rect = Rect::from_min_max(Pos2::new(left, editor_rect.top()), Pos2::new(left + content_width, editor_rect.bottom()));
@@ -7611,17 +7621,21 @@ impl VSCodeClone {
         p.rect_filled(rect, card_radius, EDITOR_BG());
         p.rect_filled(Rect::from_min_max(rect.min, Pos2::new(rect.left() + 4.0, rect.bottom())), CornerRadius::ZERO, Color32::from_rgb(0x19, 0x1a, 0x1b));
         p.rect_stroke(rect, card_radius, Stroke::new(1.0, BORDER()), StrokeKind::Inside);
-        let tabs_rect = Rect::from_min_size(rect.min + Vec2::new(4.0, 1.0), Vec2::new(rect.width() - 4.0, TAB_H - 1.0));
+        let zen_tabs_hidden = self.zen_mode && self.custom_setting("zenMode.hideTabs", true);
+        let eff_tab_h = if zen_tabs_hidden { 0.0 } else { TAB_H };
+        let tabs_rect = Rect::from_min_size(rect.min + Vec2::new(4.0, 1.0), Vec2::new(rect.width() - 4.0, eff_tab_h - 1.0));
+        if !zen_tabs_hidden {
         p.rect_filled(tabs_rect, CornerRadius::ZERO, PANEL_ALT());
         hline(&p, rect, tabs_rect.bottom() + 0.5, BORDER());
         vline(&p, rect, rect.left() + 4.5, BORDER());
+        }
 
         let mut x = rect.left() + 4.0;
         let mut close_clicked = None;
         let mut activate = None;
         let mut reorder = None;
         let mut tab_menu_clicked = None;
-        for index in 0..self.tabs.len() {
+        for index in 0..if zen_tabs_hidden { 0 } else { self.tabs.len() } {
             let width = (self.tabs[index].title.len() as f32 * 7.5 + 72.0).clamp(118.0, 196.0);
             let tr = Rect::from_min_size(Pos2::new(x, rect.top() + 1.0), Vec2::new(width, TAB_H - 1.0));
             let active = index == self.active_tab;
@@ -7700,7 +7714,7 @@ impl VSCodeClone {
             }
         }
 
-        let crumb_rect = Rect::from_min_size(Pos2::new(rect.left() + 1.0, rect.top() + TAB_H + 1.0), Vec2::new(rect.width() - 1.0, CRUMB_H - 1.0));
+        let crumb_rect = Rect::from_min_size(Pos2::new(rect.left() + 1.0, rect.top() + eff_tab_h + 1.0), Vec2::new(rect.width() - 1.0, CRUMB_H - 1.0));
         p.rect_filled(crumb_rect, CornerRadius::ZERO, EDITOR_BG());
         let settings_tab = self.tabs.get(self.active_tab).map(|t| t.settings_ui).unwrap_or(false);
         let keybindings_tab = self.tabs.get(self.active_tab).map(|t| t.keybindings_ui).unwrap_or(false);
@@ -14787,6 +14801,13 @@ fn first_heading(text: &str) -> String {
 impl eframe::App for VSCodeClone {
     fn ui(&mut self, root_ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         root_ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
+        if self.zen_fullscreen_request {
+            self.zen_fullscreen_request = false;
+            let target = self.zen_mode;
+            if root_ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false)) != target {
+                root_ui.ctx().send_viewport_cmd(ViewportCommand::Fullscreen(target));
+            }
+        }
         if self.extension_results.is_empty() && self.extension_search_rx.is_none() && self.extension_search_query != "@popular" {
             let (tx, rx) = std::sync::mpsc::channel();
             std::thread::spawn(move || { let _ = tx.send(marketplace_search("")); });

@@ -6956,6 +6956,7 @@ impl VSCodeClone {
                 ("Terminal: Focus Next Terminal", "terminal-next"),
                 ("Terminal: Focus Previous Terminal", "terminal-previous"),
                 ("Terminal: Kill the Active Terminal Instance", "terminal-kill"),
+                ("Git: Open Changes", "git-open-changes"),
                 ("Markdown: Open Preview", "markdown-preview"),
                 ("Find", "find"),
                 ("Go to File...", "quick-open"),
@@ -7164,6 +7165,9 @@ impl VSCodeClone {
                 "go-definition" => self.go_to_definition(),
                 "find-references" => self.find_references(),
                 "rename-symbol" => self.open_symbol_rename(),
+                "git-open-changes" => {
+                    if let Some(path) = self.tabs.get(self.active_tab).and_then(|tab| tab.path.clone()) { self.open_working_tree_diff(path); }
+                }
                 "markdown-preview" => self.preview_visible = !self.preview_visible,
                 "find" => { self.find_visible = true; self.find_needs_focus = true; }
                 "welcome" => {

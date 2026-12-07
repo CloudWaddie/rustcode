@@ -10205,16 +10205,32 @@ impl VSCodeClone {
                                 }
                             }
                             if let Some((signature, documentation)) = display {
-                                let width = 430.0;
-                                let height = 70.0;
+                                let ext = Self::syntax_extension_for(&tab);
+                                let width = 440.0_f32.min((rect.width() - 32.0).max(260.0));
+                                let sig_job = highlight_job(&signature.chars().take(90).collect::<String>(), &ext);
+                                let sig_galley = ui.fonts_mut(|f| f.layout_job(sig_job));
+                                let doc_galley = if documentation.trim().is_empty() {
+                                    None
+                                } else {
+                                    Some(ui.fonts_mut(|f| f.layout(documentation.clone(), font(11.0), FG_DIM(), width - 22.0)))
+                                };
+                                let sig_h = sig_galley.size().y.max(18.0) + 12.0;
+                                let doc_h = doc_galley.as_ref().map(|g| g.size().y + 12.0).unwrap_or(0.0);
+                                let height = (sig_h + doc_h).min(180.0);
                                 let char_w = ui.fonts_mut(|f| f.glyph_width(&editor_mono(), 'm'));
                                 let x = (text_left + tab.cursor_col as f32 * char_w - 24.0).clamp(rect.left() + 8.0, rect.right() - width - 8.0);
                                 let y = (rect.top() + cursor_visual_line as f32 * editor_line_height() - self.editor_scroll - height - 4.0).max(rect.top() + 4.0);
                                 let tip = Rect::from_min_size(Pos2::new(x, y), Vec2::new(width, height));
+                                p.rect_filled(tip.translate(Vec2::new(0.0, 3.0)), CornerRadius::same(4), Color32::from_black_alpha(95));
                                 p.rect_filled(tip, CornerRadius::same(4), PANEL_ALT());
                                 p.rect_stroke(tip, CornerRadius::same(4), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
-                                p.text(tip.left_top() + Vec2::new(11.0, 17.0), Align2::LEFT_CENTER, signature.chars().take(74).collect::<String>(), mono(11.5), EDITOR_FG());
-                                p.text(tip.left_top() + Vec2::new(11.0, 39.0), Align2::LEFT_CENTER, documentation.chars().take(82).collect::<String>(), font(10.5), FG_DIM());
+                                let tp = ui.painter().with_clip_rect(tip.shrink(2.0));
+                                tp.galley(tip.left_top() + Vec2::new(10.0, 6.0), sig_galley, EDITOR_FG());
+                                if let Some(dg) = doc_galley {
+                                    let div_y = tip.top() + sig_h;
+                                    tp.line_segment([Pos2::new(tip.left() + 1.0, div_y), Pos2::new(tip.right() - 1.0, div_y)], Stroke::new(1.0, BORDER()));
+                                    tp.galley(Pos2::new(tip.left() + 10.0, div_y + 6.0), dg, FG_DIM());
+                                }
                             }
                         }
                     }
@@ -10332,17 +10348,36 @@ impl VSCodeClone {
                             }
                             if let Some(lines) = hover_lines {
                                 if std::env::var_os("RUST_CODE_LSP_LOG").is_some() { eprintln!("hover render {} lines at {hover_pos:?}", lines.len()); }
-                                let width = 365.0;
-                                let height = 22.0 + lines.len() as f32 * 17.0;
-                                let x = (hover_pos.x + 9.0).min(rect.right() - width - 8.0);
-                                let y = (hover_pos.y + 15.0).min(rect.bottom() - height - 8.0);
+                                let ext = Self::syntax_extension_for(&tab);
+                                let width = 440.0_f32.min((rect.width() - 32.0).max(260.0));
+                                let sig_text = lines.first().cloned().unwrap_or_default();
+                                let doc_text = if lines.len() > 1 { lines[1..].iter().take(8).cloned().collect::<Vec<_>>().join("\n") } else { String::new() };
+                                let sig_job = highlight_job(&sig_text.chars().take(90).collect::<String>(), &ext);
+                                let sig_galley = ui.fonts_mut(|f| f.layout_job(sig_job));
+                                let doc_galley = if doc_text.trim().is_empty() {
+                                    None
+                                } else {
+                                    Some(ui.fonts_mut(|f| f.layout(doc_text, font(11.0), FG_DIM(), width - 22.0)))
+                                };
+                                let sig_h = sig_galley.size().y.max(18.0) + 12.0;
+                                let doc_h = doc_galley.as_ref().map(|g| g.size().y + 12.0).unwrap_or(0.0);
+                                let height = (sig_h + doc_h).clamp(32.0, 220.0);
+                                let x = (hover_pos.x + 9.0).clamp(rect.left() + 8.0, (rect.right() - width - 8.0).max(rect.left() + 8.0));
+                                let y = if hover_pos.y - height - 10.0 >= rect.top() + 4.0 {
+                                    hover_pos.y - height - 10.0
+                                } else {
+                                    (hover_pos.y + 16.0).min(rect.bottom() - height - 8.0)
+                                };
                                 let tip = Rect::from_min_size(Pos2::new(x, y), Vec2::new(width, height));
+                                p.rect_filled(tip.translate(Vec2::new(0.0, 3.0)), CornerRadius::same(4), Color32::from_black_alpha(95));
                                 p.rect_filled(tip, CornerRadius::same(4), PANEL_ALT());
                                 p.rect_stroke(tip, CornerRadius::same(4), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
-                                for (line_index, line) in lines.iter().take(7).enumerate() {
-                                    let font_id = if line_index == 0 { mono(11.5) } else { font(10.5) };
-                                    let color = if line_index == 0 { EDITOR_FG() } else { FG_DIM() };
-                                    p.text(tip.left_top() + Vec2::new(11.0, 15.0 + line_index as f32 * 17.0), Align2::LEFT_CENTER, line.chars().take(70).collect::<String>(), font_id, color);
+                                let tp = ui.painter().with_clip_rect(tip.shrink(2.0));
+                                tp.galley(tip.left_top() + Vec2::new(10.0, 6.0), sig_galley, EDITOR_FG());
+                                if let Some(dg) = doc_galley {
+                                    let div_y = tip.top() + sig_h;
+                                    tp.line_segment([Pos2::new(tip.left() + 1.0, div_y), Pos2::new(tip.right() - 1.0, div_y)], Stroke::new(1.0, BORDER()));
+                                    tp.galley(Pos2::new(tip.left() + 10.0, div_y + 6.0), dg, FG_DIM());
                                 }
                             }
                         }

@@ -13933,7 +13933,7 @@ impl VSCodeClone {
 
     fn draw_editor_context_menu(&mut self, ui: &mut Ui, root: Rect) {
         let Some(pos) = self.editor_context_menu else { return; };
-        let items: [(&str, &str); 28] = [
+        let items: [(&str, &str); 27] = [
             ("Go to Definition", "definition"),
             ("Go to Declaration", "declaration"),
             ("Go to Type Definition", "type-definition"),
@@ -13960,7 +13960,6 @@ impl VSCodeClone {
             ("Copy", "copy"),
             ("Paste", "paste"),
             ("-", ""),
-            ("Go to Symbol in Editor...", "symbol"),
             ("Command Palette...", "palette"),
         ];
         let width = 258.0;
@@ -13972,13 +13971,13 @@ impl VSCodeClone {
         let p = ui.painter().clone();
         p.rect_filled(menu, CornerRadius::same(5), PANEL_ALT());
         p.rect_stroke(menu, CornerRadius::same(5), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
-        let keys: [(&str, &str); 28] = [
+        let keys: [(&str, &str); 27] = [
             ("F12", ""), ("", ""), ("", ""), ("Ctrl+F12", ""), ("Shift+F12", ""), ("", ""),
             ("Alt+F12", ""), ("Shift+Alt+F12", ""), ("", ""), ("Shift+Alt+H", ""), ("", ""),
             ("", ""), ("Ctrl+I", ""), ("", ""), ("", ""), ("", ""), ("", ""),
             ("F2", ""), ("Ctrl+F2", ""), ("Ctrl+Shift+I", ""), ("Ctrl+Shift+R", ""), ("", ""),
             ("Ctrl+X", ""), ("Ctrl+C", ""), ("Ctrl+V", ""), ("", ""),
-            ("Ctrl+Shift+O", ""), ("Ctrl+Shift+P", ""),
+            ("Ctrl+Shift+P", ""),
         ];
         let mut action: Option<&str> = None;
         let mut my = menu.top() + 5.0;
@@ -13990,7 +13989,7 @@ impl VSCodeClone {
                 continue;
             }
             let row = Rect::from_min_size(Pos2::new(menu.left() + 4.0, my), Vec2::new(width - 8.0, row_h));
-            let response = Self::hover_response(ui, row, &format!("editor-ctx-{id}"));
+            let response = Self::hover_response(ui, row, &format!("editor-ctx-{index}-{id}"));
             if response.hovered() { p.rect_filled(row, CornerRadius::same(3), BUTTON()); }
             p.text(row.left_center() + Vec2::new(12.0, 0.0), Align2::LEFT_CENTER, *label, font(11.5), FG());
             if !keys[index].0.is_empty() {

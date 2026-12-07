@@ -7383,8 +7383,35 @@ impl VSCodeClone {
                 let rr = Rect::from_min_size(Pos2::new(rect.left() + 8.0, result_y), Vec2::new(rect.width() - 16.0, 21.0));
                 let response = Self::hover_response(ui, rr, &format!("search-result-{path:?}-{line_no}"));
                 Self::paint_hover(ui, &response, rr, 3, 0x14);
-                p.text(rr.left_center() + Vec2::new(48.0, 0.0), Align2::LEFT_CENTER, line_no.to_string(), font(10.0), FG_DIM());
-                p.text(rr.left_center() + Vec2::new(78.0, 0.0), Align2::LEFT_CENTER, line.trim().chars().take(34).collect::<String>(), font(13.0), FG());
+                p.text(rr.left_center() + Vec2::new(48.0, 0.0), Align2::LEFT_CENTER, line_no.to_string(), font(13.0), FG_DIM());
+                let trimmed_line = line.trim();
+                let query = self.search_query.clone();
+                let full_lower = trimmed_line.to_lowercase();
+                let query_lower = query.to_lowercase();
+                let preview = if trimmed_line.chars().count() > 34 {
+                    if let Some(hit) = full_lower.find(&query_lower) {
+                        let char_hit = trimmed_line[..hit].chars().count();
+                        let start_char = char_hit.saturating_sub(6);
+                        trimmed_line.chars().skip(start_char).take(34).collect::<String>()
+                    } else { trimmed_line.chars().take(34).collect() }
+                } else { trimmed_line.to_string() };
+                let mut text_x = rr.left() + 78.0;
+                let match_at = if query.is_empty() { None } else { preview.to_lowercase().find(&query.to_lowercase()) };
+                if let Some(start) = match_at {
+                    let end = start + query.len().min(preview.len() - start);
+                    let before = &preview[..start];
+                    let hit = &preview[start..end];
+                    let after = &preview[end..];
+                    p.text(Pos2::new(text_x, rr.center().y), Align2::LEFT_CENTER, before, font(13.0), FG());
+                    let before_w = p.layout_no_wrap(before.to_string(), font(13.0), FG()).size().x;
+                    let hit_w = p.layout_no_wrap(hit.to_string(), bold(13.0), FG_BRIGHT()).size().x;
+                    let hit_rect = Rect::from_min_size(Pos2::new(text_x + before_w - 1.0, rr.top() + 2.0), Vec2::new(hit_w + 2.0, rr.height() - 4.0));
+                    p.rect_filled(hit_rect, CornerRadius::same(2), Color32::from_rgba_unmultiplied(0xff, 0xcc, 0x66, 40));
+                    p.text(Pos2::new(text_x + before_w, rr.center().y), Align2::LEFT_CENTER, hit, bold(13.0), FG_BRIGHT());
+                    p.text(Pos2::new(text_x + before_w + hit_w, rr.center().y), Align2::LEFT_CENTER, after, font(13.0), FG());
+                } else {
+                    p.text(Pos2::new(text_x, rr.center().y), Align2::LEFT_CENTER, preview, font(13.0), FG());
+                }
                 if response.clicked() {
                     self.open_file(path.clone());
                     if let Some(tab) = self.tabs.get_mut(self.active_tab) {

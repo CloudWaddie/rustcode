@@ -2184,6 +2184,9 @@ pub struct VSCodeClone {
     peek_references_pending: bool,
     search_collapsed: HashSet<PathBuf>,
     search_scroll: f32,
+    problems_filter: String,
+    problems_collapsed: HashSet<PathBuf>,
+    problems_scroll: f32,
     rename_symbol_open: bool,
     editor_cursor_pos: Option<Pos2>,
     rename_symbol_name: String,
@@ -2679,6 +2682,9 @@ impl VSCodeClone {
             peek_references_pending: false,
             search_collapsed: HashSet::new(),
             search_scroll: 0.0,
+            problems_filter: String::new(),
+            problems_collapsed: HashSet::new(),
+            problems_scroll: 0.0,
             rename_symbol_open: false,
             editor_cursor_pos: None,
             rename_symbol_name: String::new(),
@@ -6581,13 +6587,13 @@ impl VSCodeClone {
 
     fn draw_explorer(&mut self, ui: &mut Ui, rect: Rect) {
         let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
-        p.text(Pos2::new(rect.left() + 16.0, rect.top() + 16.0), Align2::LEFT_CENTER, "EXPLORER", font(11.0), FG_DIM());
+        p.text(Pos2::new(rect.left() + 16.0, rect.top() + 16.0), Align2::LEFT_CENTER, "Explorer", font(11.5), FG());
         let more = Rect::from_center_size(Pos2::new(rect.right() - 19.0, rect.top() + 18.0), Vec2::splat(22.0));
         Self::draw_icon_button(ui, more, icons::ELLIPSIS, "explorer-more", false);
 
         let section_y = rect.top() + 37.0;
         p.text(Pos2::new(rect.left() + 17.0, section_y + 10.0), Align2::CENTER_CENTER, icons::CHEVRON_DOWN.to_string(), font(13.0), FG());
-        p.text(Pos2::new(rect.left() + 33.0, section_y + 10.0), Align2::LEFT_CENTER, self.workspace_name.to_uppercase(), bold(11.0), FG());
+        p.text(Pos2::new(rect.left() + 33.0, section_y + 10.0), Align2::LEFT_CENTER, self.workspace_name.as_str(), bold(11.5), FG());
 
         let toolbar = [icons::NEW_FILE, icons::NEW_FOLDER, icons::REFRESH, icons::COLLAPSE_ALL];
         for (i, icon) in toolbar.iter().enumerate() {
@@ -7109,7 +7115,7 @@ impl VSCodeClone {
 
     fn draw_source_control_sidebar(&mut self, ui: &mut Ui, rect: Rect) {
         let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
-        p.text(Pos2::new(rect.left() + 16.0, rect.top() + 18.0), Align2::LEFT_CENTER, "SOURCE CONTROL", font(11.0), FG_DIM());
+        p.text(Pos2::new(rect.left() + 16.0, rect.top() + 18.0), Align2::LEFT_CENTER, "Source Control", font(11.5), FG());
         let refresh_r = Rect::from_center_size(Pos2::new(rect.right() - 40.0, rect.top() + 18.0), Vec2::splat(20.0));
         if Self::draw_icon_button_sized(ui, refresh_r, icons::REFRESH, "scm-refresh", false, 12.0) {
             self.git_status_dirty = true;
@@ -7336,7 +7342,7 @@ impl VSCodeClone {
 
     fn draw_search_sidebar(&mut self, ui: &mut Ui, rect: Rect) {
         let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
-        p.text(Pos2::new(rect.left() + 16.0, rect.top() + 18.0), Align2::LEFT_CENTER, "SEARCH", font(11.0), FG_DIM());
+        p.text(Pos2::new(rect.left() + 16.0, rect.top() + 18.0), Align2::LEFT_CENTER, "Search", font(11.5), FG());
         let clear_r = Rect::from_center_size(Pos2::new(rect.right() - 42.0, rect.top() + 18.0), Vec2::splat(20.0));
         if Self::draw_icon_button_sized(ui, clear_r, icons::CLEAR_ALL, "search-clear-all", false, 12.0) {
             self.search_query.clear();
@@ -12199,22 +12205,53 @@ impl VSCodeClone {
         let card_radius = CornerRadius::same(FLOATING_PANEL_RADIUS);
         p.rect_filled(rect, card_radius, BG());
         p.rect_stroke(rect, card_radius, Stroke::new(1.0, BORDER()), StrokeKind::Inside);
+        let total_problems: usize = [&self.lsp_diagnostics, &self.task_diagnostics, &self.extension_diagnostics]
+            .iter()
+            .flat_map(|m| m.values())
+            .map(|v| v.len())
+            .sum();
         let tabs = ["Problems", "Output", "Debug Console", "Terminal", "Ports"];
         let mut x = rect.left() + 18.0;
         let mut clicked_tab = None;
         for (i, label) in tabs.iter().enumerate() {
-            let width = label.len() as f32 * 7.0 + 12.0;
-            let rr = Rect::from_min_size(Pos2::new(x - 7.0, rect.top() + 6.0), Vec2::new(width + 12.0, 29.0));
+            let text_w = ui.fonts_mut(|f| f.layout_no_wrap((*label).to_string(), font(11.0), FG()).size().x);
+            let badge_text = if i == 0 && total_problems > 0 { Some(total_problems.to_string()) } else { None };
+            let badge_w = badge_text.as_ref().map(|t| (t.len() as f32 * 6.0 + 10.0).max(18.0) + 6.0).unwrap_or(0.0);
+            let width = text_w + badge_w + 10.0;
+            let rr = Rect::from_min_size(Pos2::new(x - 6.0, rect.top() + 6.0), Vec2::new(width + 6.0, 29.0));
             let response = Self::hover_response(ui, rr, &format!("bottom-tab-{label}"));
             if response.clicked() { clicked_tab = Some(i); }
             let active = i == self.bottom_tab;
             p.text(Pos2::new(x, rect.top() + 19.0), Align2::LEFT_CENTER, *label, font(11.0), if active { FG() } else { FG_DIM() });
+            if let Some(bt) = badge_text {
+                let bw = (bt.len() as f32 * 6.0 + 10.0).max(18.0);
+                let br = Rect::from_center_size(Pos2::new(x + text_w + 5.0 + bw * 0.5, rect.top() + 19.0), Vec2::new(bw, 16.0));
+                p.rect_filled(br, CornerRadius::same(8), Color32::from_rgb(0x4d, 0x4d, 0x4d));
+                p.text(br.center(), Align2::CENTER_CENTER, bt, font(9.5), FG_BRIGHT());
+            }
             if active {
-                p.line_segment([Pos2::new(x - 2.0, rect.top() + 34.0), Pos2::new(x + width - 9.0, rect.top() + 34.0)], Stroke::new(1.0, ACCENT()));
+                p.line_segment([Pos2::new(x - 2.0, rect.top() + 34.0), Pos2::new(x + text_w + badge_w + 2.0, rect.top() + 34.0)], Stroke::new(1.0, ACCENT()));
             }
             x += width + 12.0;
         }
         if let Some(tab) = clicked_tab { self.bottom_tab = tab; }
+        if self.bottom_tab == 0 {
+            let filter_w = 210.0_f32.min((rect.right() - x - 120.0).max(0.0));
+            if filter_w >= 80.0 {
+                let filter_rect = Rect::from_min_size(Pos2::new(rect.right() - 108.0 - filter_w, rect.top() + 8.0), Vec2::new(filter_w, 22.0));
+                p.rect_filled(filter_rect, CornerRadius::same(3), PANEL_ALT());
+                p.rect_stroke(filter_rect, CornerRadius::same(3), Stroke::new(1.0, INPUT_BORDER()), StrokeKind::Inside);
+                ui.scope_builder(UiBuilder::new().max_rect(filter_rect.shrink2(Vec2::new(6.0, 2.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
+                    ui.add(egui::TextEdit::singleline(&mut self.problems_filter).frame(Frame::NONE).margin(Margin::ZERO).font(font(10.5)).text_color(FG()).hint_text("Filter (e.g. text, **/*.rs)"));
+                });
+            }
+            let collapse_rect = Rect::from_center_size(Pos2::new(rect.right() - 83.0, rect.top() + 19.0), Vec2::splat(24.0));
+            if Self::draw_icon_button(ui, collapse_rect, icons::COLLAPSE_ALL, "problems-collapse-all", false) {
+                for diagnostics in [&self.lsp_diagnostics, &self.task_diagnostics, &self.extension_diagnostics] {
+                    for path in diagnostics.keys() { self.problems_collapsed.insert(path.clone()); }
+                }
+            }
+        }
         if self.bottom_tab == 3 {
             let new_terminal = Rect::from_center_size(Pos2::new(rect.right() - 164.0, rect.top() + 19.0), Vec2::splat(24.0));
             let new_response = ui.interact(new_terminal, ui.id().with("terminal-new-hit"), Sense::click());
@@ -12560,31 +12597,96 @@ impl VSCodeClone {
                 }
             }
             if self.bottom_tab == 0 {
-                let mut problems: Vec<(PathBuf, usize, usize, String, u64)> = Vec::new();
+                let problems_body = Rect::from_min_max(Pos2::new(rect.left(), rect.top() + 38.0), rect.max);
+                let filter_q = self.problems_filter.trim().to_lowercase();
+                let mut grouped: std::collections::BTreeMap<PathBuf, Vec<(usize, usize, String, u64)>> = std::collections::BTreeMap::new();
                 for diagnostics in [&self.lsp_diagnostics, &self.task_diagnostics, &self.extension_diagnostics] {
                     for (path, diagnostics) in diagnostics {
+                        let rel_lower = path.strip_prefix(&self.workspace).unwrap_or(path).to_string_lossy().to_lowercase();
                         for (line, col, _, _, message, severity) in diagnostics {
-                            problems.push((path.clone(), *line, *col, message.clone(), *severity));
+                            if !filter_q.is_empty() && !message.to_lowercase().contains(&filter_q) && !rel_lower.contains(&filter_q) {
+                                continue;
+                            }
+                            grouped.entry(path.clone()).or_default().push((*line, *col, message.clone(), *severity));
                         }
                     }
                 }
-                problems.sort_by_key(|(path, line, col, _, _)| (path.clone(), *line, *col));
-                if problems.is_empty() {
-                    p.text(body.left_top() + Vec2::new(18.0, 8.0), Align2::LEFT_TOP, "No problems have been detected in the workspace.", mono(11.5), FG_DIM());
+                for list in grouped.values_mut() { list.sort_by_key(|(line, col, _, _)| (*line, *col)); }
+                if grouped.is_empty() {
+                    let empty_msg = if filter_q.is_empty() {
+                        "No problems have been detected in the workspace."
+                    } else {
+                        "No results found with provided filter criteria."
+                    };
+                    p.text(problems_body.left_top() + Vec2::new(18.0, 8.0), Align2::LEFT_TOP, empty_msg, font(11.5), FG_DIM());
                 } else {
-                    let mut y = body.top() + 5.0;
+                    let mut total_h = 8.0f32;
+                    for (path, items) in &grouped {
+                        total_h += 22.0;
+                        if !self.problems_collapsed.contains(path) {
+                            total_h += items.len() as f32 * 21.0;
+                        }
+                    }
+                    let max_scroll = (total_h - problems_body.height()).max(0.0);
+                    if ui.input(|i| i.pointer.hover_pos().is_some_and(|pos| problems_body.contains(pos))) {
+                        let delta = ui.input(|i| i.smooth_scroll_delta.y);
+                        if delta.abs() > 0.0 { self.problems_scroll -= delta; }
+                    }
+                    self.problems_scroll = self.problems_scroll.clamp(0.0, max_scroll);
+                    let pp = ui.painter().with_clip_rect(problems_body.intersect(ui.clip_rect()));
+                    let mut y = problems_body.top() + 4.0 - self.problems_scroll;
                     let mut open_problem = None;
-                    for (index, (path, line, col, message, severity)) in problems.iter().take(14).enumerate() {
-                        let row = Rect::from_min_size(Pos2::new(body.left() + 5.0, y), Vec2::new(body.width() - 10.0, 20.0));
-                        let response = Self::hover_response(ui, row, &format!("problem-{index}"));
-                        Self::paint_hover(ui, &response, row, 2, 0x10);
-                        let color = if *severity == 1 { Color32::from_rgb(0xe5, 0x14, 0x28) } else { Color32::from_rgb(0xe5, 0xba, 0x7d) };
-                        let relative = path.strip_prefix(&self.workspace).unwrap_or(path).to_string_lossy();
-                        p.text(row.left_center() + Vec2::new(13.0, 0.0), Align2::CENTER_CENTER, if *severity == 1 { icons::ERROR } else { icons::WARNING }.to_string(), font(10.5), color);
-                        p.text(row.left_center() + Vec2::new(31.0, 0.0), Align2::LEFT_CENTER, message.chars().take(72).collect::<String>(), font(10.5), FG());
-                        p.text(row.right_center() + Vec2::new(-12.0, 0.0), Align2::RIGHT_CENTER, format!("{} [{}, {}]", relative, line + 1, col + 1), font(10.0), FG_DIM());
-                        if response.clicked() { open_problem = Some((path.clone(), *line, *col)); }
-                        y += 20.0;
+                    let mut toggle_file = None;
+                    for (path, items) in &grouped {
+                        let header = Rect::from_min_size(Pos2::new(problems_body.left() + 6.0, y), Vec2::new(problems_body.width() - 12.0, 22.0));
+                        let collapsed = self.problems_collapsed.contains(path);
+                        if header.bottom() >= problems_body.top() && header.top() <= problems_body.bottom() {
+                            let hresp = Self::hover_response(ui, header.intersect(problems_body), &format!("problem-file-{path:?}"));
+                            Self::paint_hover(ui, &hresp, header, 3, 0x10);
+                            if hresp.clicked() { toggle_file = Some(path.clone()); }
+                            pp.text(header.left_center() + Vec2::new(10.0, 0.0), Align2::CENTER_CENTER, if collapsed { icons::CHEVRON_RIGHT } else { icons::CHEVRON_DOWN }.to_string(), font(10.0), FG_DIM());
+                            let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
+                            let (ficon, fcolor) = file_icon(&name);
+                            pp.text(header.left_center() + Vec2::new(24.0, 0.0), Align2::CENTER_CENTER, ficon.to_string(), seti_font(14.0), fcolor);
+                            pp.text(header.left_center() + Vec2::new(38.0, 0.0), Align2::LEFT_CENTER, name.clone(), bold(11.5), FG());
+                            let name_w = ui.fonts_mut(|f| f.layout_no_wrap(name, bold(11.5), FG()).size().x);
+                            let parent = path.parent().map(|par| par.strip_prefix(&self.workspace).unwrap_or(par).to_string_lossy().to_string()).unwrap_or_default();
+                            let mut badge_x = header.left() + 38.0 + name_w + 8.0;
+                            if !parent.is_empty() && parent != "." {
+                                pp.text(Pos2::new(badge_x, header.center().y), Align2::LEFT_CENTER, parent.clone(), font(10.5), FG_DIM());
+                                badge_x += ui.fonts_mut(|f| f.layout_no_wrap(parent, font(10.5), FG_DIM()).size().x) + 8.0;
+                            }
+                            let ctext = items.len().to_string();
+                            let bw = (ctext.len() as f32 * 6.0 + 10.0).max(18.0);
+                            let br = Rect::from_center_size(Pos2::new(badge_x + bw * 0.5, header.center().y), Vec2::new(bw, 15.0));
+                            pp.rect_filled(br, CornerRadius::same(7), Color32::from_rgb(0x4d, 0x4d, 0x4d));
+                            pp.text(br.center(), Align2::CENTER_CENTER, ctext, font(9.5), FG_BRIGHT());
+                        }
+                        y += 22.0;
+                        if collapsed { continue; }
+                        for (idx, (line, col, message, severity)) in items.iter().enumerate() {
+                            let row = Rect::from_min_size(Pos2::new(problems_body.left() + 6.0, y), Vec2::new(problems_body.width() - 12.0, 21.0));
+                            if row.bottom() >= problems_body.top() && row.top() <= problems_body.bottom() {
+                                let response = Self::hover_response(ui, row.intersect(problems_body), &format!("problem-{path:?}-{idx}"));
+                                Self::paint_hover(ui, &response, row, 2, 0x10);
+                                let color = if *severity == 1 { Color32::from_rgb(0xf1, 0x4c, 0x4c) } else { Color32::from_rgb(0xcc, 0xa7, 0x00) };
+                                pp.text(row.left_center() + Vec2::new(34.0, 0.0), Align2::CENTER_CENTER, if *severity == 1 { icons::ERROR } else { icons::WARNING }.to_string(), font(12.0), color);
+                                let loc = format!("[Ln {}, Col {}]", line + 1, col + 1);
+                                let max_chars = (((row.width() - 165.0) / 6.5).max(16.0)) as usize;
+                                let msg_text = if message.chars().count() > max_chars {
+                                    format!("{}…", message.chars().take(max_chars.saturating_sub(1)).collect::<String>())
+                                } else { message.clone() };
+                                pp.text(row.left_center() + Vec2::new(50.0, 0.0), Align2::LEFT_CENTER, msg_text.clone(), font(11.5), FG());
+                                let msg_w = ui.fonts_mut(|f| f.layout_no_wrap(msg_text, font(11.5), FG()).size().x);
+                                pp.text(Pos2::new((row.left() + 50.0 + msg_w + 8.0).min(row.right() - 88.0), row.center().y), Align2::LEFT_CENTER, loc, font(10.5), FG_DIM());
+                                if response.clicked() { open_problem = Some((path.clone(), *line, *col)); }
+                            }
+                            y += 21.0;
+                        }
+                    }
+                    if let Some(file) = toggle_file {
+                        if self.problems_collapsed.contains(&file) { self.problems_collapsed.remove(&file); }
+                        else { self.problems_collapsed.insert(file); }
                     }
                     if let Some((path, line, col)) = open_problem {
                         self.open_file(path);

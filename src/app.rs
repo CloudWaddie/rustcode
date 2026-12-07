@@ -2178,6 +2178,8 @@ pub struct VSCodeClone {
     lsp_signature_text: Option<(PathBuf, usize, usize, String, String)>,
     lsp_references_request: Option<u64>,
     reference_results: Option<Vec<(PathBuf, usize, String)>>,
+    peek_references: Option<(String, Vec<(PathBuf, usize, String)>)>,
+    peek_references_pending: bool,
     search_collapsed: HashSet<PathBuf>,
     rename_symbol_open: bool,
     editor_cursor_pos: Option<Pos2>,
@@ -2668,6 +2670,8 @@ impl VSCodeClone {
             lsp_signature_text: None,
             lsp_references_request: None,
             reference_results: None,
+            peek_references: None,
+            peek_references_pending: false,
             search_collapsed: HashSet::new(),
             rename_symbol_open: false,
             editor_cursor_pos: None,
@@ -5104,6 +5108,7 @@ impl VSCodeClone {
         self.draw_symbol_rename(ui, rect);
         self.draw_code_actions(ui, rect);
         self.draw_peek_definition(ui, rect);
+        self.draw_peek_references(ui, rect);
         self.draw_color_picker(ui, rect);
         self.draw_breadcrumb_file_menu(ui, rect);
         self.draw_tab_menu(ui, rect);
@@ -11075,7 +11080,17 @@ impl VSCodeClone {
                 }
                 results.sort();
                 results.dedup();
-                self.reference_results = if results.is_empty() { None } else { Some(results) };
+                if self.peek_references_pending {
+                    self.peek_references_pending = false;
+                    let word = self.search_query.clone();
+                    if results.is_empty() {
+                        self.peek_references = Some((word, Vec::new()));
+                    } else {
+                        self.peek_references = Some((word, results));
+                    }
+                } else {
+                    self.reference_results = if results.is_empty() { None } else { Some(results) };
+                }
                 self.lsp_references_request = None;
             }
             if let Some((request_id, _)) = self.lsp_definition_request {
@@ -14220,19 +14235,34 @@ impl VSCodeClone {
         let Some((content, path, line, col)) = self.tabs.get(self.active_tab).map(|tab| (tab.content.clone(), tab.path.clone(), tab.cursor_line, tab.cursor_col)) else { return; };
         let word = word_at(&content, line, col);
         if word.is_empty() { return; }
-        self.search_query = word;
-        self.activity = Activity::Search;
-        self.sidebar_visible = true;
+        self.search_query = word.clone();
         self.reference_results = None;
+        self.peek_references = None;
+        self.peek_references_pending = true;
         if let Some(path) = path.clone() {
             if self.request_extension_references(&path, line, col) { return; }
         }
         if path.as_ref().and_then(|path| path_lsp_language(path)).is_some() {
-            if let (Some(path), Some(lsp)) = (path, self.lsp.as_mut()) {
-                if let Some(id) = lsp.references(&path, line, col) {
+            if let (Some(lsp_path), Some(lsp)) = (path.clone(), self.lsp.as_mut()) {
+                if let Some(id) = lsp.references(&lsp_path, line, col) {
                     self.lsp_references_request = Some(id);
+                    return;
                 }
             }
+        }
+        if self.peek_references_pending {
+            self.peek_references_pending = false;
+            let mut results = Vec::new();
+            for file in self.workspace_files() {
+                if results.len() >= 100 { break; }
+                let text = if path.as_ref() == Some(&file) { content.clone() } else { fs::read_to_string(&file).unwrap_or_default() };
+                for (line_index, line_text) in text.lines().enumerate() {
+                    if line_text.split(|ch: char| !ch.is_alphanumeric() && ch != '_').any(|part| part == word) {
+                        results.push((file.clone(), line_index + 1, line_text.to_string()));
+                    }
+                }
+            }
+            self.peek_references = Some((word, results));
         }
     }
 
@@ -14296,6 +14326,52 @@ impl VSCodeClone {
             }
             p.text(Pos2::new(rect.left() + 43.0, y), Align2::RIGHT_CENTER, (source_line + 1).to_string(), mono(10.5), FG_DIM());
             p.text(Pos2::new(rect.left() + 58.0, y), Align2::LEFT_CENTER, line.chars().take(92).collect::<String>(), mono(11.5), EDITOR_FG());
+        }
+    }
+
+    fn draw_peek_references(&mut self, ui: &mut Ui, root: Rect) {
+        let Some((word, results)) = self.peek_references.clone() else { return; };
+        let width = 650.0_f32.min(root.width() - 180.0);
+        let row_count = results.len().min(9).max(1) as f32;
+        let height = 44.0 + row_count * 21.0 + 10.0;
+        let rect = Rect::from_min_size(Pos2::new(root.center().x - width * 0.5, root.top() + 105.0), Vec2::new(width, height));
+        let p = ui.painter().clone();
+        p.rect_filled(rect, CornerRadius::same(5), Color32::from_rgb(0x1e, 0x1f, 0x20));
+        p.rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, ACCENT()), StrokeKind::Inside);
+        let header = Rect::from_min_size(rect.min, Vec2::new(rect.width(), 29.0));
+        let title = if results.is_empty() { format!("No references found for '{word}'") } else { format!("{} references to '{word}'", results.len()) };
+        p.text(header.left_center() + Vec2::new(14.0, 0.0), Align2::LEFT_CENTER, title, font(11.5), if results.is_empty() { FG() } else { LINK() });
+        let close = Rect::from_center_size(header.right_center() + Vec2::new(-17.0, 0.0), Vec2::splat(20.0));
+        if Self::draw_icon_button_sized(ui, close, icons::CLOSE, "peek-refs-close", false, 11.0) || ui.input(|i| i.key_pressed(Key::Escape)) {
+            self.peek_references = None;
+            return;
+        }
+        if ui.input(|i| i.pointer.any_click()) {
+            if let Some(pointer) = ui.input(|i| i.pointer.interact_pos()) {
+                if !rect.contains(pointer) { self.peek_references = None; return; }
+            }
+        }
+        let mut jump: Option<(PathBuf, usize)> = None;
+        for (index, (path, line_no, line)) in results.iter().take(9).enumerate() {
+            let y = rect.top() + 40.0 + index as f32 * 21.0;
+            let row = Rect::from_min_size(Pos2::new(rect.left() + 4.0, y - 9.5), Vec2::new(rect.width() - 8.0, 20.0));
+            let response = Self::hover_response(ui, row, &format!("peek-ref-{index}"));
+            Self::paint_hover(ui, &response, row, 3, 0x14);
+            let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
+            let (icon, color) = file_icon(&name);
+            p.text(Pos2::new(rect.left() + 20.0, y), Align2::CENTER_CENTER, icon.to_string(), seti_font(12.0), color);
+            p.text(Pos2::new(rect.left() + 34.0, y), Align2::LEFT_CENTER, format!("{name}:{line_no}"), mono(10.5), LINK());
+            p.text(Pos2::new(rect.left() + 165.0, y), Align2::LEFT_CENTER, line.trim().chars().take(60).collect::<String>(), mono(11.0), EDITOR_FG());
+            if response.clicked() { jump = Some((path.clone(), *line_no)); }
+        }
+        if let Some((path, line_no)) = jump {
+            self.open_file(path);
+            if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                tab.cursor_line = line_no.saturating_sub(1);
+                tab.cursor_col = 0;
+            }
+            self.editor_scroll_target = Some((line_no.saturating_sub(1) as f32 * editor_line_height() - 95.0).max(0.0));
+            self.peek_references = None;
         }
     }
 

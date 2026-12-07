@@ -2189,6 +2189,7 @@ pub struct VSCodeClone {
     problems_scroll: f32,
     marker_nav_open: bool,
     marker_nav_index: usize,
+    extensions_collapsed: HashSet<String>,
     rename_symbol_open: bool,
     editor_cursor_pos: Option<Pos2>,
     rename_symbol_name: String,
@@ -2689,6 +2690,7 @@ impl VSCodeClone {
             problems_scroll: 0.0,
             marker_nav_open: false,
             marker_nav_index: 0,
+            extensions_collapsed: HashSet::new(),
             rename_symbol_open: false,
             editor_cursor_pos: None,
             rename_symbol_name: String::new(),
@@ -7662,8 +7664,16 @@ impl VSCodeClone {
             ui.add(egui::TextEdit::singleline(&mut self.extensions_query).frame(Frame::NONE).margin(Margin::ZERO).font(font(13.0)).text_color(FG()).hint_text("Search Extensions in Marketplace").desired_width(input.width()));
         });
         p.rect_stroke(input, CornerRadius::same(3), Stroke::new(1.0, INPUT_BORDER()), StrokeKind::Inside);
-        p.text(Pos2::new(input.right() - 14.0, input.center().y), Align2::CENTER_CENTER, icons::FILTER.to_string(), font(12.0), FG_DIM());
-        p.text(Pos2::new(rect.right() - 38.0, rect.top() + 18.0), Align2::CENTER_CENTER, icons::REFRESH.to_string(), font(13.0), FG());
+        let filter_r = Rect::from_center_size(Pos2::new(input.right() - 14.0, input.center().y), Vec2::splat(20.0));
+        if Self::draw_icon_button_sized(ui, filter_r, icons::FILTER, "ext-filter-btn", false, 12.0) {
+            self.extensions_query = if self.extensions_query.trim() == "@installed" { "@popular".into() } else { "@installed".into() };
+        }
+        let refresh_r = Rect::from_center_size(Pos2::new(rect.right() - 38.0, rect.top() + 18.0), Vec2::splat(22.0));
+        if Self::draw_icon_button_sized(ui, refresh_r, icons::REFRESH, "ext-refresh-btn", false, 13.0) {
+            self.extension_results.clear();
+            self.extension_search_query.clear();
+            self.extension_host.refresh();
+        }
         p.text(Pos2::new(rect.right() - 18.0, rect.top() + 18.0), Align2::CENTER_CENTER, icons::MORE_ACTIONS.to_string(), font(13.0), FG());
         if let Some((installing_id, rx)) = &self.extension_install_rx {
             if let Ok(result) = rx.try_recv() {
@@ -7729,11 +7739,20 @@ impl VSCodeClone {
         let mut total_height = 0.0f32;
         let installed_count = items.iter().filter(|(_, default)| true).count();
         let mut sections: Vec<(&str, Vec<(MarketplaceExtension, bool)>)> = Vec::new();
+        let query_lower = query_text.to_lowercase();
         if query_text.is_empty() {
             let installed_items: Vec<(MarketplaceExtension, bool)> = items.iter().filter(|(extension, default)| *self.extension_installed.get(extension.1.as_str()).unwrap_or(default)).cloned().collect();
             let popular_items: Vec<(MarketplaceExtension, bool)> = items.iter().filter(|(extension, default)| !*self.extension_installed.get(extension.1.as_str()).unwrap_or(default)).cloned().collect();
             if !installed_items.is_empty() { sections.push(("Installed", installed_items)); }
             if !popular_items.is_empty() { sections.push(("Popular", popular_items)); }
+        } else if query_lower == "@installed" || query_lower == "@enabled" {
+            let installed_items: Vec<(MarketplaceExtension, bool)> = items.iter().filter(|(extension, default)| *self.extension_installed.get(extension.1.as_str()).unwrap_or(default)).cloned().collect();
+            sections.push(("Installed", installed_items));
+        } else if query_lower == "@disabled" {
+            let disabled_items: Vec<(MarketplaceExtension, bool)> = items.iter().filter(|(extension, default)| !*self.extension_installed.get(extension.1.as_str()).unwrap_or(default)).cloned().collect();
+            sections.push(("Disabled", disabled_items));
+        } else if query_lower == "@popular" {
+            sections.push(("Popular", items));
         } else {
             sections.push(("", items));
         }
@@ -7748,16 +7767,34 @@ impl VSCodeClone {
                 }
             }
         }
-        let mut y = rect.top() + 74.0 - scroll;
+        let list_rect = Rect::from_min_max(Pos2::new(rect.left(), rect.top() + 72.0), rect.max);
+        let p = ui.painter().with_clip_rect(list_rect.intersect(ui.clip_rect()));
+        let mut y = list_rect.top() + 2.0 - scroll;
         for (section, section_items) in sections {
+            let mut collapsed = false;
             if !section.is_empty() {
-                if y + 22.0 > rect.top() + 70.0 && y < rect.bottom() {
-                    p.text(Pos2::new(rect.left() + 16.0, y + 10.0), Align2::LEFT_CENTER, section, bold(11.0), FG());
-                    p.text(Pos2::new(rect.left() + 22.0, y + 10.0), Align2::RIGHT_CENTER, icons::CHEVRON_DOWN.to_string(), font(12.0), FG());
+                collapsed = self.extensions_collapsed.contains(section);
+                let hdr = Rect::from_min_size(Pos2::new(rect.left(), y), Vec2::new(rect.width(), 22.0));
+                if hdr.bottom() > list_rect.top() && hdr.top() < list_rect.bottom() {
+                    let hdr_resp = Self::hover_response(ui, hdr, &format!("ext-sec-{section}"));
+                    Self::paint_hover(ui, &hdr_resp, hdr, 0, 0x0e);
+                    if hdr_resp.clicked() {
+                        if collapsed { self.extensions_collapsed.remove(section); } else { self.extensions_collapsed.insert(section.to_string()); }
+                    }
+                    let chev = if collapsed { icons::CHEVRON_RIGHT } else { icons::CHEVRON_DOWN };
+                    p.text(Pos2::new(rect.left() + 14.0, hdr.center().y), Align2::CENTER_CENTER, chev.to_string(), font(11.0), FG());
+                    p.text(Pos2::new(rect.left() + 24.0, hdr.center().y), Align2::LEFT_CENTER, section.to_uppercase(), bold(10.5), FG());
+                    // Count badge pill (VS Code extensionsViewlet.css)
+                    let badge_txt = section_items.len().to_string();
+                    let bw = (badge_txt.len() as f32 * 6.5 + 10.0).max(18.0);
+                    let br = Rect::from_center_size(Pos2::new(rect.right() - 18.0 - bw * 0.5, hdr.center().y), Vec2::new(bw, 15.0));
+                    p.rect_filled(br, CornerRadius::same(8), Color32::from_rgb(0x3a, 0x3d, 0x41));
+                    p.text(br.center(), Align2::CENTER_CENTER, badge_txt, font(9.5), FG());
                 }
                 y += 24.0;
                 total_height += 24.0;
             }
+            if collapsed { continue; }
             for (extension, default_installed) in section_items {
                 let (name, id, description, download_url, installs, rating, verified, icon_url, publisher_display) = extension.clone();
                 total_height += 56.0;

@@ -2187,6 +2187,8 @@ pub struct VSCodeClone {
     problems_filter: String,
     problems_collapsed: HashSet<PathBuf>,
     problems_scroll: f32,
+    marker_nav_open: bool,
+    marker_nav_index: usize,
     rename_symbol_open: bool,
     editor_cursor_pos: Option<Pos2>,
     rename_symbol_name: String,
@@ -2685,6 +2687,8 @@ impl VSCodeClone {
             problems_filter: String::new(),
             problems_collapsed: HashSet::new(),
             problems_scroll: 0.0,
+            marker_nav_open: false,
+            marker_nav_index: 0,
             rename_symbol_open: false,
             editor_cursor_pos: None,
             rename_symbol_name: String::new(),
@@ -5190,6 +5194,7 @@ impl VSCodeClone {
         self.draw_code_actions(ui, rect);
         self.draw_peek_definition(ui, rect);
         self.draw_peek_references(ui, rect);
+        self.draw_marker_navigation_widget(ui, rect);
         self.draw_color_picker(ui, rect);
         self.draw_breadcrumb_file_menu(ui, rect);
         self.draw_tab_menu(ui, rect);
@@ -13198,7 +13203,7 @@ impl VSCodeClone {
                 "Find in Files" => { self.activity = Activity::Search; self.sidebar_visible = true; }
                 "Replace in Files" => { self.activity = Activity::Search; self.sidebar_visible = true; self.search_replace_open = true; self.search_replace_focus = true; }
                 "Toggle Block Comment" => self.toggle_block_comment(),
-                "Emmet: Expand Abbreviation" => { }
+                "Emmet: Expand Abbreviation" => self.expand_emmet_abbreviation(),
                 "Replace" => { self.find_visible = true; self.find_replace_open = true; self.find_needs_focus = true; }
                 "Undo" | "Redo" => {
                     let undo = action == "Undo";
@@ -14848,22 +14853,166 @@ impl VSCodeClone {
         }
     }
 
-    fn go_to_problem_marker(&mut self, forward: bool) {
-        let diagnostics = self.active_diagnostics();
-        if diagnostics.is_empty() { self.notify("No problems detected"); return; }
+    fn expand_emmet_abbreviation(&mut self) {
         let Some(tab) = self.tabs.get_mut(self.active_tab) else { return; };
-        let cursor = tab.cursor_line;
-        let mut lines: Vec<usize> = diagnostics.iter().map(|(line, _, _, _, _, _)| *line).collect();
-        lines.sort_unstable();
-        lines.dedup();
-        let target = if forward {
-            lines.iter().copied().find(|line| *line > cursor).unwrap_or(lines[0])
+        let line_idx = tab.cursor_line;
+        let mut lines: Vec<String> = tab.content.split('\n').map(|s| s.to_string()).collect();
+        if line_idx >= lines.len() { return; }
+        let line = &lines[line_idx];
+        let chars: Vec<char> = line.chars().collect();
+        let col = tab.cursor_col.min(chars.len());
+        let mut start = col;
+        while start > 0 && !chars[start - 1].is_whitespace() { start -= 1; }
+        let abbr: String = chars[start..col].iter().collect();
+        if abbr.is_empty() { return; }
+        let expanded = if abbr == "!" {
+            "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"UTF-8\">\n  <title>Document</title>\n</head>\n<body>\n  \n</body>\n</html>".to_string()
         } else {
-            lines.iter().copied().rev().find(|line| *line < cursor).unwrap_or(*lines.last().unwrap_or(&cursor))
+            fn render_emmet(expr: &str) -> String {
+                if let Some((parent, child)) = expr.split_once('>') {
+                    let inner = render_emmet(child);
+                    return wrap_emmet_tag(parent, &inner);
+                }
+                if let Some((base, mult)) = expr.rsplit_once('*') {
+                    if let Ok(n) = mult.parse::<usize>() {
+                        let count = n.clamp(1, 20);
+                        return (0..count).map(|_| wrap_emmet_tag(base, "")).collect::<Vec<_>>().join("\n");
+                    }
+                }
+                wrap_emmet_tag(expr, "")
+            }
+            fn wrap_emmet_tag(token: &str, inner: &str) -> String {
+                let mut tag = String::new();
+                let mut id = String::new();
+                let mut classes: Vec<String> = Vec::new();
+                let mut mode = 0u8; // 0=tag, 1=id, 2=class
+                let mut cur = String::new();
+                for ch in token.chars() {
+                    if ch == '#' || ch == '.' {
+                        match mode {
+                            0 => tag = cur.clone(),
+                            1 => id = cur.clone(),
+                            _ => if !cur.is_empty() { classes.push(cur.clone()); }
+                        }
+                        cur.clear();
+                        mode = if ch == '#' { 1 } else { 2 };
+                    } else {
+                        cur.push(ch);
+                    }
+                }
+                match mode {
+                    0 => tag = cur,
+                    1 => id = cur,
+                    _ => if !cur.is_empty() { classes.push(cur); }
+                }
+                if tag.is_empty() { tag = "div".to_string(); }
+                let mut attrs = String::new();
+                if !id.is_empty() { attrs.push_str(&format!(" id=\"{id}\"")); }
+                if !classes.is_empty() { attrs.push_str(&format!(" class=\"{}\"", classes.join(" "))); }
+                if matches!(tag.as_str(), "img" | "input" | "br" | "hr" | "meta" | "link") {
+                    format!("<{tag}{attrs}>")
+                } else {
+                    format!("<{tag}{attrs}>{inner}</{tag}>")
+                }
+            }
+            render_emmet(&abbr)
         };
-        tab.cursor_line = target;
-        tab.cursor_col = 0;
-        self.editor_scroll_target = Some((target as f32 * editor_line_height() - 95.0).max(0.0));
+        let prefix: String = chars[..start].iter().collect();
+        let suffix: String = chars[col..].iter().collect();
+        lines[line_idx] = format!("{prefix}{expanded}{suffix}");
+        tab.content = lines.join("\n");
+        tab.cursor_col = start + expanded.chars().count();
+    }
+
+    fn go_to_problem_marker(&mut self, forward: bool) {
+        let mut diagnostics = self.active_diagnostics();
+        if diagnostics.is_empty() { self.marker_nav_open = false; self.notify("No problems detected"); return; }
+        diagnostics.sort_by_key(|(line, col, _, _, _, _)| (*line, *col));
+        let Some(tab) = self.tabs.get_mut(self.active_tab) else { return; };
+        let next_idx = if self.marker_nav_open {
+            if forward {
+                (self.marker_nav_index + 1) % diagnostics.len()
+            } else {
+                if self.marker_nav_index == 0 { diagnostics.len() - 1 } else { self.marker_nav_index - 1 }
+            }
+        } else {
+            let cursor = (tab.cursor_line, tab.cursor_col);
+            if forward {
+                diagnostics.iter().position(|(l, c, _, _, _, _)| (*l, *c) > cursor).unwrap_or(0)
+            } else {
+                diagnostics.iter().rposition(|(l, c, _, _, _, _)| (*l, *c) < cursor).unwrap_or(diagnostics.len() - 1)
+            }
+        };
+        self.marker_nav_index = next_idx;
+        self.marker_nav_open = true;
+        let (target_line, target_col, _, _, _, _) = diagnostics[next_idx];
+        tab.cursor_line = target_line;
+        tab.cursor_col = target_col;
+        self.editor_scroll_target = Some((target_line as f32 * editor_line_height() - 95.0).max(0.0));
+    }
+
+    fn draw_marker_navigation_widget(&mut self, ui: &mut Ui, root: Rect) {
+        if !self.marker_nav_open { return; }
+        let mut diagnostics = self.active_diagnostics();
+        if diagnostics.is_empty() { self.marker_nav_open = false; return; }
+        diagnostics.sort_by_key(|(line, col, _, _, _, _)| (*line, *col));
+        let idx = self.marker_nav_index.min(diagnostics.len() - 1);
+        let (line, col, _, _, message, severity) = diagnostics[idx].clone();
+        let accent = match severity {
+            1 => Color32::from_rgb(0xf1, 0x4c, 0x4c),
+            2 => Color32::from_rgb(0xcc, 0xa7, 0x00),
+            _ => Color32::from_rgb(0x37, 0x94, 0xff),
+        };
+        let header_bg = match severity {
+            1 => Color32::from_rgb(0x2d, 0x1c, 0x1e),
+            2 => Color32::from_rgb(0x2d, 0x28, 0x1a),
+            _ => Color32::from_rgb(0x1a, 0x26, 0x33),
+        };
+        let left_offset = ACTIVITY_W + if self.sidebar_visible { self.sidebar_width } else { 0.0 };
+        let right_offset = if self.chat_visible { self.chat_width } else { 0.0 };
+        let ed_left = root.left() + left_offset;
+        let ed_right = (root.right() - right_offset).max(ed_left + 320.0);
+        let width = (ed_right - ed_left - 48.0).clamp(320.0, 680.0);
+        let x = (ed_left + 24.0).min(root.right() - width - 12.0).max(root.left() + 12.0);
+        let y = (self.editor_cursor_pos.map(|p| p.y + editor_line_height() + 4.0).unwrap_or(root.top() + 140.0))
+            .clamp(root.top() + 60.0, root.bottom() - 120.0);
+        let rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(width, 94.0));
+        let p = ui.painter().with_clip_rect(root);
+        p.rect_filled(rect.translate(Vec2::new(0.0, 4.0)), CornerRadius::same(4), Color32::from_black_alpha(110));
+        p.rect_filled(rect, CornerRadius::same(4), PANEL_ALT());
+        let header = Rect::from_min_size(rect.min, Vec2::new(rect.width(), 26.0));
+        p.rect_filled(header, CornerRadius { nw: 4, ne: 4, sw: 0, se: 0 }, header_bg);
+        p.rect_stroke(rect, CornerRadius::same(4), Stroke::new(1.0, accent), StrokeKind::Inside);
+        let icon = if severity == 1 { icons::ERROR } else if severity == 2 { icons::WARNING } else { icons::INFO };
+        p.text(header.left_center() + Vec2::new(12.0, 0.0), Align2::CENTER_CENTER, icon.to_string(), font(12.5), accent);
+        let filename = self.tabs.get(self.active_tab).map(|t| t.title.clone()).unwrap_or_default();
+        p.text(header.left_center() + Vec2::new(26.0, 0.0), Align2::LEFT_CENTER, format!("{filename} ({}, {})", line + 1, col + 1), bold(11.5), FG());
+        p.text(header.right_center() + Vec2::new(-84.0, 0.0), Align2::RIGHT_CENTER, format!("{} of {}", idx + 1, diagnostics.len()), font(10.5), FG_DIM());
+        let prev_r = Rect::from_center_size(header.right_center() + Vec2::new(-58.0, 0.0), Vec2::splat(20.0));
+        let next_r = Rect::from_center_size(header.right_center() + Vec2::new(-36.0, 0.0), Vec2::splat(20.0));
+        let close_r = Rect::from_center_size(header.right_center() + Vec2::new(-14.0, 0.0), Vec2::splat(20.0));
+        if Self::draw_icon_button_sized(ui, prev_r, icons::ARROW_UP, "marker-nav-prev", false, 11.5) {
+            self.go_to_problem_marker(false);
+        }
+        if Self::draw_icon_button_sized(ui, next_r, icons::ARROW_DOWN, "marker-nav-next", false, 11.5) {
+            self.go_to_problem_marker(true);
+        }
+        if Self::draw_icon_button_sized(ui, close_r, icons::CLOSE, "marker-nav-close", false, 11.5) || ui.input(|i| i.key_pressed(Key::Escape)) {
+            self.marker_nav_open = false;
+        }
+        let body = Rect::from_min_max(Pos2::new(rect.left() + 14.0, header.bottom() + 8.0), Pos2::new(rect.right() - 14.0, rect.bottom() - 24.0));
+        let galley = ui.fonts_mut(|f| f.layout(message, font(11.5), FG(), body.width().max(120.0)));
+        p.with_clip_rect(body).galley(body.left_top(), galley, FG());
+        let qf_rect = Rect::from_min_size(Pos2::new(rect.left() + 14.0, rect.bottom() - 22.0), Vec2::new(82.0, 18.0));
+        let qf_resp = Self::hover_response(ui, qf_rect, "marker-nav-quickfix");
+        p.text(qf_rect.left_center(), Align2::LEFT_CENTER, "Quick Fix...", font(11.0), LINK());
+        if qf_resp.hovered() {
+            p.line_segment([Pos2::new(qf_rect.left(), qf_rect.bottom() - 2.0), Pos2::new(qf_rect.left() + 62.0, qf_rect.bottom() - 2.0)], Stroke::new(1.0, LINK()));
+        }
+        if qf_resp.clicked() {
+            self.marker_nav_open = false;
+            self.code_action_open = true;
+        }
     }
 
     fn find_references(&mut self) {

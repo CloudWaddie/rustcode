@@ -2183,6 +2183,7 @@ pub struct VSCodeClone {
     peek_references: Option<(String, Vec<(PathBuf, usize, String)>)>,
     peek_references_pending: bool,
     search_collapsed: HashSet<PathBuf>,
+    search_scroll: f32,
     rename_symbol_open: bool,
     editor_cursor_pos: Option<Pos2>,
     rename_symbol_name: String,
@@ -2677,6 +2678,7 @@ impl VSCodeClone {
             peek_references: None,
             peek_references_pending: false,
             search_collapsed: HashSet::new(),
+            search_scroll: 0.0,
             rename_symbol_open: false,
             editor_cursor_pos: None,
             rename_symbol_name: String::new(),
@@ -7396,83 +7398,114 @@ impl VSCodeClone {
             for (path, _, _) in &results { *file_counts.entry(path.clone()).or_insert(0) += 1; }
             p.text(Pos2::new(rect.left() + 16.0, result_y), Align2::LEFT_CENTER, format!("{} results in {} files", results.len(), file_counts.len()), font(11.5), FG_DIM());
             result_y += 20.0;
+            let list_rect = Rect::from_min_max(Pos2::new(rect.left(), result_y), Pos2::new(rect.right(), rect.bottom()));
+            let mut total_h = 0.0f32;
+            {
+                let mut prev_file: Option<&PathBuf> = None;
+                let mut count_shown = 0usize;
+                for (path, _, _) in &results {
+                    if count_shown >= 24 { break; }
+                    if prev_file != Some(path) {
+                        prev_file = Some(path);
+                        total_h += 22.0;
+                    }
+                    if self.search_collapsed.contains(path) { continue; }
+                    total_h += 21.0;
+                    count_shown += 1;
+                }
+            }
+            let max_scroll = (total_h - list_rect.height()).max(0.0);
+            if ui.input(|i| i.pointer.hover_pos().is_some_and(|pos| list_rect.contains(pos))) {
+                let delta = ui.input(|i| i.smooth_scroll_delta.y);
+                if delta.abs() > 0.0 {
+                    self.search_scroll = (self.search_scroll - delta).clamp(0.0, max_scroll);
+                }
+            } else {
+                self.search_scroll = self.search_scroll.clamp(0.0, max_scroll);
+            }
+            let lp = ui.painter().with_clip_rect(list_rect.intersect(ui.clip_rect()));
+            result_y = list_rect.top() - self.search_scroll;
             let mut current_file: Option<PathBuf> = None;
             let mut shown = 0usize;
             for (path, line_no, line) in results.into_iter() {
-                if shown >= 24 || result_y > rect.bottom() - 20.0 { break; }
+                if shown >= 24 { break; }
                 if current_file.as_ref() != Some(&path) {
                     current_file = Some(path.clone());
                     let header = Rect::from_min_size(Pos2::new(rect.left() + 6.0, result_y), Vec2::new(rect.width() - 12.0, 22.0));
-                    let collapsed = self.search_collapsed.contains(&path);
-                    let header_response = Self::hover_response(ui, header, &format!("search-group-{path:?}"));
-                    Self::paint_hover(ui, &header_response, header, 3, 0x10);
-                    if header_response.clicked() {
-                        if collapsed { self.search_collapsed.remove(&path); } else { self.search_collapsed.insert(path.clone()); }
-                    }
-                    p.text(header.left_center() + Vec2::new(15.0, 0.0), Align2::CENTER_CENTER, if collapsed { icons::CHEVRON_RIGHT } else { icons::CHEVRON_DOWN }.to_string(), font(9.5), FG_DIM());
-                    let name = path.file_name().unwrap_or_default().to_string_lossy();
-                    let (icon, color) = file_icon(&name);
-                    p.text(header.left_center() + Vec2::new(28.0, 0.0), Align2::CENTER_CENTER, icon.to_string(), seti_font(14.0), color);
-                    p.text(header.left_center() + Vec2::new(43.0, 0.0), Align2::LEFT_CENTER, name.to_string(), bold(11.0), FG());
-                    if let Some(count) = file_counts.get(&path) {
-                        let ctext = count.to_string();
-                        let bw = (ctext.len() as f32 * 6.0 + 10.0).max(18.0);
-                        let br = Rect::from_center_size(Pos2::new(header.right() - bw * 0.5 - 6.0, header.center().y), Vec2::new(bw, 15.0));
-                        p.rect_filled(br, CornerRadius::same(7), Color32::from_rgb(0x4d, 0x4d, 0x4d));
-                        p.text(br.center(), Align2::CENTER_CENTER, ctext, font(9.5), FG_BRIGHT());
+                    if header.bottom() >= list_rect.top() && header.top() <= list_rect.bottom() {
+                        let collapsed = self.search_collapsed.contains(&path);
+                        let header_response = Self::hover_response(ui, header.intersect(list_rect), &format!("search-group-{path:?}"));
+                        Self::paint_hover(ui, &header_response, header, 3, 0x10);
+                        if header_response.clicked() {
+                            if collapsed { self.search_collapsed.remove(&path); } else { self.search_collapsed.insert(path.clone()); }
+                        }
+                        lp.text(header.left_center() + Vec2::new(15.0, 0.0), Align2::CENTER_CENTER, if collapsed { icons::CHEVRON_RIGHT } else { icons::CHEVRON_DOWN }.to_string(), font(9.5), FG_DIM());
+                        let name = path.file_name().unwrap_or_default().to_string_lossy();
+                        let (icon, color) = file_icon(&name);
+                        lp.text(header.left_center() + Vec2::new(28.0, 0.0), Align2::CENTER_CENTER, icon.to_string(), seti_font(14.0), color);
+                        lp.text(header.left_center() + Vec2::new(43.0, 0.0), Align2::LEFT_CENTER, name.to_string(), bold(11.0), FG());
+                        if let Some(count) = file_counts.get(&path) {
+                            let ctext = count.to_string();
+                            let bw = (ctext.len() as f32 * 6.0 + 10.0).max(18.0);
+                            let br = Rect::from_center_size(Pos2::new(header.right() - bw * 0.5 - 6.0, header.center().y), Vec2::new(bw, 15.0));
+                            lp.rect_filled(br, CornerRadius::same(7), Color32::from_rgb(0x4d, 0x4d, 0x4d));
+                            lp.text(br.center(), Align2::CENTER_CENTER, ctext, font(9.5), FG_BRIGHT());
+                        }
                     }
                     result_y += 22.0;
                 }
                 if self.search_collapsed.contains(&path) { continue; }
                 let rr = Rect::from_min_size(Pos2::new(rect.left() + 8.0, result_y), Vec2::new(rect.width() - 16.0, 21.0));
-                let response = Self::hover_response(ui, rr, &format!("search-result-{path:?}-{line_no}"));
-                Self::paint_hover(ui, &response, rr, 3, 0x14);
-                p.text(rr.left_center() + Vec2::new(36.0, 0.0), Align2::LEFT_CENTER, line_no.to_string(), font(11.0), FG_DIM());
-                let trimmed_line = line.trim();
-                let query = self.search_query.clone();
-                let full_lower = trimmed_line.to_lowercase();
-                let query_lower = query.to_lowercase();
-                let preview = if trimmed_line.chars().count() > 30 {
-                    if let Some(hit) = full_lower.find(&query_lower) {
-                        let char_hit = full_lower[..hit].chars().count();
-                        let start_char = char_hit.saturating_sub(6);
-                        trimmed_line.chars().skip(start_char).take(30).collect::<String>()
-                    } else { trimmed_line.chars().take(30).collect() }
-                } else { trimmed_line.to_string() };
-                let text_x = rr.left() + 62.0;
-                let preview_lower = preview.to_lowercase();
-                let match_span = if query_lower.is_empty() {
-                    None
-                } else {
-                    preview_lower.find(&query_lower).and_then(|start| {
-                        let end = start + query_lower.len();
-                        if end <= preview.len() && preview.is_char_boundary(start) && preview.is_char_boundary(end) {
-                            Some((start, end))
-                        } else {
-                            None
+                if rr.bottom() >= list_rect.top() && rr.top() <= list_rect.bottom() {
+                    let response = Self::hover_response(ui, rr.intersect(list_rect), &format!("search-result-{path:?}-{line_no}"));
+                    Self::paint_hover(ui, &response, rr, 3, 0x14);
+                    lp.text(rr.left_center() + Vec2::new(36.0, 0.0), Align2::LEFT_CENTER, line_no.to_string(), font(11.0), FG_DIM());
+                    let trimmed_line = line.trim();
+                    let query = self.search_query.clone();
+                    let full_lower = trimmed_line.to_lowercase();
+                    let query_lower = query.to_lowercase();
+                    let preview = if trimmed_line.chars().count() > 30 {
+                        if let Some(hit) = full_lower.find(&query_lower) {
+                            let char_hit = full_lower[..hit].chars().count();
+                            let start_char = char_hit.saturating_sub(6);
+                            trimmed_line.chars().skip(start_char).take(30).collect::<String>()
+                        } else { trimmed_line.chars().take(30).collect() }
+                    } else { trimmed_line.to_string() };
+                    let text_x = rr.left() + 62.0;
+                    let preview_lower = preview.to_lowercase();
+                    let match_span = if query_lower.is_empty() {
+                        None
+                    } else {
+                        preview_lower.find(&query_lower).and_then(|start| {
+                            let end = start + query_lower.len();
+                            if end <= preview.len() && preview.is_char_boundary(start) && preview.is_char_boundary(end) {
+                                Some((start, end))
+                            } else {
+                                None
+                            }
+                        })
+                    };
+                    if let Some((start, end)) = match_span {
+                        let before = &preview[..start];
+                        let hit = &preview[start..end];
+                        let after = &preview[end..];
+                        lp.text(Pos2::new(text_x, rr.center().y), Align2::LEFT_CENTER, before, font(11.5), FG());
+                        let before_w = lp.layout_no_wrap(before.to_string(), font(11.5), FG()).size().x;
+                        let hit_w = lp.layout_no_wrap(hit.to_string(), bold(11.5), FG_BRIGHT()).size().x;
+                        let hit_rect = Rect::from_min_size(Pos2::new(text_x + before_w - 1.0, rr.top() + 2.0), Vec2::new(hit_w + 2.0, rr.height() - 4.0));
+                        lp.rect_filled(hit_rect, CornerRadius::same(2), Color32::from_rgba_unmultiplied(0xff, 0xcc, 0x66, 40));
+                        lp.text(Pos2::new(text_x + before_w, rr.center().y), Align2::LEFT_CENTER, hit, bold(11.5), FG_BRIGHT());
+                        lp.text(Pos2::new(text_x + before_w + hit_w, rr.center().y), Align2::LEFT_CENTER, after, font(11.5), FG());
+                    } else {
+                        lp.text(Pos2::new(text_x, rr.center().y), Align2::LEFT_CENTER, preview, font(11.5), FG());
+                    }
+                    if response.clicked() {
+                        self.open_file(path.clone());
+                        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                            tab.cursor_line = line_no.saturating_sub(1);
+                            tab.cursor_col = 0;
+                            self.editor_scroll_target = Some((tab.cursor_line as f32 * editor_line_height() - 95.0).max(0.0));
                         }
-                    })
-                };
-                if let Some((start, end)) = match_span {
-                    let before = &preview[..start];
-                    let hit = &preview[start..end];
-                    let after = &preview[end..];
-                    p.text(Pos2::new(text_x, rr.center().y), Align2::LEFT_CENTER, before, font(11.5), FG());
-                    let before_w = p.layout_no_wrap(before.to_string(), font(11.5), FG()).size().x;
-                    let hit_w = p.layout_no_wrap(hit.to_string(), bold(11.5), FG_BRIGHT()).size().x;
-                    let hit_rect = Rect::from_min_size(Pos2::new(text_x + before_w - 1.0, rr.top() + 2.0), Vec2::new(hit_w + 2.0, rr.height() - 4.0));
-                    p.rect_filled(hit_rect, CornerRadius::same(2), Color32::from_rgba_unmultiplied(0xff, 0xcc, 0x66, 40));
-                    p.text(Pos2::new(text_x + before_w, rr.center().y), Align2::LEFT_CENTER, hit, bold(11.5), FG_BRIGHT());
-                    p.text(Pos2::new(text_x + before_w + hit_w, rr.center().y), Align2::LEFT_CENTER, after, font(11.5), FG());
-                } else {
-                    p.text(Pos2::new(text_x, rr.center().y), Align2::LEFT_CENTER, preview, font(11.5), FG());
-                }
-                if response.clicked() {
-                    self.open_file(path.clone());
-                    if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-                        tab.cursor_line = line_no.saturating_sub(1);
-                        tab.cursor_col = 0;
-                        self.editor_scroll_target = Some((tab.cursor_line as f32 * editor_line_height() - 95.0).max(0.0));
                     }
                 }
                 result_y += 21.0;

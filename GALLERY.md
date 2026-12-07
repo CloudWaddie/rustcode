@@ -11,7 +11,7 @@ python3 scripts/capture_gallery.py
 python3 scripts/update_gallery.py
 ```
 
-Currently indexed comparisons: **63**
+Currently indexed comparisons: **68**
 
 ## Workbench and navigation
 
@@ -392,6 +392,36 @@ Comparison key: `file-picker`
 ![Side-by-side working tree diff](docs/gallery/diff-editor.png)
 
 Comparison key: `diff-editor`
+
+### Edit menu dropdown
+
+![Edit menu dropdown](docs/gallery/edit-menu.png)
+
+Comparison key: `edit-menu`
+
+### Selection menu dropdown
+
+![Selection menu dropdown](docs/gallery/selection-menu.png)
+
+Comparison key: `selection-menu`
+
+### View menu dropdown
+
+![View menu dropdown](docs/gallery/view-menu.png)
+
+Comparison key: `view-menu`
+
+### Go menu dropdown
+
+![Go menu dropdown](docs/gallery/go-menu.png)
+
+Comparison key: `go-menu`
+
+### Run menu dropdown
+
+![Run menu dropdown](docs/gallery/run-menu.png)
+
+Comparison key: `run-menu`
 
 ### About modal dialog
 

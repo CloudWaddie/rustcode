@@ -12598,6 +12598,7 @@ impl VSCodeClone {
         p.rect_filled(rect, CornerRadius::same(4), PANEL_ALT());
         p.rect_stroke(rect, CornerRadius::same(4), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
         let mut clicked_action = None;
+        let mut submenu_host: Option<(&str, Rect)> = None;
         let mut item_y = rect.top() + 6.0;
         for (label, keys) in menus.iter() {
             let row_h = if *label == "-" { 11.0 } else { 23.0 };
@@ -12618,9 +12619,64 @@ impl VSCodeClone {
             };
             p.text(rr.left_center() + Vec2::new(12.0, 0.0), Align2::LEFT_CENTER, *label, font(11.5), if disabled { FG_DIM() } else { FG() });
             if disabled && response.clicked() { clicked_action = None; continue; }
-            if *keys == ">" { p.text(rr.right_center() + Vec2::new(-12.0, 0.0), Align2::RIGHT_CENTER, icons::CHEVRON_RIGHT.to_string(), font(10.0), FG_DIM()); }
+            if *keys == ">" {
+                p.text(rr.right_center() + Vec2::new(-12.0, 0.0), Align2::RIGHT_CENTER, icons::CHEVRON_RIGHT.to_string(), font(10.0), FG_DIM());
+                let sub_item_count: usize = match *label {
+                    "Open Recent" => 2 + self.recent_files.len().min(8),
+                    "Preferences" => 8, "Appearance" => 11, "Editor Layout" => 7,
+                    "Switch Editor" | "Switch Group" | "Share" | "New Window with Profile" => 1,
+                    "New Breakpoint" => 4, _ => 0,
+                };
+                if sub_item_count > 0 {
+                    let sep_count: usize = match *label { "Open Recent" => 1, "Preferences" => 2, "Appearance" => 2, "Editor Layout" => 2, _ => 0 };
+                    let sub_h = (sub_item_count - sep_count) as f32 * 23.0 + sep_count as f32 * 11.0 + 12.0;
+                    let sub_rect_test = Rect::from_min_size(Pos2::new(rect.right() - 2.0, rr.top() - 6.0), Vec2::new(230.0, sub_h));
+                    let in_flyout = ui.input(|i| i.pointer.interact_pos().is_some_and(|pp| sub_rect_test.contains(pp)));
+                    if response.hovered() || in_flyout { submenu_host = Some((*label, rr)); }
+                }
+            }
             else if !keys.is_empty() { p.text(rr.right_center() + Vec2::new(-12.0, 0.0), Align2::RIGHT_CENTER, *keys, font(10.5), FG_DIM()); }
-            if response.clicked() { clicked_action = Some((*label).to_string()); }
+            if response.clicked() && *keys != ">" { clicked_action = Some((*label).to_string()); }
+        }
+        if let Some((submenu_label, host_row)) = submenu_host {
+            let items: Vec<String> = match submenu_label {
+                "Open Recent" => {
+                    let mut out = vec!["Reopen Closed Editor".to_string(), "-".to_string()];
+                    for path in self.recent_files.iter().take(8) {
+                        out.push(path.file_name().unwrap_or_default().to_string_lossy().to_string());
+                    }
+                    out
+                }
+                "Preferences" => ["Settings", "Keyboard Shortcuts", "User Snippets", "-", "Color Theme", "File Icon Theme", "-", "Settings Sync"].iter().map(|s| s.to_string()).collect(),
+                "Appearance" => ["Toggle Full Screen", "Toggle Zen Mode", "-", "Toggle Menu Bar", "Toggle Primary Side Bar", "Toggle Panel", "Toggle Status Bar", "-", "Zoom In", "Zoom Out", "Reset Zoom"].iter().map(|s| s.to_string()).collect(),
+                "Editor Layout" => ["Split Editor Right", "Split Editor Down", "-", "Single Editor", "Two Columns", "-", "Close Editor Group"].iter().map(|s| s.to_string()).collect(),
+                "Switch Editor" | "Switch Group" => vec!["Editor Group 1".to_string()],
+                "New Breakpoint" => ["Line Breakpoint", "Conditional Breakpoint", "Logpoint", "Function Breakpoint"].iter().map(|s| s.to_string()).collect(),
+                "Share" => vec!["Copy Link".to_string()],
+                "New Window with Profile" => vec!["Default".to_string()],
+                _ => Vec::new(),
+            };
+            if !items.is_empty() {
+                let sub_w = 230.0;
+                let sub_h = items.iter().map(|i| if i == "-" { 11.0 } else { 23.0 }).sum::<f32>() + 12.0;
+                let sub_rect = Rect::from_min_size(Pos2::new(rect.right() - 2.0, host_row.top() - 6.0), Vec2::new(sub_w, sub_h));
+                p.rect_filled(sub_rect, CornerRadius::same(4), PANEL_ALT());
+                p.rect_stroke(sub_rect, CornerRadius::same(4), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
+                let mut sy = sub_rect.top() + 6.0;
+                for item in &items {
+                    let row_h = if item == "-" { 11.0 } else { 23.0 };
+                    let sr = Rect::from_min_size(Pos2::new(sub_rect.left() + 5.0, sy), Vec2::new(sub_w - 10.0, row_h));
+                    sy += row_h;
+                    if item == "-" {
+                        p.line_segment([Pos2::new(sr.left() + 10.0, sr.center().y), Pos2::new(sr.right() - 10.0, sr.center().y)], Stroke::new(1.0, BORDER()));
+                        continue;
+                    }
+                    let sub_response = Self::hover_response(ui, sr, &format!("submenu-item-{submenu_label}-{item}"));
+                    Self::paint_hover(ui, &sub_response, sr, 3, 0x16);
+                    p.text(sr.left_center() + Vec2::new(12.0, 0.0), Align2::LEFT_CENTER, item, font(11.5), FG());
+                    if sub_response.clicked() { clicked_action = Some(item.clone()); }
+                }
+            }
         }
         if let Some(action) = clicked_action {
             match action.as_str() {
@@ -12747,7 +12803,29 @@ impl VSCodeClone {
                 "Remove All Breakpoints" => { self.breakpoints.clear(); self.disabled_breakpoints.clear(); }
                 "New Breakpoint" | "Install Additional Debuggers..." => { }
                 "Toggle Breakpoint" => self.toggle_breakpoint(),
-                _ => {}
+                "Settings" => self.open_settings(),
+                "Keyboard Shortcuts" => { self.command_palette = true; self.command_query = ">Preferences: Open Keyboard Shortcuts".into(); self.command_selected = 0; }
+                "Color Theme" => { self.command_palette = true; self.command_query = ">Preferences: Color Theme".into(); self.command_selected = 0; self.theme_picker = true; }
+                "User Snippets" | "File Icon Theme" | "Settings Sync" | "Copy Link" | "Default" | "Editor Group 1" => { }
+                "Toggle Zen Mode" => self.zen_mode = !self.zen_mode,
+                "Toggle Menu Bar" => { }
+                "Toggle Primary Side Bar" => self.sidebar_visible = !self.sidebar_visible,
+                "Toggle Status Bar" => { }
+                "Zoom In" => { self.zoom_level += 1; }
+                "Zoom Out" => { self.zoom_level -= 1; }
+                "Reset Zoom" => { self.zoom_level = 0; }
+                "Split Editor Right" | "Split Editor Down" => self.editor_split = true,
+                "Single Editor" => self.editor_split = false,
+                "Two Columns" => self.editor_split = true,
+                "Close Editor Group" => self.editor_split = false,
+                "Reopen Closed Editor" => { if let Some(path) = self.closed_files.pop().filter(|path| path.is_file()) { self.open_file(path); } }
+                "Line Breakpoint" => self.toggle_breakpoint(),
+                "Conditional Breakpoint" | "Logpoint" | "Function Breakpoint" => self.toggle_breakpoint(),
+                other => {
+                    if let Some(path) = self.recent_files.iter().find(|path| path.file_name().unwrap_or_default().to_string_lossy() == other).cloned() {
+                        self.open_file(path);
+                    }
+                }
             }
             self.open_menu = None;
         }

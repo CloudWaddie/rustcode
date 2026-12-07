@@ -7919,12 +7919,18 @@ impl VSCodeClone {
             };
             let first_mini_line = (mini_offset / 2.0).floor().max(0.0) as usize;
             let visible_mini_lines = (minimap.height() / 2.0).ceil() as usize + 2;
+            let mini_ext = tab.path.as_ref().and_then(|path| path.extension().and_then(|ext| ext.to_str()).map(|ext| ext.to_string())).unwrap_or_default();
             for (offset, line) in tab.content.lines().skip(first_mini_line).take(visible_mini_lines).enumerate() {
                 let line_index = first_mini_line + offset;
                 let y = minimap.top() + line_index as f32 * 2.0 - mini_offset;
-                for (column, ch) in line.chars().take(80).enumerate() {
+                let mini_job = highlight_job(line, &mini_ext);
+                for (column, (byte_index, ch)) in line.char_indices().take(80).enumerate() {
                     if !ch.is_whitespace() {
-                        let color = if line.trim_start().starts_with('#') { Color32::from_rgb(0x48, 0x70, 0x92) } else { Color32::from_rgb(0x58, 0x5a, 0x5c) };
+                        let syntax_color = mini_job.sections.iter()
+                            .find(|section| byte_index >= section.byte_range.start.0 && byte_index < section.byte_range.end.0)
+                            .map(|section| section.format.color);
+                        let base = syntax_color.filter(|color| *color != Color32::TRANSPARENT).unwrap_or(Color32::from_rgb(0x58, 0x5a, 0x5c));
+                        let color = Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), 150);
                         p.rect_filled(Rect::from_min_size(Pos2::new(mini_x + column as f32, y), Vec2::new(1.0, 2.0)), CornerRadius::ZERO, color);
                     }
                 }

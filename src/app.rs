@@ -9323,7 +9323,7 @@ impl VSCodeClone {
         }
         if show_code_actions { self.request_code_actions(); }
         let scroll_target = self.editor_scroll_target.take().map(|target| {
-            if self.custom_setting("editor.smoothScrolling", false) {
+            if self.custom_setting("editor.smoothScrolling", true) {
                 let next = self.editor_scroll + (target - self.editor_scroll) * 0.32;
                 if (target - next).abs() > 0.8 {
                     self.editor_scroll_target = Some(target);

@@ -6715,23 +6715,63 @@ impl VSCodeClone {
 
         let mut menu_action = None;
         if let Some((menu_path, menu_pos)) = self.explorer_menu.clone() {
-            let menu_rect = Rect::from_min_size(menu_pos, Vec2::new(168.0, 192.0));
+            let is_dir = menu_path.is_dir();
+            let items: Vec<(&str, &str, &str)> = if is_dir {
+                vec![
+                    ("New File...", "new-file", ""),
+                    ("New Folder...", "new-folder", ""),
+                    ("-", "", ""),
+                    ("Open in Integrated Terminal", "open-terminal", ""),
+                    ("-", "", ""),
+                    ("Cut", "cut", "Ctrl+X"),
+                    ("Copy", "copy", "Ctrl+C"),
+                    ("Paste", "paste", "Ctrl+V"),
+                    ("Copy Path", "copy-path", "Ctrl+Alt+C"),
+                    ("Copy Relative Path", "copy-rel-path", "Ctrl+Shift+Alt+C"),
+                    ("-", "", ""),
+                    ("Rename...", "rename", "F2"),
+                    ("Delete", "delete", "Del"),
+                ]
+            } else {
+                vec![
+                    ("Open", "open", ""),
+                    ("Open to the Side", "open-side", "Ctrl+Enter"),
+                    ("Open Containing Folder", "open-containing", "Ctrl+Alt+R"),
+                    ("Open With...", "open-with", ""),
+                    ("Open in Integrated Terminal", "open-terminal", ""),
+                    ("-", "", ""),
+                    ("Select for Compare", "select-compare", ""),
+                    ("Open Timeline", "open-timeline", ""),
+                    ("-", "", ""),
+                    ("Add File to Chat", "add-to-chat", ""),
+                    ("-", "", ""),
+                    ("Cut", "cut", "Ctrl+X"),
+                    ("Copy", "copy", "Ctrl+C"),
+                    ("Copy Path", "copy-path", "Ctrl+Alt+C"),
+                    ("Copy Relative Path", "copy-rel-path", "Ctrl+Shift+Alt+C"),
+                    ("-", "", ""),
+                    ("Rename...", "rename", "F2"),
+                    ("Delete", "delete", "Del"),
+                ]
+            };
+            let width = 250.0;
+            let height = items.iter().map(|(label, _, _)| if *label == "-" { 11.0 } else { 23.0 }).sum::<f32>() + 10.0;
+            let menu_rect = Rect::from_min_size(menu_pos, Vec2::new(width, height));
             p.rect_filled(menu_rect, CornerRadius::same(4), PANEL_ALT());
             p.rect_stroke(menu_rect, CornerRadius::same(4), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
-            for (i, (label, action)) in [
-                ("Open", "open"),
-                ("New File...", "new-file"),
-                ("New Folder...", "new-folder"),
-                ("Cut", "cut"),
-                ("Copy", "copy"),
-                ("Paste", "paste"),
-                ("Rename...", "rename"),
-                ("Delete", "delete"),
-            ].iter().enumerate() {
-                let item = Rect::from_min_size(Pos2::new(menu_rect.left() + 4.0, menu_rect.top() + 5.0 + i as f32 * 26.0), Vec2::new(menu_rect.width() - 8.0, 24.0));
+            let mut item_y = menu_rect.top() + 5.0;
+            for (i, (label, action, keys)) in items.iter().enumerate() {
+                let row_h = if *label == "-" { 11.0 } else { 23.0 };
+                let item = Rect::from_min_size(Pos2::new(menu_rect.left() + 4.0, item_y), Vec2::new(menu_rect.width() - 8.0, row_h));
+                item_y += row_h;
+                if *label == "-" {
+                    p.line_segment([Pos2::new(item.left() + 10.0, item.center().y), Pos2::new(item.right() - 10.0, item.center().y)], Stroke::new(1.0, BORDER()));
+                    continue;
+                }
                 let response = Self::hover_response(ui, item, &format!("explorer-menu-{i}"));
                 Self::paint_hover(ui, &response, item, 3, 0x18);
-                p.text(item.left_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER, *label, font(13.0), FG());
+                p.text(item.left_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER, *label, font(11.5), FG());
+                if !keys.is_empty() { p.text(item.right_center() + Vec2::new(-10.0, 0.0), Align2::RIGHT_CENTER, *keys, font(10.0), FG_DIM()); }
                 if response.clicked() { menu_action = Some((menu_path.clone(), *action)); }
             }
             if ui.input(|i| i.pointer.any_click()) {
@@ -6743,6 +6783,17 @@ impl VSCodeClone {
         if let Some((path, action)) = menu_action {
             match action {
                 "open" if path.is_file() => self.open_file(path),
+                "open-side" => { self.open_file(path); self.editor_split = true; }
+                "open-containing" => { if let Some(parent) = path.parent() { let _ = crate::quiet_command("xdg-open").arg(parent).spawn(); } }
+                "open-terminal" => {
+                    self.panel_visible = true; self.bottom_tab = 3;
+                    let dir = if path.is_dir() { path.clone() } else { path.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| self.workspace.clone()) };
+                    self.terminal_write_bytes(format!("cd {}\n", dir.display()).as_bytes());
+                }
+                "add-to-chat" => { self.chat_visible = true; }
+                "copy-path" => ui.ctx().copy_text(path.to_string_lossy().to_string()),
+                "copy-rel-path" => ui.ctx().copy_text(path.strip_prefix(&self.workspace).unwrap_or(&path).to_string_lossy().to_string()),
+                "open-with" | "select-compare" | "open-timeline" => {}
                 "new-file" => { self.creating_file = true; self.creating_folder = false; self.new_file_name.clear(); }
                 "new-folder" => { self.creating_file = true; self.creating_folder = true; self.new_file_name.clear(); }
                 "cut" => self.explorer_clipboard = Some((path, true)),

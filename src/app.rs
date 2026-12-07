@@ -15248,6 +15248,8 @@ impl VSCodeClone {
             p.text(input_rect.right_center() + Vec2::new(-10.0, 0.0), Align2::RIGHT_CENTER, format!("symbols ({})", filtered.len()), font(10.5), FG_DIM());
         }
         let mut run = None;
+        let mut open_to_side = false;
+        let mut remove_recent: Option<PathBuf> = None;
         let mut cur_y = rect.top() + 38.0;
         for (i, (label, action)) in filtered.iter().take(15).enumerate() {
             let is_other_header = command_mode && query.is_empty() && recent_cmd_count > 0 && i == recent_cmd_count;
@@ -15259,8 +15261,7 @@ impl VSCodeClone {
             cur_y += row_h;
             let selected = i == self.command_selected;
             if selected { p.rect_filled(rr, CornerRadius::same(3), BUTTON()); }
-            let response = Self::hover_response(ui, rr, &format!("palette-{i}"));
-            if response.hovered() && !selected { Self::paint_hover(ui, &response, rr, 3, 0x10); }
+            let mut row_action_handled = false;
             let fg_main = if selected { Color32::WHITE } else { FG() };
             let fg_dim = if selected { Color32::from_white_alpha(200) } else { FG_DIM() };
             let mut drew_custom = false;
@@ -15281,8 +15282,23 @@ impl VSCodeClone {
                     p.text(rr.right_center() + Vec2::new(right_offset, 0.0), Align2::RIGHT_CENTER, "recently opened", font(10.5), fg_dim);
                 }
                 if selected {
-                    p.text(rr.right_center() + Vec2::new(-28.0, 0.0), Align2::CENTER_CENTER, icons::SPLIT_HORIZONTAL.to_string(), font(11.5), fg_dim);
-                    p.text(rr.right_center() + Vec2::new(-12.0, 0.0), Align2::CENTER_CENTER, icons::CLOSE.to_string(), font(11.5), fg_dim);
+                    let split_r = Rect::from_center_size(rr.right_center() + Vec2::new(-28.0, 0.0), Vec2::splat(16.0));
+                    let split_resp = Self::hover_response(ui, split_r, &format!("palette-split-{i}"));
+                    Self::paint_hover(ui, &split_resp, split_r, 3, 0x24);
+                    p.text(split_r.center(), Align2::CENTER_CENTER, icons::SPLIT_HORIZONTAL.to_string(), font(11.5), fg_dim);
+                    if split_resp.clicked() {
+                        open_to_side = true;
+                        run = Some((*action).to_string());
+                        row_action_handled = true;
+                    }
+                    let close_r = Rect::from_center_size(rr.right_center() + Vec2::new(-12.0, 0.0), Vec2::splat(16.0));
+                    let close_resp = Self::hover_response(ui, close_r, &format!("palette-close-{i}"));
+                    Self::paint_hover(ui, &close_resp, close_r, 3, 0x24);
+                    p.text(close_r.center(), Align2::CENTER_CENTER, icons::CLOSE.to_string(), font(11.5), fg_dim);
+                    if close_resp.clicked() {
+                        remove_recent = Some(path_buf.clone());
+                        row_action_handled = true;
+                    }
                 }
                 drew_custom = true;
             } else if let Some(sym_rest) = label.strip_prefix("sym:") {
@@ -15307,11 +15323,21 @@ impl VSCodeClone {
                         p.text(rr.left_center() + Vec2::new(text_x + name_w + 7.0, 0.0), Align2::LEFT_CENTER, sym_desc, font(11.0), fg_dim);
                     }
                     if selected {
-                        p.text(rr.right_center() + Vec2::new(-12.0, 0.0), Align2::CENTER_CENTER, icons::SPLIT_HORIZONTAL.to_string(), font(11.5), fg_dim);
+                        let split_r = Rect::from_center_size(rr.right_center() + Vec2::new(-12.0, 0.0), Vec2::splat(16.0));
+                        let split_resp = Self::hover_response(ui, split_r, &format!("palette-sym-split-{i}"));
+                        Self::paint_hover(ui, &split_resp, split_r, 3, 0x24);
+                        p.text(split_r.center(), Align2::CENTER_CENTER, icons::SPLIT_HORIZONTAL.to_string(), font(11.5), fg_dim);
+                        if split_resp.clicked() {
+                            open_to_side = true;
+                            run = Some((*action).to_string());
+                            row_action_handled = true;
+                        }
                     }
                     drew_custom = true;
                 }
             }
+            let response = Self::hover_response(ui, rr, &format!("palette-{i}"));
+            if response.hovered() && !selected { Self::paint_hover(ui, &response, rr, 3, 0x10); }
             if !drew_custom {
                 p.text(rr.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, label.clone(), font(12.5), fg_main);
             }
@@ -15402,7 +15428,14 @@ impl VSCodeClone {
                     }
                 }
             }
-            if response.clicked() { run = Some((*action).to_string()); }
+            if !row_action_handled && response.clicked() { run = Some((*action).to_string()); }
+        }
+        if let Some(path) = remove_recent {
+            self.recent_files.retain(|p| p != &path);
+            if let Some(tab_idx) = self.tabs.iter().position(|t| t.path.as_ref() == Some(&path)) {
+                self.close_tab(tab_idx);
+            }
+            return;
         }
         if arrow_down_pressed { self.command_selected = (self.command_selected + 1).min(filtered.len().saturating_sub(1)); }
         if arrow_up_pressed { self.command_selected = self.command_selected.saturating_sub(1); }
@@ -15423,6 +15456,10 @@ impl VSCodeClone {
             if let Some((_, action)) = filtered.get(self.command_selected) { run = Some((*action).to_string()); }
         }
         if let Some(action) = run {
+            if open_to_side {
+                if !self.editor_split { self.toggle_editor_split(); }
+                self.focused_editor_group = 1;
+            }
             if command_mode && !action.starts_with("file:") && !action.starts_with("symbol:") && !action.starts_with("workspace:") && action != "noop" {
                 self.recent_commands.retain(|a| a != &action);
                 self.recent_commands.insert(0, action.clone());

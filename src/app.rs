@@ -1896,6 +1896,7 @@ pub struct VSCodeClone {
     notification_center_open: bool,
     command_query: String,
     command_selected: usize,
+    recent_commands: Vec<String>,
     search_query: String,
     search_replace_open: bool,
     extensions_query: String,
@@ -2387,6 +2388,7 @@ impl VSCodeClone {
             notification_center_open: false,
             command_query: String::new(),
             command_selected: 0,
+            recent_commands: Vec::new(),
             search_query: String::new(),
             search_replace_open: false,
             extensions_query: String::new(),
@@ -6576,14 +6578,14 @@ impl VSCodeClone {
     }
 
     fn draw_explorer(&mut self, ui: &mut Ui, rect: Rect) {
-        let p = ui.painter().clone();
-        p.text(Pos2::new(rect.left() + 16.0, rect.top() + 16.0), Align2::LEFT_CENTER, "Explorer", bold(11.0), FG());
+        let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+        p.text(Pos2::new(rect.left() + 16.0, rect.top() + 16.0), Align2::LEFT_CENTER, "EXPLORER", font(11.0), FG_DIM());
         let more = Rect::from_center_size(Pos2::new(rect.right() - 19.0, rect.top() + 18.0), Vec2::splat(22.0));
         Self::draw_icon_button(ui, more, icons::ELLIPSIS, "explorer-more", false);
 
         let section_y = rect.top() + 37.0;
         p.text(Pos2::new(rect.left() + 17.0, section_y + 10.0), Align2::CENTER_CENTER, icons::CHEVRON_DOWN.to_string(), font(13.0), FG());
-        p.text(Pos2::new(rect.left() + 33.0, section_y + 10.0), Align2::LEFT_CENTER, self.workspace_name.clone(), bold(11.5), FG());
+        p.text(Pos2::new(rect.left() + 33.0, section_y + 10.0), Align2::LEFT_CENTER, self.workspace_name.to_uppercase(), bold(11.0), FG());
 
         let toolbar = [icons::NEW_FILE, icons::NEW_FOLDER, icons::REFRESH, icons::COLLAPSE_ALL];
         for (i, icon) in toolbar.iter().enumerate() {
@@ -7104,11 +7106,18 @@ impl VSCodeClone {
     }
 
     fn draw_source_control_sidebar(&mut self, ui: &mut Ui, rect: Rect) {
-        let p = ui.painter().clone();
-        p.text(Pos2::new(rect.left() + 16.0, rect.top() + 18.0), Align2::LEFT_CENTER, "Source Control", bold(12.5), FG());
+        let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+        p.text(Pos2::new(rect.left() + 16.0, rect.top() + 18.0), Align2::LEFT_CENTER, "SOURCE CONTROL", font(11.0), FG_DIM());
+        let refresh_r = Rect::from_center_size(Pos2::new(rect.right() - 40.0, rect.top() + 18.0), Vec2::splat(20.0));
+        if Self::draw_icon_button_sized(ui, refresh_r, icons::REFRESH, "scm-refresh", false, 12.0) {
+            self.git_status_dirty = true;
+        }
+        let more_r = Rect::from_center_size(Pos2::new(rect.right() - 18.0, rect.top() + 18.0), Vec2::splat(20.0));
+        Self::draw_icon_button_sized(ui, more_r, icons::ELLIPSIS, "scm-more", false, 12.0);
         let status = self.git_status();
-        if status.trim().is_empty() {
-            p.text(Pos2::new(rect.left() + 16.0, rect.top() + 56.0), Align2::LEFT_CENTER, "No source control providers registered.", font(13.0), FG_DIM());
+        let is_git_repo = self.workspace.join(".git").exists() || !self.git_branch_cache.is_empty();
+        if !is_git_repo && status.trim().is_empty() {
+            p.text(Pos2::new(rect.left() + 16.0, rect.top() + 56.0), Align2::LEFT_CENTER, "No source control providers registered.", font(12.0), FG_DIM());
             return;
         }
         let branch_button = Rect::from_min_size(Pos2::new(rect.left() + 14.0, rect.top() + 36.0), Vec2::new(rect.width() - 28.0, 22.0));
@@ -7184,7 +7193,14 @@ impl VSCodeClone {
             self.git_status_dirty = true;
         }
         let changed = status.lines().count();
-        p.text(Pos2::new(rect.left() + 16.0, input.bottom() + 47.0), Align2::LEFT_CENTER, format!("Changes  {changed}"), bold(11.0), FG_DIM());
+        p.text(Pos2::new(rect.left() + 16.0, input.bottom() + 47.0), Align2::LEFT_CENTER, "CHANGES", bold(10.5), FG_DIM());
+        if changed > 0 {
+            let badge_text = changed.to_string();
+            let badge_w = (badge_text.len() as f32 * 6.5 + 10.0).max(18.0);
+            let badge_r = Rect::from_min_size(Pos2::new(rect.right() - 16.0 - badge_w, input.bottom() + 39.0), Vec2::new(badge_w, 16.0));
+            p.rect_filled(badge_r, CornerRadius::same(8), Color32::from_rgb(0x4d, 0x4d, 0x4d));
+            p.text(badge_r.center(), Align2::CENTER_CENTER, badge_text, font(10.0), FG_BRIGHT());
+        }
         let mut y = input.bottom() + 67.0;
         let mut entries: Vec<(bool, &str)> = Vec::new();
         for line in status.lines() {
@@ -7303,16 +7319,35 @@ impl VSCodeClone {
                 let dot_color = if index == 0 { Color32::from_rgb(0x4e, 0x94, 0xce) } else { Color32::from_rgb(0x85, 0x88, 0x89) };
                 p.circle_filled(Pos2::new(line_x, row.center().y), 3.5, dot_color);
                 if index == 0 { p.circle_stroke(Pos2::new(line_x, row.center().y), 5.5, Stroke::new(1.0, dot_color)); }
-                p.text(row.left_center() + Vec2::new(24.0, 0.0), Align2::LEFT_CENTER, subject.chars().take(42).collect::<String>(), font(13.0), FG());
-                p.text(row.right_center() + Vec2::new(-10.0, 0.0), Align2::RIGHT_CENTER, hash, font(9.5), FG_DIM());
+                let max_subj = (((row.width() - 88.0) / 6.2).max(10.0)) as usize;
+                let subj_text = if subject.chars().count() > max_subj {
+                    format!("{}…", subject.chars().take(max_subj.saturating_sub(1)).collect::<String>())
+                } else {
+                    subject
+                };
+                p.text(row.left_center() + Vec2::new(24.0, 0.0), Align2::LEFT_CENTER, subj_text, font(11.5), FG());
+                p.text(row.right_center() + Vec2::new(-8.0, 0.0), Align2::RIGHT_CENTER, hash, mono(9.5), FG_DIM());
                 y += row_h;
             }
         }
     }
 
     fn draw_search_sidebar(&mut self, ui: &mut Ui, rect: Rect) {
-        let p = ui.painter().clone();
-        p.text(Pos2::new(rect.left() + 16.0, rect.top() + 18.0), Align2::LEFT_CENTER, "Search", bold(12.5), FG());
+        let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+        p.text(Pos2::new(rect.left() + 16.0, rect.top() + 18.0), Align2::LEFT_CENTER, "SEARCH", font(11.0), FG_DIM());
+        let clear_r = Rect::from_center_size(Pos2::new(rect.right() - 42.0, rect.top() + 18.0), Vec2::splat(20.0));
+        if Self::draw_icon_button_sized(ui, clear_r, icons::CLEAR_ALL, "search-clear-all", false, 12.0) {
+            self.search_query.clear();
+            self.reference_results = None;
+        }
+        let collapse_r = Rect::from_center_size(Pos2::new(rect.right() - 20.0, rect.top() + 18.0), Vec2::splat(20.0));
+        if Self::draw_icon_button_sized(ui, collapse_r, icons::COLLAPSE_ALL, "search-collapse-all", false, 12.0) {
+            if self.search_collapsed.is_empty() {
+                for (path, _, _) in self.search_files() { self.search_collapsed.insert(path); }
+            } else {
+                self.search_collapsed.clear();
+            }
+        }
         let input = Rect::from_min_size(Pos2::new(rect.left() + 16.0, rect.top() + 40.0), Vec2::new(rect.width() - 32.0, 25.0));
         p.rect_filled(input, CornerRadius::same(2), BG());
         p.rect_stroke(input, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER()), StrokeKind::Inside);
@@ -7357,15 +7392,17 @@ impl VSCodeClone {
         let mut result_y = if self.search_replace_open { replace_input.bottom() + 68.0 } else { input.bottom() + 12.0 };
         if !self.search_query.is_empty() {
             let results = self.reference_results.clone().unwrap_or_else(|| self.search_files());
-            p.text(Pos2::new(rect.left() + 16.0, result_y), Align2::LEFT_CENTER, format!("{} results in {} files", results.len(), results.iter().map(|r| r.0.clone()).collect::<HashSet<_>>().len()), font(13.0), FG_DIM());
-            result_y += 21.0;
+            let mut file_counts: HashMap<PathBuf, usize> = HashMap::new();
+            for (path, _, _) in &results { *file_counts.entry(path.clone()).or_insert(0) += 1; }
+            p.text(Pos2::new(rect.left() + 16.0, result_y), Align2::LEFT_CENTER, format!("{} results in {} files", results.len(), file_counts.len()), font(11.5), FG_DIM());
+            result_y += 20.0;
             let mut current_file: Option<PathBuf> = None;
             let mut shown = 0usize;
             for (path, line_no, line) in results.into_iter() {
-                if shown >= 24 { break; }
+                if shown >= 24 || result_y > rect.bottom() - 20.0 { break; }
                 if current_file.as_ref() != Some(&path) {
                     current_file = Some(path.clone());
-                    let header = Rect::from_min_size(Pos2::new(rect.left() + 6.0, result_y), Vec2::new(rect.width() - 12.0, 20.0));
+                    let header = Rect::from_min_size(Pos2::new(rect.left() + 6.0, result_y), Vec2::new(rect.width() - 12.0, 22.0));
                     let collapsed = self.search_collapsed.contains(&path);
                     let header_response = Self::hover_response(ui, header, &format!("search-group-{path:?}"));
                     Self::paint_hover(ui, &header_response, header, 3, 0x10);
@@ -7376,35 +7413,42 @@ impl VSCodeClone {
                     let name = path.file_name().unwrap_or_default().to_string_lossy();
                     let (icon, color) = file_icon(&name);
                     p.text(header.left_center() + Vec2::new(28.0, 0.0), Align2::CENTER_CENTER, icon.to_string(), seti_font(14.0), color);
-                    p.text(header.left_center() + Vec2::new(43.0, 0.0), Align2::LEFT_CENTER, name.to_string(), bold(10.5), FG());
-                    result_y += 20.0;
+                    p.text(header.left_center() + Vec2::new(43.0, 0.0), Align2::LEFT_CENTER, name.to_string(), bold(11.0), FG());
+                    if let Some(count) = file_counts.get(&path) {
+                        let ctext = count.to_string();
+                        let bw = (ctext.len() as f32 * 6.0 + 10.0).max(18.0);
+                        let br = Rect::from_center_size(Pos2::new(header.right() - bw * 0.5 - 6.0, header.center().y), Vec2::new(bw, 15.0));
+                        p.rect_filled(br, CornerRadius::same(7), Color32::from_rgb(0x4d, 0x4d, 0x4d));
+                        p.text(br.center(), Align2::CENTER_CENTER, ctext, font(9.5), FG_BRIGHT());
+                    }
+                    result_y += 22.0;
                 }
                 if self.search_collapsed.contains(&path) { continue; }
                 let rr = Rect::from_min_size(Pos2::new(rect.left() + 8.0, result_y), Vec2::new(rect.width() - 16.0, 21.0));
                 let response = Self::hover_response(ui, rr, &format!("search-result-{path:?}-{line_no}"));
                 Self::paint_hover(ui, &response, rr, 3, 0x14);
-                p.text(rr.left_center() + Vec2::new(48.0, 0.0), Align2::LEFT_CENTER, line_no.to_string(), font(13.0), FG_DIM());
+                p.text(rr.left_center() + Vec2::new(36.0, 0.0), Align2::LEFT_CENTER, line_no.to_string(), font(11.0), FG_DIM());
                 let trimmed_line = line.trim();
                 let query = self.search_query.clone();
                 let full_lower = trimmed_line.to_lowercase();
                 let query_lower = query.to_lowercase();
-                let preview = if trimmed_line.chars().count() > 34 {
+                let preview = if trimmed_line.chars().count() > 30 {
                     if let Some(hit) = full_lower.find(&query_lower) {
                         let char_hit = trimmed_line[..hit].chars().count();
                         let start_char = char_hit.saturating_sub(6);
-                        trimmed_line.chars().skip(start_char).take(34).collect::<String>()
-                    } else { trimmed_line.chars().take(34).collect() }
+                        trimmed_line.chars().skip(start_char).take(30).collect::<String>()
+                    } else { trimmed_line.chars().take(30).collect() }
                 } else { trimmed_line.to_string() };
-                let mut text_x = rr.left() + 78.0;
+                let mut text_x = rr.left() + 62.0;
                 let match_at = if query.is_empty() { None } else { preview.to_lowercase().find(&query.to_lowercase()) };
                 if let Some(start) = match_at {
                     let end = start + query.len().min(preview.len() - start);
                     let before = &preview[..start];
                     let hit = &preview[start..end];
                     let after = &preview[end..];
-                    p.text(Pos2::new(text_x, rr.center().y), Align2::LEFT_CENTER, before, font(13.0), FG());
-                    let before_w = p.layout_no_wrap(before.to_string(), font(13.0), FG()).size().x;
-                    let hit_w = p.layout_no_wrap(hit.to_string(), bold(13.0), FG_BRIGHT()).size().x;
+                    p.text(Pos2::new(text_x, rr.center().y), Align2::LEFT_CENTER, before, font(11.5), FG());
+                    let before_w = p.layout_no_wrap(before.to_string(), font(11.5), FG()).size().x;
+                    let hit_w = p.layout_no_wrap(hit.to_string(), bold(11.5), FG_BRIGHT()).size().x;
                     let hit_rect = Rect::from_min_size(Pos2::new(text_x + before_w - 1.0, rr.top() + 2.0), Vec2::new(hit_w + 2.0, rr.height() - 4.0));
                     p.rect_filled(hit_rect, CornerRadius::same(2), Color32::from_rgba_unmultiplied(0xff, 0xcc, 0x66, 40));
                     p.text(Pos2::new(text_x + before_w, rr.center().y), Align2::LEFT_CENTER, hit, bold(13.0), FG_BRIGHT());
@@ -7790,7 +7834,44 @@ impl VSCodeClone {
         let mut reorder = None;
         let mut tab_menu_clicked = None;
         for index in 0..if zen_tabs_hidden { 0 } else { self.tabs.len() } {
-            let width = (self.tabs[index].title.len() as f32 * 7.5 + 72.0).clamp(118.0, 196.0);
+            let tab_path = self.tabs[index].path.clone();
+            let (tab_git_letter, tab_git_color) = tab_path.as_ref().and_then(|path| {
+                let relative = path.strip_prefix(&self.workspace).unwrap_or(path).to_string_lossy().to_string();
+                self.git_status().lines().find_map(|line| {
+                    let path_text = line.get(3..).unwrap_or("").trim();
+                    if path_text != relative { return None; }
+                    let x_status = line.chars().next().unwrap_or(' ');
+                    let y_status = line.chars().nth(1).unwrap_or(' ');
+                    if x_status == '?' || y_status == '?' { Some(('U', Color32::from_rgb(0x73, 0xc9, 0x91))) }
+                    else if x_status == 'A' { Some(('A', Color32::from_rgb(0x73, 0xc9, 0x91))) }
+                    else if x_status == 'D' || y_status == 'D' { Some(('D', Color32::from_rgb(0xf4, 0x87, 0x71))) }
+                    else { Some(('M', Color32::from_rgb(0xe2, 0xc0, 0x8d))) }
+                })
+            }).map(|(ch, c)| (Some(ch), Some(c))).unwrap_or((None, None));
+            let (tab_problem_count, tab_problem_color) = tab_path.as_ref().map(|path| {
+                let mut count = 0usize;
+                let mut has_error = false;
+                let mut has_warn = false;
+                for source in [&self.lsp_diagnostics, &self.extension_diagnostics] {
+                    if let Some(diagnostics) = source.get(path.as_path()) {
+                        for (_, _, _, _, _, severity) in diagnostics {
+                            if *severity <= 2 { count += 1; }
+                            if *severity == 1 { has_error = true; }
+                            else if *severity == 2 { has_warn = true; }
+                        }
+                    }
+                }
+                let color = if has_error { Some(Color32::from_rgb(0xf4, 0x87, 0x71)) } else if has_warn { Some(Color32::from_rgb(0xe2, 0xc0, 0x8d)) } else { None };
+                (count, color)
+            }).unwrap_or((0, None));
+            let badge_text = match (tab_problem_count > 0, tab_git_letter) {
+                (true, Some(g)) => format!("{}, {}", tab_problem_count.min(99), g),
+                (true, None) => format!("{}", tab_problem_count.min(99)),
+                (false, Some(g)) => g.to_string(),
+                (false, None) => String::new(),
+            };
+            let badge_extra = if badge_text.is_empty() { 0.0 } else { badge_text.len() as f32 * 6.5 + 10.0 };
+            let width = (self.tabs[index].title.len() as f32 * 7.5 + 72.0 + badge_extra).clamp(118.0, 224.0);
             let tr = Rect::from_min_size(Pos2::new(x, rect.top() + 1.0), Vec2::new(width, TAB_H - 1.0));
             let active = index == self.active_tab;
             if active {
@@ -7809,33 +7890,13 @@ impl VSCodeClone {
             let (icon, icon_color, icon_font) = if self.tabs[index].welcome { (icons::VSCODE, FG_DIM(), font(14.0)) } else { let (i, c) = file_icon(&self.tabs[index].title); (i, c, seti_font(18.0)) };
             p.text(Pos2::new(tr.left() + 16.0, tr.center().y), Align2::CENTER_CENTER, icon.to_string(), icon_font, icon_color);
             let title_font = if self.tabs[index].welcome { font(11.5) } else if self.tabs[index].preview { italic(13.5) } else { font(13.0) };
-            let tab_path = self.tabs[index].path.clone();
-            let tab_git_color = tab_path.as_ref().and_then(|path| {
-                let relative = path.strip_prefix(&self.workspace).unwrap_or(path).to_string_lossy().to_string();
-                self.git_status().lines().find_map(|line| {
-                    let path_text = line.get(3..).unwrap_or("").trim();
-                    if path_text != relative { return None; }
-                    let x_status = line.chars().next().unwrap_or(' ');
-                    let y_status = line.chars().nth(1).unwrap_or(' ');
-                    if x_status == '?' || y_status == '?' || x_status == 'A' { Some(Color32::from_rgb(0x72, 0xc8, 0x91)) }
-                    else if x_status == 'D' || y_status == 'D' { Some(Color32::from_rgb(0xf4, 0x87, 0x71)) }
-                    else { Some(Color32::from_rgb(0xe5, 0xba, 0x7d)) }
-                })
-            });
-            let tab_problem_color = tab_path.as_ref().and_then(|path| {
-                let mut worst: u64 = 0;
-                for source in [&self.lsp_diagnostics, &self.extension_diagnostics] {
-                    if let Some(diagnostics) = source.get(path.as_path()) {
-                        for (_, _, _, _, _, severity) in diagnostics {
-                            if *severity == 1 { return Some(Color32::from_rgb(0xf4, 0x87, 0x71)); }
-                            if *severity == 2 { worst = 2; }
-                        }
-                    }
-                }
-                if worst == 2 { Some(Color32::from_rgb(0xe5, 0xba, 0x7d)) } else { None }
-            });
             let tab_fg = tab_problem_color.or(tab_git_color).unwrap_or(if active { FG_BRIGHT() } else { FG_DIM() });
-            p.text(Pos2::new(tr.left() + 30.0, tr.center().y - 0.5), Align2::LEFT_CENTER, self.tabs[index].title.clone(), title_font, tab_fg);
+            p.text(Pos2::new(tr.left() + 30.0, tr.center().y - 0.5), Align2::LEFT_CENTER, self.tabs[index].title.clone(), title_font.clone(), tab_fg);
+            if !badge_text.is_empty() {
+                let title_w = ui.fonts_mut(|f| f.layout_no_wrap(self.tabs[index].title.clone(), title_font, tab_fg).size().x);
+                let badge_x = (tr.left() + 36.0 + title_w).min(tr.right() - 32.0);
+                p.text(Pos2::new(badge_x, tr.center().y), Align2::LEFT_CENTER, badge_text, font(10.5), tab_fg);
+            }
             if self.tabs[index].pinned {
                 p.text(Pos2::new(tr.right() - 34.0, tr.center().y), Align2::CENTER_CENTER, icons::PINNED.to_string(), font(10.0), FG_DIM());
             }
@@ -7916,49 +7977,53 @@ impl VSCodeClone {
                     }
                     chain
                 }).unwrap_or_default();
-                if !crumb_parts.is_empty() {
-                    let parts: Vec<&str> = crumb_parts.iter().map(|s| s.as_str()).collect();
-                    let mut sym_x = chev_x + 14.0;
-                    for (part_index, part) in parts.iter().enumerate() {
-                        p.text(crumb_rect.left_center() + Vec2::new(sym_x, 0.0), Align2::LEFT_CENTER, *part, font(11.0), FG_DIM());
-                        let part_w = ui.fonts_mut(|f| f.layout_no_wrap((*part).to_string(), font(11.0), FG_DIM()).size().x);
-                        sym_x += part_w;
-                        if part_index + 1 < parts.len() {
-                            p.text(crumb_rect.left_center() + Vec2::new(sym_x + 6.0, 0.0), Align2::CENTER_CENTER, icons::CHEVRON_RIGHT.to_string(), font(9.0), FG_DIM());
-                            sym_x += 16.0;
-                        }
-                    }
-                }
-                let symbol_hit = Rect::from_min_size(Pos2::new(crumb_rect.left() + chev_x + 10.0, crumb_rect.top() + 4.0), Vec2::new(28.0, crumb_rect.height() - 8.0));
-                let symbol_response = Self::hover_response(ui, symbol_hit, "breadcrumb-kind");
-                Self::paint_hover(ui, &symbol_response, symbol_hit, 3, 0x10);
-                if symbol_response.clicked() {
-                    self.command_palette = true;
-                    self.command_query = "@".into();
-                    self.command_selected = 0;
-                }
                 let file_hit = Rect::from_min_size(Pos2::new(crumb_rect.left() + 24.0, crumb_rect.top() + 4.0), Vec2::new(title_w + 28.0, crumb_rect.height() - 8.0));
                 let file_response = Self::hover_response(ui, file_hit, "breadcrumb-file");
                 Self::paint_hover(ui, &file_response, file_hit, 3, 0x10);
                 if file_response.clicked() { self.breadcrumb_file_menu = Some(file_hit.left_bottom() + Vec2::new(0.0, 4.0)); }
-                let symbol_text = if Self::syntax_extension_for(tab) == "md" {
-                    format!("# {}", first_heading(&tab.content))
+                if !crumb_parts.is_empty() {
+                    let parts: Vec<&str> = crumb_parts.iter().map(|s| s.as_str()).collect();
+                    let start_x = chev_x + 14.0;
+                    let mut sym_x = start_x;
+                    for (part_index, part) in parts.iter().enumerate() {
+                        p.text(crumb_rect.left_center() + Vec2::new(sym_x, 0.0), Align2::LEFT_CENTER, *part, font(12.0), FG_DIM());
+                        let part_w = ui.fonts_mut(|f| f.layout_no_wrap((*part).to_string(), font(12.0), FG_DIM()).size().x);
+                        sym_x += part_w;
+                        if part_index + 1 < parts.len() {
+                            p.text(crumb_rect.left_center() + Vec2::new(sym_x + 7.0, 0.0), Align2::CENTER_CENTER, icons::CHEVRON_RIGHT.to_string(), font(9.0), FG_DIM());
+                            sym_x += 16.0;
+                        }
+                    }
+                    let symbol_hit = Rect::from_min_size(Pos2::new(crumb_rect.left() + start_x - 4.0, crumb_rect.top() + 3.0), Vec2::new((sym_x - start_x + 8.0).max(28.0), crumb_rect.height() - 6.0));
+                    let symbol_response = Self::hover_response(ui, symbol_hit, "breadcrumb-symbol");
+                    Self::paint_hover(ui, &symbol_response, symbol_hit, 3, 0x10);
+                    if symbol_response.clicked() {
+                        self.command_palette = true;
+                        self.command_query = "@".into();
+                        self.command_selected = 0;
+                    }
                 } else {
-                    tab.path.as_ref()
-                        .and_then(|path| self.lsp_symbols.get(path))
-                        .and_then(|symbols| symbols.iter().filter(|(line, _, _, _)| *line <= tab.cursor_line).last().map(|(_, name, _, _)| name.clone()))
-                        .or_else(|| fallback_symbol_at(&tab.content, tab.cursor_line))
-                        .unwrap_or_default()
-                };
-                p.text(crumb_rect.left_center() + Vec2::new(chev_x + 39.0, 0.0), Align2::LEFT_CENTER, symbol_text.clone(), font(13.0), FG_DIM());
-                let symbol_w = ui.fonts_mut(|f| f.layout_no_wrap(symbol_text, font(13.0), FG_DIM()).size().x);
-                let symbol_hit = Rect::from_min_size(Pos2::new(crumb_rect.left() + chev_x + 33.0, crumb_rect.top() + 4.0), Vec2::new(symbol_w + 12.0, crumb_rect.height() - 8.0));
-                let symbol_response = Self::hover_response(ui, symbol_hit, "breadcrumb-symbol");
-                Self::paint_hover(ui, &symbol_response, symbol_hit, 3, 0x10);
-                if symbol_response.clicked() {
-                    self.command_palette = true;
-                    self.command_query = "@".into();
-                    self.command_selected = 0;
+                    let symbol_text = if Self::syntax_extension_for(tab) == "md" {
+                        format!("# {}", first_heading(&tab.content))
+                    } else {
+                        tab.path.as_ref()
+                            .and_then(|path| self.lsp_symbols.get(path))
+                            .and_then(|symbols| symbols.iter().filter(|(line, _, _, _)| *line <= tab.cursor_line).last().map(|(_, name, _, _)| name.clone()))
+                            .or_else(|| fallback_symbol_at(&tab.content, tab.cursor_line))
+                            .unwrap_or_default()
+                    };
+                    if !symbol_text.is_empty() {
+                        p.text(crumb_rect.left_center() + Vec2::new(chev_x + 14.0, 0.0), Align2::LEFT_CENTER, symbol_text.clone(), font(12.0), FG_DIM());
+                        let symbol_w = ui.fonts_mut(|f| f.layout_no_wrap(symbol_text, font(12.0), FG_DIM()).size().x);
+                        let symbol_hit = Rect::from_min_size(Pos2::new(crumb_rect.left() + chev_x + 10.0, crumb_rect.top() + 3.0), Vec2::new(symbol_w + 10.0, crumb_rect.height() - 6.0));
+                        let symbol_response = Self::hover_response(ui, symbol_hit, "breadcrumb-symbol");
+                        Self::paint_hover(ui, &symbol_response, symbol_hit, 3, 0x10);
+                        if symbol_response.clicked() {
+                            self.command_palette = true;
+                            self.command_query = "@".into();
+                            self.command_selected = 0;
+                        }
+                    }
                 }
             }
         }
@@ -8003,7 +8068,7 @@ impl VSCodeClone {
         } else if keybindings_tab {
             self.draw_keybindings_editor(ui, editor_body);
         } else {
-            if self.preview_visible {
+            if self.preview_visible && self.tabs.get(self.active_tab).is_some_and(|tab| Self::syntax_extension_for(tab) == "md") {
                 let half = editor_body.width() * 0.5;
                 let left = Rect::from_min_max(editor_body.min, Pos2::new(editor_body.left() + half, editor_body.bottom()));
                 let right = Rect::from_min_max(Pos2::new(editor_body.left() + half, editor_body.top()), editor_body.max);
@@ -8232,15 +8297,23 @@ impl VSCodeClone {
     }
 
     fn draw_keybindings_editor(&mut self, ui: &mut Ui, rect: Rect) {
-        let p = ui.painter().clone();
+        let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
         p.rect_filled(rect, CornerRadius::ZERO, EDITOR_BG());
-        let x = rect.left() + 30.0;
-        let search = Rect::from_min_size(Pos2::new(x, rect.top() + 14.0), Vec2::new((rect.width() - 90.0).max(470.0), 24.0));
+        let x = rect.left() + 28.0;
+        let table_w = (rect.width() - 56.0).max(320.0);
+        let search = Rect::from_min_size(Pos2::new(x, rect.top() + 14.0), Vec2::new(table_w, 26.0));
         p.rect_filled(search, CornerRadius::same(2), BG());
-        p.rect_stroke(search, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER()), StrokeKind::Inside);
-        ui.scope_builder(UiBuilder::new().max_rect(search.shrink2(Vec2::new(9.0, 4.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
-            ui.add(egui::TextEdit::singleline(&mut self.keybinding_query).frame(Frame::NONE).margin(Margin::ZERO).font(font(11.5)).text_color(FG()).hint_text("Type to search in keybindings").desired_width(search.width()));
+        let mut search_focused = false;
+        ui.scope_builder(UiBuilder::new().max_rect(Rect::from_min_max(search.min + Vec2::new(9.0, 3.0), Pos2::new(search.right() - 56.0, search.bottom() - 3.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
+            let r = ui.add(egui::TextEdit::singleline(&mut self.keybinding_query).frame(Frame::NONE).margin(Margin::ZERO).font(font(12.0)).text_color(FG()).hint_text("Type to search in keybindings").desired_width((table_w - 68.0).max(100.0)));
+            search_focused = r.has_focus();
         });
+        p.rect_stroke(search, CornerRadius::same(2), Stroke::new(1.0, if search_focused { ACCENT() } else { INPUT_BORDER() }), StrokeKind::Inside);
+        // Inline search icons: Record Keys, Sort by Precedence, Clear
+        let rec_r = Rect::from_center_size(Pos2::new(search.right() - 36.0, search.center().y), Vec2::splat(18.0));
+        Self::draw_icon_button_sized(ui, rec_r, icons::RECORD, "kb-record", false, 11.5);
+        let sort_r = Rect::from_center_size(Pos2::new(search.right() - 16.0, search.center().y), Vec2::splat(18.0));
+        Self::draw_icon_button_sized(ui, sort_r, icons::SORT_PRECEDENCE, "kb-sort", false, 11.5);
         let mut rows: Vec<(String, String, String)> = vec![
             ("workbench.action.showCommands".to_string(), "Show All Commands".to_string(), "Ctrl+Shift+P".to_string()),
             ("workbench.action.quickOpen".to_string(), "Go to File...".to_string(), "Ctrl+P".to_string()),
@@ -8456,90 +8529,131 @@ impl VSCodeClone {
         }
         rows.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
         rows.dedup_by(|a, b| a.0 == b.0 && a.2 == b.2);
-        let mut y = rect.top() + 52.0 - self.keybinding_scroll;
+        let header_y = rect.top() + 54.0;
         let content_x = x + 12.0;
-        let kb_x = content_x + 335.0;
-        let src_x = (rect.right() - 95.0).max(content_x + 420.0);
-        let when_x = (src_x - 135.0).max(content_x + 300.0);
-        p.text(Pos2::new(content_x, y), Align2::LEFT_CENTER, "Command", bold(10.5), FG_DIM());
-        p.text(Pos2::new(kb_x, y), Align2::LEFT_CENTER, "Keybinding", bold(10.5), FG_DIM());
-        p.text(Pos2::new(when_x, y), Align2::LEFT_CENTER, "When", bold(10.5), FG_DIM());
-        p.text(Pos2::new(src_x, y), Align2::LEFT_CENTER, "Source", bold(10.5), FG_DIM());
-        y += 24.0;
+        let kb_x = x + table_w * 0.42;
+        let when_x = x + table_w * 0.67;
+        let src_x = x + table_w * 0.88;
+        p.text(Pos2::new(content_x, header_y), Align2::LEFT_CENTER, "Command", bold(11.0), FG_DIM());
+        p.text(Pos2::new(kb_x, header_y), Align2::LEFT_CENTER, "Keybinding", bold(11.0), FG_DIM());
+        p.text(Pos2::new(when_x, header_y), Align2::LEFT_CENTER, "When", bold(11.0), FG_DIM());
+        p.text(Pos2::new(src_x, header_y), Align2::LEFT_CENTER, "Source", bold(11.0), FG_DIM());
+        p.line_segment([Pos2::new(x, header_y + 12.0), Pos2::new(x + table_w, header_y + 12.0)], Stroke::new(1.0, BORDER()));
+        let body_rect = Rect::from_min_max(Pos2::new(rect.left(), header_y + 14.0), rect.max);
+        let p = ui.painter().with_clip_rect(body_rect.intersect(ui.clip_rect()));
+        let row_h = 24.0;
+        let mut y = body_rect.top() + 12.0 - self.keybinding_scroll;
+        let mut visible_idx = 0usize;
         for (id, command, binding) in rows {
             if !query.is_empty() && !command.to_lowercase().contains(&query) && !id.contains(&query) && !binding.to_lowercase().contains(&query) { continue; }
-            if y > rect.bottom() - 20.0 { break; }
-            let row = Rect::from_min_size(Pos2::new(x, y - 8.0), Vec2::new(rect.width() - 60.0, 17.0));
-            let response = Self::hover_response(ui, row, &format!("keybinding-{id}"));
-            Self::paint_hover(ui, &response, row, 2, 0x10);
+            if y - row_h * 0.5 > rect.bottom() { break; }
+            if y + row_h * 0.5 < body_rect.top() {
+                y += row_h;
+                visible_idx += 1;
+                continue;
+            }
+            let row = Rect::from_min_size(Pos2::new(x, y - row_h * 0.5), Vec2::new(table_w, row_h));
+            if visible_idx % 2 == 1 {
+                p.rect_filled(row, CornerRadius::ZERO, Color32::from_white_alpha(5));
+            }
+            let response = Self::hover_response(ui, row, &format!("keybinding-{id}-{visible_idx}"));
+            Self::paint_hover(ui, &response, row, 0, 0x12);
             if response.clicked() {
                 self.keybinding_edit = Some((id.clone(), command.clone(), binding.clone()));
                 self.keybinding_capture = binding.clone();
             }
             let is_user = binding.starts_with("user:");
             let binding = binding.strip_prefix("user:").unwrap_or(&binding).to_string();
-            p.text(Pos2::new(content_x, y), Align2::LEFT_CENTER, &command, font(11.0), FG());
+            let max_cmd_chars = ((kb_x - content_x - 12.0) / 6.2).max(12.0) as usize;
+            let cmd_label = if command.chars().count() > max_cmd_chars {
+                format!("{}…", command.chars().take(max_cmd_chars.saturating_sub(1)).collect::<String>())
+            } else {
+                command.clone()
+            };
+            p.text(Pos2::new(content_x, y), Align2::LEFT_CENTER, cmd_label, font(11.5), FG());
             let mut cap_x = kb_x;
-            if binding.is_empty() {
-                y += 18.0;
-                continue;
-            }
-            let tokens: Vec<&str> = binding.split('+').filter(|t| !t.is_empty()).collect();
-            for (ti, token) in tokens.iter().enumerate() {
-                let token = *token;
-                if token.is_empty() { continue; }
-                let label = match token {
-                    "Ctrl" => "Ctrl", "Shift" => "Shift", "Alt" => "Alt",
-                    "Up" => "UpArrow", "Down" => "DownArrow", "Left" => "LeftArrow", "Right" => "RightArrow",
-                    other => other,
-                };
-                let width = label.len() as f32 * 5.8 + 10.0;
-                let cap = Rect::from_min_size(Pos2::new(cap_x, y - 7.0), Vec2::new(width, 15.0));
-                p.rect_filled(cap, CornerRadius::same(3), Color32::from_rgb(0x30, 0x31, 0x32));
-                p.rect_stroke(cap, CornerRadius::same(3), Stroke::new(1.0, Color32::from_rgb(0x3c, 0x3d, 0x3e)), StrokeKind::Inside);
-                p.text(cap.center(), Align2::CENTER_CENTER, label, font(9.5), FG_DIM());
-                cap_x += width + 11.0;
-                if ti + 1 < tokens.len() {
-                    p.text(Pos2::new(cap_x - 8.0, y), Align2::LEFT_CENTER, "+", font(9.0), FG_DISABLED());
+            if !binding.is_empty() {
+                let chords: Vec<&str> = binding.split(' ').filter(|s| !s.is_empty()).collect();
+                for (ci, chord) in chords.iter().enumerate() {
+                    if ci > 0 { cap_x += 6.0; }
+                    let tokens: Vec<&str> = chord.split('+').filter(|t| !t.is_empty()).collect();
+                    for (ti, token) in tokens.iter().enumerate() {
+                        let label = match *token {
+                            "Ctrl" => "Ctrl", "Shift" => "Shift", "Alt" => "Alt",
+                            "Up" => "UpArrow", "Down" => "DownArrow", "Left" => "LeftArrow", "Right" => "RightArrow",
+                            other => other,
+                        };
+                        let width = ui.fonts_mut(|f| f.layout_no_wrap(label.to_string(), font(10.0), FG_DIM()).size().x) + 10.0;
+                        if cap_x + width < when_x - 8.0 {
+                            let cap = Rect::from_min_size(Pos2::new(cap_x, y - 8.0), Vec2::new(width, 16.0));
+                            p.rect_filled(cap, CornerRadius::same(3), Color32::from_rgb(0x2d, 0x2e, 0x30));
+                            p.rect_stroke(cap, CornerRadius::same(3), Stroke::new(1.0, Color32::from_rgb(0x45, 0x46, 0x48)), StrokeKind::Inside);
+                            p.text(cap.center(), Align2::CENTER_CENTER, label, font(10.0), FG());
+                        }
+                        cap_x += width + 11.0;
+                        if ti + 1 < tokens.len() && cap_x < when_x - 10.0 {
+                            p.text(Pos2::new(cap_x - 8.0, y), Align2::LEFT_CENTER, "+", font(9.5), FG_DIM());
+                        }
+                    }
                 }
             }
             let when = if id.starts_with("editor.action") { "editorTextFocus" } else { "" };
-            p.text(Pos2::new(when_x, y), Align2::LEFT_CENTER, when, font(10.0), FG_DIM());
-            p.text(Pos2::new(src_x, y), Align2::LEFT_CENTER, if is_user { "User" } else { "System" }, font(10.0), FG_DIM());
-            y += 18.0;
+            p.text(Pos2::new(when_x, y), Align2::LEFT_CENTER, when, mono(10.5), FG_DIM());
+            p.text(Pos2::new(src_x, y), Align2::LEFT_CENTER, if is_user { "User" } else { "Default" }, font(11.0), FG_DIM());
+            y += row_h;
+            visible_idx += 1;
         }
     }
 
     fn draw_settings_editor(&mut self, ui: &mut Ui, rect: Rect) {
-        let p = ui.painter().clone();
+        let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
         p.rect_filled(rect, CornerRadius::ZERO, EDITOR_BG());
         let x = rect.left() + 32.0;
-        p.text(Pos2::new(x, rect.top() + 28.0), Align2::LEFT_CENTER, "Settings", bold(19.0), FG());
-        let search = Rect::from_min_size(Pos2::new(x, rect.top() + 51.0), Vec2::new((rect.width() - 96.0).max(430.0), 28.0));
+        p.text(Pos2::new(x, rect.top() + 26.0), Align2::LEFT_CENTER, "Settings", bold(18.0), FG());
+        let search = Rect::from_min_size(Pos2::new(x, rect.top() + 48.0), Vec2::new((rect.width() - 64.0).max(200.0), 26.0));
         p.rect_filled(search, CornerRadius::same(2), BG());
         p.rect_stroke(search, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER()), StrokeKind::Inside);
-        ui.scope_builder(UiBuilder::new().max_rect(search.shrink2(Vec2::new(9.0, 4.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
-            ui.add(egui::TextEdit::singleline(&mut self.settings_query).frame(Frame::NONE).margin(Margin::ZERO).font(font(12.0)).text_color(FG()).hint_text("Search settings").desired_width(search.width()));
+        ui.scope_builder(UiBuilder::new().max_rect(search.shrink2(Vec2::new(9.0, 3.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
+            ui.set_clip_rect(search.intersect(ui.clip_rect()));
+            ui.add(egui::TextEdit::singleline(&mut self.settings_query).frame(Frame::NONE).margin(Margin::ZERO).font(font(12.0)).text_color(FG()).hint_text("Search settings").desired_width((search.width() - 48.0).max(100.0)));
         });
+        // Filter & clear icons inside right side of Settings search bar
+        p.text(Pos2::new(search.right() - 16.0, search.center().y), Align2::CENTER_CENTER, icons::FILTER.to_string(), font(12.0), FG_DIM());
+        if !self.settings_query.is_empty() {
+            let clear_rect = Rect::from_center_size(Pos2::new(search.right() - 34.0, search.center().y), Vec2::new(18.0, 18.0));
+            let clear_resp = Self::hover_response(ui, clear_rect, "settings-search-clear");
+            Self::paint_hover(ui, &clear_resp, clear_rect, 2, 0x16);
+            p.text(clear_rect.center(), Align2::CENTER_CENTER, icons::CLOSE.to_string(), font(11.0), FG_DIM());
+            if clear_resp.clicked() { self.settings_query.clear(); }
+        }
         if ui.input(|i| i.pointer.hover_pos().is_some_and(|pos| rect.contains(pos))) {
             self.settings_scroll = (self.settings_scroll - ui.input(|i| i.smooth_scroll_delta.y)).max(0.0);
         }
-        let tabs_y = rect.top() + 91.0;
-        p.text(Pos2::new(x, tabs_y), Align2::LEFT_CENTER, "User", font(11.5), FG());
-        p.text(Pos2::new(x + 48.0, tabs_y), Align2::LEFT_CENTER, "Workspace", font(11.5), FG_DIM());
-        p.line_segment([Pos2::new(x, tabs_y + 11.0), Pos2::new(x + 24.0, tabs_y + 11.0)], Stroke::new(1.0, ACCENT()));
-        let backup = Rect::from_min_size(Pos2::new(rect.right() - 190.0, tabs_y - 9.0), Vec2::new(158.0, 22.0));
+        let tabs_y = rect.top() + 88.0;
+        p.text(Pos2::new(x, tabs_y), Align2::LEFT_CENTER, "User", bold(11.5), FG());
+        p.text(Pos2::new(x + 44.0, tabs_y), Align2::LEFT_CENTER, "Workspace", font(11.5), FG_DIM());
+        p.line_segment([Pos2::new(x, tabs_y + 11.0), Pos2::new(x + 26.0, tabs_y + 11.0)], Stroke::new(1.5, ACCENT()));
+        p.line_segment([Pos2::new(x, tabs_y + 12.0), Pos2::new(search.right(), tabs_y + 12.0)], Stroke::new(1.0, BORDER()));
+        let backup = Rect::from_min_size(Pos2::new((search.right() - 158.0).max(x + 120.0), tabs_y - 10.0), Vec2::new(158.0, 22.0));
         let backup_response = Self::hover_response(ui, backup, "settings-backup-sync");
         p.rect_filled(backup, CornerRadius::same(2), BUTTON());
         Self::paint_hover(ui, &backup_response, backup, 2, 0x20);
-        p.text(backup.center(), Align2::CENTER_CENTER, "Backup and Sync Settings...", font(10.5), Color32::WHITE);
-        let content_x = rect.left() + 230.0;
-        let mut y = rect.top() + 125.0 - self.settings_scroll;
-        p.text(Pos2::new(x, y), Align2::LEFT_CENTER, "Commonly Used", bold(12.5), FG());
+        p.text(backup.center(), Align2::CENTER_CENTER, "Backup and Sync Settings", font(10.5), Color32::WHITE);
+        let body_rect = Rect::from_min_max(Pos2::new(rect.left(), tabs_y + 14.0), rect.max);
+        let p = ui.painter().with_clip_rect(body_rect.intersect(ui.clip_rect()));
+        let toc_y = body_rect.top() + 18.0;
+        p.text(Pos2::new(x, toc_y), Align2::LEFT_CENTER, "Commonly Used", bold(12.0), FG());
         for (index, category) in ["Text Editor", "Workbench", "Window", "Chat", "Features", "Application", "Security", "Extensions"].iter().enumerate() {
-            p.text(Pos2::new(x, y + 33.0 + index as f32 * 22.0), Align2::LEFT_CENTER, format!("{}  {}", icons::CHEVRON_RIGHT, category), font(11.0), FG_DIM());
+            p.text(Pos2::new(x, toc_y + 24.0 + index as f32 * 22.0), Align2::LEFT_CENTER, format!("{}  {}", icons::CHEVRON_RIGHT, category), font(11.5), FG_DIM());
         }
+        let content_x = (rect.left() + 196.0).min(rect.right() - 220.0);
+        let content_w = (rect.right() - content_x - 32.0).max(160.0);
+        let mut y = body_rect.top() + 12.0 - self.settings_scroll;
         let query = self.settings_query.to_lowercase();
+        if query.is_empty() {
+            p.text(Pos2::new(content_x, y + 12.0), Align2::LEFT_CENTER, "Commonly Used", bold(20.0), FG());
+            y += 38.0;
+        }
         let rows: &[(&str, &str, &str)] = &[
             ("editor.fontSize", "Editor: Font Size", "Controls the font size in pixels."),
             ("editor.formatOnSave", "Editor: Format On Save", "Format a file on save. A formatter must be available, the file must not be saved after delay, and the editor must not be shutting down."),
@@ -8583,13 +8697,30 @@ impl VSCodeClone {
         ];
         for &(id, label, description) in rows {
             if !query.is_empty() && !label.to_lowercase().contains(&query) && !id.contains(&query) { continue; }
-            let row = Rect::from_min_size(Pos2::new(content_x, y), Vec2::new(rect.right() - content_x - 48.0, 92.0));
+            let is_checkbox = !matches!(id, "editor.fontFamily" | "editor.fontWeight" | "editor.tabSize" | "files.autoSaveDelay" | "editor.fontSize" | "editor.lineHeight" | "workbench.colorTheme" | "editor.defaultFormatter" | "files.autoSave");
+            let desc_x_offset = if is_checkbox { 25.0 } else { 0.0 };
+            let desc_galley = ui.fonts_mut(|f| f.layout(description.to_string(), font(11.0), FG_DIM(), (content_w - desc_x_offset - 12.0).max(120.0)));
+            let desc_h = desc_galley.size().y.max(15.0);
+            let row_h = if is_checkbox { (30.0 + desc_h + 14.0).max(58.0) } else { 30.0 + desc_h + 38.0 };
+            let row = Rect::from_min_size(Pos2::new(content_x, y), Vec2::new(content_w, row_h));
+            if row.bottom() < body_rect.top() || row.top() > body_rect.bottom() {
+                y += row_h + 4.0;
+                continue;
+            }
             let response = Self::hover_response(ui, row, &format!("setting-{id}"));
             Self::paint_hover(ui, &response, row, 3, 0x10);
-            p.text(row.left_top() + Vec2::new(0.0, 14.0), Align2::LEFT_CENTER, label, bold(12.0), FG());
-            p.text(row.left_top() + Vec2::new(0.0, 34.0), Align2::LEFT_CENTER, description, font(11.0), FG_DIM());
+            if let Some((cat, name)) = label.split_once(": ") {
+                let cat_text = format!("{cat}: ");
+                let cat_w = ui.fonts_mut(|f| f.layout_no_wrap(cat_text.clone(), font(12.0), FG_DIM()).size().x);
+                p.text(row.left_top() + Vec2::new(0.0, 12.0), Align2::LEFT_CENTER, cat_text, font(12.0), FG_DIM());
+                p.text(row.left_top() + Vec2::new(cat_w, 12.0), Align2::LEFT_CENTER, name, bold(12.0), FG());
+            } else {
+                p.text(row.left_top() + Vec2::new(0.0, 12.0), Align2::LEFT_CENTER, label, bold(12.0), FG());
+            }
+            p.galley(row.left_top() + Vec2::new(desc_x_offset, 24.0), desc_galley, FG_DIM());
+            let ctrl_top = row.top() + 28.0 + desc_h;
             if matches!(id, "editor.fontFamily" | "editor.fontWeight") {
-                let input_rect = Rect::from_min_size(Pos2::new(row.left(), row.top() + 50.0), Vec2::new(row.width().min(420.0), 23.0));
+                let input_rect = Rect::from_min_size(Pos2::new(row.left(), ctrl_top), Vec2::new(row.width().min(420.0), 23.0));
                 p.rect_filled(input_rect, CornerRadius::same(2), BG());
                 p.rect_stroke(input_rect, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER()), StrokeKind::Inside);
                 let mut value = if id == "editor.fontFamily" { self.editor_font_family.clone() } else { self.editor_font_weight.clone() };
@@ -8608,7 +8739,7 @@ impl VSCodeClone {
                     self.save_user_settings();
                 }
             } else if matches!(id, "editor.tabSize" | "files.autoSaveDelay" | "editor.fontSize" | "editor.lineHeight") {
-                let input_rect = Rect::from_min_size(Pos2::new(row.left(), row.top() + 50.0), Vec2::new(120.0, 23.0));
+                let input_rect = Rect::from_min_size(Pos2::new(row.left(), ctrl_top), Vec2::new(120.0, 23.0));
                 p.rect_filled(input_rect, CornerRadius::same(2), BG());
                 p.rect_stroke(input_rect, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER()), StrokeKind::Inside);
                 let mut value = match id {
@@ -8635,7 +8766,7 @@ impl VSCodeClone {
                     }
                 }
             } else if id == "workbench.colorTheme" {
-                let theme_rect = Rect::from_min_size(Pos2::new(row.left(), row.top() + 50.0), Vec2::new(240.0, 23.0));
+                let theme_rect = Rect::from_min_size(Pos2::new(row.left(), ctrl_top), Vec2::new(240.0, 23.0));
                 let theme_response = Self::hover_response(ui, theme_rect, "settings-color-theme");
                 p.rect_filled(theme_rect, CornerRadius::same(2), BG());
                 p.rect_stroke(theme_rect, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER()), StrokeKind::Inside);
@@ -8650,13 +8781,13 @@ impl VSCodeClone {
                     self.command_selected = 0;
                 }
             } else if id == "editor.defaultFormatter" {
-                let fmt_rect = Rect::from_min_size(Pos2::new(row.left(), row.top() + 50.0), Vec2::new(240.0, 23.0));
+                let fmt_rect = Rect::from_min_size(Pos2::new(row.left(), ctrl_top), Vec2::new(240.0, 23.0));
                 p.rect_filled(fmt_rect, CornerRadius::same(2), BG());
                 p.rect_stroke(fmt_rect, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER()), StrokeKind::Inside);
                 p.text(fmt_rect.left_center() + Vec2::new(9.0, 0.0), Align2::LEFT_CENTER, "None", font(11.0), FG());
                 p.text(fmt_rect.right_center() + Vec2::new(-13.0, 0.0), Align2::CENTER_CENTER, icons::CHEVRON_DOWN.to_string(), font(10.0), FG_DIM());
             } else if id == "files.autoSave" {
-                let mode_rect = Rect::from_min_size(Pos2::new(row.left(), row.top() + 50.0), Vec2::new(240.0, 23.0));
+                let mode_rect = Rect::from_min_size(Pos2::new(row.left(), ctrl_top), Vec2::new(240.0, 23.0));
                 let mode_response = Self::hover_response(ui, mode_rect, "settings-auto-save-mode");
                 p.rect_filled(mode_rect, CornerRadius::same(2), BG());
                 p.rect_stroke(mode_rect, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER()), StrokeKind::Inside);
@@ -8682,12 +8813,6 @@ impl VSCodeClone {
                         }
                     }
                 }
-            } else if id == "workbench.colorTheme" {
-                let theme_rect = Rect::from_min_size(Pos2::new(row.left(), row.top() + 50.0), Vec2::new(240.0, 23.0));
-                p.rect_filled(theme_rect, CornerRadius::same(2), BG());
-                p.rect_stroke(theme_rect, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER()), StrokeKind::Inside);
-                p.text(theme_rect.left_center() + Vec2::new(9.0, 0.0), Align2::LEFT_CENTER, "2026 Dark", font(11.0), FG());
-                p.text(theme_rect.right_center() + Vec2::new(-13.0, 0.0), Align2::CENTER_CENTER, icons::CHEVRON_DOWN.to_string(), font(10.0), FG_DIM());
             } else {
                 let checked = match id {
                     "editor.insertSpaces" => self.insert_spaces,
@@ -8700,7 +8825,7 @@ impl VSCodeClone {
                     "files.autoSave" => self.auto_save,
                     _ => *self.custom_settings.get(id).unwrap_or(&true),
                 };
-                let check_rect = Rect::from_center_size(Pos2::new(row.left() + 9.0, row.top() + 61.0), Vec2::new(17.0, 17.0));
+                let check_rect = Rect::from_min_size(Pos2::new(row.left(), row.top() + 24.0), Vec2::new(17.0, 17.0));
                 p.rect_filled(check_rect, CornerRadius::same(3), if checked { ACCENT() } else { BG() });
                 p.rect_stroke(check_rect, CornerRadius::same(3), Stroke::new(1.0, if checked { ACCENT() } else { INPUT_BORDER() }), StrokeKind::Inside);
                 if checked { p.text(check_rect.center(), Align2::CENTER_CENTER, icons::CHECK.to_string(), font(10.0), Color32::WHITE); }
@@ -8722,7 +8847,7 @@ impl VSCodeClone {
                     self.save_user_settings();
                 }
             }
-            y += 96.0;
+            y += row_h + 4.0;
         }
     }
 
@@ -8870,7 +8995,7 @@ impl VSCodeClone {
     }
 
     fn draw_markdown_preview(&mut self, ui: &mut Ui, rect: Rect) {
-        let p = ui.painter().clone();
+        let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
         p.rect_filled(rect, CornerRadius::ZERO, EDITOR_BG());
         let Some(tab) = self.tabs.get(self.active_tab) else { return; };
         let mut y = rect.top() + 22.0 - self.editor_scroll;
@@ -8994,7 +9119,9 @@ impl VSCodeClone {
         p.rect_filled(rect, CornerRadius::ZERO, EDITOR_BG());
         let gutter_w = 75.0;
         let text_left = rect.left() + gutter_w - 5.0;
-        let text_rect = Rect::from_min_max(Pos2::new(text_left, rect.top()), rect.max);
+        let right_chrome = if self.minimap_enabled { 107.0 } else { 14.0 };
+        let text_right = (rect.right() - right_chrome).max(text_left + 40.0);
+        let text_rect = Rect::from_min_max(Pos2::new(text_left, rect.top()), Pos2::new(text_right, rect.bottom()));
         if ui.input(|i| i.modifiers.alt && !i.modifiers.ctrl && i.pointer.primary_clicked()) {
             if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
                 if text_rect.contains(pos) {
@@ -9610,6 +9737,7 @@ impl VSCodeClone {
                 ui.fonts_mut(|f| f.layout_job(job))
             };
             ui.scope_builder(UiBuilder::new().max_rect(text_rect).layout(Layout::top_down(Align::Min)), |ui| {
+                ui.set_clip_rect(text_rect.intersect(ui.clip_rect()));
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
                 let mut scroll_area = egui::ScrollArea::vertical()
                     .id_salt("editor-text-scroll")
@@ -10119,16 +10247,19 @@ impl VSCodeClone {
                     }
                 }
                 if let Some((items, pos, popup_prefix_start, popup_cursor_byte)) = &completion_popup {
-                    let width = 278.0;
+                    let width = 360.0_f32.min((rect.width() - 40.0).max(240.0));
                     let height = items.len() as f32 * 22.0 + 6.0;
-                    let popup = Rect::from_min_size(*pos, Vec2::new(width, height));
+                    let popup_x = pos.x.min(rect.right() - width - 16.0).max(rect.left() + 8.0);
+                    let popup = Rect::from_min_size(Pos2::new(popup_x, pos.y), Vec2::new(width, height));
+                    p.rect_filled(popup.expand(1.5).translate(Vec2::new(0.0, 2.0)), CornerRadius::same(5), Color32::from_black_alpha(75));
                     p.rect_filled(popup, CornerRadius::same(4), PANEL_ALT());
                     p.rect_stroke(popup, CornerRadius::same(4), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
                     for (index, (item, kind)) in items.iter().enumerate() {
                         let row = Rect::from_min_size(Pos2::new(popup.left() + 2.0, popup.top() + 3.0 + index as f32 * 22.0), Vec2::new(width - 4.0, 22.0));
-                        if index == self.completion_selected { p.rect_filled(row, CornerRadius::ZERO, Color32::from_rgb(0x04, 0x3f, 0x5e)); }
+                        let selected = index == self.completion_selected;
+                        if selected { p.rect_filled(row, CornerRadius::same(2), Color32::from_rgb(0x04, 0x39, 0x5e)); }
                         let response = Self::hover_response(ui, row, &format!("completion-{index}"));
-                        if response.hovered() && index != self.completion_selected { p.rect_filled(row, CornerRadius::ZERO, Color32::from_white_alpha(8)); }
+                        if response.hovered() && !selected { p.rect_filled(row, CornerRadius::same(2), Color32::from_white_alpha(8)); }
                         let color = match *kind {
                             "keyword" => Color32::from_rgb(0xc5, 0x86, 0xc0),
                             "method" | "function" | "constructor" => Color32::from_rgb(0xbb, 0x88, 0xc3),
@@ -10155,10 +10286,10 @@ impl VSCodeClone {
                             _ => icons::SYMBOL_SNIPPET,
                         };
                         p.text(row.left_center() + Vec2::new(12.0, 0.0), Align2::CENTER_CENTER, glyph.to_string(), font(13.0), color);
-                        p.text(row.left_center() + Vec2::new(28.0, 0.0), Align2::LEFT_CENTER, item, mono(11.5), EDITOR_FG());
+                        p.text(row.left_center() + Vec2::new(28.0, 0.0), Align2::LEFT_CENTER, item, mono(11.5), if selected { Color32::WHITE } else { EDITOR_FG() });
                         let detail_text = self.lsp_completion_details.get(item).cloned().unwrap_or_default();
                         let detail_text = if detail_text.len() > 30 { format!("{}…", detail_text.chars().take(29).collect::<String>()) } else { detail_text };
-                        p.text(row.right_center() + Vec2::new(-9.0, 0.0), Align2::RIGHT_CENTER, detail_text, font(9.5), FG_DIM());
+                        p.text(row.right_center() + Vec2::new(-9.0, 0.0), Align2::RIGHT_CENTER, detail_text, font(10.0), if selected { Color32::from_white_alpha(200) } else { FG_DIM() });
                         if response.clicked() {
                             completion_apply = Some((*popup_prefix_start, *popup_cursor_byte, item.clone()));
                             self.completion_open = false;
@@ -10167,18 +10298,26 @@ impl VSCodeClone {
                     }
                     if let Some((item, _)) = items.get(self.completion_selected) {
                         let documentation = self.lsp_completion_docs.get(item).cloned()
-                            .or_else(|| completion_documentation(item).map(|(signature, documentation)| format!("{signature}
-{documentation}")));
+                            .or_else(|| completion_documentation(item).map(|(signature, documentation)| format!("{signature}\n{documentation}")));
                         if let Some(documentation) = documentation.filter(|text| !text.is_empty()) {
                             let lines: Vec<String> = documentation.lines().map(str::to_string).collect();
-                            let doc_width = 315.0;
+                            let doc_width = 300.0;
                             let doc_height = 20.0 + lines.len().min(8) as f32 * 16.0;
-                            let doc_x = (popup.right() + 5.0).min(rect.right() - doc_width - 8.0);
-                            let doc_rect = Rect::from_min_size(Pos2::new(doc_x, popup.top()), Vec2::new(doc_width, doc_height));
-                            p.rect_filled(doc_rect, CornerRadius::same(4), PANEL_ALT());
-                            p.rect_stroke(doc_rect, CornerRadius::same(4), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
-                            for (line_index, line) in lines.iter().take(8).enumerate() {
-                                p.text(doc_rect.left_top() + Vec2::new(10.0, 13.0 + line_index as f32 * 16.0), Align2::LEFT_CENTER, line.chars().take(58).collect::<String>(), if line_index == 0 { mono(10.5) } else { font(10.0) }, if line_index == 0 { EDITOR_FG() } else { FG_DIM() });
+                            let doc_x = if popup.right() + 4.0 + doc_width <= rect.right() - 8.0 {
+                                Some(popup.right() + 4.0)
+                            } else if popup.left() - 4.0 - doc_width >= rect.left() + 8.0 {
+                                Some(popup.left() - 4.0 - doc_width)
+                            } else {
+                                None
+                            };
+                            if let Some(doc_x) = doc_x {
+                                let doc_rect = Rect::from_min_size(Pos2::new(doc_x, popup.top()), Vec2::new(doc_width, doc_height));
+                                p.rect_filled(doc_rect.expand(1.5).translate(Vec2::new(0.0, 2.0)), CornerRadius::same(5), Color32::from_black_alpha(75));
+                                p.rect_filled(doc_rect, CornerRadius::same(4), PANEL_ALT());
+                                p.rect_stroke(doc_rect, CornerRadius::same(4), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
+                                for (line_index, line) in lines.iter().take(8).enumerate() {
+                                    p.text(doc_rect.left_top() + Vec2::new(10.0, 13.0 + line_index as f32 * 16.0), Align2::LEFT_CENTER, line.chars().take(52).collect::<String>(), if line_index == 0 { mono(10.5) } else { font(10.0) }, if line_index == 0 { EDITOR_FG() } else { FG_DIM() });
+                                }
                             }
                         }
                     }
@@ -10561,63 +10700,102 @@ impl VSCodeClone {
 
     fn draw_find_widget(&mut self, ui: &mut Ui, crumb_rect: Rect, editor_rect: Rect) {
         let p = ui.painter().clone();
-        let width = 355.0;
+        let width = 398.0_f32.min((editor_rect.width() - 36.0).max(280.0));
+        let height = if self.find_replace_open { 64.0 } else { 34.0 };
         let widget = Rect::from_min_size(
-            Pos2::new(editor_rect.right() - width - 22.0, crumb_rect.bottom() + 5.0),
-            Vec2::new(width, if self.find_replace_open { 59.0 } else { 32.0 }),
+            Pos2::new(editor_rect.right() - width - 22.0, crumb_rect.bottom() + 4.0),
+            Vec2::new(width, height),
         );
+        p.rect_filled(widget.expand(1.5).translate(Vec2::new(0.0, 2.0)), CornerRadius::same(5), Color32::from_black_alpha(75));
         p.rect_filled(widget, CornerRadius::same(4), PANEL_ALT());
         p.rect_stroke(widget, CornerRadius::same(4), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
-        let input = Rect::from_min_size(widget.min + Vec2::new(7.0, 5.0), Vec2::new(205.0, 22.0));
-        p.rect_filled(input, CornerRadius::same(2), BG());
-        p.rect_stroke(input, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER()), StrokeKind::Inside);
+        // Left chevron toggle for Replace row (matching VS Code findWidget)
+        let toggle_rect = Rect::from_min_size(widget.min + Vec2::new(3.0, 4.0), Vec2::new(16.0, height - 8.0));
+        let toggle_resp = Self::hover_response(ui, toggle_rect, "find-toggle-replace");
+        Self::paint_hover(ui, &toggle_resp, toggle_rect, 2, 0x16);
+        let toggle_icon = if self.find_replace_open { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT };
+        p.text(toggle_rect.center(), Align2::CENTER_CENTER, toggle_icon.to_string(), font(11.0), FG_DIM());
+        if toggle_resp.clicked() { self.find_replace_open = !self.find_replace_open; }
+
+        let input_w = (width - 178.0).max(120.0);
+        let input = Rect::from_min_size(widget.min + Vec2::new(22.0, 5.0), Vec2::new(input_w, 24.0));
         let focus_find = self.find_needs_focus;
         let mut keyboard_direction = 0isize;
-        ui.scope_builder(UiBuilder::new().max_rect(input.shrink2(Vec2::new(6.0, 1.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
-            let response = ui.add(egui::TextEdit::singleline(&mut self.find_query).frame(Frame::NONE).margin(Margin::ZERO).font(font(11.5)).text_color(FG()).hint_text("Find"));
+        let mut find_has_focus = false;
+        p.rect_filled(input, CornerRadius::same(2), BG());
+        ui.scope_builder(UiBuilder::new().max_rect(Rect::from_min_max(input.min + Vec2::new(6.0, 2.0), Pos2::new(input.right() - 56.0, input.bottom() - 2.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
+            let response = ui.add(egui::TextEdit::singleline(&mut self.find_query).frame(Frame::NONE).margin(Margin::ZERO).font(font(12.0)).text_color(FG()).hint_text("Find").desired_width((input_w - 64.0).max(40.0)));
             if focus_find { response.request_focus(); }
-            if response.has_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+            find_has_focus = response.has_focus();
+            if find_has_focus && ui.input(|i| i.key_pressed(Key::Enter)) {
                 keyboard_direction = if ui.input(|i| i.modifiers.shift) { -1 } else { 1 };
             }
         });
+        p.rect_stroke(input, CornerRadius::same(2), Stroke::new(1.0, if find_has_focus { ACCENT() } else { INPUT_BORDER() }), StrokeKind::Inside);
         if keyboard_direction != 0 { self.jump_to_find_match(keyboard_direction); }
         self.find_needs_focus = false;
-        if self.find_replace_open {
-            let replace_input = Rect::from_min_size(widget.min + Vec2::new(7.0, 32.0), Vec2::new(205.0, 22.0));
-            p.rect_filled(replace_input, CornerRadius::same(2), BG());
-            p.rect_stroke(replace_input, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER()), StrokeKind::Inside);
-            ui.scope_builder(UiBuilder::new().max_rect(replace_input.shrink2(Vec2::new(6.0, 1.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
-                ui.add(egui::TextEdit::singleline(&mut self.replace_query).frame(Frame::NONE).margin(Margin::ZERO).font(font(11.5)).text_color(FG()).hint_text("Replace"));
-            });
-            let replace_rect = Rect::from_min_size(Pos2::new(replace_input.right() + 7.0, replace_input.top()), Vec2::new(49.0, 22.0));
-            if Self::text_button(ui, replace_rect, "Replace", "replace-next", false) { self.replace_find_match(false); }
-            let all_rect = Rect::from_min_size(Pos2::new(replace_rect.right() + 5.0, replace_input.top()), Vec2::new(69.0, 22.0));
-            if Self::text_button(ui, all_rect, "Replace All", "replace-all-editor", false) { self.replace_find_match(true); }
-        }
-        let matches = self.find_matches().len();
-        if self.find_match_index >= matches { self.find_match_index = 0; }
-        let label = if self.find_query.is_empty() { "No results".into() } else { format!("{} of {}", if matches > 0 { self.find_match_index + 1 } else { 0 }, matches) };
-        p.text(Pos2::new(input.right() + 8.0, widget.center().y), Align2::LEFT_CENTER, label, font(10.5), FG_DIM());
-        let mode_count = if self.find_replace_open { 4 } else { 3 };
-        for (i, icon) in [icons::CASE_SENSITIVE, icons::WHOLE_WORD, icons::REGEX, icons::PRESERVE_CASE].iter().enumerate().take(mode_count) {
-            let center = Pos2::new(input.right() - 62.0 + i as f32 * 17.0, input.center().y);
-            let r = Rect::from_center_size(center, Vec2::splat(16.0));
-            let active = match i { 0 => self.find_case_sensitive, 1 => self.find_whole_word, 2 => self.find_regex, _ => self.find_preserve_case };
-            if Self::draw_icon_button_sized(ui, r, *icon, &format!("find-mode-{i}"), active, 9.5) {
-                match i { 0 => self.find_case_sensitive = !self.find_case_sensitive, 1 => self.find_whole_word = !self.find_whole_word, 2 => self.find_regex = !self.find_regex, _ => self.find_preserve_case = !self.find_preserve_case }
+
+        // Inline Aa / ab / .* toggles inside Find input box
+        for (i, icon) in [icons::CASE_SENSITIVE, icons::WHOLE_WORD, icons::REGEX].iter().enumerate() {
+            let center = Pos2::new(input.right() - 46.0 + i as f32 * 18.0, input.center().y);
+            let r = Rect::from_center_size(center, Vec2::splat(17.0));
+            let active = match i { 0 => self.find_case_sensitive, 1 => self.find_whole_word, _ => self.find_regex };
+            if Self::draw_icon_button_sized(ui, r, *icon, &format!("find-mode-{i}"), active, 10.5) {
+                match i { 0 => self.find_case_sensitive = !self.find_case_sensitive, 1 => self.find_whole_word = !self.find_whole_word, _ => self.find_regex = !self.find_regex }
                 self.find_match_index = 0;
             }
         }
-        for (i, icon) in [icons::CHEVRON_UP, icons::CHEVRON_DOWN, icons::CLOSE].iter().enumerate() {
-            let center = Pos2::new(widget.right() - 20.0 - (2 - i) as f32 * 25.0, widget.center().y);
-            let r = Rect::from_center_size(center, Vec2::splat(22.0));
+
+        let matches = self.find_matches().len();
+        if self.find_match_index >= matches { self.find_match_index = 0; }
+        let (label, label_color) = if self.find_query.is_empty() {
+            ("No results".into(), FG_DIM())
+        } else if matches == 0 {
+            ("No results".into(), Color32::from_rgb(0xf4, 0x87, 0x71))
+        } else {
+            (format!("{} of {}", self.find_match_index + 1, matches), FG_DIM())
+        };
+        p.text(Pos2::new(input.right() + 8.0, input.center().y), Align2::LEFT_CENTER, label, font(11.0), label_color);
+
+        // Prev / Next / Close icon buttons aligned with Find row
+        for (i, icon) in [icons::ARROW_UP, icons::ARROW_DOWN, icons::CLOSE].iter().enumerate() {
+            let center = Pos2::new(widget.right() - 16.0 - (2 - i) as f32 * 22.0, input.center().y);
+            let r = Rect::from_center_size(center, Vec2::splat(20.0));
             let response = Self::hover_response(ui, r, &format!("find-button-{i}"));
             Self::paint_hover(ui, &response, r, 3, 0x18);
-            p.text(center, Align2::CENTER_CENTER, icon.to_string(), font(10.5), FG_DIM());
+            p.text(center, Align2::CENTER_CENTER, icon.to_string(), font(11.5), FG_DIM());
             if response.clicked() {
                 if i == 0 { self.jump_to_find_match(-1); }
                 if i == 1 { self.jump_to_find_match(1); }
                 if i == 2 { self.find_visible = false; }
+            }
+        }
+
+        if self.find_replace_open {
+            let replace_input = Rect::from_min_size(widget.min + Vec2::new(22.0, 34.0), Vec2::new(input_w, 24.0));
+            p.rect_filled(replace_input, CornerRadius::same(2), BG());
+            let mut rep_has_focus = false;
+            ui.scope_builder(UiBuilder::new().max_rect(Rect::from_min_max(replace_input.min + Vec2::new(6.0, 2.0), Pos2::new(replace_input.right() - 22.0, replace_input.bottom() - 2.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
+                let resp = ui.add(egui::TextEdit::singleline(&mut self.replace_query).frame(Frame::NONE).margin(Margin::ZERO).font(font(12.0)).text_color(FG()).hint_text("Replace").desired_width((input_w - 30.0).max(40.0)));
+                rep_has_focus = resp.has_focus();
+                if rep_has_focus && ui.input(|i| i.key_pressed(Key::Enter)) {
+                    // handled below
+                }
+            });
+            p.rect_stroke(replace_input, CornerRadius::same(2), Stroke::new(1.0, if rep_has_focus { ACCENT() } else { INPUT_BORDER() }), StrokeKind::Inside);
+            // Preserve Case (AB) toggle inside Replace input
+            let pc_rect = Rect::from_center_size(Pos2::new(replace_input.right() - 10.0, replace_input.center().y), Vec2::splat(17.0));
+            if Self::draw_icon_button_sized(ui, pc_rect, icons::PRESERVE_CASE, "find-preserve-case", self.find_preserve_case, 10.5) {
+                self.find_preserve_case = !self.find_preserve_case;
+            }
+            // Replace and Replace All codicon buttons
+            let rep_btn = Rect::from_center_size(Pos2::new(replace_input.right() + 16.0, replace_input.center().y), Vec2::splat(20.0));
+            if Self::draw_icon_button_sized(ui, rep_btn, icons::REPLACE, "replace-next", false, 12.5) {
+                self.replace_find_match(false);
+            }
+            let rep_all_btn = Rect::from_center_size(Pos2::new(replace_input.right() + 38.0, replace_input.center().y), Vec2::splat(20.0));
+            if Self::draw_icon_button_sized(ui, rep_all_btn, icons::REPLACE_ALL, "replace-all-editor", false, 12.5) {
+                self.replace_find_match(true);
             }
         }
     }
@@ -13840,25 +14018,50 @@ impl VSCodeClone {
 
     fn draw_notification_center(&mut self, ui: &mut Ui, root: Rect) {
         if !self.notification_center_open { return; }
-        let width = 320.0;
-        let height = 260.0;
-        let rect = Rect::from_min_size(Pos2::new(root.right() - width - 18.0, root.bottom() - height - 34.0), Vec2::new(width, height));
+        let width = 450.0_f32.min(root.width() - 24.0);
+        let empty = self.notification_history.is_empty();
+        let row_h = 34.0;
+        let visible_rows = self.notification_history.len().min(7);
+        let height = if empty { 35.0 } else { 35.0 + visible_rows as f32 * row_h };
+        let rect = Rect::from_min_size(Pos2::new(root.right() - width - 7.0, root.bottom() - height - 29.0), Vec2::new(width, height));
         let p = ui.painter().clone();
-        p.rect_filled(rect, CornerRadius::same(5), PANEL_ALT());
-        p.rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
-        p.text(rect.left_top() + Vec2::new(14.0, 19.0), Align2::LEFT_CENTER, "Notifications", bold(12.0), FG());
-        let clear = Rect::from_min_size(Pos2::new(rect.right() - 70.0, rect.top() + 7.0), Vec2::new(56.0, 22.0));
-        if Self::text_button(ui, clear, "Clear", "clear-notifications", false) {
-            self.notification_history.clear();
-            self.notifications.clear();
+        // Drop shadow matching VS Code notifications-center
+        p.rect_filled(rect.expand(2.0).translate(Vec2::new(0.0, 2.0)), CornerRadius::same(5), Color32::from_black_alpha(85));
+        p.rect_filled(rect, CornerRadius::same(4), PANEL_ALT());
+        p.rect_stroke(rect, CornerRadius::same(4), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
+        let header_rect = Rect::from_min_size(rect.min, Vec2::new(width, 35.0));
+        let title = if empty { "NO NEW NOTIFICATIONS" } else { "NOTIFICATIONS" };
+        p.text(header_rect.left_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER, title, font(11.0), FG());
+        // Right toolbar icons: Clear All (when non-empty), Do Not Disturb (bell-slash), Hide (chevron-down)
+        let hide_r = Rect::from_center_size(header_rect.right_center() + Vec2::new(-16.0, 0.0), Vec2::splat(22.0));
+        if Self::draw_icon_button_sized(ui, hide_r, icons::CHEVRON_DOWN, "notif-hide", false, 12.5) {
+            self.notification_center_open = false;
         }
-        if self.notification_history.is_empty() {
-            p.text(rect.left_top() + Vec2::new(14.0, 52.0), Align2::LEFT_CENTER, "No new notifications", font(11.0), FG_DIM());
-        } else {
-            let mut y = rect.top() + 45.0;
-            for message in self.notification_history.iter().rev().take(9) {
-                p.text(Pos2::new(rect.left() + 14.0, y), Align2::LEFT_CENTER, message.chars().take(48).collect::<String>(), font(10.5), FG());
-                y += 22.0;
+        let dnd_r = Rect::from_center_size(header_rect.right_center() + Vec2::new(-40.0, 0.0), Vec2::splat(22.0));
+        Self::draw_icon_button_sized(ui, dnd_r, icons::BELL_SLASH, "notif-dnd", false, 12.5);
+        if !empty {
+            let clear_r = Rect::from_center_size(header_rect.right_center() + Vec2::new(-64.0, 0.0), Vec2::splat(22.0));
+            if Self::draw_icon_button_sized(ui, clear_r, icons::CLEAR_ALL, "clear-notifications", false, 12.5) {
+                self.notification_history.clear();
+                self.notifications.clear();
+            }
+            p.line_segment([Pos2::new(rect.left() + 1.0, header_rect.bottom()), Pos2::new(rect.right() - 1.0, header_rect.bottom())], Stroke::new(1.0, BORDER()));
+            let mut dismiss_idx: Option<usize> = None;
+            let total = self.notification_history.len();
+            for (vi, (orig_idx, message)) in self.notification_history.iter().enumerate().rev().take(7).enumerate() {
+                let rr = Rect::from_min_size(Pos2::new(rect.left() + 1.0, header_rect.bottom() + vi as f32 * row_h), Vec2::new(width - 2.0, row_h));
+                if vi > 0 {
+                    p.line_segment([Pos2::new(rr.left(), rr.top()), Pos2::new(rr.right(), rr.top())], Stroke::new(1.0, BORDER()));
+                }
+                p.text(rr.left_center() + Vec2::new(14.0, 0.0), Align2::CENTER_CENTER, icons::INFO.to_string(), font(13.0), ACCENT());
+                p.text(rr.left_center() + Vec2::new(28.0, 0.0), Align2::LEFT_CENTER, message.chars().take(58).collect::<String>(), font(11.5), FG());
+                let xr = Rect::from_center_size(rr.right_center() + Vec2::new(-16.0, 0.0), Vec2::splat(20.0));
+                if Self::draw_icon_button_sized(ui, xr, icons::CLOSE, &format!("notif-dismiss-{vi}-{total}"), false, 11.0) {
+                    dismiss_idx = Some(orig_idx);
+                }
+            }
+            if let Some(idx) = dismiss_idx {
+                self.notification_history.remove(idx);
             }
         }
         if ui.input(|i| i.key_pressed(Key::Escape)) { self.notification_center_open = false; }
@@ -14557,14 +14760,18 @@ impl VSCodeClone {
             return;
         }
         let first_line = target_line.saturating_sub(4);
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
         for (index, line) in preview.iter().enumerate() {
             let source_line = first_line + index;
             let y = rect.top() + 44.0 + index as f32 * 19.0;
             if source_line == target_line {
-                p.rect_filled(Rect::from_min_size(Pos2::new(rect.left() + 4.0, y - 9.0), Vec2::new(rect.width() - 8.0, 19.0)), CornerRadius::ZERO, Color32::from_rgba_unmultiplied(0x39, 0x94, 0xbc, 25));
+                p.rect_filled(Rect::from_min_size(Pos2::new(rect.left() + 4.0, y - 9.0), Vec2::new(rect.width() - 8.0, 19.0)), CornerRadius::ZERO, Color32::from_rgba_unmultiplied(0x39, 0x94, 0xbc, 30));
             }
             p.text(Pos2::new(rect.left() + 43.0, y), Align2::RIGHT_CENTER, (source_line + 1).to_string(), mono(10.5), FG_DIM());
-            p.text(Pos2::new(rect.left() + 58.0, y), Align2::LEFT_CENTER, line.chars().take(92).collect::<String>(), mono(11.5), EDITOR_FG());
+            let clipped: String = line.chars().take(92).collect();
+            let job = highlight_job(&clipped, ext);
+            let galley = ui.fonts_mut(|f| f.layout_job(job));
+            p.galley(Pos2::new(rect.left() + 58.0, y - galley.size().y * 0.5), galley, EDITOR_FG());
         }
     }
 
@@ -14769,14 +14976,15 @@ impl VSCodeClone {
             }
             return;
         }
-        let width = 590.0_f32.min(root.width() - 120.0);
+        let width = 600.0_f32.min(root.width() - 120.0);
         let x = root.center().x - width / 2.0;
-        let y = root.top() + 5.0;
+        let y = root.top() + 6.0;
         let command_mode = self.command_query.starts_with('>');
         let query = if command_mode { self.command_query.trim_start_matches('>').trim_start().to_string() } else { self.command_query.clone() };
         let mut entries: Vec<(String, String)> = Vec::new();
+        let mut recent_cmd_count: usize = 0;
         if command_mode {
-            for (label, action) in [
+            let mut all_cmds: Vec<(String, String)> = [
                 ("Accounts: Manage Accounts", "noop"),
                 ("Accounts: Manage Extension Account Preferences...", "noop"),
                 ("Accounts: Manage Trusted Extensions For Account", "noop"),
@@ -14866,17 +15074,27 @@ impl VSCodeClone {
                 ("Find", "find"),
                 ("Go to File...", "quick-open"),
                 ("Help: Welcome", "welcome"),
-            ] {
-                if fuzzy_score(&query, label).is_some() {
-                    entries.push((label.to_string(), action.to_string()));
-                }
-            }
+            ].into_iter().map(|(l, a)| (l.to_string(), a.to_string())).collect();
             for info in self.extension_host.infos.clone() {
                 if !self.extension_installed.get(&info.id).copied().unwrap_or(true) { continue; }
                 for (command, title) in info.commands {
-                    if fuzzy_score(&query, &title).is_some() {
-                        entries.push((title, format!("extension-command:{command}")));
+                    all_cmds.push((title, format!("extension-command:{command}")));
+                }
+            }
+            if query.is_empty() && !self.recent_commands.is_empty() {
+                for recent_action in &self.recent_commands {
+                    if let Some(item) = all_cmds.iter().find(|(_, a)| a == recent_action) {
+                        if !entries.iter().any(|(_, a)| a == recent_action) {
+                            entries.push(item.clone());
+                        }
                     }
+                }
+                recent_cmd_count = entries.len();
+            }
+            for (label, action) in all_cmds {
+                if query.is_empty() && entries.iter().any(|(_, a)| a == &action) { continue; }
+                if fuzzy_score(&query, &label).is_some() {
+                    entries.push((label, action));
                 }
             }
         } else if query.starts_with('@') {
@@ -14898,14 +15116,9 @@ impl VSCodeClone {
                             let mut stack: Vec<(usize, String)> = Vec::new();
                             for (line, name, kind, depth) in symbols {
                                 while stack.last().is_some_and(|(d, _)| *d >= *depth) { stack.pop(); }
-                                let parent = stack.last().map(|(_, parent_name)| parent_name.clone());
+                                let parent = stack.last().map(|(_, parent_name)| parent_name.clone()).unwrap_or_default();
                                 if symbol_filter.is_empty() || fuzzy_score(&symbol_filter, name).is_some() {
-                                    let icon = match kind { 5 | 23 => icons::SYMBOL_STRUCT, 6 | 9 | 12 => icons::SYMBOL_METHOD, 10 => icons::SYMBOL_ENUM, 11 => icons::SYMBOL_INTERFACE, 14 => icons::SYMBOL_CONSTANT, 8 => icons::SYMBOL_FIELD, 22 => icons::SYMBOL_ENUM_MEMBER, 13 => icons::SYMBOL_VARIABLE, _ => icons::SYMBOL_VARIABLE };
-                                    let label = match parent {
-                                        Some(parent_name) => format!("{icon} {name}  {parent_name}"),
-                                        None => format!("{icon} {name}"),
-                                    };
-                                    entries.push((label, format!("symbol:{line}:0:{}", path.display())));
+                                    entries.push((format!("sym:{kind}:{name}\t{parent}"), format!("symbol:{line}:0:{}", path.display())));
                                 }
                                 stack.push((*depth, name.clone()));
                             }
@@ -14915,12 +15128,15 @@ impl VSCodeClone {
                         for (line, text) in tab.content.lines().enumerate() {
                             let trimmed = text.trim_start();
                             let symbol_name = |prefixes: &[&str]| prefixes.iter().find_map(|prefix| trimmed.strip_prefix(prefix)).map(|name| name.chars().take_while(|ch| ch.is_alphanumeric() || *ch == '_').collect::<String>());
-                            let name = if trimmed.starts_with('#') { Some(trimmed.trim_start_matches('#').trim().to_string()) }
-                                else if let Some(name) = symbol_name(&["fn ", "pub fn ", "def ", "class ", "function ", "export function ", "struct ", "pub struct ", "enum ", "pub enum ", "trait ", "pub trait ", "impl "]) { Some(name) }
-                                else if trimmed.starts_with("const ") || trimmed.starts_with("let ") { trimmed.split_whitespace().nth(1).map(|name| name.chars().take_while(|ch| ch.is_alphanumeric() || *ch == '_').collect()) }
+                            let parsed: Option<(u32, String)> = if trimmed.starts_with('#') { Some((14, trimmed.trim_start_matches('#').trim().to_string())) }
+                                else if let Some(name) = symbol_name(&["fn ", "pub fn ", "def ", "function ", "export function "]) { Some((12, name)) }
+                                else if let Some(name) = symbol_name(&["struct ", "pub struct ", "class ", "impl "]) { Some((23, name)) }
+                                else if let Some(name) = symbol_name(&["enum ", "pub enum "]) { Some((10, name)) }
+                                else if let Some(name) = symbol_name(&["trait ", "pub trait "]) { Some((11, name)) }
+                                else if trimmed.starts_with("const ") || trimmed.starts_with("let ") { trimmed.split_whitespace().nth(1).map(|name| (13, name.chars().take_while(|ch| ch.is_alphanumeric() || *ch == '_').collect())) }
                                 else { None };
-                            if let Some(name) = name.filter(|name| !name.is_empty() && (symbol_filter.is_empty() || name.to_lowercase().contains(&symbol_filter))) {
-                                entries.push((name, format!("symbol:{line}:0:{}", path.display())));
+                            if let Some((kind, name)) = parsed.filter(|(_, name)| !name.is_empty() && (symbol_filter.is_empty() || name.to_lowercase().contains(&symbol_filter))) {
+                                entries.push((format!("sym:{kind}:{name}\t"), format!("symbol:{line}:0:{}", path.display())));
                             }
                         }
                     }
@@ -14937,27 +15153,26 @@ impl VSCodeClone {
             }
             for (name, path, line, col, kind) in &self.lsp_workspace_symbols {
                 let relative = path.strip_prefix(&self.workspace).unwrap_or(path).to_string_lossy();
-                let kind_label = match kind { 5 | 23 => "Struct", 6 | 12 => "Function", 10 | 22 => "Enum", 11 => "Interface", 14 => "Constant", _ => "Symbol" };
-                entries.push((format!("{name}  —  {kind_label}  {relative}:{}", line + 1), format!("symbol:{line}:{col}:{}", path.display())));
+                entries.push((format!("sym:{kind}:{name}\t{relative}"), format!("symbol:{line}:{col}:{}", path.display())));
             }
             if entries.is_empty() && self.lsp_workspace_symbol_request.is_none() {
                 let query_lower = symbol_query.to_lowercase();
                 for path in self.workspace_files() {
                     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-                    if !matches!(ext, "rs" | "py" | "js" | "ts" | "c" | "cpp" | "h" | "go" | "java") { continue; }
+                    if !matches!(ext, "rs" | "py" | "js" | "ts" | "c" | "cpp" | "h" | "go" | "java" | "md") { continue; }
                     let Ok(content) = fs::read_to_string(&path) else { continue; };
                     for (index, text) in content.lines().enumerate() {
                         let trimmed = text.trim_start();
-                        let parsed: Option<(&str, &str)> = if let Some(rest) = trimmed.strip_prefix("fn ") { rest.split(|c: char| !c.is_alphanumeric() && c != '_').next().map(|n| (n, "Function")) }
-                            else if let Some(rest) = trimmed.strip_prefix("pub fn ") { rest.split(|c: char| !c.is_alphanumeric() && c != '_').next().map(|n| (n, "Function")) }
-                            else if let Some(rest) = trimmed.strip_prefix("struct ").or_else(|| trimmed.strip_prefix("pub struct ")) { rest.split(|c: char| !c.is_alphanumeric() && c != '_').next().map(|n| (n, "Struct")) }
-                            else if let Some(rest) = trimmed.strip_prefix("def ") { rest.split(|c: char| !c.is_alphanumeric() && c != '_').next().map(|n| (n, "Function")) }
-                            else if let Some(rest) = trimmed.strip_prefix("class ") { rest.split(|c: char| !c.is_alphanumeric() && c != '_').next().map(|n| (n, "Struct")) }
+                        let parsed: Option<(&str, u32)> = if ext == "md" && trimmed.starts_with("# ") { Some((trimmed, 14)) }
+                            else if let Some(rest) = trimmed.strip_prefix("fn ").or_else(|| trimmed.strip_prefix("pub fn ")) { rest.split(|c: char| !c.is_alphanumeric() && c != '_').next().map(|n| (n, 12)) }
+                            else if let Some(rest) = trimmed.strip_prefix("struct ").or_else(|| trimmed.strip_prefix("pub struct ")) { rest.split(|c: char| !c.is_alphanumeric() && c != '_').next().map(|n| (n, 23)) }
+                            else if let Some(rest) = trimmed.strip_prefix("def ") { rest.split(|c: char| !c.is_alphanumeric() && c != '_').next().map(|n| (n, 12)) }
+                            else if let Some(rest) = trimmed.strip_prefix("class ") { rest.split(|c: char| !c.is_alphanumeric() && c != '_').next().map(|n| (n, 5)) }
                             else { None };
                         if let Some((name, kind)) = parsed {
                             if !name.is_empty() && (query_lower.is_empty() || name.to_lowercase().contains(&query_lower)) {
                                 let relative = path.strip_prefix(&self.workspace).unwrap_or(&path).to_string_lossy();
-                                entries.push((format!("{name}  —  {kind}  {relative}:{}", index + 1), format!("symbol:{index}:0:{}", path.display())));
+                                entries.push((format!("sym:{kind}:{name}\t{relative}"), format!("symbol:{index}:0:{}", path.display())));
                             }
                         }
                     }
@@ -14966,12 +15181,27 @@ impl VSCodeClone {
         } else if !query.starts_with(':') {
             let mut paths = Vec::new();
             if query.is_empty() {
+                // VS Code Quick Open shows recently opened editors when empty
+                if let Some(active_path) = self.tabs.get(self.active_tab).and_then(|t| t.path.clone()) {
+                    if active_path.is_file() { paths.push(active_path); }
+                }
+                for tab in &self.tabs {
+                    if let Some(path) = &tab.path {
+                        if path.is_file() && !paths.contains(path) { paths.push(path.clone()); }
+                    }
+                }
                 for path in &self.recent_files {
                     if path.starts_with(&self.workspace) && path.is_file() && !paths.contains(path) { paths.push(path.clone()); }
                 }
-            }
-            for path in self.workspace_files() {
-                if !paths.contains(&path) { paths.push(path); }
+                if paths.is_empty() {
+                    for path in self.workspace_files().into_iter().take(8) {
+                        if !paths.contains(&path) { paths.push(path); }
+                    }
+                }
+            } else {
+                for path in self.workspace_files() {
+                    if !paths.contains(&path) { paths.push(path); }
+                }
             }
             for path in paths {
                 let relative = path.strip_prefix(&self.workspace).unwrap_or(&path).to_string_lossy().to_string();
@@ -14986,14 +15216,20 @@ impl VSCodeClone {
             filtered.sort_by_key(|(label, _)| fuzzy_score(&lowered_query, label).unwrap_or(usize::MAX));
         }
         if self.command_selected >= filtered.len() { self.command_selected = filtered.len().saturating_sub(1); }
-        let height = 34.0 + filtered.len().min(15) as f32 * 20.0 + 8.0;
+        let row_h = 22.0;
+        let visible_count = filtered.len().min(15);
+        let sep_extra = if command_mode && query.is_empty() && recent_cmd_count > 0 && recent_cmd_count < visible_count { 5.0 } else { 0.0 };
+        let height = 38.0 + visible_count as f32 * row_h + sep_extra + 6.0;
         let rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(width, height));
         let p = ui.painter().clone();
-        p.rect_filled(rect, CornerRadius::same(5), PANEL_ALT());
-        p.rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
-        let input_rect = Rect::from_min_size(Pos2::new(rect.left() + 2.0, rect.top() + 2.0), Vec2::new(rect.width() - 4.0, 29.0));
-        ui.scope_builder(UiBuilder::new().max_rect(input_rect.shrink2(Vec2::new(8.0, 3.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
-            let out = ui.add(egui::TextEdit::singleline(&mut self.command_query).frame(Frame::NONE).margin(Margin::ZERO).font(font(13.0)).text_color(FG()).hint_text(if command_mode { "Type a command or search" } else { "Search files by name (append : to go to line or @ to go to symbol)" }));
+        // Drop shadow matching VS Code quick-input-widget
+        p.rect_filled(rect.expand(2.0).translate(Vec2::new(0.0, 4.0)), CornerRadius::same(7), Color32::from_black_alpha(90));
+        p.rect_filled(rect, CornerRadius::same(6), PANEL_ALT());
+        p.rect_stroke(rect, CornerRadius::same(6), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
+        let input_rect = Rect::from_min_size(Pos2::new(rect.left() + 6.0, rect.top() + 6.0), Vec2::new(rect.width() - 12.0, 26.0));
+        p.rect_filled(input_rect, CornerRadius::same(2), BG());
+        ui.scope_builder(UiBuilder::new().max_rect(input_rect.shrink2(Vec2::new(7.0, 2.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
+            let out = ui.add(egui::TextEdit::singleline(&mut self.command_query).frame(Frame::NONE).margin(Margin::ZERO).font(font(13.0)).text_color(FG()).hint_text(if command_mode { "Type a command or search" } else { "Search files by name (append : to go to line or @ to go to symbol)" }).desired_width(input_rect.width() - 14.0));
             out.request_focus();
         });
         p.rect_stroke(input_rect, CornerRadius::same(2), Stroke::new(1.0, ACCENT()), StrokeKind::Inside);
@@ -15001,58 +15237,158 @@ impl VSCodeClone {
             p.text(input_rect.right_center() + Vec2::new(-10.0, 0.0), Align2::RIGHT_CENTER, format!("symbols ({})", filtered.len()), font(10.5), FG_DIM());
         }
         let mut run = None;
+        let mut cur_y = rect.top() + 38.0;
         for (i, (label, action)) in filtered.iter().take(15).enumerate() {
-            let rr = Rect::from_min_size(Pos2::new(rect.left() + 2.0, rect.top() + 34.0 + i as f32 * 20.0), Vec2::new(rect.width() - 4.0, 20.0));
+            let is_other_header = command_mode && query.is_empty() && recent_cmd_count > 0 && i == recent_cmd_count;
+            if is_other_header {
+                p.line_segment([Pos2::new(rect.left() + 6.0, cur_y + 2.0), Pos2::new(rect.right() - 6.0, cur_y + 2.0)], Stroke::new(1.0, BORDER()));
+                cur_y += 5.0;
+            }
+            let rr = Rect::from_min_size(Pos2::new(rect.left() + 4.0, cur_y), Vec2::new(rect.width() - 8.0, row_h));
+            cur_y += row_h;
             let selected = i == self.command_selected;
-            if selected { p.rect_filled(rr, CornerRadius::ZERO, BUTTON()); }
+            if selected { p.rect_filled(rr, CornerRadius::same(3), BUTTON()); }
             let response = Self::hover_response(ui, rr, &format!("palette-{i}"));
             if response.hovered() && !selected { Self::paint_hover(ui, &response, rr, 3, 0x10); }
-            let mut text_x = 8.0;
-            let mut drew_file = false;
+            let fg_main = if selected { Color32::WHITE } else { FG() };
+            let fg_dim = if selected { Color32::from_white_alpha(200) } else { FG_DIM() };
+            let mut drew_custom = false;
             if let Some(file_path) = action.strip_prefix("file:") {
                 let path_buf = PathBuf::from(file_path);
                 let name = path_buf.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
                 let (icon, color) = file_icon(&name);
-                p.text(rr.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, icon.to_string(), seti_font(11.0), color);
-                text_x = 24.0;
+                p.text(rr.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, icon.to_string(), seti_font(12.0), color);
+                let text_x = 26.0;
                 let parent = path_buf.parent().map(|parent| parent.strip_prefix(&self.workspace).unwrap_or(parent).to_string_lossy().to_string()).unwrap_or_default();
-                p.text(rr.left_center() + Vec2::new(text_x, 0.0), Align2::LEFT_CENTER, name.clone(), font(12.5), FG());
-                let name_w = ui.fonts_mut(|f| f.layout_no_wrap(name, font(12.5), FG()).size().x);
+                p.text(rr.left_center() + Vec2::new(text_x, 0.0), Align2::LEFT_CENTER, name.clone(), font(12.5), fg_main);
+                let name_w = ui.fonts_mut(|f| f.layout_no_wrap(name, font(12.5), fg_main).size().x);
                 if !parent.is_empty() && parent != "." {
-                    p.text(rr.left_center() + Vec2::new(text_x + name_w + 7.0, 0.0), Align2::LEFT_CENTER, parent, font(11.0), FG_DIM());
+                    p.text(rr.left_center() + Vec2::new(text_x + name_w + 7.0, 0.0), Align2::LEFT_CENTER, parent, font(11.0), fg_dim);
                 }
-                if query.is_empty() && i == 0 && self.recent_files.iter().any(|recent| recent == &path_buf) {
-                    p.text(rr.right_center() + Vec2::new(-10.0, 0.0), Align2::RIGHT_CENTER, "recently opened", font(10.0), FG_DIM());
+                if query.is_empty() && i == 0 {
+                    let right_offset = if selected { -46.0 } else { -10.0 };
+                    p.text(rr.right_center() + Vec2::new(right_offset, 0.0), Align2::RIGHT_CENTER, "recently opened", font(10.5), fg_dim);
                 }
-                drew_file = true;
+                if selected {
+                    p.text(rr.right_center() + Vec2::new(-28.0, 0.0), Align2::CENTER_CENTER, icons::SPLIT_HORIZONTAL.to_string(), font(11.5), fg_dim);
+                    p.text(rr.right_center() + Vec2::new(-12.0, 0.0), Align2::CENTER_CENTER, icons::CLOSE.to_string(), font(11.5), fg_dim);
+                }
+                drew_custom = true;
+            } else if let Some(sym_rest) = label.strip_prefix("sym:") {
+                if let Some((kind_str, name_and_desc)) = sym_rest.split_once(':') {
+                    let kind: u32 = kind_str.parse().unwrap_or(13);
+                    let (sym_name, sym_desc) = name_and_desc.split_once('\t').unwrap_or((name_and_desc, ""));
+                    let (icon, icon_color) = match kind {
+                        5 | 23 => (icons::SYMBOL_STRUCT, Color32::from_rgb(0xee, 0x9d, 0x28)),
+                        6 | 9 | 12 => (icons::SYMBOL_METHOD, Color32::from_rgb(0xb1, 0x80, 0xd7)),
+                        10 => (icons::SYMBOL_ENUM, Color32::from_rgb(0xee, 0x9d, 0x28)),
+                        11 => (icons::SYMBOL_INTERFACE, Color32::from_rgb(0x75, 0xbe, 0xff)),
+                        14 => (icons::SYMBOL_CONSTANT, Color32::from_rgb(0x75, 0xbe, 0xff)),
+                        8 => (icons::SYMBOL_FIELD, Color32::from_rgb(0x75, 0xbe, 0xff)),
+                        22 => (icons::SYMBOL_ENUM_MEMBER, Color32::from_rgb(0x75, 0xbe, 0xff)),
+                        _ => (icons::SYMBOL_VARIABLE, Color32::from_rgb(0x75, 0xbe, 0xff)),
+                    };
+                    p.text(rr.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, icon.to_string(), font(12.5), if selected { Color32::WHITE } else { icon_color });
+                    let text_x = 26.0;
+                    p.text(rr.left_center() + Vec2::new(text_x, 0.0), Align2::LEFT_CENTER, sym_name, font(12.5), fg_main);
+                    if !sym_desc.is_empty() {
+                        let name_w = ui.fonts_mut(|f| f.layout_no_wrap(sym_name.to_string(), font(12.5), fg_main).size().x);
+                        p.text(rr.left_center() + Vec2::new(text_x + name_w + 7.0, 0.0), Align2::LEFT_CENTER, sym_desc, font(11.0), fg_dim);
+                    }
+                    if selected {
+                        p.text(rr.right_center() + Vec2::new(-12.0, 0.0), Align2::CENTER_CENTER, icons::SPLIT_HORIZONTAL.to_string(), font(11.5), fg_dim);
+                    }
+                    drew_custom = true;
+                }
             }
-            if !drew_file {
-                p.text(rr.left_center() + Vec2::new(text_x, 0.0), Align2::LEFT_CENTER, label.clone(), font(12.5), FG());
+            if !drew_custom {
+                p.text(rr.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, label.clone(), font(12.5), fg_main);
             }
-            let keybinding = match label.as_str() {
-                "Add Cursor Above" => "Shift + Alt + UpArrow",
-                "Add Cursor Below" => "Shift + Alt + DownArrow",
-                "Add Cursors to Line Ends" => "Shift + Alt + I",
-                "Add Line Comment" => "Ctrl + K  Ctrl + C",
-                _ => "",
-            };
-            if !keybinding.is_empty() {
-                let key_font = font(9.5);
-                let mut caps: Vec<(String, f32)> = Vec::new();
-                let mut total_w = 0.0;
-                for part in keybinding.split(" + ") {
-                    let w = ui.fonts_mut(|f| f.layout_no_wrap(part.to_string(), key_font.clone(), FG_DIM()).size().x) + 9.0;
-                    caps.push((part.to_string(), w));
-                    total_w += w + 5.0;
-                }
-                total_w -= 5.0;
-                let mut cap_x = rr.right() - 10.0 - total_w;
-                for (part, w) in caps {
-                    let cap_rect = Rect::from_min_size(Pos2::new(cap_x, rr.center().y - 7.0), Vec2::new(w, 14.0));
-                    p.rect_filled(cap_rect, CornerRadius::same(3), Color32::from_rgb(0x30, 0x31, 0x32));
-                    p.rect_stroke(cap_rect, CornerRadius::same(3), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
-                    p.text(cap_rect.center(), Align2::CENTER_CENTER, part, key_font.clone(), FG_DIM());
-                    cap_x += w + 5.0;
+            if command_mode && query.is_empty() && recent_cmd_count > 0 && i == 0 {
+                p.text(rr.right_center() + Vec2::new(-10.0, 0.0), Align2::RIGHT_CENTER, "recently used", font(10.0), fg_dim);
+            } else if is_other_header {
+                p.text(rr.right_center() + Vec2::new(-10.0, 0.0), Align2::RIGHT_CENTER, "other commands", font(10.0), fg_dim);
+            } else {
+                let keybinding = match label.as_str() {
+                    "Add Cursor Above" => "Shift + Alt + UpArrow",
+                    "Add Cursor Below" => "Shift + Alt + DownArrow",
+                    "Add Cursors to Line Ends" => "Shift + Alt + I",
+                    "Add Line Comment" => "Ctrl + K  Ctrl + C",
+                    "Toggle Line Comment" => "Ctrl + /",
+                    "Delete Line" => "Ctrl + Shift + K",
+                    "Copy Line Down" => "Shift + Alt + DownArrow",
+                    "Copy Line Up" => "Shift + Alt + UpArrow",
+                    "Move Line Down" => "Alt + DownArrow",
+                    "Move Line Up" => "Alt + UpArrow",
+                    "File: Save" => "Ctrl + S",
+                    "File: Save All" => "Ctrl + K  S",
+                    "File: Save As..." => "Ctrl + Shift + S",
+                    "File: New File" => "Ctrl + N",
+                    "File: Open File..." => "Ctrl + O",
+                    "File: Close Editor" => "Ctrl + W",
+                    "View: Toggle Primary Side Bar" => "Ctrl + B",
+                    "View: Toggle Panel" => "Ctrl + J",
+                    "View: Split Editor" => "Ctrl + \\",
+                    "View: Focus Explorer" => "Ctrl + Shift + E",
+                    "View: Focus Search" => "Ctrl + Shift + F",
+                    "View: Focus Source Control" => "Ctrl + Shift + G",
+                    "View: Focus Run and Debug" => "Ctrl + Shift + D",
+                    "View: Focus Extensions" => "Ctrl + Shift + X",
+                    "Run: Start Debugging" => "F5",
+                    "Run: Run Without Debugging" => "Ctrl + F5",
+                    "Tasks: Run Build Task" => "Ctrl + Shift + B",
+                    "Format Document" => "Ctrl + Shift + I",
+                    "View: Toggle Word Wrap" => "Alt + Z",
+                    "View: Toggle Zen Mode" => "Ctrl + K  Z",
+                    "View: Toggle Full Screen" => "F11",
+                    "View: Zoom In" => "Ctrl + =",
+                    "View: Zoom Out" => "Ctrl + -",
+                    "Go to Definition" => "F12",
+                    "Go to Implementation" => "Ctrl + F12",
+                    "Peek Definition" => "Alt + F12",
+                    "References: Find All References" => "Shift + Alt + F12",
+                    "Rename Symbol" => "F2",
+                    "Preferences: Color Theme" => "Ctrl + K  Ctrl + T",
+                    "Preferences: Open Settings" => "Ctrl + ,",
+                    "Preferences: Open Keyboard Shortcuts" => "Ctrl + K  Ctrl + S",
+                    "Change Language Mode" => "Ctrl + K  M",
+                    "Markdown: Open Preview" => "Ctrl + Shift + V",
+                    "Find" => "Ctrl + F",
+                    "Go to File..." => "Ctrl + P",
+                    _ => "",
+                };
+                if !keybinding.is_empty() {
+                    let key_font = font(9.5);
+                    let mut tokens: Vec<(String, bool, f32)> = Vec::new();
+                    let mut total_w = 0.0;
+                    for (ci, chord) in keybinding.split("  ").enumerate() {
+                        if ci > 0 {
+                            tokens.push(("".into(), false, 6.0));
+                            total_w += 6.0;
+                        }
+                        for (pi, part) in chord.split(" + ").enumerate() {
+                            if pi > 0 {
+                                let pw = 9.0;
+                                tokens.push(("+".into(), false, pw));
+                                total_w += pw;
+                            }
+                            let w = ui.fonts_mut(|f| f.layout_no_wrap(part.to_string(), key_font.clone(), fg_dim).size().x) + 8.0;
+                            tokens.push((part.to_string(), true, w));
+                            total_w += w;
+                        }
+                    }
+                    let mut cap_x = rr.right() - 10.0 - total_w;
+                    for (text, is_cap, w) in tokens {
+                        if is_cap {
+                            let cap_rect = Rect::from_min_size(Pos2::new(cap_x, rr.center().y - 7.5), Vec2::new(w, 15.0));
+                            p.rect_filled(cap_rect, CornerRadius::same(3), if selected { Color32::from_white_alpha(28) } else { Color32::from_rgb(0x2d, 0x2e, 0x30) });
+                            p.rect_stroke(cap_rect, CornerRadius::same(3), Stroke::new(1.0, if selected { Color32::from_white_alpha(48) } else { Color32::from_rgb(0x45, 0x46, 0x48) }), StrokeKind::Inside);
+                            p.text(cap_rect.center(), Align2::CENTER_CENTER, text, key_font.clone(), fg_dim);
+                        } else if !text.is_empty() {
+                            p.text(Pos2::new(cap_x + w * 0.5, rr.center().y), Align2::CENTER_CENTER, text, key_font.clone(), fg_dim);
+                        }
+                        cap_x += w;
+                    }
                 }
             }
             if response.clicked() { run = Some((*action).to_string()); }
@@ -15076,6 +15412,11 @@ impl VSCodeClone {
             if let Some((_, action)) = filtered.get(self.command_selected) { run = Some((*action).to_string()); }
         }
         if let Some(action) = run {
+            if command_mode && !action.starts_with("file:") && !action.starts_with("symbol:") && !action.starts_with("workspace:") && action != "noop" {
+                self.recent_commands.retain(|a| a != &action);
+                self.recent_commands.insert(0, action.clone());
+                self.recent_commands.truncate(6);
+            }
             if let Some(symbol) = action.strip_prefix("symbol:") {
                 let mut parts = symbol.splitn(3, ':');
                 let line = parts.next().and_then(|part| part.parse::<usize>().ok()).unwrap_or(0);

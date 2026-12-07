@@ -6381,8 +6381,8 @@ impl VSCodeClone {
     }
 
     fn draw_run_sidebar(&mut self, ui: &mut Ui, rect: Rect) {
-        let p = ui.painter().clone();
-        p.text(Pos2::new(rect.left() + 16.0, rect.top() + 16.0), Align2::LEFT_CENTER, "Run and Debug", bold(12.5), FG());
+        let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+        p.text(Pos2::new(rect.left() + 16.0, rect.top() + 18.0), Align2::LEFT_CENTER, "Run and Debug", font(11.5), FG());
         let configurations = self.launch_configurations();
         if !configurations.is_empty() {
             self.launch_configuration_selected = self.launch_configuration_selected.min(configurations.len() - 1);
@@ -6421,8 +6421,15 @@ impl VSCodeClone {
             if response.clicked() { self.run_section_expanded.insert(section.to_string(), !expanded); }
             p.text(Pos2::new(rect.left() + 17.0, y), Align2::CENTER_CENTER, if expanded { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT }.to_string(), font(10.5), FG_DIM());
             p.text(Pos2::new(rect.left() + 34.0, y), Align2::LEFT_CENTER, section, font(11.5), FG_DIM());
-            if expanded && section == "Breakpoints" {
-                p.text(Pos2::new(rect.right() - 22.0, y), Align2::RIGHT_CENTER, (self.breakpoints.values().map(HashSet::len).sum::<usize>() + self.function_breakpoints.len()).to_string(), font(10.5), FG_DIM());
+            if section == "Breakpoints" {
+                let bp_count = self.breakpoints.values().map(HashSet::len).sum::<usize>() + self.function_breakpoints.len();
+                if bp_count > 0 {
+                    let badge = bp_count.to_string();
+                    let bw = (badge.len() as f32 * 6.5 + 10.0).max(18.0);
+                    let br = Rect::from_center_size(Pos2::new(rect.right() - 18.0 - bw * 0.5, y), Vec2::new(bw, 15.0));
+                    p.rect_filled(br, CornerRadius::same(8), Color32::from_rgb(0x3a, 0x3d, 0x41));
+                    p.text(br.center(), Align2::CENTER_CENTER, badge, font(9.5), FG());
+                }
             }
             y += 27.0;
             if expanded {
@@ -7004,7 +7011,12 @@ impl VSCodeClone {
                     Self::paint_hover(ui, &response, row, 3, 0x10);
                     if response.clicked() { open_revision = Some(hash.clone()); }
                     p.text(Pos2::new(rect.left() + 25.0, y), Align2::CENTER_CENTER, icons::HISTORY.to_string(), font(10.5), FG_DIM());
-                    p.text(Pos2::new(rect.left() + 43.0, y), Align2::LEFT_CENTER, format!("{} {}", subject.chars().take(29).collect::<String>(), hash), font(10.5), FG());
+                    let max_chars = ((rect.width() - 115.0) / 6.2).max(10.0) as usize;
+                    let subj_disp = if subject.chars().count() > max_chars {
+                        format!("{}...", subject.chars().take(max_chars.saturating_sub(3)).collect::<String>())
+                    } else { subject.clone() };
+                    p.text(Pos2::new(rect.left() + 41.0, y), Align2::LEFT_CENTER, subj_disp, font(11.0), FG());
+                    p.text(Pos2::new(rect.right() - 14.0, y), Align2::RIGHT_CENTER, hash, mono(10.0), FG_DIM());
                 }
                 if let Some(hash) = open_revision { self.open_timeline_diff(&hash); }
             }

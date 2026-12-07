@@ -48,8 +48,8 @@ Measurements from this development machine (Ubuntu Linux, no GPU attached) with 
 
 | Metric | VS Code reference | rust-code | Difference |
 |---|---:|---:|---:|
-| Installed/application footprint | 1.1 GB | 26 MB release executable | about 42× smaller |
-| Main executable size | 214 MB | 26 MB | about 8.2× smaller |
+| Installed/application footprint | 1.1 GB | 30 MB release executable | about 36× smaller |
+| Main executable size | 214 MB | 30 MB | about 7.1× smaller |
 | Resident memory after opening workspace | 1.46–1.83 GB | 129 MB release build | about 11.3–14.2× lower |
 | Process count | 9–11 | 1 | 8–10 fewer |
 | Cold start until window title appears | 5,335 ms | 184 ms | about 29× faster |

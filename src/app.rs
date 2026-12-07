@@ -4910,6 +4910,9 @@ impl VSCodeClone {
             self.command_query = "@".into();
             self.command_selected = 0;
         }
+        if markdown_preview {
+            self.preview_visible = !self.preview_visible;
+        }
         match debug_action {
             1 if self.debug_active => self.debug_control("next"),
             2 if self.debug_active => self.debug_control("step"),
@@ -8739,7 +8742,7 @@ impl VSCodeClone {
 
     fn paint_markdown_inline(p: &egui::Painter, pos: Pos2, text: &str, size: f32) {
         let mut x = pos.x;
-        for (text, bold_text, italic_text, code, url) in markdown_inline_segments(text) {
+        for (text, bold_text, italic_text, code, url, strike) in markdown_inline_segments(text) {
             let font = if code { mono(size - 0.5) } else if bold_text { bold(size) } else if italic_text { italic(size) } else { font(size) };
             let color = if code { Color32::from_rgb(0xa5, 0xd6, 0xff) } else if url.is_some() { LINK() } else { EDITOR_FG() };
             let width = p.layout_no_wrap(text.clone(), font.clone(), color).size().x;
@@ -8747,6 +8750,9 @@ impl VSCodeClone {
                 p.rect_filled(Rect::from_min_size(Pos2::new(x - 1.0, pos.y - size * 0.63), Vec2::new(width + 3.0, size + 5.0)), CornerRadius::same(2), Color32::from_rgb(0x1b, 0x1c, 0x1d));
             }
             p.text(Pos2::new(x, pos.y), Align2::LEFT_CENTER, text.clone(), font, color);
+            if strike {
+                p.line_segment([Pos2::new(x, pos.y), Pos2::new(x + width, pos.y)], Stroke::new(1.0, EDITOR_FG()));
+            }
             if let Some(link) = url {
                 let segment_rect = Rect::from_min_size(Pos2::new(x, pos.y - size * 0.6), Vec2::new(width, size + 4.0));
                 p.line_segment([Pos2::new(x, pos.y + size * 0.55), Pos2::new(x + width, pos.y + size * 0.55)], Stroke::new(0.8, LINK()));
@@ -8774,9 +8780,8 @@ impl VSCodeClone {
         let mut paragraph = String::new();
         let mut flush_paragraph = |p: &egui::Painter, paragraph: &mut String, y: &mut f32| {
             if paragraph.trim().is_empty() { return; }
-            let text = markdown_plain(paragraph.trim());
             let max_chars = ((rect.width() - 74.0) / 6.4).max(20.0) as usize;
-            for part in wrap_text(&text, max_chars) {
+            for part in wrap_text(paragraph.trim(), max_chars) {
                 if *y > rect.bottom() - 20.0 { break; }
                 Self::paint_markdown_inline(&p, Pos2::new(x, *y), &part, 12.0);
                 *y += 18.0;
@@ -15077,7 +15082,7 @@ fn aligned_diff_rows(text: &str) -> Vec<(Option<usize>, String, Option<usize>, S
     rows
 }
 
-fn markdown_inline_segments(text: &str) -> Vec<(String, bool, bool, bool, Option<String>)> {
+fn markdown_inline_segments(text: &str) -> Vec<(String, bool, bool, bool, Option<String>, bool)> {
     let mut segments = Vec::new();
     let mut rest = text;
     while !rest.is_empty() {
@@ -15089,7 +15094,7 @@ fn markdown_inline_segments(text: &str) -> Vec<(String, bool, bool, bool, Option
                 if let Some(url_end) = tail.find(')') {
                     let url = &tail[..url_end];
                     if !label.is_empty() && (url.starts_with("http://") || url.starts_with("https://")) {
-                        segments.push((label.to_string(), false, false, false, Some(url.to_string())));
+                        segments.push((label.to_string(), false, false, false, Some(url.to_string()), false));
                         rest = &tail[url_end + 1..];
                         consumed = true;
                     }
@@ -15097,12 +15102,12 @@ fn markdown_inline_segments(text: &str) -> Vec<(String, bool, bool, bool, Option
             }
         }
         if !consumed {
-            for marker in ["**", "`", "*"] {
+            for marker in ["**", "`", "*", "~~"] {
                 if let Some(after_open) = rest.strip_prefix(marker) {
                     if let Some(end) = after_open.find(marker) {
                         if end > 0 {
                             let content = &after_open[..end];
-                            segments.push((content.to_string(), marker == "**", marker == "*", marker == "`", None));
+                            segments.push((content.to_string(), marker == "**", marker == "*", marker == "`", None, marker == "~~"));
                             rest = &after_open[end + marker.len()..];
                             consumed = true;
                             break;
@@ -15112,16 +15117,16 @@ fn markdown_inline_segments(text: &str) -> Vec<(String, bool, bool, bool, Option
             }
         }
         if consumed { continue; }
-        if matches!(rest.chars().next(), Some('*' | '`' | '[')) {
+        if matches!(rest.chars().next(), Some('*' | '`' | '[' | '~')) {
             let ch_len = rest.chars().next().unwrap().len_utf8();
-            segments.push((rest[..ch_len].to_string(), false, false, false, None));
+            segments.push((rest[..ch_len].to_string(), false, false, false, None, false));
             rest = &rest[ch_len..];
             continue;
         }
-        let next_special = rest.char_indices().find(|(_, ch)| matches!(ch, '*' | '`' | '[')).map(|(index, _)| index).unwrap_or(rest.len());
+        let next_special = rest.char_indices().find(|(_, ch)| matches!(ch, '*' | '`' | '[' | '~')).map(|(index, _)| index).unwrap_or(rest.len());
         let end = if next_special == 0 { rest.len() } else { next_special };
         if end == 0 { break; }
-        segments.push((rest[..end].to_string(), false, false, false, None));
+        segments.push((rest[..end].to_string(), false, false, false, None, false));
         rest = &rest[end..];
     }
     segments

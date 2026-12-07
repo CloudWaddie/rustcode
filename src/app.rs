@@ -12395,7 +12395,12 @@ impl VSCodeClone {
             p.text(rect.left_center() + Vec2::new(status_x, 0.0), Align2::LEFT_CENTER, format!("{} {}{}", icons::SOURCE_CONTROL, branch, dirty_mark), font(11.5), FG_DIM());
             status_x += 30.0 + branch.len() as f32 * 6.5 + if dirty_mark.is_empty() { 0.0 } else { 6.0 };
             if self.git_has_upstream || self.git_ahead > 0 || self.git_behind > 0 || !self.git_has_upstream {
-                let sync_text = if self.git_has_upstream { format!("{}↓{} ↑{}", icons::SYNC, self.git_behind, self.git_ahead) } else { format!("{} Publish", icons::CLOUD_UPLOAD) };
+                let sync_text = if self.git_has_upstream {
+                    if self.git_behind == 0 && self.git_ahead == 0 { format!("{}", icons::SYNC) }
+                    else if self.git_behind == 0 { format!("{} ↑{}", icons::SYNC, self.git_ahead) }
+                    else if self.git_ahead == 0 { format!("{} ↓{}", icons::SYNC, self.git_behind) }
+                    else { format!("{} ↓{} ↑{}", icons::SYNC, self.git_behind, self.git_ahead) }
+                } else { format!("{} Publish", icons::CLOUD_UPLOAD) };
                 let sync_rect = Rect::from_min_size(Pos2::new(rect.left() + status_x - 2.0, rect.top() + 3.0), Vec2::new(62.0, rect.height() - 6.0));
                 let sync_response = Self::hover_response(ui, sync_rect, "status-git-sync");
                 Self::paint_hover(ui, &sync_response, sync_rect, 3, 0x14);
@@ -12501,7 +12506,7 @@ impl VSCodeClone {
                     }
                     if let Some((_, text)) = &self.git_blame_cache {
                         if !text.is_empty() {
-                            p.text(Pos2::new(base - 406.0, rect.center().y - 1.5), Align2::RIGHT_CENTER, text.clone(), font(12.0), FG_DIM());
+                            p.text(Pos2::new(base - 406.0, rect.center().y - 1.5), Align2::RIGHT_CENTER, format!("{}  {}", icons::ACCOUNT, text.clone()), font(12.0), FG_DIM());
                         }
                     }
                 }

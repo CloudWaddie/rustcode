@@ -12527,7 +12527,7 @@ impl VSCodeClone {
     fn draw_menu_overlay(&mut self, ui: &mut Ui, root: Rect) {
         let Some(menu) = self.open_menu else { return; };
         let menus: &[(&str, &str)] = match menu {
-            "File" => &[("New Text File", "Ctrl+N"), ("New File...", ""), ("New Window", "Ctrl+Shift+N"), ("New Window with Profile", ">"), ("Open File...", "Ctrl+O"), ("Open Folder...", "Ctrl+K Ctrl+O"), ("Open Workspace from File...", ""), ("Open Recent", ">"), ("-", ""), ("Add Folder to Workspace...", ""), ("Save Workspace As...", ""), ("Duplicate Workspace", ""), ("-", ""), ("Save", "Ctrl+S"), ("Save As...", "Ctrl+Shift+S"), ("Save All", "Ctrl+K S"), ("-", ""), ("Share", ">"), ("Auto Save", ""), ("Preferences", ">"), ("-", ""), ("Revert File", ""), ("Close Editor", "Ctrl+W"), ("Close Folder", "Ctrl+K F"), ("Close Window", "Alt+F4"), ("-", ""), ("Exit", "Ctrl+Q")],
+            "File" => &[("New Text File", "Ctrl+N"), ("New File...", ""), ("New Window", "Ctrl+Shift+N"), ("New Window with Profile", ">"), ("Open File...", "Ctrl+O"), ("Open Folder...", "Ctrl+K Ctrl+O"), ("Open Workspace from File...", ""), ("Open Recent", ">"), ("-", ""), ("Add Folder to Workspace...", ""), ("Save Workspace As...", ""), ("Duplicate Workspace", ""), ("-", ""), ("Save", "Ctrl+S"), ("Save As...", "Ctrl+Shift+S"), ("Save All", ""), ("-", ""), ("Share", ">"), ("Auto Save", ""), ("Preferences", ">"), ("-", ""), ("Revert File", ""), ("Close Editor", "Ctrl+W"), ("Close Folder", "Ctrl+K F"), ("Close Window", "Alt+F4"), ("-", ""), ("Exit", "Ctrl+Q")],
             "Edit" => &[("Undo", "Ctrl+Z"), ("Redo", "Ctrl+Y"), ("Cut", "Ctrl+X"), ("Copy", "Ctrl+C"), ("Paste", "Ctrl+V"), ("Find", "Ctrl+F"), ("Replace", "Ctrl+H")],
             "Selection" => &[("Select All", "Ctrl+A"), ("Copy Line Down", "Shift+Alt+DownArrow"), ("Copy Line Up", "Shift+Alt+UpArrow"), ("Move Line Down", "Alt+DownArrow"), ("Move Line Up", "Alt+UpArrow"), ("Toggle Line Comment", "Ctrl+/"), ("Expand Selection", "Shift+Alt+RightArrow"), ("Shrink Selection", "Shift+Alt+LeftArrow"), ("Add Cursor Above", "Ctrl+Alt+UpArrow"), ("Add Cursor Below", "Ctrl+Alt+DownArrow"), ("Select All Occurrences", "Ctrl+Shift+L")],
             "View" => &[("Command Palette...", "Ctrl+Shift+P"), ("Explorer", "Ctrl+Shift+E"), ("Search", "Ctrl+Shift+F"), ("Terminal", "Ctrl+`"), ("Toggle Side Bar", "Ctrl+B"), ("Toggle Panel", "Ctrl+J"), ("Chat", "Ctrl+Alt+I"), ("Word Wrap", "Alt+Z"), ("Minimap", ""), ("Split Editor", "Ctrl+\\"), ("Zoom In", "Ctrl+="), ("Zoom Out", "Ctrl+-"), ("Reset Zoom", "Ctrl+Shift+0"), ("Toggle Full Screen", "F11")],
@@ -13533,12 +13533,6 @@ impl VSCodeClone {
             ("Rust", "rust"), ("SCSS", "scss"), ("Shell Script", "shellscript"), ("SQL", "sql"), ("Swift", "swift"), ("TOML", "toml"),
             ("TypeScript", "typescript"), ("TypeScript React", "typescriptreact"), ("XML", "xml"), ("YAML", "yaml"),
         ];
-        if self.language_menu_selected == 0 {
-            if let Some(tab) = self.tabs.get(self.active_tab) {
-                let current = Self::language_for(tab);
-                if let Some(index) = languages.iter().position(|(language, _)| language.eq_ignore_ascii_case(&current)) { self.language_menu_selected = index + 4; }
-            }
-        }
         let total = languages.len() + 4;
         self.language_menu_selected = self.language_menu_selected.min(total - 1);
         if ui.input(|i| i.key_pressed(Key::ArrowDown)) { self.language_menu_selected = (self.language_menu_selected + 1) % total; }
@@ -13939,12 +13933,32 @@ impl VSCodeClone {
 
     fn draw_editor_context_menu(&mut self, ui: &mut Ui, root: Rect) {
         let Some(pos) = self.editor_context_menu else { return; };
-        let items: [(&str, &str); 8] = [
+        let items: [(&str, &str); 28] = [
             ("Go to Definition", "definition"),
+            ("Go to Declaration", "declaration"),
+            ("Go to Type Definition", "type-definition"),
+            ("Go to Implementations", "implementations"),
             ("Go to References", "references"),
-            ("Peek Definition", "peek"),
+            ("-", ""),
+            ("Peek", "peek"),
+            ("Find All References", "references"),
+            ("Find All Implementations", "implementations"),
+            ("Show Call Hierarchy", "call-hierarchy"),
+            ("-", ""),
+            ("Add File to Chat", "add-to-chat"),
+            ("Open Inline Chat", "inline-chat"),
+            ("Explain", "explain"),
+            ("Fix", "fix"),
+            ("Code Review", "code-review"),
+            ("-", ""),
             ("Rename Symbol", "rename"),
+            ("Change All Occurrences", "change-all"),
             ("Format Document", "format"),
+            ("Refactor...", "refactor"),
+            ("-", ""),
+            ("Cut", "cut"),
+            ("Copy", "copy"),
+            ("Paste", "paste"),
             ("-", ""),
             ("Go to Symbol in Editor...", "symbol"),
             ("Command Palette...", "palette"),
@@ -13958,8 +13972,13 @@ impl VSCodeClone {
         let p = ui.painter().clone();
         p.rect_filled(menu, CornerRadius::same(5), PANEL_ALT());
         p.rect_stroke(menu, CornerRadius::same(5), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
-        let keys: [(&str, &str); 8] = [
-            ("F12", ""), ("Shift+F12", ""), ("Alt+F12", ""), ("F2", ""), ("Shift+Alt+F", ""), ("", ""), ("Ctrl+Shift+O", ""), ("Ctrl+Shift+P", ""),
+        let keys: [(&str, &str); 28] = [
+            ("F12", ""), ("", ""), ("", ""), ("Ctrl+F12", ""), ("Shift+F12", ""), ("", ""),
+            ("Alt+F12", ""), ("Shift+Alt+F12", ""), ("", ""), ("Shift+Alt+H", ""), ("", ""),
+            ("", ""), ("Ctrl+I", ""), ("", ""), ("", ""), ("", ""), ("", ""),
+            ("F2", ""), ("Ctrl+F2", ""), ("Ctrl+Shift+I", ""), ("Ctrl+Shift+R", ""), ("", ""),
+            ("Ctrl+X", ""), ("Ctrl+C", ""), ("Ctrl+V", ""), ("", ""),
+            ("Ctrl+Shift+O", ""), ("Ctrl+Shift+P", ""),
         ];
         let mut action: Option<&str> = None;
         let mut my = menu.top() + 5.0;
@@ -13993,6 +14012,14 @@ impl VSCodeClone {
                 "format" => self.format_active_document(),
                 "symbol" => { self.command_palette = true; self.command_query = "@".into(); self.command_selected = 0; }
                 "palette" => { self.command_palette = true; self.command_query = ">".into(); self.command_selected = 0; }
+                "declaration" | "type-definition" | "implementations" => self.go_to_definition(),
+                "call-hierarchy" => self.find_references(),
+                "change-all" => { self.select_all_occurrences_pending = true; }
+                "refactor" => self.open_symbol_rename(),
+                "cut" => self.editor_copy_selection(true),
+                "copy" => self.editor_copy_selection(false),
+                "paste" => self.editor_paste(),
+                "add-to-chat" | "inline-chat" | "explain" | "fix" | "code-review" => { self.chat_visible = true; }
                 _ => {}
             }
         }

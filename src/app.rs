@@ -7418,11 +7418,10 @@ impl VSCodeClone {
             if ui.input(|i| i.pointer.hover_pos().is_some_and(|pos| list_rect.contains(pos))) {
                 let delta = ui.input(|i| i.smooth_scroll_delta.y);
                 if delta.abs() > 0.0 {
-                    self.search_scroll = (self.search_scroll - delta).clamp(0.0, max_scroll);
+                    self.search_scroll -= delta;
                 }
-            } else {
-                self.search_scroll = self.search_scroll.clamp(0.0, max_scroll);
             }
+            self.search_scroll = self.search_scroll.clamp(0.0, max_scroll);
             let lp = ui.painter().with_clip_rect(list_rect.intersect(ui.clip_rect()));
             result_y = list_rect.top() - self.search_scroll;
             let mut current_file: Option<PathBuf> = None;

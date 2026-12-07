@@ -14334,7 +14334,9 @@ impl VSCodeClone {
         let width = 650.0_f32.min(root.width() - 180.0);
         let row_count = results.len().min(9).max(1) as f32;
         let height = 44.0 + row_count * 21.0 + 10.0;
-        let rect = Rect::from_min_size(Pos2::new(root.center().x - width * 0.5, root.top() + 105.0), Vec2::new(width, height));
+        let anchor_y = self.editor_cursor_pos.map(|pos| pos.y + 22.0).unwrap_or(root.top() + 105.0);
+        let top_y = anchor_y.min(root.bottom() - height - 10.0).max(root.top() + 40.0);
+        let rect = Rect::from_min_size(Pos2::new(root.center().x - width * 0.5, top_y), Vec2::new(width, height));
         let p = ui.painter().clone();
         p.rect_filled(rect, CornerRadius::same(5), Color32::from_rgb(0x1e, 0x1f, 0x20));
         p.rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, ACCENT()), StrokeKind::Inside);

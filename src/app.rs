@@ -13490,9 +13490,18 @@ impl VSCodeClone {
                     p.text(row.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, label, font(11.5), if key_only { FG_BRIGHT() } else { FG() });
                 } else {
                     let (language, ident) = languages[index - 4];
-                    p.text(row.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, language, font(11.5), FG());
+                    let icon_ext = match ident {
+                        "shellscript" => "sh", "cpp" => "cpp", "csharp" => "cs", "fsharp" => "fs",
+                        "javascriptreact" => "jsx", "typescriptreact" => "tsx", "objective-c" => "m",
+                        "plaintext" => "txt", "jsonc" => "jsonc", "dockercompose" => "yml",
+                        "snippets" => "code-snippets", "code-text-binary" => "bin",
+                        other => other,
+                    };
+                    let (icon_glyph, icon_color) = file_icon(&format!("x.{icon_ext}"));
+                    p.text(row.left_center() + Vec2::new(13.0, 0.0), Align2::CENTER_CENTER, icon_glyph.to_string(), font(12.0), icon_color);
+                    p.text(row.left_center() + Vec2::new(26.0, 0.0), Align2::LEFT_CENTER, language, font(11.5), FG());
                     let name_w = ui.fonts_mut(|f| f.layout_no_wrap((*language).to_string(), font(11.5), FG()).size().x);
-                    p.text(row.left_center() + Vec2::new(8.0 + name_w + 6.0, 0.0), Align2::LEFT_CENTER, format!("({ident})"), font(10.5), FG_DIM());
+                    p.text(row.left_center() + Vec2::new(26.0 + name_w + 6.0, 0.0), Align2::LEFT_CENTER, format!("({ident})"), font(10.5), FG_DIM());
                 }
                 if response.clicked() {
                     if index < 4 { selected = Some(None); } else { selected = Some(Some(languages[index - 4].0.to_string())); }

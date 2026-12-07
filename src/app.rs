@@ -7987,6 +7987,11 @@ impl VSCodeClone {
             let ruler_x = lane.right() - 7.0;
             let ruler_line_total = self.tabs.get(self.active_tab).map(|tab| editor_line_count(&tab.content)).unwrap_or(1).max(1) as f32;
             let ruler_y = |line: usize| crumb_rect.bottom() + (line as f32 / ruler_line_total) * (rect.bottom() - crumb_rect.bottom());
+            if self.find_visible && !self.find_query.is_empty() {
+                for (line, _, _) in self.find_matches_detailed() {
+                    p.rect_filled(Rect::from_min_size(Pos2::new(ruler_x, ruler_y(line)), Vec2::new(5.0, 2.0)), CornerRadius::ZERO, Color32::from_rgba_unmultiplied(0xff, 0xcc, 0x66, 170));
+                }
+            }
             if let Some(path) = self.tabs.get(self.active_tab).and_then(|tab| tab.path.clone()) {
                 for diagnostics in [&self.lsp_diagnostics, &self.extension_diagnostics].into_iter().filter_map(|source| source.get(&path)) {
                     for (line, _, _, _, _, severity) in diagnostics {

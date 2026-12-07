@@ -217,7 +217,7 @@ def compose(ref_img, clone_img, output, caption):
 
 
 def open_file(name):
-    return [("click", (700, 220)), ("key", "ctrl+p"), ("type", name), ("key", "Return"), ("sleep", 0.65)]
+    return [("click", (700, 220)), ("key", "ctrl+p"), ("sleep", 0.6), ("type", name), ("sleep", 0.45), ("key", "Return"), ("sleep", 0.65)]
 
 SCENARIOS = [
     ("welcome", "Welcome page and Copilot enrollment", [("key", "ctrl+shift+p"), ("type", "welcome"), ("key", "Return"), ("sleep", 1.0)]),

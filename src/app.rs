@@ -7434,15 +7434,26 @@ impl VSCodeClone {
                 let query_lower = query.to_lowercase();
                 let preview = if trimmed_line.chars().count() > 30 {
                     if let Some(hit) = full_lower.find(&query_lower) {
-                        let char_hit = trimmed_line[..hit].chars().count();
+                        let char_hit = full_lower[..hit].chars().count();
                         let start_char = char_hit.saturating_sub(6);
                         trimmed_line.chars().skip(start_char).take(30).collect::<String>()
                     } else { trimmed_line.chars().take(30).collect() }
                 } else { trimmed_line.to_string() };
-                let mut text_x = rr.left() + 62.0;
-                let match_at = if query.is_empty() { None } else { preview.to_lowercase().find(&query.to_lowercase()) };
-                if let Some(start) = match_at {
-                    let end = start + query.len().min(preview.len() - start);
+                let text_x = rr.left() + 62.0;
+                let preview_lower = preview.to_lowercase();
+                let match_span = if query_lower.is_empty() {
+                    None
+                } else {
+                    preview_lower.find(&query_lower).and_then(|start| {
+                        let end = start + query_lower.len();
+                        if end <= preview.len() && preview.is_char_boundary(start) && preview.is_char_boundary(end) {
+                            Some((start, end))
+                        } else {
+                            None
+                        }
+                    })
+                };
+                if let Some((start, end)) = match_span {
                     let before = &preview[..start];
                     let hit = &preview[start..end];
                     let after = &preview[end..];
@@ -7451,10 +7462,10 @@ impl VSCodeClone {
                     let hit_w = p.layout_no_wrap(hit.to_string(), bold(11.5), FG_BRIGHT()).size().x;
                     let hit_rect = Rect::from_min_size(Pos2::new(text_x + before_w - 1.0, rr.top() + 2.0), Vec2::new(hit_w + 2.0, rr.height() - 4.0));
                     p.rect_filled(hit_rect, CornerRadius::same(2), Color32::from_rgba_unmultiplied(0xff, 0xcc, 0x66, 40));
-                    p.text(Pos2::new(text_x + before_w, rr.center().y), Align2::LEFT_CENTER, hit, bold(13.0), FG_BRIGHT());
-                    p.text(Pos2::new(text_x + before_w + hit_w, rr.center().y), Align2::LEFT_CENTER, after, font(13.0), FG());
+                    p.text(Pos2::new(text_x + before_w, rr.center().y), Align2::LEFT_CENTER, hit, bold(11.5), FG_BRIGHT());
+                    p.text(Pos2::new(text_x + before_w + hit_w, rr.center().y), Align2::LEFT_CENTER, after, font(11.5), FG());
                 } else {
-                    p.text(Pos2::new(text_x, rr.center().y), Align2::LEFT_CENTER, preview, font(13.0), FG());
+                    p.text(Pos2::new(text_x, rr.center().y), Align2::LEFT_CENTER, preview, font(11.5), FG());
                 }
                 if response.clicked() {
                     self.open_file(path.clone());

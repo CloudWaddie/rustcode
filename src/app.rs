@@ -14694,7 +14694,7 @@ impl VSCodeClone {
             }
         } else if query.starts_with('#') {
             let symbol_query = query.trim_start_matches('#').trim().to_string();
-            if !symbol_query.is_empty() && self.lsp_workspace_symbol_query != symbol_query && self.lsp_workspace_symbol_request.is_none() {
+            if self.lsp_workspace_symbol_query != symbol_query && self.lsp_workspace_symbol_request.is_none() {
                 if let Some(lsp) = &mut self.lsp {
                     if let Some(id) = lsp.workspace_symbols(&symbol_query) {
                         self.lsp_workspace_symbol_request = Some((id, symbol_query.clone()));
@@ -14705,6 +14705,29 @@ impl VSCodeClone {
                 let relative = path.strip_prefix(&self.workspace).unwrap_or(path).to_string_lossy();
                 let kind_label = match kind { 5 | 23 => "Struct", 6 | 12 => "Function", 10 | 22 => "Enum", 11 => "Interface", 14 => "Constant", _ => "Symbol" };
                 entries.push((format!("{name}  —  {kind_label}  {relative}:{}", line + 1), format!("symbol:{line}:{col}:{}", path.display())));
+            }
+            if entries.is_empty() && self.lsp_workspace_symbol_request.is_none() {
+                let query_lower = symbol_query.to_lowercase();
+                for path in self.workspace_files() {
+                    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+                    if !matches!(ext, "rs" | "py" | "js" | "ts" | "c" | "cpp" | "h" | "go" | "java") { continue; }
+                    let Ok(content) = fs::read_to_string(&path) else { continue; };
+                    for (index, text) in content.lines().enumerate() {
+                        let trimmed = text.trim_start();
+                        let parsed: Option<(&str, &str)> = if let Some(rest) = trimmed.strip_prefix("fn ") { rest.split(|c: char| !c.is_alphanumeric() && c != '_').next().map(|n| (n, "Function")) }
+                            else if let Some(rest) = trimmed.strip_prefix("pub fn ") { rest.split(|c: char| !c.is_alphanumeric() && c != '_').next().map(|n| (n, "Function")) }
+                            else if let Some(rest) = trimmed.strip_prefix("struct ").or_else(|| trimmed.strip_prefix("pub struct ")) { rest.split(|c: char| !c.is_alphanumeric() && c != '_').next().map(|n| (n, "Struct")) }
+                            else if let Some(rest) = trimmed.strip_prefix("def ") { rest.split(|c: char| !c.is_alphanumeric() && c != '_').next().map(|n| (n, "Function")) }
+                            else if let Some(rest) = trimmed.strip_prefix("class ") { rest.split(|c: char| !c.is_alphanumeric() && c != '_').next().map(|n| (n, "Struct")) }
+                            else { None };
+                        if let Some((name, kind)) = parsed {
+                            if !name.is_empty() && (query_lower.is_empty() || name.to_lowercase().contains(&query_lower)) {
+                                let relative = path.strip_prefix(&self.workspace).unwrap_or(&path).to_string_lossy();
+                                entries.push((format!("{name}  —  {kind}  {relative}:{}", index + 1), format!("symbol:{index}:0:{}", path.display())));
+                            }
+                        }
+                    }
+                }
             }
         } else if !query.starts_with(':') {
             let mut paths = Vec::new();

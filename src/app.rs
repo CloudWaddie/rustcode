@@ -7984,6 +7984,31 @@ impl VSCodeClone {
         let lane = Rect::from_min_max(Pos2::new(lane_left, rect.top()), Pos2::new(rect.right(), rect.bottom()));
         p.rect_filled(lane, CornerRadius::ZERO, BG());
         vline(&p, rect, lane.left(), BORDER());
+        if show_editor_chrome {
+            let ruler_x = lane.right() - 7.0;
+            let ruler_line_total = self.tabs.get(self.active_tab).map(|tab| editor_line_count(&tab.content)).unwrap_or(1).max(1) as f32;
+            let ruler_y = |line: usize| crumb_rect.bottom() + (line as f32 / ruler_line_total) * (rect.bottom() - crumb_rect.bottom());
+            if let Some(path) = self.tabs.get(self.active_tab).and_then(|tab| tab.path.clone()) {
+                for diagnostics in [&self.lsp_diagnostics, &self.extension_diagnostics].into_iter().filter_map(|source| source.get(&path)) {
+                    for (line, _, _, _, _, severity) in diagnostics {
+                        let color = if *severity == 1 { Color32::from_rgb(0xe5, 0x14, 0x28) } else { Color32::from_rgb(0xe5, 0xba, 0x7d) };
+                        p.rect_filled(Rect::from_min_size(Pos2::new(ruler_x, ruler_y(*line)), Vec2::new(5.0, 2.5)), CornerRadius::ZERO, color);
+                    }
+                }
+                if let Some(relative) = path.strip_prefix(&self.workspace).ok().map(|p| p.to_path_buf()) {
+                    if let Some(diff) = self.git_diff_cache.get(&relative) {
+                        for (line, kind) in diff {
+                            let color = match *kind {
+                                'a' => Color32::from_rgb(0x58, 0x73, 0x41),
+                                'm' => Color32::from_rgb(0x1b, 0x81, 0xa8),
+                                _ => Color32::from_rgb(0x9c, 0x6a, 0x30),
+                            };
+                            p.rect_filled(Rect::from_min_size(Pos2::new(ruler_x, ruler_y(*line)), Vec2::new(5.0, 2.0)), CornerRadius::ZERO, color);
+                        }
+                    }
+                }
+            }
+        }
         if self.find_visible {
             self.draw_find_widget(ui, crumb_rect, rect);
         }

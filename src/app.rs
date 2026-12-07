@@ -7874,8 +7874,20 @@ impl VSCodeClone {
             ];
             for (index, (label, keys)) in hints.iter().enumerate() {
                 let hy = center.y + 20.0 + index as f32 * 21.0;
-                p.text(Pos2::new(center.x - 112.0, hy), Align2::LEFT_CENTER, *label, font(11.5), Color32::from_white_alpha(70));
+                let hint_rect = Rect::from_min_size(Pos2::new(center.x - 116.0, hy - 9.0), Vec2::new(280.0, 18.0));
+                let response = Self::hover_response(ui, hint_rect, &format!("watermark-hint-{index}"));
+                let hovered = response.hovered();
+                p.text(Pos2::new(center.x - 112.0, hy), Align2::LEFT_CENTER, *label, font(11.5), Color32::from_white_alpha(if hovered { 110 } else { 70 }));
                 p.text(Pos2::new(center.x + 40.0, hy), Align2::LEFT_CENTER, *keys, font(11.5), Color32::from_white_alpha(48));
+                if response.clicked() {
+                    match index {
+                        0 => self.chat_visible = true,
+                        1 => { self.command_palette = true; self.command_query = ">".into(); self.command_selected = 0; }
+                        2 => { self.command_palette = true; self.command_query.clear(); self.command_selected = 0; }
+                        3 => self.start_debugging(),
+                        _ => { self.panel_visible = true; self.bottom_tab = 3; }
+                    }
+                }
             }
         } else if self.tabs.get(self.active_tab).map(|t| t.welcome).unwrap_or(false) {
             self.draw_welcome(ui, editor_body);

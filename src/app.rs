@@ -7866,7 +7866,18 @@ impl VSCodeClone {
         } else if self.tabs.is_empty() {
             let center = editor_body.center();
             p.text(center + Vec2::new(0.0, -32.0), Align2::CENTER_CENTER, icons::VSCODE.to_string(), font(58.0), Color32::from_white_alpha(10));
-            p.text(center + Vec2::new(0.0, 34.0), Align2::CENTER_CENTER, "Drop a file here or press Ctrl+P to open a file", font(12.0), Color32::from_white_alpha(38));
+            let hints = [
+                ("Open Chat", "Ctrl + Alt + I"),
+                ("Show All Commands", "Ctrl + Shift + P"),
+                ("Go to File", "Ctrl + P"),
+                ("Start Debugging", "F5"),
+                ("Open Terminal", "Ctrl + `"),
+            ];
+            for (index, (label, keys)) in hints.iter().enumerate() {
+                let hy = center.y + 20.0 + index as f32 * 21.0;
+                p.text(Pos2::new(center.x - 112.0, hy), Align2::LEFT_CENTER, *label, font(11.5), Color32::from_white_alpha(70));
+                p.text(Pos2::new(center.x + 40.0, hy), Align2::LEFT_CENTER, *keys, font(11.5), Color32::from_white_alpha(48));
+            }
         } else if self.tabs.get(self.active_tab).map(|t| t.welcome).unwrap_or(false) {
             self.draw_welcome(ui, editor_body);
         } else if settings_tab {

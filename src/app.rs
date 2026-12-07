@@ -2190,6 +2190,8 @@ pub struct VSCodeClone {
     marker_nav_open: bool,
     marker_nav_index: usize,
     extensions_collapsed: HashSet<String>,
+    output_channel: usize,
+    output_scroll: f32,
     rename_symbol_open: bool,
     editor_cursor_pos: Option<Pos2>,
     rename_symbol_name: String,
@@ -2691,6 +2693,8 @@ impl VSCodeClone {
             marker_nav_open: false,
             marker_nav_index: 0,
             extensions_collapsed: HashSet::new(),
+            output_channel: 0,
+            output_scroll: 0.0,
             rename_symbol_open: false,
             editor_cursor_pos: None,
             rename_symbol_name: String::new(),
@@ -12834,17 +12838,78 @@ impl VSCodeClone {
                         self.editor_scroll_target = Some((line as f32 * editor_line_height() - 95.0).max(0.0));
                     }
                 }
+            } else if self.bottom_tab == 1 {
+                // Output panel: channel selector + clear button + clipped scrollable monospace log
+                let channels = ["All", "Tasks", "Extension Host", "Git", "Language Server"];
+                let sel_ch = self.output_channel % channels.len();
+                let ch_rect = Rect::from_min_size(Pos2::new(rect.right() - 230.0, rect.top() + 7.0), Vec2::new(138.0, 20.0));
+                let ch_resp = Self::hover_response(ui, ch_rect, "output-channel-select");
+                p.rect_filled(ch_rect, CornerRadius::same(3), PANEL_ALT());
+                p.rect_stroke(ch_rect, CornerRadius::same(3), Stroke::new(1.0, INPUT_BORDER()), StrokeKind::Inside);
+                p.text(ch_rect.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, channels[sel_ch], font(10.5), FG());
+                p.text(ch_rect.right_center() + Vec2::new(-10.0, 0.0), Align2::CENTER_CENTER, icons::CHEVRON_DOWN.to_string(), font(10.0), FG_DIM());
+                if ch_resp.clicked() { self.output_channel = (self.output_channel + 1) % channels.len(); }
+                let clear_r = Rect::from_center_size(Pos2::new(rect.right() - 74.0, rect.top() + 17.0), Vec2::splat(20.0));
+                if Self::draw_icon_button_sized(ui, clear_r, icons::CLEAR_ALL, "output-clear-btn", false, 12.0) {
+                    self.output_log.clear();
+                }
+                let filtered: Vec<&String> = self.output_log.iter().filter(|line| {
+                    let l = line.to_lowercase();
+                    match sel_ch {
+                        1 => l.contains("task") || l.contains("cargo") || l.contains("build"),
+                        2 => l.contains("ext") || l.contains("plugin"),
+                        3 => l.contains("git") || l.contains("commit") || l.contains("branch"),
+                        4 => l.contains("lsp") || l.contains("analyzer") || l.contains("diagnostic"),
+                        _ => true,
+                    }
+                }).collect();
+                let op = ui.painter().with_clip_rect(body.intersect(ui.clip_rect()));
+                if filtered.is_empty() {
+                    op.text(body.left_top() + Vec2::new(18.0, 12.0), Align2::LEFT_TOP, format!("No output in \"{}\" channel.", channels[sel_ch]), font(11.5), FG_DIM());
+                } else {
+                    let line_h = 18.0;
+                    let total_h = filtered.len() as f32 * line_h + 12.0;
+                    let max_scroll = (total_h - body.height()).max(0.0);
+                    if ui.input(|i| i.pointer.hover_pos().is_some_and(|pos| body.contains(pos))) {
+                        let d = ui.input(|i| i.smooth_scroll_delta.y);
+                        if d.abs() > 0.0 { self.output_scroll -= d; }
+                    }
+                    self.output_scroll = self.output_scroll.clamp(0.0, max_scroll);
+                    let mut y = body.top() + 6.0 - self.output_scroll;
+                    for (idx, line) in filtered.iter().enumerate() {
+                        if y + line_h >= body.top() && y <= body.bottom() {
+                            op.text(Pos2::new(body.left() + 34.0, y + line_h * 0.5), Align2::RIGHT_CENTER, format!("{}", idx + 1), mono(10.5), FG_DISABLED());
+                            let low = line.to_lowercase();
+                            let col = if low.contains("error") || low.contains("failed") {
+                                Color32::from_rgb(0xf4, 0x87, 0x71)
+                            } else if low.contains("warn") {
+                                Color32::from_rgb(0xcc, 0xa7, 0x00)
+                            } else { FG() };
+                            op.text(Pos2::new(body.left() + 44.0, y + line_h * 0.5), Align2::LEFT_CENTER, line.as_str(), mono(11.5), col);
+                        }
+                        y += line_h;
+                    }
+                }
+            } else if self.bottom_tab == 2 {
+                let dp = ui.painter().with_clip_rect(body.intersect(ui.clip_rect()));
+                if self.output_log.is_empty() {
+                    let msg = if self.debug_active { "Debug session is active. Evaluate expressions below." } else { "Start a debug session to evaluate expressions." };
+                    dp.text(body.left_top() + Vec2::new(18.0, 12.0), Align2::LEFT_TOP, msg, mono(11.5), FG_DIM());
+                } else {
+                    let mut y = body.top() + 8.0;
+                    for line in self.output_log.iter().rev().take(12).rev() {
+                        dp.text(Pos2::new(body.left() + 18.0, y), Align2::LEFT_TOP, line.as_str(), mono(11.5), FG());
+                        y += 18.0;
+                    }
+                }
             } else {
-                let body_text = match self.bottom_tab {
-                    1 => self.output_log.iter().rev().take(8).rev().cloned().collect::<Vec<_>>().join("\n"),
-                    2 => if self.output_log.is_empty() {
-                        if self.debug_active { "Debug session is active. Evaluate expressions below.".to_string() } else { "Start a debug session to evaluate expressions.".to_string() }
-                    } else {
-                        self.output_log.iter().rev().take(8).rev().cloned().collect::<Vec<_>>().join("\n")
-                    },
-                    _ => "No ports are currently forwarded.".to_string(),
-                };
-                p.text(body.left_top() + Vec2::new(18.0, 8.0), Align2::LEFT_TOP, body_text, mono(11.5), FG_DIM());
+                // Ports view
+                let pp = ui.painter().with_clip_rect(body.intersect(ui.clip_rect()));
+                pp.text(body.left_top() + Vec2::new(18.0, 14.0), Align2::LEFT_CENTER, "No forwarded ports. Forward a port to access your running services locally.", font(11.5), FG_DIM());
+                let btn = Rect::from_min_size(body.left_top() + Vec2::new(18.0, 32.0), Vec2::new(118.0, 26.0));
+                if Self::text_button(ui, btn, "Forward a Port", "ports-forward-btn", true) {
+                    self.notify("Port forwarding requires a remote tunnel or container session");
+                }
             }
         }
     }

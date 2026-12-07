@@ -31,6 +31,11 @@ markdown-preview	Markdown preview	docs/gallery/markdown-preview.png
 split-editor	Split editor groups	docs/gallery/split-editor.png
 autocomplete	IntelliSense completion popup	docs/gallery/autocomplete.png
 file-menu	File menu dropdown	docs/gallery/file-menu.png
+edit-menu	Edit menu dropdown	docs/gallery/edit-menu.png
+selection-menu	Selection menu dropdown	docs/gallery/selection-menu.png
+view-menu	View menu dropdown	docs/gallery/view-menu.png
+go-menu	Go menu dropdown	docs/gallery/go-menu.png
+run-menu	Run menu dropdown	docs/gallery/run-menu.png
 editor-context-menu	Editor context menu	docs/gallery/editor-context-menu.png
 language-menu	Language mode selector	docs/gallery/language-menu.png
 editor-selection	Editor selection and line highlight	docs/gallery/editor-selection.png

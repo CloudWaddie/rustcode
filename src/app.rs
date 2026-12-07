@@ -5103,7 +5103,6 @@ impl VSCodeClone {
         self.draw_rename_dialog(ui, rect);
         self.draw_symbol_rename(ui, rect);
         self.draw_code_actions(ui, rect);
-        self.draw_editor_menu(ui, rect);
         self.draw_peek_definition(ui, rect);
         self.draw_color_picker(ui, rect);
         self.draw_breadcrumb_file_menu(ui, rect);
@@ -9510,9 +9509,7 @@ impl VSCodeClone {
                 let mut output = scroll_output.inner;
                 if output.response.changed() { self.last_edit_at = Some(std::time::Instant::now()); tab.preview = false; }
                 if output.response.clicked() && ui.input(|i| i.modifiers.ctrl) && clicked_editor_link.is_none() { self.pending_go_definition = true; }
-                if output.response.secondary_clicked() {
-                    self.editor_menu = ui.input(|i| i.pointer.interact_pos());
-                }
+
                 if output.response.clicked() && !ui.input(|i| i.modifiers.ctrl || i.modifiers.alt) {
                     tab.extra_cursors.clear();
                     tab.extra_selections.clear();
@@ -13188,89 +13185,6 @@ impl VSCodeClone {
             if let Some(pointer) = ui.input(|i| i.pointer.interact_pos()) {
                 if !rect.contains(pointer) { self.breadcrumb_file_menu = None; }
             }
-        }
-    }
-
-    fn draw_editor_menu(&mut self, ui: &mut Ui, _root: Rect) {
-        let Some(pos) = self.editor_menu else { return; };
-        let entries: [(&str, &str, &str); 22] = [
-            ("Go to Definition", "definition", "F12"),
-            ("Go to Declaration", "definition", ""),
-            ("Go to Type Definition", "type-definition", ""),
-            ("Go to Implementations", "implementation", "Ctrl+F12"),
-            ("Go to References", "references", "Shift+F12"),
-            ("Peek", "definition", ""),
-            ("-sep-", "", ""),
-            ("Find All References", "references", "Shift+Alt+F12"),
-            ("Find All Implementations", "implementation", ""),
-            ("Show Call Hierarchy", "references", "Shift+Alt+H"),
-            ("-sep-", "", ""),
-            ("Rename Symbol", "rename", "F2"),
-            ("Change All Occurrences", "select-occurrences", "Ctrl+F2"),
-            ("Format Document", "format", "Ctrl+Shift+I"),
-            ("Refactor...", "code-action", "Ctrl+Shift+R"),
-            ("-sep-", "", ""),
-            ("Cut", "cut", "Ctrl+X"),
-            ("Copy", "copy", "Ctrl+C"),
-            ("Paste", "paste", "Ctrl+V"),
-            ("-sep-", "", ""),
-            ("Command Palette...", "palette", "Ctrl+Shift+P"),
-            ("-sep-", "", ""),
-        ];
-        // drop trailing separator
-        let entries = &entries[..entries.len() - 1];
-        let width = 235.0;
-        let mut row_count = 0.0f32;
-        for (label, _, _) in entries.iter() { row_count += if *label == "-sep-" { 0.5 } else { 1.0 }; }
-        let height = row_count * 22.0 + 10.0;
-        let rect = Rect::from_min_size(pos, Vec2::new(width, height));
-        let p = ui.painter().clone();
-        p.rect_filled(rect, CornerRadius::same(5), PANEL_ALT());
-        p.rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
-        let mut action = None;
-        let mut row_y = rect.top() + 5.0;
-        for (label, id, keybinding) in entries.iter() {
-            if *label == "-sep-" {
-                p.line_segment([Pos2::new(rect.left() + 10.0, row_y + 5.0), Pos2::new(rect.right() - 10.0, row_y + 5.0)], Stroke::new(1.0, BORDER()));
-                row_y += 11.0;
-                continue;
-            }
-            let row = Rect::from_min_size(Pos2::new(rect.left() + 2.0, row_y), Vec2::new(rect.width() - 4.0, 21.0));
-            let response = Self::hover_response(ui, row, &format!("editor-menu-{label}"));
-            Self::paint_hover(ui, &response, row, 3, 0x16);
-            p.text(row.left_center() + Vec2::new(9.0, 0.0), Align2::LEFT_CENTER, *label, font(11.5), FG());
-            p.text(row.right_center() + Vec2::new(-9.0, 0.0), Align2::RIGHT_CENTER, *keybinding, font(9.5), FG_DIM());
-            if response.clicked() { action = Some(*id); }
-            row_y += 22.0;
-        }
-        if ui.input(|i| i.key_pressed(Key::Escape)) { self.editor_menu = None; }
-        if ui.input(|i| i.pointer.any_click()) && !self.popup_opening_this_frame(ui.ctx()) {
-            if let Some(pointer) = ui.input(|i| i.pointer.interact_pos()) {
-                if !rect.contains(pointer) { self.editor_menu = None; }
-            }
-        }
-        if let Some(action) = action {
-            match action {
-                "definition" => self.go_to_definition(),
-                "references" => self.find_references(),
-                "implementation" => self.go_to_implementation(),
-                "type-definition" => self.go_to_type_definition(),
-                "rename" => self.open_symbol_rename(),
-                "code-action" => self.request_code_actions(),
-                "format" => self.format_active_document(),
-                "word-wrap" => { self.word_wrap = !self.word_wrap; self.save_user_settings(); },
-                "indent" => self.indent_active_line(true),
-                "outdent" => self.indent_active_line(false),
-                "comment" => self.toggle_active_line_comment(),
-                "delete" => self.delete_active_line(),
-                "cut" => self.editor_copy_selection(true),
-                "copy" => self.editor_copy_selection(false),
-                "paste" => self.editor_paste(),
-                "select-occurrences" => { self.select_all_occurrences_pending = true; },
-                "palette" => { self.command_palette = true; self.command_query = ">".into(); self.command_selected = 0; },
-                _ => {}
-            }
-            self.editor_menu = None;
         }
     }
 

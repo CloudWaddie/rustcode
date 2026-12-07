@@ -54,7 +54,7 @@ Measurements from this development machine (Ubuntu Linux, no GPU attached) with 
 | Process count | 9–11 | 1 | 8–10 fewer |
 | Cold start until window title appears | 5,335 ms | 184 ms | about 29× faster |
 
-Startup measurements are single-sample informal measurements on this machine. The VS Code measurement used a fresh `--user-data-dir` and a small copied workspace; rust-code implements far less functionality, so these comparisons demonstrate implementation footprint rather than equivalent-editor performance.
+Startup measurements are single-sample informal measurements on this machine. The VS Code measurement used a fresh `--user-data-dir` and a small copied workspace. rust-code implements the large majority of the visible workbench surface — editor with LSP IntelliSense (completions, hover, signature help, diagnostics, references/definition peek, rename, formatting, inlay hints, semantic tokens), an OSC-633 shell-integrated terminal with command decorations, debugging over DAP with breakpoints/stepping/variables/watch, Git source control with diff editor and merge conflict resolution, workspace search/replace, settings UI, extensions marketplace browsing/install, multi-cursor editing, split editor groups, and the command palette/quick open family — so these comparisons increasingly reflect equivalent-editor footprint rather than a thin shell.
 
 ## Releases and auto-update
 

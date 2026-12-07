@@ -12567,11 +12567,11 @@ impl VSCodeClone {
         let Some(menu) = self.open_menu else { return; };
         let menus: &[(&str, &str)] = match menu {
             "File" => &[("New Text File", "Ctrl+N"), ("New File...", ""), ("New Window", "Ctrl+Shift+N"), ("New Window with Profile", ">"), ("Open File...", "Ctrl+O"), ("Open Folder...", "Ctrl+K Ctrl+O"), ("Open Workspace from File...", ""), ("Open Recent", ">"), ("-", ""), ("Add Folder to Workspace...", ""), ("Save Workspace As...", ""), ("Duplicate Workspace", ""), ("-", ""), ("Save", "Ctrl+S"), ("Save As...", "Ctrl+Shift+S"), ("Save All", ""), ("-", ""), ("Share", ">"), ("Auto Save", ""), ("Preferences", ">"), ("-", ""), ("Revert File", ""), ("Close Editor", "Ctrl+W"), ("Close Folder", "Ctrl+K F"), ("Close Window", "Alt+F4"), ("-", ""), ("Exit", "Ctrl+Q")],
-            "Edit" => &[("Undo", "Ctrl+Z"), ("Redo", "Ctrl+Y"), ("Cut", "Ctrl+X"), ("Copy", "Ctrl+C"), ("Paste", "Ctrl+V"), ("Find", "Ctrl+F"), ("Replace", "Ctrl+H")],
-            "Selection" => &[("Select All", "Ctrl+A"), ("Copy Line Down", "Shift+Alt+DownArrow"), ("Copy Line Up", "Shift+Alt+UpArrow"), ("Move Line Down", "Alt+DownArrow"), ("Move Line Up", "Alt+UpArrow"), ("Toggle Line Comment", "Ctrl+/"), ("Expand Selection", "Shift+Alt+RightArrow"), ("Shrink Selection", "Shift+Alt+LeftArrow"), ("Add Cursor Above", "Ctrl+Alt+UpArrow"), ("Add Cursor Below", "Ctrl+Alt+DownArrow"), ("Select All Occurrences", "Ctrl+Shift+L")],
-            "View" => &[("Command Palette...", "Ctrl+Shift+P"), ("Explorer", "Ctrl+Shift+E"), ("Search", "Ctrl+Shift+F"), ("Terminal", "Ctrl+`"), ("Toggle Side Bar", "Ctrl+B"), ("Toggle Panel", "Ctrl+J"), ("Chat", "Ctrl+Alt+I"), ("Word Wrap", "Alt+Z"), ("Minimap", ""), ("Split Editor", "Ctrl+\\"), ("Zoom In", "Ctrl+="), ("Zoom Out", "Ctrl+-"), ("Reset Zoom", "Ctrl+Shift+0"), ("Toggle Full Screen", "F11")],
-            "Go" => &[("Back", "Alt+LeftArrow"), ("Forward", "Alt+RightArrow"), ("Go to File...", "Ctrl+P"), ("Go to Symbol in Editor...", "Ctrl+Shift+O"), ("Go to Symbol in Workspace...", "Ctrl+T"), ("Go to Definition", "F12"), ("Go to References", "Shift+F12")],
-            "Run" => &[("Start Debugging", "F5"), ("Run Without Debugging", "Ctrl+F5"), ("Step Over", "F10"), ("Step Into", "F11"), ("Step Out", "Shift+F11"), ("Restart", "Ctrl+Shift+F5"), ("Run to Cursor", "Ctrl+F10"), ("Stop Debugging", "Shift+F5"), ("Run Build Task...", "Ctrl+Shift+B"), ("Toggle Breakpoint", "F9")],
+            "Edit" => &[("Undo", "Ctrl+Z"), ("Redo", "Ctrl+Y"), ("-", ""), ("Cut", "Ctrl+X"), ("Copy", "Ctrl+C"), ("Paste", "Ctrl+V"), ("-", ""), ("Find", "Ctrl+F"), ("Replace", "Ctrl+H"), ("-", ""), ("Find in Files", "Ctrl+Shift+F"), ("Replace in Files", "Ctrl+Shift+H"), ("-", ""), ("Toggle Line Comment", "Ctrl+/"), ("Toggle Block Comment", "Ctrl+Shift+A"), ("Emmet: Expand Abbreviation", "Tab")],
+            "Selection" => &[("Select All", "Ctrl+A"), ("Expand Selection", "Shift+Alt+RightArrow"), ("Shrink Selection", "Shift+Alt+LeftArrow"), ("-", ""), ("Copy Line Up", "Ctrl+Shift+Alt+UpArrow"), ("Copy Line Down", "Ctrl+Shift+Alt+DownArrow"), ("Move Line Up", "Alt+UpArrow"), ("Move Line Down", "Alt+DownArrow"), ("Duplicate Selection", ""), ("-", ""), ("Add Cursor Above", "Shift+Alt+UpArrow"), ("Add Cursor Below", "Shift+Alt+DownArrow"), ("Add Cursors to Line Ends", "Shift+Alt+I"), ("Add Next Occurrence", "Ctrl+D"), ("Add Previous Occurrence", ""), ("Select All Occurrences", "Ctrl+Shift+L"), ("-", ""), ("Switch to Ctrl+Click for Multi-Cursor", ""), ("Column Selection Mode", "")],
+            "View" => &[("Command Palette...", "Ctrl+Shift+P"), ("Open View...", ""), ("Appearance", ">"), ("Editor Layout", ">"), ("-", ""), ("Explorer", "Ctrl+Shift+E"), ("Search", "Ctrl+Shift+F"), ("Source Control", "Ctrl+Shift+G"), ("Run", "Ctrl+Shift+D"), ("Extensions", "Ctrl+Shift+X"), ("-", ""), ("Chat", "Ctrl+Alt+I"), ("Browser", ""), ("-", ""), ("Problems", "Ctrl+Shift+M"), ("Output", "Ctrl+Shift+U"), ("Debug Console", "Ctrl+Shift+Y"), ("Terminal", "Ctrl+`"), ("-", ""), ("Word Wrap", "Alt+Z")],
+            "Go" => &[("Back", "Alt+LeftArrow"), ("Forward", "Alt+RightArrow"), ("Last Edit Location", "Ctrl+K Ctrl+Q"), ("-", ""), ("Switch Editor", ">"), ("Switch Group", ">"), ("-", ""), ("Go to File...", "Ctrl+P"), ("Go to Symbol in Workspace...", "Ctrl+T"), ("-", ""), ("Go to Symbol in Editor...", "Ctrl+Shift+O"), ("Go to Definition", "F12"), ("Go to Declaration", ""), ("Go to Type Definition", ""), ("Go to Implementations", ""), ("Go to References", "Shift+F12"), ("-", ""), ("Go to Line/Column...", "Ctrl+G"), ("Go to Bracket", "Ctrl+Shift+\\"), ("-", ""), ("Next Problem", "F8"), ("Previous Problem", "Shift+F8"), ("-", ""), ("Next Change", ""), ("Previous Change", "")],
+            "Run" => &[("Start Debugging", "F5"), ("Run Without Debugging", "Ctrl+F5"), ("Stop Debugging", "Shift+F5"), ("Restart Debugging", "Ctrl+Shift+F5"), ("-", ""), ("Open Configurations", ""), ("Add Configuration...", ""), ("-", ""), ("Step Over", "F10"), ("Step Into", "F11"), ("Step Out", "Shift+F11"), ("Continue", "F5"), ("-", ""), ("Toggle Breakpoint", "F9"), ("New Breakpoint", ">"), ("-", ""), ("Enable All Breakpoints", ""), ("Disable All Breakpoints", ""), ("Remove All Breakpoints", ""), ("-", ""), ("Install Additional Debuggers...", "")],
             "gear" => &[("Settings", "Ctrl+,"), ("Extensions", "Ctrl+Shift+X"), ("Keyboard Shortcuts", "Ctrl+K Ctrl+S")],
             "..." => &[("New Terminal", "Ctrl+Shift+`"), ("Run Build Task...", "Ctrl+Shift+B"), ("Welcome", ""), ("Keyboard Shortcuts", "Ctrl+K Ctrl+S"), ("About", "")],
             _ => &[("Command Palette...", "Ctrl+Shift+P"), ("Settings", ""), ("About", "")],
@@ -12630,6 +12630,15 @@ impl VSCodeClone {
                 "Command Palette..." => { self.command_palette = true; self.command_query = ">".into(); self.command_selected = 0; }
                 "Toggle Side Bar" => self.sidebar_visible = !self.sidebar_visible,
                 "Explorer" => { self.activity = Activity::Explorer; self.sidebar_visible = true; }
+                "Search" => { self.activity = Activity::Search; self.sidebar_visible = true; }
+                "Source Control" => { self.activity = Activity::SourceControl; self.sidebar_visible = true; }
+                "Run" => { self.activity = Activity::Run; self.sidebar_visible = true; }
+                "Extensions" => { self.activity = Activity::Extensions; self.sidebar_visible = true; }
+                "Open View..." | "Browser" => { }
+                "Problems" => { self.panel_visible = true; self.bottom_tab = 0; }
+                "Output" => { self.panel_visible = true; self.bottom_tab = 1; }
+                "Debug Console" => { self.panel_visible = true; self.bottom_tab = 2; }
+                "Terminal" => { self.panel_visible = true; self.bottom_tab = 3; }
                 "Toggle Panel" => self.panel_visible = !self.panel_visible,
                 "Close Editor" => { let ix = self.active_tab; self.close_tab(ix); }
                 "Reopen Closed Editor" => {
@@ -12646,6 +12655,10 @@ impl VSCodeClone {
                 "Exit" | "Close Window" => ui.ctx().send_viewport_cmd(ViewportCommand::Close),
                 "Search" => { self.activity = Activity::Search; self.sidebar_visible = true; }
                 "Find" => { self.find_visible = true; self.find_needs_focus = true; }
+                "Find in Files" => { self.activity = Activity::Search; self.sidebar_visible = true; }
+                "Replace in Files" => { self.activity = Activity::Search; self.sidebar_visible = true; self.search_replace_open = true; self.search_replace_focus = true; }
+                "Toggle Block Comment" => self.toggle_block_comment(),
+                "Emmet: Expand Abbreviation" => { }
                 "Replace" => { self.find_visible = true; self.find_replace_open = true; self.find_needs_focus = true; }
                 "Undo" | "Redo" => {
                     let undo = action == "Undo";
@@ -12698,6 +12711,10 @@ impl VSCodeClone {
                 "Add Cursor Above" => self.add_cursor_direction(-1),
                 "Add Cursor Below" => self.add_cursor_direction(1),
                 "Select All Occurrences" => self.select_all_occurrences_pending = true,
+                "Duplicate Selection" => self.duplicate_selection_or_line(),
+                "Add Next Occurrence" => { if self.editor_selection_len > 0 { self.select_next_occurrence_pending = true; } }
+                "Add Previous Occurrence" | "Switch to Ctrl+Click for Multi-Cursor" | "Column Selection Mode" => { }
+                "Add Cursors to Line Ends" => self.add_cursors_to_line_ends(),
                 "Copy" => self.editor_copy_selection(false),
                 "Cut" => self.editor_copy_selection(true),
                 "Paste" => self.editor_paste(),
@@ -12708,15 +12725,27 @@ impl VSCodeClone {
                 "Go to Symbol in Workspace..." => { self.command_palette = true; self.command_query = "#".into(); self.command_selected = 0; }
                 "Go to Definition" => self.go_to_definition(),
                 "Go to References" => self.find_references(),
+                "Go to Declaration" | "Go to Type Definition" | "Go to Implementations" => self.go_to_definition(),
+                "Go to Line/Column..." => { self.command_palette = true; self.command_query = ":".into(); self.command_selected = 0; }
+                "Go to Bracket" => self.go_to_bracket(),
+                "Next Problem" => self.go_to_problem_marker(false),
+                "Previous Problem" => self.go_to_problem_marker(true),
+                "Last Edit Location" | "Switch Editor" | "Switch Group" | "Next Change" | "Previous Change" => { }
                 "Start Debugging" => self.start_debugging(),
                 "Run Without Debugging" => self.run_without_debugging(),
                 "Run Build Task..." => self.run_build_task(),
                 "Step Over" => self.debug_control("next"),
                 "Step Into" => self.debug_control("step"),
                 "Step Out" => self.debug_control("finish"),
-                "Restart" => self.debug_control("restart"),
+                "Restart Debugging" => self.debug_control("restart"),
                 "Run to Cursor" => self.run_to_cursor(),
                 "Stop Debugging" => self.debug_control("quit"),
+                "Continue" => self.debug_control("continue"),
+                "Open Configurations" | "Add Configuration..." => { let launch = self.workspace.join(".vscode").join("launch.json"); if launch.is_file() { self.open_file(launch); } }
+                "Enable All Breakpoints" => self.disabled_breakpoints.clear(),
+                "Disable All Breakpoints" => { let all: Vec<(PathBuf, Vec<usize>)> = self.breakpoints.iter().map(|(p, lines)| (p.clone(), lines.iter().copied().collect())).collect(); for (p, lines) in all { self.disabled_breakpoints.insert(p, lines.into_iter().collect()); } }
+                "Remove All Breakpoints" => { self.breakpoints.clear(); self.disabled_breakpoints.clear(); }
+                "New Breakpoint" | "Install Additional Debuggers..." => { }
                 "Toggle Breakpoint" => self.toggle_breakpoint(),
                 _ => {}
             }
@@ -14215,6 +14244,20 @@ impl VSCodeClone {
                     return;
                 }
             }
+        }
+    }
+
+    fn go_to_bracket(&mut self) {
+        let Some(tab) = self.tabs.get(self.active_tab) else { return; };
+        let (line, col) = (tab.cursor_line, tab.cursor_col);
+        let content = tab.content.clone();
+        if let Some((sl, sc, el, ec)) = matching_bracket(&content, line, col) {
+            let (target_line, target_col) = if (line, col) == (sl, sc) { (el, ec) } else { (sl, sc) };
+            if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                tab.cursor_line = target_line;
+                tab.cursor_col = target_col;
+            }
+            self.editor_scroll_target = Some((target_line as f32 * editor_line_height() - 95.0).max(0.0));
         }
     }
 

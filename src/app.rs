@@ -1877,6 +1877,7 @@ pub struct VSCodeClone {
     tabs: Vec<EditorTab>,
     active_tab: usize,
     open_menu: Option<&'static str>,
+    menu_selected: usize,
     popup_open_frame: u64,
     command_palette: bool,
     confirm_close: Option<usize>,
@@ -2367,6 +2368,7 @@ impl VSCodeClone {
             tabs: vec![EditorTab::welcome()],
             active_tab: 0,
             open_menu: None,
+            menu_selected: 0,
             popup_open_frame: 0,
             command_palette: false,
             confirm_close: None,
@@ -4928,6 +4930,24 @@ impl VSCodeClone {
             self.command_query = if palette_command_mode { ">".into() } else { String::new() };
         }
         if let Some(menu) = menu_mnemonic { self.open_menu = Some(menu); self.mark_popup_open(ctx); }
+        if self.open_menu.is_some() {
+            let menu_order = ["File", "Edit", "Selection", "View", "Go", "Run", "..."];
+            let mut nav = 0i32;
+            ctx.input(|input| {
+                if input.key_pressed(Key::ArrowRight) { nav = 1; }
+                if input.key_pressed(Key::ArrowLeft) { nav = -1; }
+            });
+            if nav != 0 {
+                if let Some(current) = self.open_menu {
+                    if let Some(index) = menu_order.iter().position(|name| *name == current) {
+                        let next = (index as i32 + nav).rem_euclid(menu_order.len() as i32) as usize;
+                        self.open_menu = Some(menu_order[next]);
+                        self.menu_selected = 0;
+                        self.mark_popup_open(ctx);
+                    }
+                }
+            }
+        }
         if chord_k { self.ctrl_k_at = Some(std::time::Instant::now()); }
         if swallow_chord_text {
             ctx.input_mut(|i| i.events.retain(|event| !matches!(event, egui::Event::Text(text) if text.len() == 1 && !text.chars().next().unwrap().is_control())));
@@ -5255,6 +5275,7 @@ impl VSCodeClone {
             p.text(Pos2::new(item.center().x, item.center().y - 1.5), Align2::CENTER_CENTER, name, font(11.5), if open { FG() } else { FG_DIM() });
             if response.clicked() {
                 self.open_menu = if open { None } else { Some(name) };
+                self.menu_selected = 0;
                 if self.open_menu.is_some() { self.mark_popup_open(ui.ctx()); }
             }
         }
@@ -12599,6 +12620,14 @@ impl VSCodeClone {
         p.rect_stroke(rect, CornerRadius::same(4), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
         let mut clicked_action = None;
         let mut submenu_host: Option<(&str, Rect)> = None;
+        let actionable: usize = menus.iter().filter(|(label, _)| *label != "-").count();
+        let mut activated = false;
+        ui.input(|input| {
+            if input.key_pressed(Key::ArrowDown) { self.menu_selected = (self.menu_selected + 1) % actionable.max(1); }
+            if input.key_pressed(Key::ArrowUp) { self.menu_selected = (self.menu_selected + actionable.max(1) - 1) % actionable.max(1); }
+            if input.key_pressed(Key::Enter) { activated = true; }
+        });
+        let mut action_index = 0usize;
         let mut item_y = rect.top() + 6.0;
         for (label, keys) in menus.iter() {
             let row_h = if *label == "-" { 11.0 } else { 23.0 };
@@ -12610,6 +12639,12 @@ impl VSCodeClone {
             }
             let response = Self::hover_response(ui, rr, &format!("menu-item-{label}"));
             Self::paint_hover(ui, &response, rr, 3, 0x16);
+            let this_index = action_index;
+            action_index += 1;
+            if this_index == self.menu_selected {
+                p.rect_filled(rr, CornerRadius::same(3), Color32::from_white_alpha(0x16));
+                if activated { clicked_action = Some((*label).to_string()); activated = false; }
+            }
             let auto_save_on = *label == "Auto Save" && self.auto_save;
             if auto_save_on { p.text(rr.left_center() + Vec2::new(2.0, 0.0), Align2::LEFT_CENTER, icons::CHECK.to_string(), font(10.0), FG()); }
             let disabled = match *label {

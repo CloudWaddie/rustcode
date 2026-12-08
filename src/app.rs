@@ -2196,6 +2196,12 @@ pub struct VSCodeClone {
     diff_hide_unchanged: bool,
     snippet_tab_stops: Vec<(usize, usize)>,
     snippet_tab_index: usize,
+    ghost_text: Option<(usize, usize, String)>,
+    hierarchy_open: bool,
+    hierarchy_kind: String,
+    hierarchy_symbol: String,
+    hierarchy_outgoing: bool,
+    hierarchy_items: Vec<(String, PathBuf, usize, String)>,
     rename_symbol_open: bool,
     editor_cursor_pos: Option<Pos2>,
     rename_symbol_name: String,
@@ -2778,6 +2784,12 @@ impl VSCodeClone {
             diff_hide_unchanged: false,
             snippet_tab_stops: Vec::new(),
             snippet_tab_index: 0,
+            ghost_text: None,
+            hierarchy_open: false,
+            hierarchy_kind: "call".into(),
+            hierarchy_symbol: String::new(),
+            hierarchy_outgoing: false,
+            hierarchy_items: Vec::new(),
             rename_symbol_open: false,
             editor_cursor_pos: None,
             rename_symbol_name: String::new(),
@@ -5395,6 +5407,7 @@ impl VSCodeClone {
         self.draw_peek_definition(ui, rect);
         self.draw_peek_references(ui, rect);
         self.draw_marker_navigation_widget(ui, rect);
+        self.draw_hierarchy_panel(ui, rect);
         self.draw_color_picker(ui, rect);
         self.draw_breadcrumb_file_menu(ui, rect);
         self.draw_tab_menu(ui, rect);
@@ -9707,11 +9720,60 @@ impl VSCodeClone {
         let mut line_number_select = None;
         let mut color_picker_click = None;
         let mut toggle_fold_line = None;
+        let mut ghost_accept: Option<(usize, String)> = None;
         for visual_line in 0..((rect.height() / editor_line_height()) as usize + 2) {
             let visual_index = first_line + visual_line;
             let Some(line) = visible_editor_lines.get(visual_index).copied() else { break; };
             let y = rect.top() + visual_line as f32 * editor_line_height() - line_scroll_remainder + editor_line_height() * 0.5;
             let active = line == cursor_line;
+            // Inline Completions (Ghost Text) on active cursor line
+            if active && !self.completion_open {
+                if let Some(line_str) = editor_lines.get(line) {
+                    let line_chars = line_str.chars().count();
+                    if cursor_col == line_chars && line_str.trim().len() >= 5 {
+                        let need_refresh = self.ghost_text.as_ref().map(|(gl, gc, _)| *gl != line || *gc != cursor_col).unwrap_or(true);
+                        if need_refresh {
+                            let trimmed_prefix = line_str.trim_start();
+                            let found = editor_lines.iter().enumerate()
+                                .filter(|(i, _)| *i != line)
+                                .find_map(|(_, other)| {
+                                    let ot = other.trim_start();
+                                    if ot.len() > trimmed_prefix.len() && ot.starts_with(trimmed_prefix) {
+                                        Some(ot[trimmed_prefix.len()..].to_string())
+                                    } else { None }
+                                });
+                            self.ghost_text = found.map(|s| (line, cursor_col, s));
+                        }
+                    } else if self.ghost_text.as_ref().is_some_and(|(gl, gc, _)| *gl != line || *gc != cursor_col) {
+                        self.ghost_text = None;
+                    }
+                    if let Some((gl, gc, ghost)) = self.ghost_text.clone() {
+                        if gl == line && gc == cursor_col && !ghost.is_empty() {
+                            let gx = text_rect.left() + cursor_col as f32 * indent_char_w;
+                            p.text(Pos2::new(gx, y), Align2::LEFT_CENTER, &ghost, editor_mono(), Color32::from_rgba_unmultiplied(0x9a, 0x9c, 0xa0, 128));
+                            let accept_full = ui.input(|i| i.key_pressed(Key::Tab) && !i.modifiers.shift && !i.modifiers.ctrl);
+                            let accept_word = ui.input(|i| i.key_pressed(Key::ArrowRight) && i.modifiers.ctrl);
+                            let dismiss = ui.input(|i| i.key_pressed(Key::Escape));
+                            if dismiss {
+                                self.ghost_text = None;
+                            } else if accept_full || accept_word {
+                                let insert = if accept_full {
+                                    ghost.clone()
+                                } else {
+                                    let mut end = 0;
+                                    for (idx, ch) in ghost.char_indices() {
+                                        if idx > 0 && !ch.is_alphanumeric() && ch != '_' { break; }
+                                        end = idx + ch.len_utf8();
+                                    }
+                                    ghost[..end.max(1).min(ghost.len())].to_string()
+                                };
+                                ghost_accept = Some((line, insert));
+                                self.ghost_text = None;
+                            }
+                        }
+                    }
+                }
+            }
             // Unicode Highlighter (VS Code unicodeHighlighter contrib): highlight invisible/ambiguous chars
             if let Some(line_str) = editor_lines.get(line) {
                 for (col_idx, ch) in line_str.chars().enumerate() {
@@ -9990,6 +10052,16 @@ impl VSCodeClone {
             }
         }
 
+        if let Some((gline, insert)) = ghost_accept {
+            if let Some(tab_mut) = self.tabs.get_mut(self.active_tab) {
+                let mut lines_v: Vec<String> = tab_mut.content.lines().map(|s| s.to_string()).collect();
+                if let Some(l) = lines_v.get_mut(gline) {
+                    l.push_str(&insert);
+                    tab_mut.cursor_col += insert.chars().count();
+                }
+                tab_mut.content = lines_v.join("\n");
+            }
+        }
         if let Some((line, folded)) = toggle_fold_line {
             if let Some(tab) = self.tabs.get_mut(self.active_tab) {
                 if folded { tab.folded_lines.remove(&line); } else { tab.folded_lines.insert(line); }
@@ -13679,6 +13751,8 @@ impl VSCodeClone {
                 "Replace in Files" => { self.activity = Activity::Search; self.sidebar_visible = true; self.search_replace_open = true; self.search_replace_focus = true; }
                 "Toggle Block Comment" => self.toggle_block_comment(),
                 "Emmet: Expand Abbreviation" => self.expand_emmet_abbreviation(),
+                "References: Show Call Hierarchy" => self.open_hierarchy("call"),
+                "References: Show Type Hierarchy" => self.open_hierarchy("type"),
                 "Replace" => { self.find_visible = true; self.find_replace_open = true; self.find_needs_focus = true; }
                 "Undo" | "Redo" => {
                     let undo = action == "Undo";
@@ -15424,6 +15498,112 @@ impl VSCodeClone {
         tab.cursor_line = target_line;
         tab.cursor_col = target_col;
         self.editor_scroll_target = Some((target_line as f32 * editor_line_height() - 95.0).max(0.0));
+    }
+
+    fn open_hierarchy(&mut self, kind: &str) {
+        let sym = self.tabs.get(self.active_tab)
+            .map(|t| word_at(&t.content, t.cursor_line, t.cursor_col))
+            .unwrap_or_default();
+        if sym.is_empty() {
+            self.notify("Place cursor on a symbol to inspect hierarchy");
+            return;
+        }
+        self.hierarchy_kind = kind.to_string();
+        self.hierarchy_symbol = sym.clone();
+        self.hierarchy_open = true;
+        self.refresh_hierarchy();
+    }
+
+    fn refresh_hierarchy(&mut self) {
+        self.hierarchy_items.clear();
+        let sym = self.hierarchy_symbol.clone();
+        if sym.is_empty() { return; }
+        let mut files: Vec<PathBuf> = self.tree.iter().filter(|f| !f.is_dir).map(|f| f.path.clone()).collect();
+        if files.is_empty() {
+            if let Some(p) = self.tabs.get(self.active_tab).and_then(|t| t.path.clone()) { files.push(p); }
+        }
+        for path in files.into_iter().take(120) {
+            let Ok(text) = fs::read_to_string(&path) else { continue; };
+            for (li, line) in text.lines().enumerate() {
+                let matched = if self.hierarchy_kind == "type" {
+                    if self.hierarchy_outgoing {
+                        line.contains(&format!("impl ")) && line.contains(&format!(" for {sym}"))
+                            || line.contains(&format!("extends {sym}")) || line.contains(&format!("implements {sym}"))
+                    } else {
+                        line.contains(&format!("struct {sym}")) || line.contains(&format!("trait {sym}"))
+                            || line.contains(&format!("class {sym}")) || line.contains(&format!("interface {sym}"))
+                            || line.contains(&format!("impl {sym}"))
+                    }
+                } else if self.hierarchy_outgoing {
+                    line.contains(&format!("{sym}(")) || line.contains(&format!(".{sym}("))
+                } else {
+                    line.contains(&format!("{sym}(")) && !line.trim_start().starts_with("fn ") && !line.trim_start().starts_with("pub fn ")
+                };
+                if matched {
+                    let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
+                    self.hierarchy_items.push((fname, path.clone(), li + 1, line.trim().chars().take(72).collect()));
+                    if self.hierarchy_items.len() >= 40 { return; }
+                }
+            }
+        }
+    }
+
+    fn draw_hierarchy_panel(&mut self, ui: &mut Ui, root: Rect) {
+        if !self.hierarchy_open { return; }
+        if ui.input(|i| i.key_pressed(Key::Escape)) { self.hierarchy_open = false; return; }
+        let w = 520.0_f32.min(root.width() - 80.0);
+        let h = 260.0_f32.min(root.height() - 140.0);
+        let box_rect = Rect::from_center_size(root.center() + Vec2::new(40.0, -30.0), Vec2::new(w, h));
+        let p = ui.painter().with_clip_rect(box_rect.expand(12.0));
+        p.rect_filled(box_rect.translate(Vec2::new(0.0, 4.0)), CornerRadius::same(4), Color32::from_black_alpha(120));
+        p.rect_filled(box_rect, CornerRadius::same(4), PANEL_ALT());
+        p.rect_stroke(box_rect, CornerRadius::same(4), Stroke::new(1.0, ACCENT()), StrokeKind::Inside);
+        let hdr = Rect::from_min_size(box_rect.min, Vec2::new(w, 28.0));
+        p.rect_filled(hdr, CornerRadius::ZERO, BG());
+        p.line_segment([hdr.left_bottom(), hdr.right_bottom()], Stroke::new(1.0, BORDER()));
+        let title = if self.hierarchy_kind == "type" {
+            format!("Type Hierarchy: {} ({})", self.hierarchy_symbol, self.hierarchy_items.len())
+        } else {
+            format!("Call Hierarchy: {} ({})", self.hierarchy_symbol, self.hierarchy_items.len())
+        };
+        p.text(hdr.left_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER, title, bold(11.5), FG());
+        let mode_lbl = if self.hierarchy_kind == "type" {
+            if self.hierarchy_outgoing { "Subtypes" } else { "Supertypes" }
+        } else if self.hierarchy_outgoing { "Outgoing" } else { "Incoming" };
+        let toggle_r = Rect::from_min_size(Pos2::new(hdr.right() - 108.0, hdr.top() + 4.0), Vec2::new(76.0, 20.0));
+        if Self::text_button(ui, toggle_r, mode_lbl, "hierarchy-toggle", false) {
+            self.hierarchy_outgoing = !self.hierarchy_outgoing;
+            self.refresh_hierarchy();
+        }
+        let close_r = Rect::from_center_size(Pos2::new(hdr.right() - 16.0, hdr.center().y), Vec2::splat(20.0));
+        if Self::draw_icon_button_sized(ui, close_r, icons::CLOSE, "hierarchy-close", false, 11.5) {
+            self.hierarchy_open = false;
+            return;
+        }
+        let body = Rect::from_min_max(Pos2::new(box_rect.left() + 4.0, hdr.bottom() + 4.0), Pos2::new(box_rect.right() - 4.0, box_rect.bottom() - 4.0));
+        let bp = ui.painter().with_clip_rect(body);
+        if self.hierarchy_items.is_empty() {
+            bp.text(body.left_top() + Vec2::new(10.0, 14.0), Align2::LEFT_CENTER, "No hierarchy results found.", font(11.5), FG_DIM());
+        } else {
+            let mut jump: Option<(PathBuf, usize)> = None;
+            for (idx, (fname, path, line_no, preview)) in self.hierarchy_items.iter().take(10).enumerate() {
+                let row = Rect::from_min_size(Pos2::new(body.left(), body.top() + idx as f32 * 22.0), Vec2::new(body.width(), 22.0));
+                let r = Self::hover_response(ui, row, &format!("hier-row-{idx}"));
+                if r.hovered() { bp.rect_filled(row, CornerRadius::same(2), HOVER()); }
+                bp.text(Pos2::new(row.left() + 8.0, row.center().y), Align2::LEFT_CENTER, format!("{fname}:{line_no}"), mono(10.5), LINK());
+                bp.text(Pos2::new(row.left() + 145.0, row.center().y), Align2::LEFT_CENTER, preview, mono(10.5), FG());
+                if r.clicked() { jump = Some((path.clone(), *line_no)); }
+            }
+            if let Some((path, line_no)) = jump {
+                self.open_file(path);
+                if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                    tab.cursor_line = line_no.saturating_sub(1);
+                    tab.cursor_col = 0;
+                    self.editor_scroll_target = Some((tab.cursor_line as f32 * editor_line_height() - 80.0).max(0.0));
+                }
+                self.hierarchy_open = false;
+            }
+        }
     }
 
     fn draw_marker_navigation_widget(&mut self, ui: &mut Ui, root: Rect) {

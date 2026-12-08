@@ -4713,6 +4713,11 @@ impl VSCodeClone {
     }
 
     fn save_active(&mut self) {
+        if let Some(tab) = self.tabs.get(self.active_tab) {
+            if let Some(path) = tab.path.clone() {
+                Self::record_local_history_snapshot(&path, &tab.content);
+            }
+        }
         let settings_file = Self::settings_file();
         let mut settings_changed = false;
         if self.format_on_save { self.format_active_document(); }
@@ -16942,6 +16947,164 @@ impl VSCodeClone {
         }
     }
 
+    fn record_local_history_snapshot(path: &Path, content: &str) {
+        let Some(dir) = config_dir() else { return; };
+        let key = path.to_string_lossy().replace(['/', '\\', ':', ' '], "_");
+        let hist_dir = dir.join("local-history").join(&key);
+        let _ = fs::create_dir_all(&hist_dir);
+        let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let snap = hist_dir.join(format!("{ts}.snap"));
+        let _ = fs::write(snap, content);
+    }
+
+    fn open_local_history_for_active(&mut self) {
+        let Some(path) = self.tabs.get(self.active_tab).and_then(|t| t.path.clone()) else {
+            self.notify("Open a saved file to view Local History");
+            return;
+        };
+        let Some(dir) = config_dir() else { return; };
+        let key = path.to_string_lossy().replace(['/', '\\', ':', ' '], "_");
+        let hist_dir = dir.join("local-history").join(&key);
+        let mut entries: Vec<PathBuf> = fs::read_dir(&hist_dir).ok().into_iter().flatten().flatten().map(|e| e.path()).collect();
+        entries.sort();
+        entries.reverse();
+        if entries.is_empty() {
+            Self::record_local_history_snapshot(&path, &self.tabs[self.active_tab].content);
+            self.notify("Created initial Local History snapshot; save file to record more versions");
+            return;
+        }
+        let mut out = format!("# Local History — {}\n\nSnapshots stored in `{}`:\n\n", path.display(), hist_dir.display());
+        for (i, snap) in entries.iter().take(25).enumerate() {
+            let size = fs::metadata(snap).map(|m| m.len()).unwrap_or(0);
+            let name = snap.file_name().and_then(|n| n.to_str()).unwrap_or("snapshot");
+            out.push_str(&format!("{:>2}. `{}` ({} bytes) — {}\n", i + 1, name, size, snap.display()));
+        }
+        if let Some(latest) = entries.first() {
+            if let Ok(text) = fs::read_to_string(latest) {
+                out.push_str("\n---\n# Latest Snapshot Preview\n\n");
+                out.push_str(&text.chars().take(4000).collect::<String>());
+            }
+        }
+        let mut tab = EditorTab::untitled(self.tabs.len() + 1);
+        tab.title = format!("Local History: {}", path.file_name().and_then(|n| n.to_str()).unwrap_or("file"));
+        tab.content = out;
+        self.tabs.push(tab);
+        self.active_tab = self.tabs.len() - 1;
+    }
+
+    fn open_mcp_workspace_config(&mut self) {
+        let vscode_dir = self.workspace.join(".vscode");
+        let _ = fs::create_dir_all(&vscode_dir);
+        let mcp_path = vscode_dir.join("mcp.json");
+        if !mcp_path.exists() {
+            let tpl = "{\n  \"servers\": {\n    \"filesystem\": {\n      \"type\": \"stdio\",\n      \"command\": \"npx\",\n      \"args\": [\"-y\", \"@modelcontextprotocol/server-filesystem\", \".\"]\n    }\n  }\n}\n";
+            let _ = fs::write(&mcp_path, tpl);
+        }
+        self.open_file(mcp_path);
+        self.notify("Opened .vscode/mcp.json");
+    }
+
+    fn open_mcp_servers_view(&mut self) {
+        let mcp_path = self.workspace.join(".vscode").join("mcp.json");
+        let mut out = String::from("# Model Context Protocol (MCP) Servers\n\n");
+        if let Ok(raw) = fs::read_to_string(&mcp_path) {
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+                if let Some(servers) = val.get("servers").and_then(|s| s.as_object()) {
+                    for (name, cfg) in servers {
+                        let kind = cfg.get("type").and_then(|v| v.as_str()).unwrap_or("stdio");
+                        let cmd = cfg.get("command").and_then(|v| v.as_str()).or_else(|| cfg.get("url").and_then(|v| v.as_str())).unwrap_or("(unconfigured)");
+                        out.push_str(&format!("- **{}** (`{}`) — `{}`\n", name, kind, cmd));
+                    }
+                } else {
+                    out.push_str("No `servers` object found in `.vscode/mcp.json`.\n");
+                }
+            } else {
+                out.push_str("Failed to parse `.vscode/mcp.json` as JSON.\n");
+            }
+        } else {
+            out.push_str("No `.vscode/mcp.json` found in workspace.\nRun **MCP: Open Workspace Configuration (.vscode/mcp.json)** to configure MCP servers.\n");
+        }
+        let mut tab = EditorTab::untitled(self.tabs.len() + 1);
+        tab.title = "MCP Servers".into();
+        tab.content = out;
+        self.tabs.push(tab);
+        self.active_tab = self.tabs.len() - 1;
+    }
+
+    fn open_multi_diff_editor(&mut self) {
+        let out = std::process::Command::new("git")
+            .args(["diff", "HEAD"])
+            .current_dir(&self.workspace)
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+            .unwrap_or_default();
+        let body = if out.trim().is_empty() {
+            "# Multi-Diff Editor\n\nWorking tree is clean — no uncommitted changes against HEAD.\n".to_string()
+        } else {
+            out
+        };
+        let mut tab = EditorTab::untitled(self.tabs.len() + 1);
+        tab.title = "All Changes (Multi-Diff)".into();
+        tab.content = body;
+        self.tabs.push(tab);
+        self.active_tab = self.tabs.len() - 1;
+    }
+
+    fn open_issue_reporter(&mut self) {
+        let os = std::env::consts::OS;
+        let arch = std::env::consts::ARCH;
+        let exts = self.extension_host.infos.len();
+        let report = format!(
+            "# Issue Report — rust-code\n\n## System Info\n- **App**: rust-code v0.1.0 (Native Rust / egui)\n- **OS / Arch**: {os} ({arch})\n- **Active Profile**: {}\n- **Installed Extensions**: {exts}\n- **Open Tabs**: {}\n- **Workspace**: {}\n\n## Steps to Reproduce\n1. \n2. \n\n## Expected Behavior\n\n## Actual Behavior\n",
+            self.active_profile, self.tabs.len(), self.workspace.display()
+        );
+        let mut tab = EditorTab::untitled(self.tabs.len() + 1);
+        tab.title = "Issue Reporter".into();
+        tab.content = report;
+        self.tabs.push(tab);
+        self.active_tab = self.tabs.len() - 1;
+        self.notify("Opened Issue Reporter diagnostics tab");
+    }
+
+    fn open_startup_performance(&mut self) {
+        let pid = std::process::id();
+        let status = fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
+        let rss_line = status.lines().find(|l| l.starts_with("VmRSS:")).unwrap_or("VmRSS: unknown");
+        let threads_line = status.lines().find(|l| l.starts_with("Threads:")).unwrap_or("Threads: unknown");
+        let exe = std::env::current_exe().ok();
+        let bin_mb = exe.as_ref().and_then(|p| fs::metadata(p).ok()).map(|m| m.len() as f64 / (1024.0 * 1024.0)).unwrap_or(0.0);
+        let report = format!(
+            "# Startup Performance — rust-code\n\n| Metric | Value |\n|---|---|\n| Process ID | {pid} |\n| Executable Size | {bin_mb:.1} MB |\n| Resident Memory | {rss_line} |\n| OS Threads | {threads_line} |\n| Loaded Extensions | {} |\n| Open Editor Tabs | {} |\n| Workspace Folders | {} |\n",
+            self.extension_host.infos.len(), self.tabs.len(), self.workspace_folders.len().max(1)
+        );
+        let mut tab = EditorTab::untitled(self.tabs.len() + 1);
+        tab.title = "Startup Performance".into();
+        tab.content = report;
+        self.tabs.push(tab);
+        self.active_tab = self.tabs.len() - 1;
+    }
+
+    fn open_external_terminal(&mut self) {
+        let candidates = ["x-terminal-emulator", "gnome-terminal", "konsole", "xfce4-terminal", "xterm"];
+        for term in candidates {
+            if std::process::Command::new(term).current_dir(&self.workspace).spawn().is_ok() {
+                self.notify(format!("Launched external terminal ({term})"));
+                return;
+            }
+        }
+        self.notify("No external terminal emulator found on PATH");
+    }
+
+    fn open_default_keybindings_json(&mut self) {
+        let json = "[\n  { \"key\": \"ctrl+shift+p\", \"command\": \"workbench.action.showCommands\" },\n  { \"key\": \"ctrl+p\", \"command\": \"workbench.action.quickOpen\" },\n  { \"key\": \"ctrl+s\", \"command\": \"workbench.action.files.save\" },\n  { \"key\": \"ctrl+f\", \"command\": \"actions.find\" },\n  { \"key\": \"ctrl+h\", \"command\": \"editor.action.startFindReplaceAction\" },\n  { \"key\": \"ctrl+i\", \"command\": \"inlineChat.start\" },\n  { \"key\": \"ctrl+`\", \"command\": \"workbench.action.terminal.toggleTerminal\" },\n  { \"key\": \"ctrl+b\", \"command\": \"workbench.action.toggleSidebarVisibility\" },\n  { \"key\": \"ctrl+j\", \"command\": \"workbench.action.togglePanel\" },\n  { \"key\": \"ctrl+,\", \"command\": \"workbench.action.openSettings\" },\n  { \"key\": \"f12\", \"command\": \"editor.action.revealDefinition\" },\n  { \"key\": \"f2\", \"command\": \"editor.action.rename\" },\n  { \"key\": \"f8\", \"command\": \"editor.action.marker.nextInFiles\" },\n  { \"key\": \"ctrl+alt+k\", \"command\": \"bookmarks.toggle\" }\n]\n";
+        let mut tab = EditorTab::untitled(self.tabs.len() + 1);
+        tab.title = "Default Keybindings (JSON)".into();
+        tab.content = json.into();
+        self.tabs.push(tab);
+        self.active_tab = self.tabs.len() - 1;
+    }
+
     fn open_search_editor(&mut self) {
         let mut out = format!("# Query: {}\n# ContextLines: 1\n\n", self.search_query);
         if self.search_query.trim().is_empty() {
@@ -17769,6 +17932,14 @@ impl VSCodeClone {
                 ("Developer: Toggle Screencast Mode", "screencast-mode"),
                 ("Developer: Show Running Extensions", "running-extensions"),
                 ("Developer: Open Process Explorer", "process-explorer"),
+                ("Developer: Startup Performance", "startup-performance"),
+                ("Local History: Find Entry to Restore", "local-history"),
+                ("MCP: List Servers", "mcp-list"),
+                ("MCP: Open Workspace Configuration (.vscode/mcp.json)", "mcp-open-config"),
+                ("Git: View All Changes (Multi-Diff Editor)", "multi-diff-editor"),
+                ("Help: Report Issue...", "report-issue"),
+                ("Terminal: Open New External Terminal", "external-terminal"),
+                ("Preferences: Open Default Keyboard Shortcuts (JSON)", "default-keybindings-json"),
                 ("Search Editor: Open New Search Editor", "search-editor"),
                 ("Bookmarks: Toggle", "bookmark-toggle"),
                 ("Bookmarks: Jump to Next", "bookmark-next"),
@@ -18272,6 +18443,14 @@ impl VSCodeClone {
                 "open-workspace" => self.open_workspace_file(),
                 "search-editor" => self.open_search_editor(),
                 "process-explorer" => self.open_process_explorer(),
+                "startup-performance" => self.open_startup_performance(),
+                "local-history" => self.open_local_history_for_active(),
+                "mcp-list" => self.open_mcp_servers_view(),
+                "mcp-open-config" => self.open_mcp_workspace_config(),
+                "multi-diff-editor" => self.open_multi_diff_editor(),
+                "report-issue" => self.open_issue_reporter(),
+                "external-terminal" => self.open_external_terminal(),
+                "default-keybindings-json" => self.open_default_keybindings_json(),
                 "bookmark-toggle" => self.toggle_bookmark_at_cursor(),
                 "bookmark-next" => self.jump_next_bookmark(),
                 "bookmark-clear" => { self.bookmarks.clear(); self.notify("Cleared all bookmarks"); }

@@ -16307,7 +16307,7 @@ impl VSCodeClone {
         if !self.remote_menu_open { return; }
         if ui.input(|i| i.key_pressed(Key::Escape)) { self.remote_menu_open = false; return; }
         let has_devcontainer = self.workspace.join(".devcontainer/devcontainer.json").exists() || self.workspace.join(".devcontainer.json").exists();
-        let rows = 2 + self.ssh_hosts.len().min(6);
+        let rows = 4 + self.ssh_hosts.len().min(6);
         let h = 38.0 + (rows as f32) * 28.0 + 12.0;
         let box_r = Rect::from_min_size(Pos2::new(root.center().x - 240.0, root.top() + 38.0), Vec2::new(480.0, h));
         let p = ui.painter().with_clip_rect(box_r.expand(10.0));
@@ -16328,6 +16328,32 @@ impl VSCodeClone {
             let cmd = if has_devcontainer { "devcontainer up --workspace-folder .\n" } else { "mkdir -p .devcontainer && echo '{\"name\":\"Dev Container\",\"image\":\"mcr.microsoft.com/devcontainers/base:ubuntu\"}' > .devcontainer/devcontainer.json\n" };
             self.terminal_write_bytes(cmd.as_bytes());
             self.notify("Dev Container command sent to Terminal");
+        }
+        y += 28.0;
+        // GitHub Codespaces
+        let r_cs = Rect::from_min_size(Pos2::new(box_r.left() + 8.0, y), Vec2::new(box_r.width() - 16.0, 26.0));
+        let resp_cs = Self::hover_response(ui, r_cs, "remote-codespaces");
+        if resp_cs.hovered() { p.rect_filled(r_cs, CornerRadius::same(4), HOVER()); }
+        p.text(Pos2::new(r_cs.left() + 10.0, r_cs.center().y), Align2::LEFT_CENTER, "Codespaces: Connect to GitHub Codespace (gh codespace ssh)", font(11.5), FG());
+        if resp_cs.clicked() {
+            self.remote_menu_open = false;
+            self.panel_visible = true;
+            self.bottom_tab = 3;
+            self.terminal_write_bytes(b"gh codespace ssh\n");
+            self.notify("Launching GitHub Codespaces picker in Terminal");
+        }
+        y += 28.0;
+        // Remote Tunnels
+        let r_tun = Rect::from_min_size(Pos2::new(box_r.left() + 8.0, y), Vec2::new(box_r.width() - 16.0, 26.0));
+        let resp_tun = Self::hover_response(ui, r_tun, "remote-tunnels");
+        if resp_tun.hovered() { p.rect_filled(r_tun, CornerRadius::same(4), HOVER()); }
+        p.text(Pos2::new(r_tun.left() + 10.0, r_tun.center().y), Align2::LEFT_CENTER, "Remote-Tunnels: Turn on Remote Tunnel Access...", font(11.5), FG());
+        if resp_tun.clicked() {
+            self.remote_menu_open = false;
+            self.panel_visible = true;
+            self.bottom_tab = 3;
+            self.terminal_write_bytes(b"code tunnel\n");
+            self.notify("Starting Remote Tunnel in Terminal");
         }
         y += 28.0;
         let r1 = Rect::from_min_size(Pos2::new(box_r.left() + 8.0, y), Vec2::new(box_r.width() - 16.0, 26.0));

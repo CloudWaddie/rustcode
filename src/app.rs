@@ -2207,6 +2207,10 @@ pub struct VSCodeClone {
     test_filter: String,
     test_scroll: f32,
     tests_discovered: bool,
+    notebook_scroll: f32,
+    extension_detail_tab: usize,
+    active_extension_detail: Option<(String, String, String, String)>,
+    disabled_extensions: HashSet<String>,
     rename_symbol_open: bool,
     editor_cursor_pos: Option<Pos2>,
     rename_symbol_name: String,
@@ -2799,6 +2803,10 @@ impl VSCodeClone {
             test_filter: String::new(),
             test_scroll: 0.0,
             tests_discovered: false,
+            notebook_scroll: 0.0,
+            extension_detail_tab: 0,
+            active_extension_detail: None,
+            disabled_extensions: HashSet::new(),
             rename_symbol_open: false,
             editor_cursor_pos: None,
             rename_symbol_name: String::new(),
@@ -3602,6 +3610,209 @@ impl VSCodeClone {
         tab.diff_original = Some(original);
         self.tabs.push(tab);
         self.active_tab = self.tabs.len() - 1;
+    }
+
+    fn draw_notebook_editor(&mut self, ui: &mut Ui, rect: Rect) {
+        let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+        p.rect_filled(rect, CornerRadius::ZERO, EDITOR_BG());
+        let Some(content) = self.tabs.get(self.active_tab).map(|t| t.content.clone()) else { return; };
+        let mut nb: serde_json::Value = serde_json::from_str(&content).unwrap_or_else(|_| serde_json::json!({
+            "cells": [], "metadata": {}, "nbformat": 4, "nbformat_minor": 5
+        }));
+
+        // Top 28px Notebook Toolbar
+        let tb = Rect::from_min_size(rect.min, Vec2::new(rect.width(), 28.0));
+        p.rect_filled(tb, CornerRadius::ZERO, BG());
+        p.line_segment([tb.left_bottom(), tb.right_bottom()], Stroke::new(1.0, BORDER()));
+        let mut mutated = false;
+        let mut run_cell_idx: Option<usize> = None;
+        let mut run_all = false;
+        if Self::text_button(ui, Rect::from_min_size(Pos2::new(tb.left() + 10.0, tb.top() + 4.0), Vec2::new(62.0, 20.0)), "+ Code", "nb-add-code", false) {
+            if let Some(arr) = nb.get_mut("cells").and_then(|c| c.as_array_mut()) {
+                arr.push(serde_json::json!({"cell_type": "code", "execution_count": null, "metadata": {}, "outputs": [], "source": ["print('hello')"]}));
+                mutated = true;
+            }
+        }
+        if Self::text_button(ui, Rect::from_min_size(Pos2::new(tb.left() + 78.0, tb.top() + 4.0), Vec2::new(84.0, 20.0)), "+ Markdown", "nb-add-md", false) {
+            if let Some(arr) = nb.get_mut("cells").and_then(|c| c.as_array_mut()) {
+                arr.push(serde_json::json!({"cell_type": "markdown", "metadata": {}, "source": ["## New Section"]}));
+                mutated = true;
+            }
+        }
+        if Self::text_button(ui, Rect::from_min_size(Pos2::new(tb.left() + 168.0, tb.top() + 4.0), Vec2::new(66.0, 20.0)), "Run All", "nb-run-all", true) {
+            run_all = true;
+        }
+        if Self::text_button(ui, Rect::from_min_size(Pos2::new(tb.left() + 240.0, tb.top() + 4.0), Vec2::new(88.0, 20.0)), "Clear Outputs", "nb-clear", false) {
+            if let Some(arr) = nb.get_mut("cells").and_then(|c| c.as_array_mut()) {
+                for cell in arr.iter_mut() {
+                    if let Some(obj) = cell.as_object_mut() {
+                        obj.insert("outputs".into(), serde_json::json!([]));
+                        obj.insert("execution_count".into(), serde_json::Value::Null);
+                    }
+                }
+                mutated = true;
+            }
+        }
+        p.text(Pos2::new(tb.right() - 14.0, tb.center().y), Align2::RIGHT_CENTER, "Python 3 (ipykernel)", font(11.0), FG_DIM());
+
+        let body = Rect::from_min_max(Pos2::new(rect.left(), tb.bottom()), rect.max);
+        let wheel = ui.input(|i| i.smooth_scroll_delta.y);
+        if wheel != 0.0 && body.contains(ui.input(|i| i.pointer.hover_pos().unwrap_or_default())) {
+            self.notebook_scroll = (self.notebook_scroll - wheel).max(0.0);
+        }
+        let bp = ui.painter().with_clip_rect(body.intersect(ui.clip_rect()));
+        let mut y = body.top() + 14.0 - self.notebook_scroll;
+        let mut delete_idx: Option<usize> = None;
+        let cells_snapshot = nb.get("cells").and_then(|c| c.as_array()).cloned().unwrap_or_default();
+        for (idx, cell) in cells_snapshot.iter().enumerate() {
+            let ctype = cell.get("cell_type").and_then(|v| v.as_str()).unwrap_or("code");
+            let src = match cell.get("source") {
+                Some(serde_json::Value::Array(a)) => a.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>().join(""),
+                Some(serde_json::Value::String(s)) => s.clone(),
+                _ => String::new(),
+            };
+            let src_lines: Vec<&str> = if src.is_empty() { vec![""] } else { src.lines().collect() };
+            let out_lines: Vec<String> = cell.get("outputs").and_then(|o| o.as_array()).map(|arr| {
+                arr.iter().flat_map(|o| {
+                    o.get("text").and_then(|t| t.as_array()).map(|a| a.iter().filter_map(|x| x.as_str()).collect::<String>())
+                        .or_else(|| o.get("text").and_then(|t| t.as_str()).map(|s| s.to_string()))
+                        .unwrap_or_default()
+                        .lines().map(|s| s.to_string()).collect::<Vec<_>>()
+                }).collect()
+            }).unwrap_or_default();
+            let card_h = (src_lines.len().max(1) as f32 * 18.0 + 22.0) + if out_lines.is_empty() { 0.0 } else { out_lines.len().min(8) as f32 * 16.0 + 18.0 };
+            let card = Rect::from_min_size(Pos2::new(body.left() + 56.0, y), Vec2::new((body.width() - 88.0).max(200.0), card_h));
+            if card.bottom() >= body.top() && card.top() <= body.bottom() {
+                if ctype == "code" {
+                    let exec_c = cell.get("execution_count").and_then(|v| v.as_u64()).map(|n| format!("[{n}]")).unwrap_or_else(|| "[ ]".into());
+                    let play_r = Rect::from_center_size(Pos2::new(body.left() + 28.0, y + 16.0), Vec2::splat(20.0));
+                    if Self::draw_icon_button_sized(ui, play_r, icons::DEBUG_CONTINUE, &format!("nb-run-{idx}"), false, 12.0) {
+                        run_cell_idx = Some(idx);
+                    }
+                    bp.text(Pos2::new(body.left() + 28.0, y + 36.0), Align2::CENTER_CENTER, exec_c, mono(10.0), FG_DIM());
+                    bp.rect_filled(card, CornerRadius::same(4), PANEL_ALT());
+                    bp.rect_stroke(card, CornerRadius::same(4), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
+                    let mut cy = card.top() + 10.0;
+                    for line in &src_lines {
+                        let job = highlight_job(line, "py");
+                        let galley = ui.fonts_mut(|f| f.layout_job(job));
+                        bp.galley(Pos2::new(card.left() + 12.0, cy), galley, EDITOR_FG());
+                        cy += 18.0;
+                    }
+                    if !out_lines.is_empty() {
+                        let sep_y = card.top() + src_lines.len().max(1) as f32 * 18.0 + 18.0;
+                        bp.line_segment([Pos2::new(card.left() + 8.0, sep_y), Pos2::new(card.right() - 8.0, sep_y)], Stroke::new(1.0, BORDER()));
+                        let mut oy = sep_y + 8.0;
+                        for oline in out_lines.iter().take(8) {
+                            bp.text(Pos2::new(card.left() + 12.0, oy), Align2::LEFT_TOP, oline, mono(11.0), FG());
+                            oy += 16.0;
+                        }
+                    }
+                } else {
+                    bp.rect_filled(card, CornerRadius::same(4), BG());
+                    let mut cy = card.top() + 10.0;
+                    for line in &src_lines {
+                        let is_h = line.starts_with('#');
+                        bp.text(Pos2::new(card.left() + 12.0, cy), Align2::LEFT_TOP, line.trim_start_matches('#').trim(), if is_h { bold(14.0) } else { font(12.0) }, FG());
+                        cy += 18.0;
+                    }
+                }
+                let del_r = Rect::from_center_size(Pos2::new(card.right() - 14.0, card.top() + 14.0), Vec2::splat(18.0));
+                if Self::draw_icon_button_sized(ui, del_r, icons::CLOSE, &format!("nb-del-{idx}"), false, 10.5) {
+                    delete_idx = Some(idx);
+                }
+            }
+            y += card_h + 12.0;
+        }
+        if let Some(di) = delete_idx {
+            if let Some(arr) = nb.get_mut("cells").and_then(|c| c.as_array_mut()) {
+                if di < arr.len() { arr.remove(di); mutated = true; }
+            }
+        }
+        let to_run: Vec<usize> = if run_all {
+            (0..cells_snapshot.len()).collect()
+        } else if let Some(ri) = run_cell_idx {
+            vec![ri]
+        } else { Vec::new() };
+        if !to_run.is_empty() {
+            if let Some(arr) = nb.get_mut("cells").and_then(|c| c.as_array_mut()) {
+                for ri in to_run {
+                    if let Some(cell) = arr.get_mut(ri) {
+                        if cell.get("cell_type").and_then(|v| v.as_str()) != Some("code") { continue; }
+                        let src = match cell.get("source") {
+                            Some(serde_json::Value::Array(a)) => a.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>().join(""),
+                            Some(serde_json::Value::String(s)) => s.clone(),
+                            _ => String::new(),
+                        };
+                        if let Ok(o) = std::process::Command::new("python3").arg("-c").arg(&src).current_dir(&self.workspace).output() {
+                            let text_out = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+                            let lines_json: Vec<serde_json::Value> = text_out.lines().map(|l| serde_json::json!(format!("{l}\n"))).collect();
+                            if let Some(obj) = cell.as_object_mut() {
+                                obj.insert("execution_count".into(), serde_json::json!(ri + 1));
+                                obj.insert("outputs".into(), serde_json::json!([{"output_type": "stream", "name": "stdout", "text": lines_json}]));
+                            }
+                            mutated = true;
+                        }
+                    }
+                }
+            }
+        }
+        if mutated {
+            if let Ok(pretty) = serde_json::to_string_pretty(&nb) {
+                if let Some(tab_mut) = self.tabs.get_mut(self.active_tab) {
+                    tab_mut.content = pretty;
+                }
+            }
+        }
+    }
+
+    fn draw_extension_detail_editor(&mut self, ui: &mut Ui, rect: Rect) {
+        let Some((id, name, version, desc)) = self.active_extension_detail.clone() else { return; };
+        let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+        p.rect_filled(rect, CornerRadius::ZERO, EDITOR_BG());
+        let hdr = Rect::from_min_size(rect.min, Vec2::new(rect.width(), 116.0));
+        p.rect_filled(hdr, CornerRadius::ZERO, BG());
+        p.line_segment([hdr.left_bottom(), hdr.right_bottom()], Stroke::new(1.0, BORDER()));
+        let icon_box = Rect::from_min_size(Pos2::new(hdr.left() + 28.0, hdr.top() + 20.0), Vec2::splat(68.0));
+        p.rect_filled(icon_box, CornerRadius::same(8), PANEL_ALT());
+        p.text(icon_box.center(), Align2::CENTER_CENTER, icons::EXTENSIONS.to_string(), font(32.0), ACCENT());
+        p.text(Pos2::new(icon_box.right() + 18.0, hdr.top() + 30.0), Align2::LEFT_CENTER, &name, bold(20.0), FG());
+        p.text(Pos2::new(icon_box.right() + 18.0, hdr.top() + 52.0), Align2::LEFT_CENTER, format!("{id}   v{version}"), font(11.5), FG_DIM());
+        p.text(Pos2::new(icon_box.right() + 18.0, hdr.top() + 72.0), Align2::LEFT_CENTER, &desc, font(12.0), FG());
+        let close_r = Rect::from_center_size(Pos2::new(hdr.right() - 20.0, hdr.top() + 20.0), Vec2::splat(22.0));
+        if Self::draw_icon_button_sized(ui, close_r, icons::CLOSE, "ext-detail-close", false, 12.0) {
+            self.active_extension_detail = None;
+            return;
+        }
+        let disabled = self.disabled_extensions.contains(&id);
+        let toggle_r = Rect::from_min_size(Pos2::new(icon_box.right() + 18.0, hdr.top() + 86.0), Vec2::new(82.0, 22.0));
+        if Self::text_button(ui, toggle_r, if disabled { "Enable" } else { "Disable" }, "ext-detail-toggle", true) {
+            if disabled { self.disabled_extensions.remove(&id); } else { self.disabled_extensions.insert(id.clone()); }
+        }
+        // Tabs: Details | Feature Contributions | Changelog
+        let tab_bar = Rect::from_min_size(Pos2::new(rect.left(), hdr.bottom()), Vec2::new(rect.width(), 30.0));
+        p.line_segment([tab_bar.left_bottom(), tab_bar.right_bottom()], Stroke::new(1.0, BORDER()));
+        let tabs = ["Details", "Feature Contributions", "Changelog"];
+        let mut tx = tab_bar.left() + 28.0;
+        for (i, label) in tabs.iter().enumerate() {
+            let tw = label.len() as f32 * 7.2 + 20.0;
+            let tr = Rect::from_min_size(Pos2::new(tx, tab_bar.top()), Vec2::new(tw, 30.0));
+            let active = self.extension_detail_tab == i;
+            p.text(tr.center(), Align2::CENTER_CENTER, *label, font(12.0), if active { FG() } else { FG_DIM() });
+            if active {
+                p.line_segment([tr.left_bottom() - Vec2::new(0.0, 1.0), tr.right_bottom() - Vec2::new(0.0, 1.0)], Stroke::new(2.0, ACCENT()));
+            }
+            if Self::hover_response(ui, tr, &format!("ext-detail-tab-{i}")).clicked() { self.extension_detail_tab = i; }
+            tx += tw + 8.0;
+        }
+        let body = Rect::from_min_max(Pos2::new(rect.left() + 28.0, tab_bar.bottom() + 16.0), Pos2::new(rect.right() - 28.0, rect.bottom() - 16.0));
+        let content_txt = match self.extension_detail_tab {
+            0 => format!("{name} ({id})\n\n{desc}\n\nVersion: {version}\nStatus: {}", if disabled { "Disabled" } else { "Enabled" }),
+            1 => format!("Contributed Commands, Views, Languages, and Settings for {id}."),
+            _ => format!("## {version}\n- Installed and active in rust-code Extension Host."),
+        };
+        let galley = ui.fonts_mut(|f| f.layout(content_txt, font(12.5), FG(), body.width()));
+        p.galley(body.min, galley, FG());
     }
 
     fn draw_diff_editor(&mut self, ui: &mut Ui, rect: Rect) {
@@ -8579,8 +8790,12 @@ impl VSCodeClone {
 
         let body_top = if settings_tab || keybindings_tab { crumb_rect.top() } else { crumb_rect.bottom() };
         let editor_body = Rect::from_min_max(Pos2::new(rect.left() + 5.0, body_top), Pos2::new(rect.right(), rect.bottom()));
-        if self.tabs.get(self.active_tab).is_some_and(|tab| tab.diff_original.is_some()) {
+        if self.active_extension_detail.is_some() {
+            self.draw_extension_detail_editor(ui, editor_body);
+        } else if self.tabs.get(self.active_tab).is_some_and(|tab| tab.diff_original.is_some()) {
             self.draw_diff_editor(ui, editor_body);
+        } else if self.tabs.get(self.active_tab).is_some_and(|tab| tab.path.as_ref().and_then(|p| p.extension()).and_then(|e| e.to_str()) == Some("ipynb")) {
+            self.draw_notebook_editor(ui, editor_body);
         } else if self.tabs.get(self.active_tab).is_some_and(|tab| tab.image.is_some()) {
             self.draw_image_viewer(ui, editor_body);
         } else if self.tabs.is_empty() {

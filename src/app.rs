@@ -8373,9 +8373,36 @@ impl VSCodeClone {
             let first_mini_line = (mini_offset / 2.0).floor().max(0.0) as usize;
             let visible_mini_lines = (minimap.height() / 2.0).ceil() as usize + 2;
             let mini_ext = tab.path.as_ref().and_then(|path| path.extension().and_then(|ext| ext.to_str()).map(|ext| ext.to_string())).unwrap_or_default();
+            let find_q_lower = if self.find_visible && !self.find_query.is_empty() { Some(self.find_query.to_lowercase()) } else { None };
+            let saved_lines: Vec<&str> = tab.saved.lines().collect();
+            let mp = ui.painter().with_clip_rect(minimap.intersect(ui.clip_rect()));
             for (offset, line) in tab.content.lines().skip(first_mini_line).take(visible_mini_lines).enumerate() {
                 let line_index = first_mini_line + offset;
                 let y = minimap.top() + line_index as f32 * 2.0 - mini_offset;
+                let trimmed = line.trim();
+                // Section headers (// MARK: / // #region / // region)
+                if let Some(hdr) = trimmed.strip_prefix("// MARK:")
+                    .or_else(|| trimmed.strip_prefix("// #region"))
+                    .or_else(|| trimmed.strip_prefix("// region "))
+                    .or_else(|| trimmed.strip_prefix("# MARK:"))
+                {
+                    let label = hdr.trim().trim_start_matches('-').trim();
+                    if !label.is_empty() {
+                        mp.rect_filled(Rect::from_min_size(Pos2::new(minimap.left(), y - 1.0), Vec2::new(minimap.width(), 11.0)), CornerRadius::ZERO, Color32::from_rgba_unmultiplied(0x18, 0x19, 0x1a, 210));
+                        mp.text(Pos2::new(minimap.left() + 6.0, y + 4.5), Align2::LEFT_CENTER, label.chars().take(14).collect::<String>(), bold(8.5), FG());
+                    }
+                }
+                // Modified/added line marker on minimap left gutter
+                if saved_lines.get(line_index).copied() != Some(line) {
+                    let gcol = if line_index >= saved_lines.len() { Color32::from_rgb(0x58, 0x7c, 0x0c) } else { Color32::from_rgb(0x0c, 0x7d, 0x9d) };
+                    mp.rect_filled(Rect::from_min_size(Pos2::new(minimap.left() + 1.0, y), Vec2::new(2.0, 2.0)), CornerRadius::ZERO, gcol);
+                }
+                // Search match highlight on minimap
+                if let Some(q) = &find_q_lower {
+                    if line.to_lowercase().contains(q) {
+                        mp.rect_filled(Rect::from_min_size(Pos2::new(minimap.left() + 4.0, y), Vec2::new(minimap.width() - 8.0, 2.0)), CornerRadius::ZERO, Color32::from_rgba_unmultiplied(0xd1, 0x86, 0x16, 175));
+                    }
+                }
                 let mini_job = highlight_job(line, &mini_ext);
                 for (column, (byte_index, ch)) in line.char_indices().take(80).enumerate() {
                     if !ch.is_whitespace() {
@@ -8384,23 +8411,36 @@ impl VSCodeClone {
                             .map(|section| section.format.color);
                         let base = syntax_color.filter(|color| *color != Color32::TRANSPARENT).unwrap_or(Color32::from_rgb(0x58, 0x5a, 0x5c));
                         let color = Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), 150);
-                        p.rect_filled(Rect::from_min_size(Pos2::new(mini_x + column as f32, y), Vec2::new(1.0, 2.0)), CornerRadius::ZERO, color);
+                        mp.rect_filled(Rect::from_min_size(Pos2::new(mini_x + column as f32, y), Vec2::new(1.0, 2.0)), CornerRadius::ZERO, color);
                     }
                 }
             }
+            // Active cursor line indicator on minimap
+            let cur_y = minimap.top() + tab.cursor_line as f32 * 2.0 - mini_offset;
+            if cur_y >= minimap.top() && cur_y <= minimap.bottom() {
+                mp.rect_filled(Rect::from_min_size(Pos2::new(minimap.left(), cur_y), Vec2::new(minimap.width(), 2.0)), CornerRadius::ZERO, Color32::from_rgba_unmultiplied(0x26, 0x4f, 0x78, 180));
+            }
             let viewport_y = minimap.top() + viewport_mini_y - mini_offset;
             let viewport_rect = Rect::from_min_size(Pos2::new(minimap.left(), viewport_y), Vec2::new(minimap.width(), viewport_h));
-            if ui.interact(minimap, ui.id().with("minimap-hover"), Sense::hover()).hovered() {
-                p.rect_filled(viewport_rect, CornerRadius::ZERO, Color32::from_white_alpha(5));
-                p.rect_stroke(viewport_rect, CornerRadius::ZERO, Stroke::new(1.0, Color32::from_white_alpha(10)), StrokeKind::Inside);
+            let mini_resp = ui.interact(minimap, ui.scope_id().with("minimap-hover"), Sense::click_and_drag());
+            if mini_resp.hovered() || mini_resp.dragged() {
+                mp.rect_filled(viewport_rect, CornerRadius::ZERO, Color32::from_white_alpha(12));
+                mp.rect_stroke(viewport_rect, CornerRadius::ZERO, Stroke::new(1.0, Color32::from_white_alpha(18)), StrokeKind::Inside);
+            }
+            if mini_resp.clicked() || mini_resp.dragged() {
+                if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
+                    let target_line = ((pos.y - minimap.top() + mini_offset) / 2.0).max(0.0);
+                    let max_ed_scroll = (line_count as f32 * editor_line_height() - rect.height() + 40.0).max(0.0);
+                    self.editor_scroll = (target_line * editor_line_height() - rect.height() * 0.4).clamp(0.0, max_ed_scroll);
+                }
             }
             if let Some(path) = tab.path.as_ref() {
-                for diagnostics in [&self.lsp_diagnostics, &self.extension_diagnostics].into_iter().filter_map(|source| source.get(path)) {
+                for diagnostics in [&self.lsp_diagnostics, &self.task_diagnostics, &self.extension_diagnostics].into_iter().filter_map(|source| source.get(path)) {
                     for (line, _, _, _, _, severity) in diagnostics {
                         let y = minimap.top() + *line as f32 * 2.0 - mini_offset;
                         if y > minimap.top() && y < minimap.bottom() {
                             let color = if *severity == 1 { Color32::from_rgb(0xe5, 0x14, 0x28) } else { Color32::from_rgb(0xe5, 0xba, 0x7d) };
-                            p.rect_filled(Rect::from_min_size(Pos2::new(minimap.right() - 5.0, y), Vec2::new(4.0, 2.0)), CornerRadius::ZERO, color);
+                            mp.rect_filled(Rect::from_min_size(Pos2::new(minimap.right() - 5.0, y), Vec2::new(4.0, 2.0)), CornerRadius::ZERO, color);
                         }
                     }
                 }

@@ -2253,6 +2253,8 @@ pub struct VSCodeClone {
     manual_ports: Vec<u16>,
     port_input: String,
     ports_scanned: bool,
+    merge_editor_open: bool,
+    terminal_profile_menu: bool,
     rename_symbol_open: bool,
     editor_cursor_pos: Option<Pos2>,
     rename_symbol_name: String,
@@ -2877,6 +2879,8 @@ impl VSCodeClone {
             manual_ports: Vec::new(),
             port_input: String::new(),
             ports_scanned: false,
+            merge_editor_open: false,
+            terminal_profile_menu: false,
             rename_symbol_open: false,
             editor_cursor_pos: None,
             rename_symbol_name: String::new(),
@@ -5707,6 +5711,8 @@ impl VSCodeClone {
         self.draw_remote_menu(ui, rect);
         self.draw_inline_chat(ui, rect);
         self.draw_profile_picker(ui, rect);
+        self.draw_merge_editor(ui, rect);
+        self.draw_terminal_profile_menu(ui, rect);
         self.draw_color_picker(ui, rect);
         self.draw_breadcrumb_file_menu(ui, rect);
         self.draw_tab_menu(ui, rect);
@@ -14589,6 +14595,8 @@ impl VSCodeClone {
                 "Add Folder to Workspace..." => self.add_folder_to_workspace(),
                 "Save Workspace As..." => self.save_workspace_as(),
                 "Open Workspace from File..." => self.open_workspace_file(),
+                "Merge Editor: Open 3-Way Merge Editor" => { self.merge_editor_open = true; }
+                "Terminal: Select Default Profile" | "Terminal: Create New Terminal (With Profile)" => { self.terminal_profile_menu = true; }
                 "Replace" => { self.find_visible = true; self.find_replace_open = true; self.find_needs_focus = true; }
                 "Undo" | "Redo" => {
                     let undo = action == "Undo";
@@ -16721,6 +16729,136 @@ impl VSCodeClone {
                     }
                 }
             }
+        }
+    }
+
+    fn draw_merge_editor(&mut self, ui: &mut Ui, root: Rect) {
+        // Show floating "Resolve in Merge Editor" button if active file has conflict markers
+        let has_conflicts = self.tabs.get(self.active_tab).is_some_and(|t| t.content.contains("<<<<<<<") && t.content.contains("=======") && t.content.contains(">>>>>>>"));
+        if has_conflicts && !self.merge_editor_open {
+            let btn = Rect::from_min_size(Pos2::new(root.right() - 480.0, root.bottom() - 64.0), Vec2::new(168.0, 28.0));
+            if Self::text_button(ui, btn, "Resolve in Merge Editor", "open-merge-editor-btn", true) {
+                self.merge_editor_open = true;
+            }
+        }
+        if !self.merge_editor_open { return; }
+        if ui.input(|i| i.key_pressed(Key::Escape)) { self.merge_editor_open = false; return; }
+        let area = Rect::from_min_max(Pos2::new(root.left() + 60.0, root.top() + 50.0), Pos2::new(root.right() - 60.0, root.bottom() - 44.0));
+        let p = ui.painter().with_clip_rect(area.expand(6.0));
+        p.rect_filled(area.translate(Vec2::new(0.0, 4.0)), CornerRadius::same(6), Color32::from_black_alpha(150));
+        p.rect_filled(area, CornerRadius::same(6), EDITOR_BG());
+        p.rect_stroke(area, CornerRadius::same(6), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
+
+        // Header bar
+        let hdr = Rect::from_min_size(area.min, Vec2::new(area.width(), 36.0));
+        p.rect_filled(hdr, CornerRadius::ZERO, PANEL_ALT());
+        p.line_segment([hdr.left_bottom(), hdr.right_bottom()], Stroke::new(1.0, BORDER()));
+        let content = self.tabs.get(self.active_tab).map(|t| t.content.clone()).unwrap_or_default();
+        let title = self.tabs.get(self.active_tab).map(|t| t.title.clone()).unwrap_or_else(|| "Merge Editor".into());
+        let mut current_lines: Vec<String> = Vec::new();
+        let mut incoming_lines: Vec<String> = Vec::new();
+        let mut conflict_count = 0usize;
+        let mut mode = 0u8; // 0=normal, 1=current, 2=incoming
+        for line in content.lines() {
+            if line.starts_with("<<<<<<<") { mode = 1; conflict_count += 1; continue; }
+            if line.starts_with("=======") && mode == 1 { mode = 2; continue; }
+            if line.starts_with(">>>>>>>") && mode == 2 { mode = 0; continue; }
+            match mode {
+                0 => { current_lines.push(line.to_string()); incoming_lines.push(line.to_string()); }
+                1 => current_lines.push(line.to_string()),
+                2 => incoming_lines.push(line.to_string()),
+                _ => {}
+            }
+        }
+        p.text(Pos2::new(hdr.left() + 14.0, hdr.center().y), Align2::LEFT_CENTER, format!("3-Way Merge Editor — {title}  ({conflict_count} conflicts)"), bold(12.0), FG());
+        let close_r = Rect::from_min_size(Pos2::new(hdr.right() - 70.0, hdr.top() + 6.0), Vec2::new(60.0, 24.0));
+        if Self::text_button(ui, close_r, "Close", "merge-close", false) { self.merge_editor_open = false; return; }
+        let complete_r = Rect::from_min_size(Pos2::new(close_r.left() - 126.0, hdr.top() + 6.0), Vec2::new(118.0, 24.0));
+        if Self::text_button(ui, complete_r, "Complete Merge", "merge-complete", true) {
+            if let Some(path) = self.tabs.get(self.active_tab).and_then(|t| t.path.clone()) {
+                let _ = fs::write(&path, &content);
+                let _ = std::process::Command::new("git").args(["add", &path.to_string_lossy()]).current_dir(&self.workspace).status();
+                self.notify("Merge completed and staged with git add");
+            }
+            self.merge_editor_open = false;
+            return;
+        }
+        let both_r = Rect::from_min_size(Pos2::new(complete_r.left() - 126.0, hdr.top() + 6.0), Vec2::new(118.0, 24.0));
+        if Self::text_button(ui, both_r, "Accept Both", "merge-both", false) {
+            let merged: String = content.lines().filter(|l| !l.starts_with("<<<<<<<") && !l.starts_with("=======") && !l.starts_with(">>>>>>>")).collect::<Vec<_>>().join("\n");
+            if let Some(tab) = self.tabs.get_mut(self.active_tab) { tab.content = merged; }
+            self.notify("Accepted both changes");
+        }
+        let cur_r = Rect::from_min_size(Pos2::new(both_r.left() - 122.0, hdr.top() + 6.0), Vec2::new(114.0, 24.0));
+        if Self::text_button(ui, cur_r, "Accept Current", "merge-cur", false) {
+            if let Some(tab) = self.tabs.get_mut(self.active_tab) { tab.content = current_lines.join("\n"); }
+            self.notify("Accepted Current (Ours)");
+        }
+        let inc_r = Rect::from_min_size(Pos2::new(cur_r.left() - 126.0, hdr.top() + 6.0), Vec2::new(118.0, 24.0));
+        if Self::text_button(ui, inc_r, "Accept Incoming", "merge-inc", false) {
+            if let Some(tab) = self.tabs.get_mut(self.active_tab) { tab.content = incoming_lines.join("\n"); }
+            self.notify("Accepted Incoming (Theirs)");
+        }
+
+        // 3 panes: Top-Left Incoming, Top-Right Current, Bottom Result
+        let body = Rect::from_min_max(Pos2::new(area.left(), hdr.bottom()), area.max);
+        let mid_y = body.top() + body.height() * 0.52;
+        let mid_x = body.center().x;
+        let inc_pane = Rect::from_min_max(body.min, Pos2::new(mid_x, mid_y));
+        let cur_pane = Rect::from_min_max(Pos2::new(mid_x, body.top()), Pos2::new(body.right(), mid_y));
+        let res_pane = Rect::from_min_max(Pos2::new(body.left(), mid_y), body.max);
+        p.line_segment([Pos2::new(mid_x, body.top()), Pos2::new(mid_x, mid_y)], Stroke::new(1.0, BORDER()));
+        p.line_segment([Pos2::new(body.left(), mid_y), Pos2::new(body.right(), mid_y)], Stroke::new(1.0, BORDER()));
+
+        let draw_pane = |pane: Rect, label: &str, accent: Color32, lines: &[String]| {
+            let pp = ui.painter().with_clip_rect(pane);
+            pp.rect_filled(Rect::from_min_size(pane.min, Vec2::new(pane.width(), 22.0)), CornerRadius::ZERO, PANEL_ALT());
+            pp.text(Pos2::new(pane.left() + 10.0, pane.top() + 11.0), Align2::LEFT_CENTER, label, bold(10.5), accent);
+            let mut y = pane.top() + 28.0;
+            for (i, line) in lines.iter().enumerate() {
+                if y > pane.bottom() - 12.0 { break; }
+                pp.text(Pos2::new(pane.left() + 8.0, y), Align2::LEFT_TOP, format!("{:>3}  {line}", i + 1), mono(11.5), FG());
+                y += 17.0;
+            }
+        };
+        draw_pane(inc_pane, "Incoming (Theirs)", Color32::from_rgb(0x40, 0xa6, 0xff), &incoming_lines);
+        draw_pane(cur_pane, "Current (Ours)", Color32::from_rgb(0x40, 0xc8, 0xae), &current_lines);
+        let res_lines: Vec<String> = content.lines().map(String::from).collect();
+        draw_pane(res_pane, "Result", FG(), &res_lines);
+    }
+
+    fn draw_terminal_profile_menu(&mut self, ui: &mut Ui, root: Rect) {
+        if !self.terminal_profile_menu { return; }
+        if ui.input(|i| i.key_pressed(Key::Escape)) { self.terminal_profile_menu = false; return; }
+        let profiles = [
+            ("bash", "/bin/bash", "GNU Bash shell"),
+            ("sh", "/bin/sh", "POSIX shell"),
+            ("python3", "python3", "Python 3 Interactive REPL"),
+            ("node", "node", "Node.js Interactive REPL"),
+        ];
+        let w = 360.0;
+        let h = 40.0 + (profiles.len() as f32) * 28.0 + 10.0;
+        let box_r = Rect::from_min_size(Pos2::new(root.center().x - w * 0.5, root.top() + 48.0), Vec2::new(w, h));
+        let p = ui.painter().with_clip_rect(box_r.expand(10.0));
+        p.rect_filled(box_r.translate(Vec2::new(0.0, 4.0)), CornerRadius::same(6), Color32::from_black_alpha(140));
+        p.rect_filled(box_r, CornerRadius::same(6), PANEL_ALT());
+        p.rect_stroke(box_r, CornerRadius::same(6), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
+        p.text(Pos2::new(box_r.left() + 14.0, box_r.top() + 18.0), Align2::LEFT_CENTER, "Select Terminal Profile", bold(12.0), FG());
+        let mut y = box_r.top() + 36.0;
+        for (i, (name, cmd, desc)) in profiles.iter().enumerate() {
+            let row = Rect::from_min_size(Pos2::new(box_r.left() + 8.0, y), Vec2::new(w - 16.0, 26.0));
+            let r = Self::hover_response(ui, row, &format!("term-prof-{i}"));
+            if r.hovered() { p.rect_filled(row, CornerRadius::same(4), HOVER()); }
+            p.text(Pos2::new(row.left() + 10.0, row.center().y), Align2::LEFT_CENTER, *name, bold(11.5), FG());
+            p.text(Pos2::new(row.left() + 90.0, row.center().y), Align2::LEFT_CENTER, *desc, font(11.0), FG_DIM());
+            if r.clicked() {
+                self.terminal_profile_menu = false;
+                self.panel_visible = true;
+                self.bottom_tab = 3;
+                self.terminal_write_bytes(format!("{cmd}\n").as_bytes());
+                self.notify(format!("Launched terminal profile: {name}"));
+            }
+            y += 28.0;
         }
     }
 

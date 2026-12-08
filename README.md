@@ -4,7 +4,7 @@ A work-in-progress Rust desktop clone of Visual Studio Code, built with `eframe`
 
 ![Visual comparison](docs/comparisons/side-by-side.png)
 
-[Full visual comparison gallery](GALLERY.md) with 75 synchronized UI-state comparisons.
+[Full visual comparison gallery](GALLERY.md) with 77 synchronized UI-state comparisons.
 
 ## Current visual parity
 

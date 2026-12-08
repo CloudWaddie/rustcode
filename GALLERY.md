@@ -11,7 +11,7 @@ python3 scripts/capture_gallery.py
 python3 scripts/update_gallery.py
 ```
 
-Currently indexed comparisons: **75**
+Currently indexed comparisons: **77**
 
 ## Workbench and navigation
 
@@ -476,6 +476,18 @@ Comparison key: `live-ports`
 ![Manage Gear menu with Profiles & Settings Sync](docs/gallery/gear-profiles-menu.png)
 
 Comparison key: `gear-profiles-menu`
+
+### Developer: Process Explorer (live OS PID/CPU/RSS)
+
+![Developer: Process Explorer (live OS PID/CPU/RSS)](docs/gallery/process-explorer.png)
+
+Comparison key: `process-explorer`
+
+### Developer: Startup Performance report
+
+![Developer: Startup Performance report](docs/gallery/startup-performance.png)
+
+Comparison key: `startup-performance`
 
 ## Coverage expansion checklist
 

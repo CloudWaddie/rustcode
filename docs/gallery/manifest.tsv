@@ -71,3 +71,5 @@ terminal-shell-integration	Terminal with Shell Integration command status dots	d
 copilot-models	GitHub Copilot & BYOK AI Model configuration	docs/gallery/copilot-models.png
 accounts-settings-sync	Accounts menu & GitHub Gist Settings Sync	docs/gallery/accounts-settings-sync.png
 remote-codespaces	Remote Window menu (Dev Containers, Codespaces, Tunnels, SSH)	docs/gallery/remote-codespaces.png
+live-ports	Live Ports panel (ss -tlnp discovery & port forwarding)	docs/gallery/live-ports.png
+gear-profiles-menu	Manage Gear menu with Profiles & Settings Sync	docs/gallery/gear-profiles-menu.png

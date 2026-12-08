@@ -11,7 +11,7 @@ python3 scripts/capture_gallery.py
 python3 scripts/update_gallery.py
 ```
 
-Currently indexed comparisons: **73**
+Currently indexed comparisons: **75**
 
 ## Workbench and navigation
 
@@ -464,6 +464,18 @@ Comparison key: `accounts-settings-sync`
 ![Remote Window menu (Dev Containers, Codespaces, Tunnels, SSH)](docs/gallery/remote-codespaces.png)
 
 Comparison key: `remote-codespaces`
+
+### Live Ports panel (ss -tlnp discovery & port forwarding)
+
+![Live Ports panel (ss -tlnp discovery & port forwarding)](docs/gallery/live-ports.png)
+
+Comparison key: `live-ports`
+
+### Manage Gear menu with Profiles & Settings Sync
+
+![Manage Gear menu with Profiles & Settings Sync](docs/gallery/gear-profiles-menu.png)
+
+Comparison key: `gear-profiles-menu`
 
 ## Coverage expansion checklist
 

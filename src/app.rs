@@ -8975,11 +8975,13 @@ impl VSCodeClone {
             }
         }
 
-        let crumb_rect = Rect::from_min_size(Pos2::new(rect.left() + 1.0, rect.top() + eff_tab_h + 1.0), Vec2::new(rect.width() - 1.0, CRUMB_H - 1.0));
-        p.rect_filled(crumb_rect, CornerRadius::ZERO, EDITOR_BG());
+        let breadcrumbs_on = self.custom_setting("breadcrumbs.enabled", true);
+        let eff_crumb_h = if breadcrumbs_on { CRUMB_H } else { 0.0 };
+        let crumb_rect = Rect::from_min_size(Pos2::new(rect.left() + 1.0, rect.top() + eff_tab_h + 1.0), Vec2::new(rect.width() - 1.0, (eff_crumb_h - 1.0).max(0.0)));
+        if breadcrumbs_on { p.rect_filled(crumb_rect, CornerRadius::ZERO, EDITOR_BG()); }
         let settings_tab = self.tabs.get(self.active_tab).map(|t| t.settings_ui).unwrap_or(false);
         let keybindings_tab = self.tabs.get(self.active_tab).map(|t| t.keybindings_ui).unwrap_or(false);
-        if let Some(tab) = self.tabs.get(self.active_tab) {
+        if breadcrumbs_on { if let Some(tab) = self.tabs.get(self.active_tab) {
             if !tab.welcome && !tab.settings_ui && !tab.keybindings_ui {
                 let (icon, icon_color) = file_icon(&tab.title);
                 p.text(crumb_rect.left_center() + Vec2::new(28.0, 0.0), Align2::CENTER_CENTER, icon.to_string(), seti_font(16.0), icon_color);
@@ -9046,9 +9048,9 @@ impl VSCodeClone {
                     }
                 }
             }
-        }
+        } }
 
-        let body_top = if settings_tab || keybindings_tab { crumb_rect.top() } else { crumb_rect.bottom() };
+        let body_top = if settings_tab || keybindings_tab || !breadcrumbs_on { crumb_rect.top() } else { crumb_rect.bottom() };
         let editor_body = Rect::from_min_max(Pos2::new(rect.left() + 5.0, body_top), Pos2::new(rect.right(), rect.bottom()));
         if self.active_extension_detail.is_some() {
             self.draw_extension_detail_editor(ui, editor_body);
@@ -9106,10 +9108,14 @@ impl VSCodeClone {
             }
         }
         // Minimap, its viewport edge, the narrow scrollbar, and the outer workbench lane.
-        let minimap_left = rect.right() - 107.0;
+        let minimap_side = self.str_setting("editor.minimap.side", "right");
         let scrollbar_left = rect.right() - 25.0;
         let lane_left = rect.right() - 11.0;
-        let minimap = Rect::from_min_max(Pos2::new(minimap_left, crumb_rect.bottom()), Pos2::new(scrollbar_left, rect.bottom()));
+        let minimap = if minimap_side == "left" {
+            Rect::from_min_max(Pos2::new(rect.left() + 5.0, body_top), Pos2::new(rect.left() + 87.0, rect.bottom()))
+        } else {
+            Rect::from_min_max(Pos2::new(rect.right() - 107.0, body_top), Pos2::new(scrollbar_left, rect.bottom()))
+        };
         let show_editor_chrome = self.tabs.get(self.active_tab).map(|t| !t.welcome && !t.settings_ui && !t.keybindings_ui && t.diff_original.is_none() && t.image.is_none() && self.minimap_enabled).unwrap_or(false);
         if show_editor_chrome {
             p.rect_filled(minimap, CornerRadius::ZERO, EDITOR_BG());
@@ -10317,9 +10323,10 @@ impl VSCodeClone {
         }
         p.set_clip_rect(rect.intersect(ui.clip_rect()));
         p.rect_filled(rect, CornerRadius::ZERO, EDITOR_BG());
-        let gutter_w = 75.0;
+        let minimap_left_side = self.minimap_enabled && self.str_setting("editor.minimap.side", "right") == "left";
+        let gutter_w = if minimap_left_side { 75.0 + 84.0 } else { 75.0 };
         let text_left = rect.left() + gutter_w - 5.0;
-        let right_chrome = if self.minimap_enabled { 107.0 } else { 14.0 };
+        let right_chrome = if self.minimap_enabled && !minimap_left_side { 107.0 } else { 14.0 };
         let text_right = (rect.right() - right_chrome).max(text_left + 40.0);
         let text_rect = Rect::from_min_max(Pos2::new(text_left, rect.top()), Pos2::new(text_right, rect.bottom()));
         if ui.input(|i| i.modifiers.alt && !i.modifiers.ctrl && i.pointer.primary_clicked()) {
@@ -11107,6 +11114,8 @@ impl VSCodeClone {
         let parameter_hints_enabled = self.custom_setting("editor.parameterHints.enabled", true);
         let folding_enabled = self.custom_setting("editor.folding", true);
         let bracket_pair_colorization = self.custom_setting("editor.bracketPairColorization.enabled", true);
+        let linked_editing_on = self.custom_setting("editor.linkedEditing", true);
+        let auto_close_on = self.custom_setting("editor.autoClosingBrackets", true);
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
             let extension = Self::syntax_extension_for(tab);
             let is_rust_file = extension == "rs";
@@ -11208,6 +11217,42 @@ impl VSCodeClone {
                         let mut state = output.state.clone();
                         state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(primary_after_edit))));
                         state.store(ui.ctx(), output.response.id);
+                    }
+                    if output.response.changed() && tab.extra_cursors.is_empty() && tab.extra_selections.is_empty() {
+                        let (diff_start, old_end, new_end) = char_diff_range(&content_before_edit, &tab.content);
+                        let inserted: String = tab.content.chars().skip(diff_start).take(new_end.saturating_sub(diff_start)).collect();
+                        if auto_close_on && old_end == diff_start && inserted.chars().count() == 1 {
+                            let closing = match inserted.chars().next() {
+                                Some('(') => Some(')'),
+                                Some('[') => Some(']'),
+                                Some('{') => Some('}'),
+                                Some('"') => Some('"'),
+                                Some('\'') => Some('\''),
+                                _ => None,
+                            };
+                            if let Some(close_ch) = closing {
+                                let after_char = tab.content.chars().nth(new_end);
+                                if after_char.is_none_or(|c| c.is_whitespace() || matches!(c, ')' | ']' | '}' | ',' | ';')) {
+                                    tab.content = replace_char_range(&tab.content, new_end, new_end, &close_ch.to_string());
+                                    let mut state = output.state.clone();
+                                    state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(new_end))));
+                                    state.store(ui.ctx(), output.response.id);
+                                }
+                            }
+                        }
+                        if linked_editing_on {
+                            let old_lines: Vec<&str> = content_before_edit.lines().collect();
+                            let new_lines: Vec<&str> = tab.content.lines().collect();
+                            if old_lines.len() == new_lines.len() {
+                                if let (Some(ol), Some(nl)) = (old_lines.get(tab.cursor_line), new_lines.get(tab.cursor_line)) {
+                                    if let Some(synced) = sync_linked_html_tag(nl, ol) {
+                                        let mut rebuilt: Vec<String> = new_lines.iter().map(|s| s.to_string()).collect();
+                                        rebuilt[tab.cursor_line] = synced;
+                                        tab.content = rebuilt.join("\n");
+                                    }
+                                }
+                            }
+                        }
                     }
                     if output.response.changed() && (!tab.extra_cursors.is_empty() || !tab.extra_selections.is_empty()) {
                         let (diff_start, old_end, new_end) = char_diff_range(&content_before_edit, &tab.content);

@@ -10352,6 +10352,20 @@ impl VSCodeClone {
                 if !disabled { p.circle_filled(center, 3.7, Color32::from_rgb(0xe5, 0x14, 0x28)); }
                 p.circle_stroke(center, 3.7, Stroke::new(0.8, if disabled { Color32::from_rgb(0x75, 0x76, 0x77) } else { Color32::from_rgb(0x8f, 0x24, 0x2d) }));
             }
+            if active_file.as_ref().and_then(|path| self.bookmarks.get(path)).is_some_and(|lines| lines.contains(&line)) {
+                let bm = Rect::from_center_size(Pos2::new(rect.left() + 18.0, y), Vec2::new(7.0, 10.0));
+                p.rect_filled(bm, CornerRadius::same(1), Color32::from_rgb(0x00, 0x78, 0xd4));
+            }
+            if let Some(ref path) = active_file {
+                if self.review_comments.contains_key(&(path.clone(), line)) {
+                    let cm_r = Rect::from_center_size(Pos2::new(rect.left() + 18.0, y), Vec2::splat(13.0));
+                    p.text(cm_r.center(), Align2::CENTER_CENTER, icons::COMMENT_DISCUSSION.to_string(), font(10.5), Color32::from_rgb(0x40, 0xa6, 0xff));
+                    if Self::hover_response(ui, cm_r, &format!("gutter-comment-{line}")).clicked() {
+                        self.comment_editor_open = Some((path.clone(), line));
+                        self.comment_draft.clear();
+                    }
+                }
+            }
             if line == cursor_line && !self.lsp_code_actions.is_empty() {
                 let bulb_rect = Rect::from_center_size(Pos2::new(rect.left() + 54.0, y), Vec2::splat(17.0));
                 let bulb_response = ui.interact(bulb_rect, ui.id().with("code-action-lightbulb"), Sense::click());
@@ -16853,8 +16867,29 @@ impl VSCodeClone {
         };
         draw_pane(inc_pane, "Incoming (Theirs)", Color32::from_rgb(0x40, 0xa6, 0xff), &incoming_lines);
         draw_pane(cur_pane, "Current (Ours)", Color32::from_rgb(0x40, 0xc8, 0xae), &current_lines);
-        let res_lines: Vec<String> = content.lines().map(String::from).collect();
-        draw_pane(res_pane, "Result", FG(), &res_lines);
+        {
+            let pp = ui.painter().with_clip_rect(res_pane);
+            pp.rect_filled(Rect::from_min_size(res_pane.min, Vec2::new(res_pane.width(), 22.0)), CornerRadius::ZERO, PANEL_ALT());
+            pp.text(Pos2::new(res_pane.left() + 10.0, res_pane.top() + 11.0), Align2::LEFT_CENTER, "Result (Editable)", bold(10.5), FG());
+            let edit_r = Rect::from_min_max(Pos2::new(res_pane.left() + 6.0, res_pane.top() + 24.0), Pos2::new(res_pane.right() - 6.0, res_pane.bottom() - 6.0));
+            let mut editable = content;
+            ui.scope_builder(egui::UiBuilder::new().max_rect(edit_r), |ui| {
+                egui::ScrollArea::vertical().id_salt("merge-result-scroll").show(ui, |ui| {
+                    ui.add(
+                        egui::TextEdit::multiline(&mut editable)
+                            .frame(Frame::NONE)
+                            .font(mono(11.5))
+                            .text_color(FG())
+                            .desired_width(edit_r.width() - 8.0),
+                    );
+                });
+            });
+            if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                if tab.content != editable {
+                    tab.content = editable;
+                }
+            }
+        }
     }
 
     fn draw_terminal_profile_menu(&mut self, ui: &mut Ui, root: Rect) {

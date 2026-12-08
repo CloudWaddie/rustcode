@@ -2313,6 +2313,7 @@ pub struct VSCodeClone {
     settings_category: String,
     settings_scope_workspace: bool,
     settings_open_dropdown: Option<String>,
+    mcp_manager: crate::mcp::McpManager,
     rename_symbol_open: bool,
     editor_cursor_pos: Option<Pos2>,
     rename_symbol_name: String,
@@ -2952,6 +2953,7 @@ impl VSCodeClone {
             settings_category: "Commonly Used".into(),
             settings_scope_workspace: false,
             settings_open_dropdown: None,
+            mcp_manager: crate::mcp::McpManager::new(),
             rename_symbol_open: false,
             editor_cursor_pos: None,
             rename_symbol_name: String::new(),
@@ -14394,6 +14396,23 @@ impl VSCodeClone {
     fn send_copilot_prompt(&mut self, prompt: String) {
         if prompt.trim().is_empty() || self.copilot_thinking { return; }
         self.chat_messages.push(("You".into(), prompt.clone()));
+        if let Some(rest) = prompt.trim().strip_prefix("/mcp ") {
+            let mut parts = rest.splitn(3, char::is_whitespace);
+            let server = parts.next().unwrap_or("");
+            let tool = parts.next().unwrap_or("");
+            let args_raw = parts.next().unwrap_or("{}").trim();
+            if server.is_empty() || tool.is_empty() {
+                self.chat_messages.push(("MCP".into(), "Usage: `/mcp <server> <tool> {\"arg\": \"value\"}`".into()));
+                return;
+            }
+            let _ = self.mcp_manager.start_all(&self.workspace);
+            let args: serde_json::Value = serde_json::from_str(if args_raw.is_empty() { "{}" } else { args_raw }).unwrap_or_else(|_| serde_json::json!({}));
+            match self.mcp_manager.call_tool(server, tool, args) {
+                Ok(out) => self.chat_messages.push((format!("MCP:{server}/{tool}"), out)),
+                Err(err) => self.chat_messages.push(("MCP Error".into(), err)),
+            }
+            return;
+        }
         if !self.copilot_config.is_configured() {
             self.chat_messages.push(("Copilot".into(), "Click 'Sign In' for GitHub Copilot or 'Add Models' to configure OpenAI, Anthropic, Ollama, or a custom endpoint.".into()));
             return;
@@ -17535,24 +17554,24 @@ impl VSCodeClone {
     }
 
     fn open_mcp_servers_view(&mut self) {
-        let mcp_path = self.workspace.join(".vscode").join("mcp.json");
-        let mut out = String::from("# Model Context Protocol (MCP) Servers\n\n");
-        if let Ok(raw) = fs::read_to_string(&mcp_path) {
-            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
-                if let Some(servers) = val.get("servers").and_then(|s| s.as_object()) {
-                    for (name, cfg) in servers {
-                        let kind = cfg.get("type").and_then(|v| v.as_str()).unwrap_or("stdio");
-                        let cmd = cfg.get("command").and_then(|v| v.as_str()).or_else(|| cfg.get("url").and_then(|v| v.as_str())).unwrap_or("(unconfigured)");
-                        out.push_str(&format!("- **{}** (`{}`) — `{}`\n", name, kind, cmd));
-                    }
-                } else {
-                    out.push_str("No `servers` object found in `.vscode/mcp.json`.\n");
-                }
-            } else {
-                out.push_str("Failed to parse `.vscode/mcp.json` as JSON.\n");
-            }
+        let (started, failed) = self.mcp_manager.start_all(&self.workspace);
+        let tools = self.mcp_manager.all_tools();
+        let mut out = format!("# Model Context Protocol (MCP) Servers\n\nRunning: **{started}** | Failed: **{failed}** | Discovered Tools: **{}**\n\nInvoke any tool in Copilot Chat with `/mcp <server> <tool> {{\"arg\": \"val\"}}`.\n\n", tools.len());
+        if self.mcp_manager.clients.is_empty() && self.mcp_manager.last_errors.is_empty() {
+            out.push_str("No `.vscode/mcp.json` servers configured.\nRun **MCP: Open Workspace Configuration (.vscode/mcp.json)** to configure MCP servers.\n");
         } else {
-            out.push_str("No `.vscode/mcp.json` found in workspace.\nRun **MCP: Open Workspace Configuration (.vscode/mcp.json)** to configure MCP servers.\n");
+            for (name, client) in &self.mcp_manager.clients {
+                if let Ok(c) = client.lock() {
+                    out.push_str(&format!("## {name} (`{}`) — Connected ({})\n", c.config.command, c.server_info));
+                    for t in &c.tools {
+                        out.push_str(&format!("- `{}` — {}\n", t.name, t.description));
+                    }
+                    out.push('\n');
+                }
+            }
+            for (name, err) in &self.mcp_manager.last_errors {
+                out.push_str(&format!("## {name} — Error\n- {err}\n\n"));
+            }
         }
         let mut tab = EditorTab::untitled(self.tabs.len() + 1);
         tab.title = "MCP Servers".into();

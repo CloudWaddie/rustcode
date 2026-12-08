@@ -2211,6 +2211,10 @@ pub struct VSCodeClone {
     extension_detail_tab: usize,
     active_extension_detail: Option<(String, String, String, String)>,
     disabled_extensions: HashSet<String>,
+    git_branch_picker_open: bool,
+    git_branch_query: String,
+    git_branches: Vec<String>,
+    debug_toolbar_offset: Vec2,
     rename_symbol_open: bool,
     editor_cursor_pos: Option<Pos2>,
     rename_symbol_name: String,
@@ -2807,6 +2811,10 @@ impl VSCodeClone {
             extension_detail_tab: 0,
             active_extension_detail: None,
             disabled_extensions: HashSet::new(),
+            git_branch_picker_open: false,
+            git_branch_query: String::new(),
+            git_branches: Vec::new(),
+            debug_toolbar_offset: Vec2::ZERO,
             rename_symbol_open: false,
             editor_cursor_pos: None,
             rename_symbol_name: String::new(),
@@ -5630,6 +5638,8 @@ impl VSCodeClone {
         self.draw_peek_references(ui, rect);
         self.draw_marker_navigation_widget(ui, rect);
         self.draw_hierarchy_panel(ui, rect);
+        self.draw_git_branch_picker(ui, rect);
+        self.draw_floating_debug_toolbar(ui, rect);
         self.draw_color_picker(ui, rect);
         self.draw_breadcrumb_file_menu(ui, rect);
         self.draw_tab_menu(ui, rect);
@@ -14158,6 +14168,17 @@ impl VSCodeClone {
                 "Tasks: Run Build Task" | "Tasks: Run Task" => self.run_vscode_tasks_json(),
                 "Testing: Focus on Test Explorer View" => { self.activity = Activity::Testing; self.sidebar_visible = true; self.discover_workspace_tests(); }
                 "Testing: Run All Tests" => { self.activity = Activity::Testing; self.sidebar_visible = true; self.run_discovered_tests(None); }
+                "Git: Checkout to..." | "Git: Create Branch..." => self.open_git_branch_picker(),
+                "Git: Stash" => {
+                    let ok = std::process::Command::new("git").args(["stash", "push"]).current_dir(&self.workspace).status().is_ok_and(|s| s.success());
+                    self.notify(if ok { "Stashed working changes" } else { "Git stash failed" });
+                    self.refresh_files();
+                }
+                "Git: Pop Stash" => {
+                    let ok = std::process::Command::new("git").args(["stash", "pop"]).current_dir(&self.workspace).status().is_ok_and(|s| s.success());
+                    self.notify(if ok { "Popped latest stash" } else { "Git stash pop failed" });
+                    self.refresh_files();
+                }
                 "Replace" => { self.find_visible = true; self.find_replace_open = true; self.find_needs_focus = true; }
                 "Undo" | "Redo" => {
                     let undo = action == "Undo";
@@ -15903,6 +15924,103 @@ impl VSCodeClone {
         tab.cursor_line = target_line;
         tab.cursor_col = target_col;
         self.editor_scroll_target = Some((target_line as f32 * editor_line_height() - 95.0).max(0.0));
+    }
+
+    fn open_git_branch_picker(&mut self) {
+        self.git_branch_picker_open = true;
+        self.git_branch_query.clear();
+        self.git_branches.clear();
+        if let Ok(o) = std::process::Command::new("git").args(["branch", "--format=%(refname:short)"]).current_dir(&self.workspace).output() {
+            for line in String::from_utf8_lossy(&o.stdout).lines() {
+                let b = line.trim();
+                if !b.is_empty() { self.git_branches.push(b.to_string()); }
+            }
+        }
+    }
+
+    fn draw_git_branch_picker(&mut self, ui: &mut Ui, root: Rect) {
+        if !self.git_branch_picker_open { return; }
+        if ui.input(|i| i.key_pressed(Key::Escape)) { self.git_branch_picker_open = false; return; }
+        let w = 520.0_f32.min(root.width() - 40.0);
+        let q = self.git_branch_query.trim().to_string();
+        let matches: Vec<String> = self.git_branches.iter().filter(|b| q.is_empty() || b.to_lowercase().contains(&q.to_lowercase())).cloned().collect();
+        let rows = matches.len().min(10) + usize::from(!q.is_empty() && !matches.iter().any(|b| b == &q));
+        let h = 42.0 + (rows.max(1) as f32) * 26.0 + 10.0;
+        let box_r = Rect::from_min_size(Pos2::new(root.center().x - w * 0.5, root.top() + 38.0), Vec2::new(w, h));
+        let p = ui.painter().with_clip_rect(box_r.expand(12.0));
+        p.rect_filled(box_r.translate(Vec2::new(0.0, 4.0)), CornerRadius::same(6), Color32::from_black_alpha(130));
+        p.rect_filled(box_r, CornerRadius::same(6), PANEL_ALT());
+        p.rect_stroke(box_r, CornerRadius::same(6), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
+        let input_r = Rect::from_min_size(Pos2::new(box_r.left() + 8.0, box_r.top() + 8.0), Vec2::new(w - 16.0, 26.0));
+        p.rect_filled(input_r, CornerRadius::same(3), EDITOR_BG());
+        p.rect_stroke(input_r, CornerRadius::same(3), Stroke::new(1.0, ACCENT()), StrokeKind::Inside);
+        let mut q_edit = self.git_branch_query.clone();
+        ui.put(input_r.shrink2(Vec2::new(6.0, 2.0)), egui::TextEdit::singleline(&mut q_edit).frame(egui::Frame::NONE).font(font(12.0)).text_color(FG()).hint_text("Select a branch to checkout or type a new branch name..."));
+        self.git_branch_query = q_edit;
+
+        let mut y = input_r.bottom() + 6.0;
+        let mut checkout_target: Option<(String, bool)> = None;
+        if !q.is_empty() && !matches.iter().any(|b| b == &q) {
+            let row = Rect::from_min_size(Pos2::new(box_r.left() + 6.0, y), Vec2::new(w - 12.0, 24.0));
+            let r = Self::hover_response(ui, row, "git-branch-create");
+            if r.hovered() { p.rect_filled(row, CornerRadius::same(3), ACTIVE()); }
+            p.text(Pos2::new(row.left() + 10.0, row.center().y), Align2::LEFT_CENTER, format!("+ Create new branch '{q}'"), font(11.5), LINK());
+            if r.clicked() { checkout_target = Some((q.clone(), true)); }
+            y += 26.0;
+        }
+        for (i, b) in matches.iter().take(10).enumerate() {
+            let row = Rect::from_min_size(Pos2::new(box_r.left() + 6.0, y), Vec2::new(w - 12.0, 24.0));
+            let r = Self::hover_response(ui, row, &format!("git-branch-{i}"));
+            if r.hovered() { p.rect_filled(row, CornerRadius::same(3), HOVER()); }
+            p.text(Pos2::new(row.left() + 10.0, row.center().y), Align2::LEFT_CENTER, format!("{}  {b}", icons::SOURCE_CONTROL), font(11.5), FG());
+            if r.clicked() { checkout_target = Some((b.clone(), false)); }
+            y += 26.0;
+        }
+        if let Some((branch, create)) = checkout_target {
+            let args = if create { vec!["checkout", "-b", branch.as_str()] } else { vec!["checkout", branch.as_str()] };
+            let ok = std::process::Command::new("git").args(&args).current_dir(&self.workspace).status().is_ok_and(|s| s.success());
+            self.notify(if ok { format!("Switched to branch '{branch}'") } else { format!("Failed to checkout '{branch}'") });
+            self.git_branch_picker_open = false;
+            self.refresh_files();
+        }
+    }
+
+    fn draw_floating_debug_toolbar(&mut self, ui: &mut Ui, root: Rect) {
+        if !self.debug_active { return; }
+        let bar_size = Vec2::new(212.0, 30.0);
+        let base = Pos2::new(root.center().x - bar_size.x * 0.5, root.top() + 40.0) + self.debug_toolbar_offset;
+        let bar = Rect::from_min_size(base, bar_size);
+        let p = ui.painter().with_clip_rect(bar.expand(10.0));
+        p.rect_filled(bar.translate(Vec2::new(0.0, 3.0)), CornerRadius::same(5), Color32::from_black_alpha(120));
+        p.rect_filled(bar, CornerRadius::same(5), PANEL_ALT());
+        p.rect_stroke(bar, CornerRadius::same(5), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
+        let grip = Rect::from_min_size(bar.min, Vec2::new(18.0, bar.height()));
+        let drag = ui.interact(grip, ui.scope_id().with("debug-toolbar-drag"), Sense::drag());
+        if drag.dragged() { self.debug_toolbar_offset += drag.drag_delta(); }
+        p.text(grip.center(), Align2::CENTER_CENTER, "⋮⋮", font(11.0), FG_DIM());
+        let btns = [
+            (if self.debug_stopped { icons::DEBUG_CONTINUE } else { icons::DEBUG_PAUSE }, "dbg-tb-cont"),
+            (icons::DEBUG_STEP_OVER, "dbg-tb-over"),
+            (icons::DEBUG_STEP_INTO, "dbg-tb-into"),
+            (icons::DEBUG_STEP_OUT, "dbg-tb-out"),
+            (icons::DEBUG_RESTART, "dbg-tb-restart"),
+            (icons::DEBUG_STOP, "dbg-tb-stop"),
+        ];
+        let mut bx = grip.right() + 4.0;
+        for (idx, (icon, id)) in btns.iter().enumerate() {
+            let br = Rect::from_min_size(Pos2::new(bx, bar.top() + 3.0), Vec2::new(28.0, 24.0));
+            if Self::draw_icon_button_sized(ui, br, *icon, id, false, 13.0) {
+                match idx {
+                    0 => self.debug_control(if self.debug_stopped { "continue" } else { "pause" }),
+                    1 => self.debug_control("next"),
+                    2 => self.debug_control("step"),
+                    3 => self.debug_control("finish"),
+                    4 => self.debug_control("restart"),
+                    _ => self.debug_control("stop"),
+                }
+            }
+            bx += 30.0;
+        }
     }
 
     fn open_hierarchy(&mut self, kind: &str) {

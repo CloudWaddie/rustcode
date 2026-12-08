@@ -12970,7 +12970,8 @@ impl VSCodeClone {
         self.terminal_stdin = None;
         self.terminal_rx = None;
         let (rows, cols) = self.terminal_size;
-        self.terminal_parser = std::sync::Arc::new(std::sync::Mutex::new(vt100::Parser::new(rows.max(1), cols.max(1), 1000)));
+        let scrollback = self.num_setting("terminal.integrated.scrollback", 1000.0).clamp(100.0, 50_000.0) as usize;
+        self.terminal_parser = std::sync::Arc::new(std::sync::Mutex::new(vt100::Parser::new(rows.max(1), cols.max(1), scrollback)));
         self.terminal_scrollback = 0;
         self.terminal_cwd = self.workspace.clone();
         self.terminal_shell = default_terminal_shell();
@@ -13314,7 +13315,8 @@ impl VSCodeClone {
         self.terminal_stdin = None;
         self.terminal_rx = None;
         let (rows, cols) = self.terminal_size;
-        self.terminal_parser = std::sync::Arc::new(std::sync::Mutex::new(vt100::Parser::new(rows.max(1), cols.max(1), 1000)));
+        let scrollback = self.num_setting("terminal.integrated.scrollback", 1000.0).clamp(100.0, 50_000.0) as usize;
+        self.terminal_parser = std::sync::Arc::new(std::sync::Mutex::new(vt100::Parser::new(rows.max(1), cols.max(1), scrollback)));
         self.terminal_scrollback = 0;
         self.ensure_terminal();
     }

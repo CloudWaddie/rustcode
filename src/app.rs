@@ -2259,6 +2259,10 @@ pub struct VSCodeClone {
     screencast_last_key: String,
     screencast_until: f64,
     screencast_click_pos: Option<(Pos2, f64)>,
+    bookmarks: HashMap<PathBuf, Vec<usize>>,
+    review_comments: HashMap<(PathBuf, usize), Vec<(String, String)>>,
+    comment_editor_open: Option<(PathBuf, usize)>,
+    comment_draft: String,
     rename_symbol_open: bool,
     editor_cursor_pos: Option<Pos2>,
     rename_symbol_name: String,
@@ -2889,6 +2893,10 @@ impl VSCodeClone {
             screencast_last_key: String::new(),
             screencast_until: 0.0,
             screencast_click_pos: None,
+            bookmarks: HashMap::new(),
+            review_comments: HashMap::new(),
+            comment_editor_open: None,
+            comment_draft: String::new(),
             rename_symbol_open: false,
             editor_cursor_pos: None,
             rename_symbol_name: String::new(),
@@ -5722,6 +5730,7 @@ impl VSCodeClone {
         self.draw_merge_editor(ui, rect);
         self.draw_terminal_profile_menu(ui, rect);
         self.draw_screencast_overlay(ui, rect);
+        self.draw_comment_thread_widget(ui, rect);
         self.draw_color_picker(ui, rect);
         self.draw_breadcrumb_file_menu(ui, rect);
         self.draw_tab_menu(ui, rect);
@@ -16933,6 +16942,148 @@ impl VSCodeClone {
         }
     }
 
+    fn open_search_editor(&mut self) {
+        let mut out = format!("# Query: {}\n# ContextLines: 1\n\n", self.search_query);
+        if self.search_query.trim().is_empty() {
+            out.push_str("# Enter a query in the Search sidebar (Ctrl+Shift+F) and re-run 'Search Editor: Open New Search Editor'.\n");
+        } else {
+            let mut files: Vec<PathBuf> = Vec::new();
+            fn walk(nodes: &[FileNode], out: &mut Vec<PathBuf>) {
+                for n in nodes {
+                    if n.is_dir { walk(&n.children, out); } else { out.push(n.path.clone()); }
+                }
+            }
+            walk(&self.tree, &mut files);
+            let q_low = self.search_query.to_lowercase();
+            let mut total = 0usize;
+            for path in files.into_iter().take(400) {
+                let Ok(text) = fs::read_to_string(&path) else { continue; };
+                let mut file_hits: Vec<String> = Vec::new();
+                for (ln, line) in text.lines().enumerate() {
+                    if line.to_lowercase().contains(&q_low) {
+                        file_hits.push(format!("  {:>4}: {}", ln + 1, line));
+                        total += 1;
+                        if total >= 200 { break; }
+                    }
+                }
+                if !file_hits.is_empty() {
+                    let rel = path.strip_prefix(&self.workspace).unwrap_or(&path);
+                    out.push_str(&format!("{}:\n{}\n\n", rel.display(), file_hits.join("\n")));
+                }
+                if total >= 200 { break; }
+            }
+            if total == 0 {
+                out.push_str("No results found.\n");
+            }
+        }
+        let mut tab = EditorTab::untitled(self.tabs.len() + 1);
+        tab.title = format!("{}.code-search", if self.search_query.is_empty() { "search" } else { self.search_query.trim() });
+        tab.content = out;
+        self.tabs.push(tab);
+        self.active_tab = self.tabs.len() - 1;
+    }
+
+    fn open_process_explorer(&mut self) {
+        let my_pid = std::process::id();
+        let mut out = String::from("# Process Explorer — rust-code\n\n");
+        out.push_str(&format!("{:<8} {:<8} {:<8} {:<10} {}\n", "PID", "PPID", "CPU %", "RSS (MB)", "Process"));
+        out.push_str(&format!("{}\n", "-".repeat(64)));
+        if let Ok(res) = std::process::Command::new("ps").args(["-eo", "pid,ppid,%cpu,rss,comm", "--no-headers"]).output() {
+            let text = String::from_utf8_lossy(&res.stdout);
+            for line in text.lines() {
+                let parts: Vec<&str> = line.split_whitespace().collect();
+                if parts.len() < 5 { continue; }
+                let pid = parts[0].parse::<u32>().unwrap_or(0);
+                let ppid = parts[1].parse::<u32>().unwrap_or(0);
+                let comm = parts[4..].join(" ");
+                if pid == my_pid || ppid == my_pid || comm.contains("rust-code") || comm.contains("rust-analyzer") || comm.contains("node") {
+                    let rss_mb = parts[3].parse::<f64>().unwrap_or(0.0) / 1024.0;
+                    out.push_str(&format!("{:<8} {:<8} {:<8} {:<10.1} {}\n", parts[0], parts[1], parts[2], rss_mb, comm));
+                }
+            }
+        }
+        let mut tab = EditorTab::untitled(self.tabs.len() + 1);
+        tab.title = "Process Explorer".into();
+        tab.content = out;
+        self.tabs.push(tab);
+        self.active_tab = self.tabs.len() - 1;
+    }
+
+    fn toggle_bookmark_at_cursor(&mut self) {
+        let Some(tab) = self.tabs.get(self.active_tab) else { return; };
+        let Some(path) = tab.path.clone() else { return; };
+        let line = tab.cursor_line;
+        let list = self.bookmarks.entry(path).or_default();
+        if let Some(pos) = list.iter().position(|&l| l == line) {
+            list.remove(pos);
+            self.notify(format!("Removed bookmark at line {}", line + 1));
+        } else {
+            list.push(line);
+            list.sort_unstable();
+            self.notify(format!("Added bookmark at line {}", line + 1));
+        }
+    }
+
+    fn jump_next_bookmark(&mut self) {
+        let Some(tab) = self.tabs.get_mut(self.active_tab) else { return; };
+        let Some(path) = tab.path.clone() else { return; };
+        let Some(list) = self.bookmarks.get(&path) else { self.notify("No bookmarks in this file"); return; };
+        if list.is_empty() { self.notify("No bookmarks in this file"); return; }
+        let next = list.iter().copied().find(|&l| l > tab.cursor_line).unwrap_or(list[0]);
+        tab.cursor_line = next;
+        tab.cursor_col = 0;
+        self.editor_scroll_target = Some((next as f32 * editor_line_height() - 95.0).max(0.0));
+    }
+
+    fn draw_comment_thread_widget(&mut self, ui: &mut Ui, root: Rect) {
+        if ui.input(|i| i.modifiers.ctrl && i.modifiers.alt && i.key_pressed(Key::K)) {
+            self.toggle_bookmark_at_cursor();
+        }
+        let Some((path, line)) = self.comment_editor_open.clone() else { return; };
+        if ui.input(|i| i.key_pressed(Key::Escape)) { self.comment_editor_open = None; return; }
+        let existing = self.review_comments.get(&(path.clone(), line)).cloned().unwrap_or_default();
+        let w = 440.0;
+        let h = 124.0 + (existing.len().min(4) as f32) * 34.0;
+        let box_r = Rect::from_min_size(Pos2::new(root.center().x - w * 0.5, root.top() + 96.0), Vec2::new(w, h));
+        let p = ui.painter().with_clip_rect(box_r.expand(10.0));
+        p.rect_filled(box_r.translate(Vec2::new(0.0, 4.0)), CornerRadius::same(6), Color32::from_black_alpha(140));
+        p.rect_filled(box_r, CornerRadius::same(6), PANEL_ALT());
+        p.rect_stroke(box_r, CornerRadius::same(6), Stroke::new(1.0, ACCENT()), StrokeKind::Inside);
+        let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+        p.text(Pos2::new(box_r.left() + 14.0, box_r.top() + 18.0), Align2::LEFT_CENTER, format!("Review Comment — {fname}:{}", line + 1), bold(12.0), FG());
+        let mut y = box_r.top() + 36.0;
+        for (author, body) in existing.iter().take(4) {
+            p.text(Pos2::new(box_r.left() + 14.0, y), Align2::LEFT_TOP, format!("{author}:"), bold(10.5), LINK());
+            p.text(Pos2::new(box_r.left() + 14.0, y + 14.0), Align2::LEFT_TOP, body, font(11.0), FG());
+            y += 34.0;
+        }
+        let inp = Rect::from_min_size(Pos2::new(box_r.left() + 12.0, y + 4.0), Vec2::new(w - 24.0, 34.0));
+        p.rect_filled(inp, CornerRadius::same(4), EDITOR_BG());
+        p.rect_stroke(inp, CornerRadius::same(4), Stroke::new(1.0, INPUT_BORDER()), StrokeKind::Inside);
+        let mut draft = self.comment_draft.clone();
+        ui.put(inp.shrink2(Vec2::new(6.0, 4.0)), egui::TextEdit::singleline(&mut draft).frame(Frame::NONE).font(font(11.5)).text_color(FG()).hint_text("Leave a review comment..."));
+        self.comment_draft = draft;
+        let btn_y = inp.bottom() + 10.0;
+        let add_r = Rect::from_min_size(Pos2::new(box_r.left() + 12.0, btn_y), Vec2::new(112.0, 26.0));
+        if Self::text_button(ui, add_r, "Add Comment", "comment-submit", true) && !self.comment_draft.trim().is_empty() {
+            let author = if !self.copilot_config.github_user.is_empty() { format!("@{}", self.copilot_config.github_user) } else { "You".into() };
+            self.review_comments.entry((path.clone(), line)).or_default().push((author, self.comment_draft.trim().to_string()));
+            self.comment_draft.clear();
+            self.notify("Added review comment");
+        }
+        let res_r = Rect::from_min_size(Pos2::new(add_r.right() + 8.0, btn_y), Vec2::new(114.0, 26.0));
+        if Self::text_button(ui, res_r, "Resolve Thread", "comment-resolve", false) {
+            self.review_comments.remove(&(path, line));
+            self.comment_editor_open = None;
+            self.notify("Resolved comment thread");
+            return;
+        }
+        let cls_r = Rect::from_min_size(Pos2::new(box_r.right() - 72.0, btn_y), Vec2::new(60.0, 26.0));
+        if Self::text_button(ui, cls_r, "Close", "comment-close", false) {
+            self.comment_editor_open = None;
+        }
+    }
+
     fn open_git_branch_picker(&mut self) {
         self.git_branch_picker_open = true;
         self.git_branch_query.clear();
@@ -17617,6 +17768,12 @@ impl VSCodeClone {
                 ("Terminal: Select Default Profile", "terminal-profile"),
                 ("Developer: Toggle Screencast Mode", "screencast-mode"),
                 ("Developer: Show Running Extensions", "running-extensions"),
+                ("Developer: Open Process Explorer", "process-explorer"),
+                ("Search Editor: Open New Search Editor", "search-editor"),
+                ("Bookmarks: Toggle", "bookmark-toggle"),
+                ("Bookmarks: Jump to Next", "bookmark-next"),
+                ("Bookmarks: Clear All", "bookmark-clear"),
+                ("Comments: Add Comment on Current Line", "comment-add"),
                 ("View: Open Active File in Hex Editor", "hex-editor"),
                 ("Workspaces: Add Folder to Workspace...", "add-workspace-folder"),
                 ("Workspaces: Save Workspace As...", "save-workspace"),
@@ -18113,6 +18270,21 @@ impl VSCodeClone {
                 "add-workspace-folder" => self.add_folder_to_workspace(),
                 "save-workspace" => self.save_workspace_as(),
                 "open-workspace" => self.open_workspace_file(),
+                "search-editor" => self.open_search_editor(),
+                "process-explorer" => self.open_process_explorer(),
+                "bookmark-toggle" => self.toggle_bookmark_at_cursor(),
+                "bookmark-next" => self.jump_next_bookmark(),
+                "bookmark-clear" => { self.bookmarks.clear(); self.notify("Cleared all bookmarks"); }
+                "comment-add" => {
+                    if let Some(tab) = self.tabs.get(self.active_tab) {
+                        if let Some(path) = tab.path.clone() {
+                            self.comment_editor_open = Some((path, tab.cursor_line));
+                            self.comment_draft.clear();
+                        } else {
+                            self.notify("Save or open a file to add review comments");
+                        }
+                    }
+                }
                 "terminal-clear" => {
                     self.panel_visible = true; self.bottom_tab = 3;
                     if let Ok(mut parser) = self.terminal_parser.lock() { parser.process(b"\x1b[2J\x1b[H"); }

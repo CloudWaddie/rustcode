@@ -260,6 +260,55 @@ const vscode = {
       return makeDisposable(() => { treeProviders.delete(viewId); if (subscription && subscription.dispose) subscription.dispose(); send({ type: 'unregisterTreeProvider', viewId }); });
     },
     createStatusBarItem() { return new ExtensionStatusBarItem(); },
+    createQuickPick() {
+      const acceptEmitter = new EventEmitter();
+      const hideEmitter = new EventEmitter();
+      const changeEmitter = new EventEmitter();
+      const qp = {
+        items: [], value: '', placeholder: '', title: '', busy: false, canSelectMany: false, selectedItems: [], activeItems: [],
+        onDidAccept: acceptEmitter.event, onDidHide: hideEmitter.event, onDidChangeValue: changeEmitter.event,
+        show() { send({ type: 'quickPickShow', title: qp.title, placeholder: qp.placeholder }); },
+        hide() { hideEmitter.fire(); },
+        dispose() { acceptEmitter.dispose(); hideEmitter.dispose(); changeEmitter.dispose(); }
+      };
+      return qp;
+    },
+    createInputBox() {
+      const acceptEmitter = new EventEmitter();
+      const hideEmitter = new EventEmitter();
+      const changeEmitter = new EventEmitter();
+      const ib = {
+        value: '', placeholder: '', prompt: '', title: '', password: false,
+        onDidAccept: acceptEmitter.event, onDidHide: hideEmitter.event, onDidChangeValue: changeEmitter.event,
+        show() { send({ type: 'inputBoxShow', title: ib.title, prompt: ib.prompt }); },
+        hide() { hideEmitter.fire(); },
+        dispose() { acceptEmitter.dispose(); hideEmitter.dispose(); changeEmitter.dispose(); }
+      };
+      return ib;
+    },
+    createWebviewPanel(viewType, title, _column, _options) {
+      const msgEmitter = new EventEmitter();
+      const disposeEmitter = new EventEmitter();
+      let html = '';
+      const panel = {
+        viewType, title, visible: true, active: true,
+        webview: {
+          get html() { return html; },
+          set html(v) { html = String(v || ''); send({ type: 'webviewHtml', viewType, title, html }); },
+          postMessage(msg) { send({ type: 'webviewMessage', viewType, msg }); return Promise.resolve(true); },
+          onDidReceiveMessage: msgEmitter.event,
+          asWebviewUri(uri) { return uri; }
+        },
+        onDidDispose: disposeEmitter.event,
+        reveal() {},
+        dispose() { disposeEmitter.fire(); msgEmitter.dispose(); disposeEmitter.dispose(); }
+      };
+      return panel;
+    },
+    registerWebviewViewProvider(viewId, _provider) {
+      send({ type: 'registerWebviewViewProvider', viewId });
+      return makeDisposable(() => {});
+    },
     withProgress(options, task) {
       const id = nextUiRequestId++;
       const progress = { report(value) { send({ type: 'progressReport', id, message: value && value.message, increment: value && value.increment }); } };
@@ -284,6 +333,18 @@ const vscode = {
     applyEdit(edit) {
       send({ type: 'workspaceEdit', entries: edit && typeof edit.entries === 'function' ? edit.entries() : [] });
       return Promise.resolve(true);
+    },
+    createFileSystemWatcher(globPattern) {
+      const createEm = new EventEmitter();
+      const changeEm = new EventEmitter();
+      const deleteEm = new EventEmitter();
+      return {
+        globPattern,
+        onDidCreate: createEm.event,
+        onDidChange: changeEm.event,
+        onDidDelete: deleteEm.event,
+        dispose() { createEm.dispose(); changeEm.dispose(); deleteEm.dispose(); }
+      };
     },
     openTextDocument(file) {
       const filename = typeof file === 'string' ? file : (file && file.fsPath || '');

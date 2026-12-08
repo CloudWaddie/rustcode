@@ -968,6 +968,20 @@ fn paint_terminal_surface(p: &egui::Painter, char_w: f32, parser: &std::sync::Ar
         }
         for row in 0..rows {
             let line = terminal_line_text(screen, row, cols);
+            // Terminal Shell Integration command decoration dot in left gutter
+            let trimmed = line.trim_start();
+            let is_prompt = trimmed.contains("$ ") || trimmed.contains("❯ ") || trimmed.contains("➜ ") || (trimmed.starts_with("ubuntu@") && trimmed.contains('$'));
+            if is_prompt {
+                let next_line = if row + 1 < rows { terminal_line_text(screen, row + 1, cols).to_lowercase() } else { String::new() };
+                let dot_color = if next_line.contains("error") || next_line.contains("not found") || next_line.contains("failed") || next_line.contains("denied") {
+                    Color32::from_rgb(0xf4, 0x87, 0x71)
+                } else if row + 1 < rows && !next_line.trim().is_empty() {
+                    Color32::from_rgb(0x4e, 0xc9, 0xb0)
+                } else {
+                    Color32::from_rgb(0x7a, 0x7e, 0x85)
+                };
+                p.circle_filled(Pos2::new(origin.x - 7.0, origin.y + row as f32 * row_h + row_h * 0.5), 2.5, dot_color);
+            }
             for (start, end, _) in url_spans(&line) {
                 let x = origin.x + start as f32 * char_w;
                 let y = origin.y + row as f32 * row_h + row_h - 3.0;

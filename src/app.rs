@@ -8766,7 +8766,8 @@ impl VSCodeClone {
         p.rect_filled(rect, card_radius, EDITOR_BG());
         p.rect_filled(Rect::from_min_max(rect.min, Pos2::new(rect.left() + 4.0, rect.bottom())), CornerRadius::ZERO, Color32::from_rgb(0x19, 0x1a, 0x1b));
         p.rect_stroke(rect, card_radius, Stroke::new(1.0, BORDER()), StrokeKind::Inside);
-        let zen_tabs_hidden = self.zen_mode && self.custom_setting("zenMode.hideTabs", true);
+        let show_tabs_mode = self.str_setting("workbench.editor.showTabs", "multiple");
+        let zen_tabs_hidden = (self.zen_mode && self.custom_setting("zenMode.hideTabs", true)) || show_tabs_mode == "none";
         let eff_tab_h = if zen_tabs_hidden { 0.0 } else { TAB_H };
         let tabs_rect = Rect::from_min_size(rect.min + Vec2::new(4.0, 1.0), Vec2::new(rect.width() - 4.0, eff_tab_h - 1.0));
         if !zen_tabs_hidden {
@@ -8781,6 +8782,7 @@ impl VSCodeClone {
         let mut reorder = None;
         let mut tab_menu_clicked = None;
         for index in 0..if zen_tabs_hidden { 0 } else { self.tabs.len() } {
+            if show_tabs_mode == "single" && index != self.active_tab { continue; }
             let tab_path = self.tabs[index].path.clone();
             let (tab_git_letter, tab_git_color) = tab_path.as_ref().and_then(|path| {
                 let relative = path.strip_prefix(&self.workspace).unwrap_or(path).to_string_lossy().to_string();

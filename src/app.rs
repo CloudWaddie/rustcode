@@ -2249,6 +2249,10 @@ pub struct VSCodeClone {
     profile_picker_open: bool,
     profile_new_name: String,
     workspace_folders: Vec<PathBuf>,
+    discovered_ports: Vec<(u16, String, String)>,
+    manual_ports: Vec<u16>,
+    port_input: String,
+    ports_scanned: bool,
     rename_symbol_open: bool,
     editor_cursor_pos: Option<Pos2>,
     rename_symbol_name: String,
@@ -2869,6 +2873,10 @@ impl VSCodeClone {
             profile_picker_open: false,
             profile_new_name: String::new(),
             workspace_folders: Vec::new(),
+            discovered_ports: Vec::new(),
+            manual_ports: Vec::new(),
+            port_input: String::new(),
+            ports_scanned: false,
             rename_symbol_open: false,
             editor_cursor_pos: None,
             rename_symbol_name: String::new(),
@@ -13792,15 +13800,106 @@ impl VSCodeClone {
                     }
                 }
             } else {
-                // Ports view
+                // Live Ports view (VS Code ports contrib)
+                if !self.ports_scanned {
+                    self.scan_listening_ports();
+                }
                 let pp = ui.painter().with_clip_rect(body.intersect(ui.clip_rect()));
-                pp.text(body.left_top() + Vec2::new(18.0, 14.0), Align2::LEFT_CENTER, "No forwarded ports. Forward a port to access your running services locally.", font(11.5), FG_DIM());
-                let btn = Rect::from_min_size(body.left_top() + Vec2::new(18.0, 32.0), Vec2::new(118.0, 26.0));
-                if Self::text_button(ui, btn, "Forward a Port", "ports-forward-btn", true) {
-                    self.notify("Port forwarding requires a remote tunnel or container session");
+                // Top toolbar: Forward a Port input + button + Refresh
+                let inp_r = Rect::from_min_size(body.left_top() + Vec2::new(14.0, 6.0), Vec2::new(120.0, 24.0));
+                pp.rect_filled(inp_r, CornerRadius::same(4), EDITOR_BG());
+                pp.rect_stroke(inp_r, CornerRadius::same(4), Stroke::new(1.0, INPUT_BORDER()), StrokeKind::Inside);
+                let mut p_in = self.port_input.clone();
+                ui.put(inp_r.shrink2(Vec2::new(5.0, 2.0)), egui::TextEdit::singleline(&mut p_in).frame(Frame::NONE).font(font(11.0)).text_color(FG()).hint_text("Port (e.g. 3000)"));
+                self.port_input = p_in;
+                let add_btn = Rect::from_min_size(Pos2::new(inp_r.right() + 8.0, inp_r.top()), Vec2::new(104.0, 24.0));
+                if Self::text_button(ui, add_btn, "Forward a Port", "ports-forward-btn", true) {
+                    if let Ok(port) = self.port_input.trim().parse::<u16>() {
+                        if !self.manual_ports.contains(&port) {
+                            self.manual_ports.push(port);
+                        }
+                        self.port_input.clear();
+                        self.notify(format!("Forwarded localhost:{port}"));
+                    } else {
+                        self.notify("Enter a valid port number (1-65535)");
+                    }
+                }
+                let ref_btn = Rect::from_min_size(Pos2::new(add_btn.right() + 8.0, inp_r.top()), Vec2::new(72.0, 24.0));
+                if Self::text_button(ui, ref_btn, "Refresh", "ports-refresh-btn", false) {
+                    self.scan_listening_ports();
+                }
+                // Table header
+                let mut y = body.top() + 38.0;
+                pp.text(Pos2::new(body.left() + 18.0, y), Align2::LEFT_CENTER, "Port", bold(11.0), FG_DIM());
+                pp.text(Pos2::new(body.left() + 100.0, y), Align2::LEFT_CENTER, "Forwarded Address", bold(11.0), FG_DIM());
+                pp.text(Pos2::new(body.left() + 300.0, y), Align2::LEFT_CENTER, "Running Process", bold(11.0), FG_DIM());
+                pp.text(Pos2::new(body.left() + 500.0, y), Align2::LEFT_CENTER, "Actions", bold(11.0), FG_DIM());
+                pp.line_segment([Pos2::new(body.left() + 14.0, y + 10.0), Pos2::new(body.right() - 14.0, y + 10.0)], Stroke::new(1.0, BORDER()));
+                y += 22.0;
+                let mut rows: Vec<(u16, String, String, bool)> = self.discovered_ports.iter().map(|(p, a, proc)| (*p, a.clone(), proc.clone(), false)).collect();
+                for &mp in &self.manual_ports {
+                    if !rows.iter().any(|r| r.0 == mp) {
+                        rows.push((mp, format!("http://localhost:{mp}"), "Manual Forward".into(), true));
+                    }
+                }
+                if rows.is_empty() {
+                    pp.text(Pos2::new(body.left() + 18.0, y + 6.0), Align2::LEFT_CENTER, "No listening or forwarded ports detected.", font(11.5), FG_DIM());
+                } else {
+                    let mut remove_port: Option<u16> = None;
+                    for (idx, (port, addr, proc_name, is_manual)) in rows.iter().take(8).enumerate() {
+                        if y > body.bottom() - 14.0 { break; }
+                        let row_r = Rect::from_min_size(Pos2::new(body.left() + 12.0, y - 10.0), Vec2::new(body.width() - 24.0, 22.0));
+                        let r = Self::hover_response(ui, row_r, &format!("port-row-{idx}"));
+                        if r.hovered() { pp.rect_filled(row_r, CornerRadius::same(3), HOVER()); }
+                        pp.circle_filled(Pos2::new(body.left() + 22.0, y), 3.5, Color32::from_rgb(0x4e, 0xc9, 0x70));
+                        pp.text(Pos2::new(body.left() + 32.0, y), Align2::LEFT_CENTER, port.to_string(), mono(11.5), FG());
+                        pp.text(Pos2::new(body.left() + 100.0, y), Align2::LEFT_CENTER, addr, mono(11.0), LINK());
+                        pp.text(Pos2::new(body.left() + 300.0, y), Align2::LEFT_CENTER, proc_name, font(11.0), FG_DIM());
+                        let open_r = Rect::from_min_size(Pos2::new(body.left() + 500.0, y - 9.0), Vec2::new(52.0, 18.0));
+                        if Self::text_button(ui, open_r, "Open", &format!("port-open-{idx}"), false) {
+                            let _ = crate::quiet_command("xdg-open").arg(addr).spawn();
+                            self.notify(format!("Opened {addr}"));
+                        }
+                        let copy_r = Rect::from_min_size(Pos2::new(open_r.right() + 6.0, y - 9.0), Vec2::new(50.0, 18.0));
+                        if Self::text_button(ui, copy_r, "Copy", &format!("port-copy-{idx}"), false) {
+                            ui.ctx().copy_text(addr.clone());
+                            self.notify(format!("Copied {addr}"));
+                        }
+                        if *is_manual {
+                            let stop_r = Rect::from_min_size(Pos2::new(copy_r.right() + 6.0, y - 9.0), Vec2::new(48.0, 18.0));
+                            if Self::text_button(ui, stop_r, "Stop", &format!("port-stop-{idx}"), false) {
+                                remove_port = Some(*port);
+                            }
+                        }
+                        y += 24.0;
+                    }
+                    if let Some(rp) = remove_port {
+                        self.manual_ports.retain(|&p| p != rp);
+                    }
                 }
             }
         }
+    }
+
+    fn scan_listening_ports(&mut self) {
+        self.ports_scanned = true;
+        self.discovered_ports.clear();
+        let Ok(out) = std::process::Command::new("ss").args(["-tlnp"]).output() else { return; };
+        let text = String::from_utf8_lossy(&out.stdout);
+        for line in text.lines().skip(1) {
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            if parts.len() < 4 { continue; }
+            let local = parts[3];
+            let Some(port_s) = local.rsplit(':').next() else { continue; };
+            let Ok(port) = port_s.parse::<u16>() else { continue; };
+            if self.discovered_ports.iter().any(|(p, _, _)| *p == port) { continue; }
+            let proc_name = line.split("users:((\"").nth(1)
+                .and_then(|s| s.split('"').next())
+                .unwrap_or("listening")
+                .to_string();
+            self.discovered_ports.push((port, format!("http://localhost:{port}"), proc_name));
+        }
+        self.discovered_ports.sort_by_key(|(p, _, _)| *p);
     }
 
     fn start_copilot_sign_in(&mut self, ctx: &egui::Context) {

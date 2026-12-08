@@ -30,6 +30,8 @@ class Uri {
   constructor(scheme, fsPath) { this.scheme = scheme; this.fsPath = fsPath; this.path = fsPath; }
   static file(value) { return new Uri('file', path.resolve(value)); }
   static parse(value) { const match = /^([a-zA-Z][a-zA-Z0-9+.-]*):\/\/(.*)$/.exec(value); return new Uri(match ? match[1] : 'file', match ? '/' + match[2] : value); }
+  static joinPath(base, ...segments) { return new Uri(base.scheme || 'file', path.join(base.fsPath || base.path || '', ...segments)); }
+  with(change) { return new Uri(change && change.scheme || this.scheme, change && change.path || this.fsPath); }
   toString() { return this.scheme === 'file' ? 'file://' + this.fsPath : this.scheme + '://' + this.fsPath; }
 }
 let activeEditor;
@@ -497,8 +499,95 @@ const vscode = {
   ProgressLocation: { SourceControl: 1, Window: 10, Notification: 15 },
   DiagnosticSeverity: { Error: 0, Warning: 1, Information: 2, Hint: 3 },
   FileType: { Unknown: 0, File: 1, Directory: 2, SymbolicLink: 64 },
-  TextDocumentSaveReason: { Manual: 1, AfterDelay: 2, FocusOut: 3 }
+  TextDocumentSaveReason: { Manual: 1, AfterDelay: 2, FocusOut: 3 },
+  ExtensionMode: { Production: 1, Development: 2, Test: 3 },
+  version: '1.96.0',
+  authentication: {
+    onDidChangeSessions: new EventEmitter().event,
+    getSession(providerId, scopes, _options) {
+      try {
+        const copilotFile = path.join(path.dirname(settingsFile || ''), 'copilot.json');
+        if (providerId === 'github' && fs.existsSync(copilotFile)) {
+          const data = JSON.parse(fs.readFileSync(copilotFile, 'utf8'));
+          if (data && data.github_token) {
+            return Promise.resolve({
+              id: 'github-copilot-session',
+              accessToken: data.github_token,
+              account: { id: data.github_user || 'github', label: data.github_user || 'GitHub User' },
+              scopes: Array.isArray(scopes) ? scopes : ['read:user']
+            });
+          }
+        }
+      } catch (_) {}
+      return Promise.resolve(undefined);
+    },
+    registerAuthenticationProvider(_id, _label, _provider) { return makeDisposable(() => {}); }
+  },
+  extensions: {
+    all: [],
+    onDidChange: new EventEmitter().event,
+    getExtension(_id) { return undefined; }
+  },
+  lm: {
+    selectChatModels() { return Promise.resolve([]); },
+    onDidChangeChatModels: new EventEmitter().event
+  },
+  chat: {
+    createChatParticipant(id, handler) {
+      return { id, requestHandler: handler, iconPath: undefined, followupProvider: undefined, dispose() {} };
+    }
+  },
+  tests: {
+    createTestController(id, label) {
+      const items = new Map();
+      const collection = {
+        size: 0,
+        add(item) { items.set(item.id, item); collection.size = items.size; },
+        delete(itemId) { items.delete(itemId); collection.size = items.size; },
+        get(itemId) { return items.get(itemId); },
+        forEach(cb) { items.forEach(cb); },
+        replace(newItems) { items.clear(); for (const i of newItems) items.set(i.id, i); collection.size = items.size; }
+      };
+      return {
+        id, label, items: collection,
+        createTestItem(itemId, itemLabel, uri) { return { id: itemId, label: itemLabel, uri, children: collection, canResolveChildren: false, busy: false, tags: [] }; },
+        createRunProfile() { return makeDisposable(() => {}); },
+        createTestRun() { return { started() {}, passed() {}, failed() {}, skipped() {}, appendOutput() {}, end() {}, token: new CancellationTokenSource().token }; },
+        dispose() {}
+      };
+    }
+  }
 };
+vscode.workspace.fs = {
+  readFile(uri) { return fs.promises.readFile(uri.fsPath || uri.path).then((b) => new Uint8Array(b)); },
+  writeFile(uri, content) { return fs.promises.writeFile(uri.fsPath || uri.path, Buffer.from(content)); },
+  stat(uri) { return fs.promises.stat(uri.fsPath || uri.path).then((s) => ({ type: s.isDirectory() ? 2 : 1, ctime: s.ctimeMs, mtime: s.mtimeMs, size: s.size })); },
+  readDirectory(uri) { return fs.promises.readdir(uri.fsPath || uri.path, { withFileTypes: true }).then((d) => d.map((e) => [e.name, e.isDirectory() ? 2 : 1])); },
+  createDirectory(uri) { return fs.promises.mkdir(uri.fsPath || uri.path, { recursive: true }); },
+  delete(uri, opts) { return fs.promises.rm(uri.fsPath || uri.path, { recursive: !!(opts && opts.recursive), force: true }); }
+};
+vscode.workspace.onDidChangeConfiguration = new EventEmitter().event;
+vscode.workspace.onDidOpenTextDocument = new EventEmitter().event;
+vscode.workspace.onDidCloseTextDocument = new EventEmitter().event;
+vscode.workspace.textDocuments = [];
+vscode.workspace.getWorkspaceFolder = () => vscode.workspace.workspaceFolders[0];
+vscode.workspace.asRelativePath = (p) => path.relative(workspaceRoot, typeof p === 'string' ? p : (p && p.fsPath || ''));
+vscode.languages.registerInlineCompletionItemProvider = (_sel, _prov) => makeDisposable(() => {});
+vscode.languages.registerCodeLensProvider = (_sel, _prov) => makeDisposable(() => {});
+vscode.languages.registerInlayHintsProvider = (_sel, _prov) => makeDisposable(() => {});
+vscode.languages.registerFoldingRangeProvider = (_sel, _prov) => makeDisposable(() => {});
+vscode.languages.getLanguages = () => Promise.resolve(['rust', 'typescript', 'javascript', 'python', 'json', 'markdown', 'html', 'css', 'toml', 'yaml', 'shellscript']);
+vscode.env = Object.assign(vscode.env || {}, {
+  appName: 'Visual Studio Code',
+  appRoot: extensionRoot,
+  language: 'en',
+  uriScheme: 'vscode',
+  machineId: 'rust-code-machine',
+  sessionId: 'rust-code-session',
+  isTelemetryEnabled: false,
+  onDidChangeTelemetryEnabled: new EventEmitter().event,
+  openExternal(uri) { send({ type: 'openExternal', url: String(uri) }); return Promise.resolve(true); }
+});
 const originalLoad = Module._load;
 Module._load = function(request, parent, isMain) {
   if (request === 'vscode') return vscode;
@@ -757,17 +846,24 @@ try {
   const manifest = JSON.parse(fs.readFileSync(path.join(extensionRoot, 'package.json'), 'utf8'));
   const main = manifest.main || './extension.js';
   const extension = require(path.resolve(extensionRoot, main));
+  const stateStore = new Map();
+  const secretStore = new Map();
   const context = {
     subscriptions: [],
     extensionPath: extensionRoot,
     extensionUri: Uri.file(extensionRoot),
-    extension: { packageJSON: manifest },
-    globalState: { get(_key, fallback) { return fallback; }, update() { return Promise.resolve(); }, keys() { return []; } },
-    workspaceState: { get(_key, fallback) { return fallback; }, update() { return Promise.resolve(); }, keys() { return []; } },
-    secrets: { get() { return Promise.resolve(undefined); }, store() { return Promise.resolve(); }, delete() { return Promise.resolve(); } },
+    extensionMode: 1,
+    extension: { id: (manifest.publisher || '') + '.' + (manifest.name || ''), extensionUri: Uri.file(extensionRoot), extensionPath: extensionRoot, isActive: true, packageJSON: manifest },
+    asAbsolutePath(rel) { return path.join(extensionRoot, rel); },
+    globalState: { get(key, fallback) { return stateStore.has(key) ? stateStore.get(key) : fallback; }, update(key, val) { stateStore.set(key, val); return Promise.resolve(); }, keys() { return Array.from(stateStore.keys()); }, setKeysForSync() {} },
+    workspaceState: { get(key, fallback) { return stateStore.has('ws:' + key) ? stateStore.get('ws:' + key) : fallback; }, update(key, val) { stateStore.set('ws:' + key, val); return Promise.resolve(); }, keys() { return []; } },
+    secrets: { get(key) { return Promise.resolve(secretStore.get(key)); }, store(key, val) { secretStore.set(key, val); return Promise.resolve(); }, delete(key) { secretStore.delete(key); return Promise.resolve(); }, onDidChange: new EventEmitter().event },
     storagePath: extensionRoot,
+    storageUri: Uri.file(extensionRoot),
     globalStoragePath: extensionRoot,
-    logPath: extensionRoot
+    globalStorageUri: Uri.file(extensionRoot),
+    logPath: extensionRoot,
+    logUri: Uri.file(extensionRoot)
   };
   if (!extension || typeof extension.activate !== 'function') throw new Error('extension has no activate() function');
   Promise.resolve(extension.activate(context)).then(() => {
@@ -843,12 +939,26 @@ impl ExtensionHostManager {
             .current_dir(&extension_dir)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+            .stderr(Stdio::piped());
         let mut child = match command.spawn() {
             Ok(child) => child,
             Err(_) => return false,
         };
         let Some(stdin) = child.stdin.take() else { return false; };
+        if let Some(stderr) = child.stderr.take() {
+            let tx = self.tx.clone();
+            let id = info.id.clone();
+            std::thread::spawn(move || {
+                for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                    if !line.trim().is_empty() {
+                        let _ = tx.send(HostEvent {
+                            extension: id.clone(),
+                            value: serde_json::json!({ "type": "output", "name": "Extension Host", "message": line }),
+                        });
+                    }
+                }
+            });
+        }
         if let Some(stdout) = child.stdout.take() {
             let tx = self.tx.clone();
             let id = info.id.clone();

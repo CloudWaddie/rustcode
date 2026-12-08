@@ -2887,7 +2887,7 @@ impl VSCodeClone {
         let startup_extensions = app.extension_host.infos.clone();
         for info in startup_extensions {
             let enabled = app.extension_installed.get(&info.id).copied().unwrap_or(true);
-            if enabled && info.activation_events.iter().any(|event| event == "*" || event == "onStartupFinished") {
+            if enabled && (info.activation_events.is_empty() || info.activation_events.iter().any(|event| event == "*" || event == "onStartupFinished")) {
                 app.extension_host.start(&info);
             }
         }
@@ -8337,7 +8337,7 @@ impl VSCodeClone {
                         self.extension_installed.insert(installing_id.clone(), true);
                         self.extension_host.refresh();
                         if let Some(info) = self.extension_host.infos.iter().find(|info| info.id == installing_id).cloned() {
-                            if info.activation_events.iter().any(|event| event == "*" || event == "onStartupFinished") { self.extension_host.start(&info); }
+                            if info.activation_events.is_empty() || info.activation_events.iter().any(|event| event == "*" || event == "onStartupFinished") { self.extension_host.start(&info); }
                         }
                         self.save_user_settings();
                         self.notify(format!("{installing_id} installed"));

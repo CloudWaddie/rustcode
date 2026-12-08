@@ -17598,6 +17598,29 @@ impl VSCodeClone {
                 ("Git: Unstage All Changes", "git-unstage-all"),
                 ("Git: Stash", "git-stash"),
                 ("Git: Pop Stash", "git-pop-stash"),
+                ("Git: Checkout to...", "git-checkout"),
+                ("Merge Editor: Open 3-Way Merge Editor", "merge-editor"),
+                ("Settings Sync: Sync Now", "sync-push"),
+                ("Settings Sync: Pull from Cloud", "sync-pull"),
+                ("Profiles: Switch Profile...", "profiles"),
+                ("Remote-SSH: Connect to Host...", "remote-window"),
+                ("Codespaces: Connect to GitHub Codespace", "remote-window"),
+                ("Dev Containers: Reopen in Container", "remote-window"),
+                ("Editor Inline Chat: Start (Ctrl+I)", "inline-chat"),
+                ("Copilot: Configure AI Model / Sign In", "copilot-config"),
+                ("Testing: Focus on Test Explorer View", "testing-view"),
+                ("Testing: Run All Tests", "testing-run-all"),
+                ("Tasks: Run Build Task", "tasks-build"),
+                ("References: Show Call Hierarchy", "call-hierarchy"),
+                ("References: Show Type Hierarchy", "type-hierarchy"),
+                ("Snippets: Configure User Snippets", "user-snippets"),
+                ("Terminal: Select Default Profile", "terminal-profile"),
+                ("Developer: Toggle Screencast Mode", "screencast-mode"),
+                ("Developer: Show Running Extensions", "running-extensions"),
+                ("View: Open Active File in Hex Editor", "hex-editor"),
+                ("Workspaces: Add Folder to Workspace...", "add-workspace-folder"),
+                ("Workspaces: Save Workspace As...", "save-workspace"),
+                ("Workspaces: Open Workspace from File...", "open-workspace"),
                 ("Markdown: Open Preview", "markdown-preview"),
                 ("Find", "find"),
                 ("Go to File...", "quick-open"),
@@ -18034,6 +18057,62 @@ impl VSCodeClone {
                     if count > 1 { self.switch_terminal((self.active_terminal + count - 1) % count); }
                 }
                 "terminal-kill" => { self.kill_active_terminal(); }
+                "git-checkout" => self.open_git_branch_picker(),
+                "merge-editor" => { self.merge_editor_open = true; }
+                "sync-push" => self.run_settings_sync_push(),
+                "sync-pull" => self.run_settings_sync_pull(),
+                "profiles" => { self.load_profiles_list(); self.profile_picker_open = true; self.profile_new_name.clear(); }
+                "remote-window" => { self.load_ssh_hosts(); self.remote_menu_open = true; }
+                "inline-chat" => { self.inline_chat_open = true; self.inline_chat_input.clear(); }
+                "copilot-config" => { self.chat_visible = true; self.copilot_settings_open = true; }
+                "testing-view" => { self.activity = Activity::Testing; self.sidebar_visible = true; self.discover_workspace_tests(); }
+                "testing-run-all" => { self.activity = Activity::Testing; self.sidebar_visible = true; self.run_discovered_tests(None); }
+                "tasks-build" => self.run_vscode_tasks_json(),
+                "call-hierarchy" => self.open_hierarchy("call"),
+                "type-hierarchy" => self.open_hierarchy("type"),
+                "user-snippets" => self.open_user_snippets_file(),
+                "terminal-profile" => { self.terminal_profile_menu = true; }
+                "screencast-mode" => {
+                    self.screencast_mode = !self.screencast_mode;
+                    self.notify(if self.screencast_mode { "Screencast Mode enabled" } else { "Screencast Mode disabled" });
+                }
+                "running-extensions" => {
+                    let mut out = String::from("# Running Extensions\n\n");
+                    if self.extension_host.infos.is_empty() {
+                        out.push_str("No extensions currently installed.\nInstall extensions from the Extensions sidebar (Ctrl+Shift+X).\n");
+                    } else {
+                        for info in &self.extension_host.infos {
+                            out.push_str(&format!("- **{}** ({} commands, {} views) — Node Extension Host\n", info.id, info.commands.len(), info.tree_views.len()));
+                        }
+                    }
+                    let mut tab = EditorTab::untitled(self.tabs.len() + 1);
+                    tab.title = "Running Extensions".into();
+                    tab.content = out;
+                    self.tabs.push(tab);
+                    self.active_tab = self.tabs.len() - 1;
+                }
+                "hex-editor" => {
+                    if let Some(path) = self.tabs.get(self.active_tab).and_then(|t| t.path.clone()) {
+                        if let Ok(bytes) = fs::read(&path) {
+                            let mut dump = String::new();
+                            for (i, chunk) in bytes.chunks(16).take(512).enumerate() {
+                                let hex: Vec<String> = chunk.iter().map(|b| format!("{b:02x}")).collect();
+                                let ascii: String = chunk.iter().map(|&b| if b.is_ascii_graphic() || b == b' ' { b as char } else { '.' }).collect();
+                                dump.push_str(&format!("{:08x}: {:<47}  |{}|\n", i * 16, hex.join(" "), ascii));
+                            }
+                            let mut tab = EditorTab::untitled(self.tabs.len() + 1);
+                            tab.title = format!("{} (Hex)", path.file_name().and_then(|n| n.to_str()).unwrap_or("file"));
+                            tab.content = dump;
+                            self.tabs.push(tab);
+                            self.active_tab = self.tabs.len() - 1;
+                        }
+                    } else {
+                        self.notify("Open a file first to inspect in Hex Editor");
+                    }
+                }
+                "add-workspace-folder" => self.add_folder_to_workspace(),
+                "save-workspace" => self.save_workspace_as(),
+                "open-workspace" => self.open_workspace_file(),
                 "terminal-clear" => {
                     self.panel_visible = true; self.bottom_tab = 3;
                     if let Ok(mut parser) = self.terminal_parser.lock() { parser.process(b"\x1b[2J\x1b[H"); }

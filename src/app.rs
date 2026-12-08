@@ -2255,6 +2255,10 @@ pub struct VSCodeClone {
     ports_scanned: bool,
     merge_editor_open: bool,
     terminal_profile_menu: bool,
+    screencast_mode: bool,
+    screencast_last_key: String,
+    screencast_until: f64,
+    screencast_click_pos: Option<(Pos2, f64)>,
     rename_symbol_open: bool,
     editor_cursor_pos: Option<Pos2>,
     rename_symbol_name: String,
@@ -2881,6 +2885,10 @@ impl VSCodeClone {
             ports_scanned: false,
             merge_editor_open: false,
             terminal_profile_menu: false,
+            screencast_mode: false,
+            screencast_last_key: String::new(),
+            screencast_until: 0.0,
+            screencast_click_pos: None,
             rename_symbol_open: false,
             editor_cursor_pos: None,
             rename_symbol_name: String::new(),
@@ -5713,6 +5721,7 @@ impl VSCodeClone {
         self.draw_profile_picker(ui, rect);
         self.draw_merge_editor(ui, rect);
         self.draw_terminal_profile_menu(ui, rect);
+        self.draw_screencast_overlay(ui, rect);
         self.draw_color_picker(ui, rect);
         self.draw_breadcrumb_file_menu(ui, rect);
         self.draw_tab_menu(ui, rect);
@@ -14597,6 +14606,11 @@ impl VSCodeClone {
                 "Open Workspace from File..." => self.open_workspace_file(),
                 "Merge Editor: Open 3-Way Merge Editor" => { self.merge_editor_open = true; }
                 "Terminal: Select Default Profile" | "Terminal: Create New Terminal (With Profile)" => { self.terminal_profile_menu = true; }
+                "Developer: Toggle Screencast Mode" => {
+                    self.screencast_mode = !self.screencast_mode;
+                    self.notify(if self.screencast_mode { "Screencast Mode enabled" } else { "Screencast Mode disabled" });
+                }
+                "Snippets: Configure User Snippets" => self.open_user_snippets_file(),
                 "Replace" => { self.find_visible = true; self.find_replace_open = true; self.find_needs_focus = true; }
                 "Undo" | "Redo" => {
                     let undo = action == "Undo";
@@ -16512,7 +16526,7 @@ impl VSCodeClone {
     }
 
     fn draw_inline_chat(&mut self, ui: &mut Ui, root: Rect) {
-        if ui.input(|i| i.modifiers.ctrl && !i.modifiers.shift && i.key_pressed(Key::I)) {
+        if ui.input(|i| (i.modifiers.ctrl || i.modifiers.command) && !i.modifiers.shift && i.key_pressed(Key::I)) {
             self.inline_chat_open = !self.inline_chat_open;
             self.inline_chat_input.clear();
         }
@@ -16859,6 +16873,63 @@ impl VSCodeClone {
                 self.notify(format!("Launched terminal profile: {name}"));
             }
             y += 28.0;
+        }
+    }
+
+    fn open_user_snippets_file(&mut self) {
+        let Some(dir) = config_dir() else { self.notify("Config directory unavailable"); return; };
+        let snip_dir = dir.join("snippets");
+        let _ = fs::create_dir_all(&snip_dir);
+        let path = snip_dir.join("global.code-snippets");
+        if !path.exists() {
+            let template = "{\n\t\"Print to console\": {\n\t\t\"prefix\": \"log\",\n\t\t\"body\": [\n\t\t\t\"console.log('$1');\",\n\t\t\t\"$2\"\n\t\t],\n\t\t\"description\": \"Log output to console\"\n\t}\n}\n";
+            let _ = fs::write(&path, template);
+        }
+        self.open_file(path);
+        self.notify("Opened global.code-snippets");
+    }
+
+    fn draw_screencast_overlay(&mut self, ui: &mut Ui, root: Rect) {
+        if !self.screencast_mode { return; }
+        let now = ui.input(|i| i.time);
+        ui.input(|i| {
+            if i.pointer.primary_clicked() {
+                if let Some(pos) = i.pointer.interact_pos() {
+                    self.screencast_click_pos = Some((pos, now + 0.55));
+                }
+            }
+            for ev in &i.events {
+                if let egui::Event::Key { key, pressed: true, modifiers, .. } = ev {
+                    let mut parts: Vec<&str> = Vec::new();
+                    if modifiers.ctrl { parts.push("Ctrl"); }
+                    if modifiers.shift { parts.push("Shift"); }
+                    if modifiers.alt { parts.push("Alt"); }
+                    let kname = key.name();
+                    parts.push(kname);
+                    self.screencast_last_key = parts.join(" + ");
+                    self.screencast_until = now + 1.4;
+                }
+            }
+        });
+        let p = ui.painter().with_clip_rect(root);
+        if let Some((pos, until)) = self.screencast_click_pos {
+            if now < until {
+                let frac = ((until - now) / 0.55) as f32;
+                let radius = 10.0 + (1.0 - frac) * 18.0;
+                p.circle_stroke(pos, radius, Stroke::new(2.0, Color32::from_rgba_unmultiplied(0xff, 0x52, 0x52, (frac * 220.0) as u8)));
+                ui.ctx().request_repaint();
+            } else {
+                self.screencast_click_pos = None;
+            }
+        }
+        if !self.screencast_last_key.is_empty() && now < self.screencast_until {
+            let text = self.screencast_last_key.clone();
+            let w = (text.len() as f32 * 13.0 + 36.0).max(110.0);
+            let pill = Rect::from_center_size(Pos2::new(root.center().x, root.bottom() - 88.0), Vec2::new(w, 42.0));
+            p.rect_filled(pill, CornerRadius::same(6), Color32::from_rgba_unmultiplied(20, 20, 22, 225));
+            p.rect_stroke(pill, CornerRadius::same(6), Stroke::new(1.0, Color32::from_rgb(0x45, 0x45, 0x48)), StrokeKind::Inside);
+            p.text(pill.center(), Align2::CENTER_CENTER, text, bold(18.0), Color32::WHITE);
+            ui.ctx().request_repaint();
         }
     }
 

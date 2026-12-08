@@ -4,7 +4,7 @@ A work-in-progress Rust desktop clone of Visual Studio Code, built with `eframe`
 
 ![Visual comparison](docs/comparisons/side-by-side.png)
 
-[Full visual comparison gallery](GALLERY.md) with 77 synchronized UI-state comparisons.
+[Full visual comparison gallery](GALLERY.md) with 79 synchronized UI-state comparisons.
 
 ## Current visual parity
 
@@ -48,11 +48,11 @@ Measurements from this development machine (Ubuntu Linux, no GPU attached) with 
 
 | Metric | VS Code reference | rust-code | Difference |
 |---|---:|---:|---:|
-| Installed/application footprint | 1.1 GB | 30.0 MB release executable | about 36× smaller |
-| Main executable size | 214 MB | 30.0 MB | about 7.1× smaller |
-| Resident memory after opening workspace | 1.46–1.83 GB | 167 MB release build | about 8.7–10.9× lower |
+| Installed/application footprint | 1.1 GB | 30.2 MB release executable | about 36× smaller |
+| Main executable size | 214 MB | 30.2 MB | about 7.1× smaller |
+| Resident memory after opening workspace | 1.46–1.83 GB | 166 MB release build | about 8.8–11.0× lower |
 | Process count | 9–11 | 1 | 8–10 fewer |
-| Cold start until window appears | 5,335 ms | 35 ms | about 152× faster |
+| Cold start until window appears | 5,335 ms | 39 ms | about 137× faster |
 
 Startup measurements are single-sample informal measurements on this machine. The VS Code measurement used a fresh `--user-data-dir` and a small copied workspace; the rust-code measurement opened the full `rustcode` repository. rust-code implements the large majority of the visible workbench surface — editor with LSP IntelliSense (completions, hover, signature help, diagnostics, references/definition peek, rename, formatting, inlay hints, semantic tokens, ghost-text inline completions, Call/Type Hierarchy, TextMate snippets, linked HTML tags, Unicode highlighting), GitHub Copilot & BYOK Chat (OAuth Device Flow + OpenAI/Anthropic/Ollama) with `Ctrl+I` Inline Chat, GitHub Gist Settings Sync & Accounts menu, Remote SSH / Dev Containers / GitHub Codespaces / Remote Tunnels, Testing Explorer & `.vscode/tasks.json` runner, native Jupyter Notebooks (`.ipynb`), an OSC-633 shell-integrated terminal with command decorations, debugging over DAP with breakpoints/stepping/variables/watch/inline values and floating toolbar, Git source control with inline/side-by-side diff editor and merge conflict resolution, workspace search/replace, settings UI, extensions marketplace VSIX install + Node Extension Host, multi-cursor editing, split editor groups, and the command palette/quick open family — so these comparisons increasingly reflect equivalent-editor footprint rather than a thin shell.
 

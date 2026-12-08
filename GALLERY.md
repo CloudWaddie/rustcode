@@ -11,7 +11,7 @@ python3 scripts/capture_gallery.py
 python3 scripts/update_gallery.py
 ```
 
-Currently indexed comparisons: **77**
+Currently indexed comparisons: **79**
 
 ## Workbench and navigation
 
@@ -488,6 +488,18 @@ Comparison key: `process-explorer`
 ![Developer: Startup Performance report](docs/gallery/startup-performance.png)
 
 Comparison key: `startup-performance`
+
+### Settings UI (80+ VS Code settings, User/Workspace scopes, category TOC, live Testing sidebar)
+
+![Settings UI (80+ VS Code settings, User/Workspace scopes, category TOC, live Testing sidebar)](docs/gallery/settings-80plus-catalog.png)
+
+Comparison key: `settings-80plus-catalog`
+
+### Command Palette — Local History Find & Restore Latest Snapshot
+
+![Command Palette — Local History Find & Restore Latest Snapshot](docs/gallery/local-history-restore-commands.png)
+
+Comparison key: `local-history-restore-commands`
 
 ## Coverage expansion checklist
 

@@ -75,3 +75,5 @@ live-ports	Live Ports panel (ss -tlnp discovery & port forwarding)	docs/gallery/
 gear-profiles-menu	Manage Gear menu with Profiles & Settings Sync	docs/gallery/gear-profiles-menu.png
 process-explorer	Developer: Process Explorer (live OS PID/CPU/RSS)	docs/gallery/process-explorer.png
 startup-performance	Developer: Startup Performance report	docs/gallery/startup-performance.png
+settings-80plus-catalog	Settings UI (80+ VS Code settings, User/Workspace scopes, category TOC, live Testing sidebar)	docs/gallery/settings-80plus-catalog.png
+local-history-restore-commands	Command Palette — Local History Find & Restore Latest Snapshot	docs/gallery/local-history-restore-commands.png

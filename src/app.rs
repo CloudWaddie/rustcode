@@ -1022,6 +1022,7 @@ enum Activity {
     SourceControl,
     Run,
     Extensions,
+    Testing,
 }
 
 #[derive(Clone)]
@@ -2202,6 +2203,10 @@ pub struct VSCodeClone {
     hierarchy_symbol: String,
     hierarchy_outgoing: bool,
     hierarchy_items: Vec<(String, PathBuf, usize, String)>,
+    test_items: Vec<(String, PathBuf, usize, i8)>, // (name, path, line, status: 0=idle, 1=pass, -1=fail)
+    test_filter: String,
+    test_scroll: f32,
+    tests_discovered: bool,
     rename_symbol_open: bool,
     editor_cursor_pos: Option<Pos2>,
     rename_symbol_name: String,
@@ -2790,6 +2795,10 @@ impl VSCodeClone {
             hierarchy_symbol: String::new(),
             hierarchy_outgoing: false,
             hierarchy_items: Vec::new(),
+            test_items: Vec::new(),
+            test_filter: String::new(),
+            test_scroll: 0.0,
+            tests_discovered: false,
             rename_symbol_open: false,
             editor_cursor_pos: None,
             rename_symbol_name: String::new(),
@@ -2976,6 +2985,7 @@ impl VSCodeClone {
             "source-control" => Activity::SourceControl,
             "run" => Activity::Run,
             "extensions" => Activity::Extensions,
+            "testing" => Activity::Testing,
             _ => Activity::Explorer,
         };
         if let Some(recent) = value.get("recentFiles").and_then(serde_json::Value::as_array) {
@@ -3091,6 +3101,7 @@ impl VSCodeClone {
             Activity::SourceControl => "source-control",
             Activity::Run => "run",
             Activity::Extensions => "extensions",
+            Activity::Testing => "testing",
         };
         let serialize_breakpoints = |breakpoints: &HashMap<PathBuf, HashSet<usize>>| breakpoints.iter().map(|(path, lines)| {
             let mut lines: Vec<_> = lines.iter().copied().collect();
@@ -5802,6 +5813,7 @@ impl VSCodeClone {
             (icons::SOURCE_CONTROL, Activity::SourceControl, "Source Control (Ctrl+Shift+G)"),
             (icons::RUN, Activity::Run, "Run and Debug (Ctrl+Shift+D)"),
             (icons::EXTENSIONS, Activity::Extensions, "Extensions (Ctrl+Shift+X)"),
+            (icons::BEAKER, Activity::Testing, "Testing"),
         ];
         for (i, (icon, activity, tooltip)) in items.iter().enumerate() {
             let r = Rect::from_min_size(Pos2::new(rect.left() + 6.0, rect.top() + 4.0 + i as f32 * 44.0), Vec2::splat(36.0));
@@ -5851,6 +5863,7 @@ impl VSCodeClone {
             Activity::SourceControl => self.draw_source_control_sidebar(ui, rect),
             Activity::Run => self.draw_run_sidebar(ui, rect),
             Activity::Extensions => self.draw_extensions_sidebar(ui, rect),
+            Activity::Testing => self.draw_testing_sidebar(ui, rect),
         }
     }
 
@@ -6588,6 +6601,180 @@ impl VSCodeClone {
         if exited && self.debug_client.is_some() {
             self.output_log.push("Debugger exited.".into());
             self.stop_debugging();
+        }
+    }
+
+    fn discover_workspace_tests(&mut self) {
+        self.test_items.clear();
+        self.tests_discovered = true;
+        let files: Vec<PathBuf> = self.tree.iter().filter(|f| !f.is_dir).map(|f| f.path.clone()).collect();
+        for path in files.into_iter().take(150) {
+            let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+            if !matches!(ext, "rs" | "py" | "ts" | "tsx" | "js" | "jsx") { continue; }
+            let Ok(text) = fs::read_to_string(&path) else { continue; };
+            let lines: Vec<&str> = text.lines().collect();
+            for (i, line) in lines.iter().enumerate() {
+                let t = line.trim();
+                if ext == "rs" && (t == "#[test]" || t == "#[tokio::test]") {
+                    if let Some(next) = lines.get(i + 1) {
+                        if let Some(after) = next.trim().split("fn ").nth(1) {
+                            let name = after.split('(').next().unwrap_or("").trim().to_string();
+                            if !name.is_empty() { self.test_items.push((name, path.clone(), i + 2, 0)); }
+                        }
+                    }
+                } else if ext == "py" && t.starts_with("def test_") {
+                    let name = t.trim_start_matches("def ").split('(').next().unwrap_or("").trim().to_string();
+                    if !name.is_empty() { self.test_items.push((name, path.clone(), i + 1, 0)); }
+                } else if matches!(ext, "ts" | "tsx" | "js" | "jsx") && (t.starts_with("test(") || t.starts_with("it(")) {
+                    if let Some(q) = t.split('\'').nth(1).or_else(|| t.split('"').nth(1)) {
+                        self.test_items.push((q.to_string(), path.clone(), i + 1, 0));
+                    }
+                }
+            }
+        }
+    }
+
+    fn run_discovered_tests(&mut self, single_name: Option<String>) {
+        let mut cmd_str = if self.workspace.join("Cargo.toml").exists() {
+            match &single_name {
+                Some(n) => format!("cargo test {n} -- --nocapture"),
+                None => "cargo test".into(),
+            }
+        } else if self.workspace.join("package.json").exists() {
+            "npm test".into()
+        } else {
+            "pytest".into()
+        };
+        if cmd_str.is_empty() { cmd_str = "cargo test".into(); }
+        let out = std::process::Command::new("sh").arg("-lc").arg(&cmd_str).current_dir(&self.workspace).output();
+        match out {
+            Ok(o) => {
+                let combined = format!("{}\n{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+                for line in combined.lines().take(80) {
+                    self.output_log.push(format!("[Test] {line}"));
+                }
+                let ok = o.status.success();
+                for (name, _, _, status) in &mut self.test_items {
+                    if single_name.as_ref().is_none_or(|s| s == name) {
+                        if combined.contains(&format!("{name} ... ok")) { *status = 1; }
+                        else if combined.contains(&format!("{name} ... FAILED")) { *status = -1; }
+                        else { *status = if ok { 1 } else { -1 }; }
+                    }
+                }
+                self.notify(if ok { "Tests passed" } else { "Some tests failed — see Output" });
+            }
+            Err(e) => self.notify(format!("Test run failed: {e}")),
+        }
+    }
+
+    fn run_vscode_tasks_json(&mut self) {
+        let tasks_path = self.workspace.join(".vscode/tasks.json");
+        let Ok(raw) = fs::read_to_string(&tasks_path) else {
+            self.notify("No .vscode/tasks.json found");
+            return;
+        };
+        let cleaned = strip_jsonc(&raw);
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(&cleaned) else {
+            self.notify("Failed to parse .vscode/tasks.json");
+            return;
+        };
+        let Some(task) = val.get("tasks").and_then(|t| t.as_array()).and_then(|a| a.first()) else {
+            self.notify("No tasks defined in .vscode/tasks.json");
+            return;
+        };
+        let label = task.get("label").and_then(|v| v.as_str()).unwrap_or("Task").to_string();
+        let command = task.get("command").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let args: Vec<String> = task.get("args").and_then(|v| v.as_array())
+            .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+            .unwrap_or_default();
+        if command.is_empty() { return; }
+        let full = if args.is_empty() { command } else { format!("{} {}", command, args.join(" ")) };
+        self.output_log.push(format!("[Tasks] Running {label}: {full}"));
+        if let Ok(o) = std::process::Command::new("sh").arg("-lc").arg(&full).current_dir(&self.workspace).output() {
+            let combined = format!("{}\n{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+            self.task_diagnostics.clear();
+            for line in combined.lines() {
+                if !line.trim().is_empty() { self.output_log.push(format!("[Tasks] {line}")); }
+                // Basic problem matcher: file:line:col: error|warning: msg
+                let parts: Vec<&str> = line.splitn(4, ':').collect();
+                if parts.len() == 4 {
+                    if let (Ok(ln), Ok(col)) = (parts[1].trim().parse::<usize>(), parts[2].trim().parse::<usize>()) {
+                        let p = self.workspace.join(parts[0].trim());
+                        let msg = parts[3].trim().to_string();
+                        let sev = if msg.to_lowercase().contains("error") { 1 } else { 2 };
+                        self.task_diagnostics.entry(p).or_default().push((ln.saturating_sub(1), col.saturating_sub(1), ln.saturating_sub(1), col, msg, sev));
+                    }
+                }
+            }
+            self.notify(if o.status.success() { format!("Task '{label}' succeeded") } else { format!("Task '{label}' finished with errors") });
+        }
+    }
+
+    fn draw_testing_sidebar(&mut self, ui: &mut Ui, rect: Rect) {
+        if !self.tests_discovered { self.discover_workspace_tests(); }
+        let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+        p.text(Pos2::new(rect.left() + 16.0, rect.top() + 18.0), Align2::LEFT_CENTER, "Testing", font(11.5), FG());
+        let refresh_r = Rect::from_center_size(Pos2::new(rect.right() - 42.0, rect.top() + 18.0), Vec2::splat(20.0));
+        let run_all_r = Rect::from_center_size(Pos2::new(rect.right() - 18.0, rect.top() + 18.0), Vec2::splat(20.0));
+        if Self::draw_icon_button_sized(ui, refresh_r, icons::REFRESH, "tests-refresh", false, 12.0) { self.discover_workspace_tests(); }
+        if Self::draw_icon_button_sized(ui, run_all_r, icons::RUN_ALL, "tests-run-all", false, 12.0) { self.run_discovered_tests(None); }
+
+        let filter_r = Rect::from_min_size(Pos2::new(rect.left() + 12.0, rect.top() + 36.0), Vec2::new((rect.width() - 24.0).max(80.0), 24.0));
+        p.rect_filled(filter_r, CornerRadius::same(2), PANEL_ALT());
+        p.rect_stroke(filter_r, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER()), StrokeKind::Inside);
+        let mut filter_copy = self.test_filter.clone();
+        ui.put(filter_r.shrink2(Vec2::new(6.0, 2.0)), egui::TextEdit::singleline(&mut filter_copy).frame(egui::Frame::NONE).font(font(11.5)).text_color(FG()).hint_text("Filter tests..."));
+        self.test_filter = filter_copy;
+
+        let list_r = Rect::from_min_max(Pos2::new(rect.left(), rect.top() + 68.0), rect.max);
+        let q = self.test_filter.to_lowercase();
+        let filtered: Vec<(usize, String, PathBuf, usize, i8)> = self.test_items.iter().enumerate()
+            .filter(|(_, (n, _, _, _))| q.is_empty() || n.to_lowercase().contains(&q))
+            .map(|(i, (n, p, l, s))| (i, n.clone(), p.clone(), *l, *s))
+            .collect();
+        let max_scroll = (filtered.len() as f32 * 24.0 - list_r.height() + 12.0).max(0.0);
+        let wheel = ui.input(|i| i.smooth_scroll_delta.y);
+        if wheel != 0.0 && list_r.contains(ui.input(|i| i.pointer.hover_pos().unwrap_or_default())) {
+            self.test_scroll = (self.test_scroll - wheel).clamp(0.0, max_scroll);
+        }
+        self.test_scroll = self.test_scroll.clamp(0.0, max_scroll);
+        let lp = ui.painter().with_clip_rect(list_r.intersect(ui.clip_rect()));
+        if filtered.is_empty() {
+            lp.text(Pos2::new(list_r.left() + 16.0, list_r.top() + 18.0), Align2::LEFT_CENTER, "No tests discovered in workspace.", font(11.5), FG_DIM());
+        } else {
+            let mut jump: Option<(PathBuf, usize)> = None;
+            let mut run_one: Option<String> = None;
+            for (idx, (_, name, path, line_no, status)) in filtered.iter().enumerate() {
+                let y = list_r.top() + idx as f32 * 24.0 - self.test_scroll;
+                if y + 24.0 < list_r.top() || y > list_r.bottom() { continue; }
+                let row = Rect::from_min_size(Pos2::new(list_r.left(), y), Vec2::new(list_r.width(), 24.0));
+                let r = Self::hover_response(ui, row, &format!("test-row-{idx}"));
+                if r.hovered() { lp.rect_filled(row, CornerRadius::ZERO, HOVER()); }
+                let (icon, col) = match *status {
+                    1 => (icons::PASS, Color32::from_rgb(0x73, 0xc9, 0x91)),
+                    -1 => (icons::ERROR, Color32::from_rgb(0xf4, 0x87, 0x71)),
+                    _ => (icons::BEAKER, FG_DIM()),
+                };
+                lp.text(Pos2::new(row.left() + 16.0, row.center().y), Align2::LEFT_CENTER, icon.to_string(), font(11.5), col);
+                let max_ch = ((row.width() - 74.0) / 6.2).max(10.0) as usize;
+                let disp = if name.chars().count() > max_ch { format!("{}...", name.chars().take(max_ch.saturating_sub(3)).collect::<String>()) } else { name.clone() };
+                lp.text(Pos2::new(row.left() + 34.0, row.center().y), Align2::LEFT_CENTER, disp, font(11.5), FG());
+                let play_r = Rect::from_center_size(Pos2::new(row.right() - 16.0, row.center().y), Vec2::splat(18.0));
+                if r.hovered() && Self::draw_icon_button_sized(ui, play_r, icons::DEBUG_CONTINUE, &format!("test-run-{idx}"), false, 11.0) {
+                    run_one = Some(name.clone());
+                } else if r.clicked() {
+                    jump = Some((path.clone(), *line_no));
+                }
+            }
+            if let Some(n) = run_one { self.run_discovered_tests(Some(n)); }
+            if let Some((path, line_no)) = jump {
+                self.open_file(path);
+                if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                    tab.cursor_line = line_no.saturating_sub(1);
+                    tab.cursor_col = 0;
+                    self.editor_scroll_target = Some((tab.cursor_line as f32 * editor_line_height() - 80.0).max(0.0));
+                }
+            }
         }
     }
 
@@ -13753,6 +13940,9 @@ impl VSCodeClone {
                 "Emmet: Expand Abbreviation" => self.expand_emmet_abbreviation(),
                 "References: Show Call Hierarchy" => self.open_hierarchy("call"),
                 "References: Show Type Hierarchy" => self.open_hierarchy("type"),
+                "Tasks: Run Build Task" | "Tasks: Run Task" => self.run_vscode_tasks_json(),
+                "Testing: Focus on Test Explorer View" => { self.activity = Activity::Testing; self.sidebar_visible = true; self.discover_workspace_tests(); }
+                "Testing: Run All Tests" => { self.activity = Activity::Testing; self.sidebar_visible = true; self.run_discovered_tests(None); }
                 "Replace" => { self.find_visible = true; self.find_replace_open = true; self.find_needs_focus = true; }
                 "Undo" | "Redo" => {
                     let undo = action == "Undo";

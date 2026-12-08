@@ -123,3 +123,6 @@ pub const DEBUG_STOP: char = '\u{ead7}';
 pub const DEBUG_STACKFRAME_ACTIVE: char = '\u{eb89}';
 
 pub const DISCARD: char = '\u{eae2}';
+pub const BEAKER: char = '\u{ea79}';
+pub const PASS: char = '\u{eba4}';
+pub const RUN_ALL: char = '\u{eb91}';

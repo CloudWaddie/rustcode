@@ -3752,7 +3752,9 @@ impl VSCodeClone {
             return;
         }
         let new_tab = EditorTab::file(path);
-        let replace_at = self.tabs.iter().position(|t| t.preview && !t.pinned && t.content == t.saved);
+        let replace_at = if self.custom_setting("workbench.editor.enablePreview", true) {
+            self.tabs.iter().position(|t| t.preview && !t.pinned && t.content == t.saved)
+        } else { None };
         if let Some(index) = replace_at {
             self.tabs[index] = new_tab;
             self.active_tab = index;
@@ -10358,8 +10360,14 @@ impl VSCodeClone {
             (tab.folded_lines.clone(), visual_cursor)
         }).unwrap_or_default();
         if cursor_line < line_count {
+            let hl_mode = self.str_setting("editor.renderLineHighlight", "line");
             let y = rect.top() + cursor_visual_line as f32 * editor_line_height() - self.editor_scroll;
-            p.rect_filled(Rect::from_min_size(Pos2::new(text_left + 5.0, y), Vec2::new(rect.right() - text_left - 5.0, editor_line_height())), CornerRadius::ZERO, LINE_HIGHLIGHT());
+            if hl_mode == "line" || hl_mode == "all" {
+                p.rect_filled(Rect::from_min_size(Pos2::new(text_left + 5.0, y), Vec2::new(rect.right() - text_left - 5.0, editor_line_height())), CornerRadius::ZERO, LINE_HIGHLIGHT());
+            }
+            if hl_mode == "gutter" || hl_mode == "all" {
+                p.rect_filled(Rect::from_min_size(Pos2::new(rect.left(), y), Vec2::new((text_left + 5.0 - rect.left()).max(0.0), editor_line_height())), CornerRadius::ZERO, LINE_HIGHLIGHT());
+            }
         }
         // Inline Git Merge Conflict decorations & Accept Current / Incoming / Both actions
         if let Some(tab_content) = self.tabs.get(self.active_tab).map(|t| t.content.clone()) {
@@ -10803,6 +10811,15 @@ impl VSCodeClone {
                         }
                     }
                 }
+                if self.custom_setting("editor.renderControlCharacters", false) {
+                    for (column, ch) in text.chars().enumerate().take(180) {
+                        if ch.is_control() && ch != '\t' && ch != '\n' && ch != '\r' {
+                            let x = text_left + column as f32 * indent_char_w;
+                            let cr = Rect::from_min_size(Pos2::new(x, y - editor_line_height() * 0.4), Vec2::new(indent_char_w.max(7.0), editor_line_height() * 0.8));
+                            p.rect_stroke(cr, CornerRadius::same(2), Stroke::new(1.0, Color32::from_rgb(0xd1, 0x86, 0x16)), StrokeKind::Inside);
+                        }
+                    }
+                }
                 if let Some(selected) = selection_highlight.as_ref().filter(|selected| selected.len() > 1) {
                     for (byte_index, _) in text.match_indices(selected) {
                         let column = text[..byte_index].chars().count();
@@ -11116,6 +11133,7 @@ impl VSCodeClone {
         let bracket_pair_colorization = self.custom_setting("editor.bracketPairColorization.enabled", true);
         let linked_editing_on = self.custom_setting("editor.linkedEditing", true);
         let auto_close_on = self.custom_setting("editor.autoClosingBrackets", true);
+        let word_wrap_col = self.num_setting("editor.wordWrapColumn", 80.0).clamp(20.0, 400.0);
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
             let extension = Self::syntax_extension_for(tab);
             let is_rust_file = extension == "rs";
@@ -11143,7 +11161,10 @@ impl VSCodeClone {
                 }
                 apply_folding_to_layout(&mut job, buf.as_str(), &layout_lines, &folded_lines, &active_lsp_folds);
                 }
-                job.wrap.max_width = if word_wrap { wrap_width } else { f32::INFINITY };
+                job.wrap.max_width = if word_wrap {
+                    let col_w = word_wrap_col * ui.fonts_mut(|f| f.glyph_width(&editor_mono(), 'm'));
+                    wrap_width.min(col_w.max(120.0))
+                } else { f32::INFINITY };
                 ui.fonts_mut(|f| f.layout_job(job))
             };
             ui.scope_builder(UiBuilder::new().max_rect(text_rect).layout(Layout::top_down(Align::Min)), |ui| {

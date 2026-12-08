@@ -41,6 +41,10 @@ let nextUiRequestId = 1;
 const pendingUiRequests = new Map();
 let nextProviderId = 1;
 const completionProviders = new Map();
+const webviewPanels = new Map();
+const customEditorProviders = new Map();
+const fileSystemProviders = new Map();
+const taskProviders = new Map();
 const hoverProviders = new Map();
 const formattingProviders = new Map();
 const documentSymbolProviders = new Map();
@@ -303,9 +307,24 @@ const vscode = {
         },
         onDidDispose: disposeEmitter.event,
         reveal() {},
-        dispose() { disposeEmitter.fire(); msgEmitter.dispose(); disposeEmitter.dispose(); }
+        dispose() { webviewPanels.delete(viewType); disposeEmitter.fire(); msgEmitter.dispose(); disposeEmitter.dispose(); }
       };
+      webviewPanels.set(viewType, { panel, msgEmitter });
       return panel;
+    },
+    registerCustomEditorProvider(viewType, provider) {
+      customEditorProviders.set(viewType, provider);
+      send({ type: 'registerCustomEditorProvider', viewType });
+      return makeDisposable(() => customEditorProviders.delete(viewType));
+    },
+    createOutputChannel(name) {
+      return {
+        name: String(name || 'Extension'),
+        append(val) { send({ type: 'outputLog', channel: name, text: String(val || '') }); },
+        appendLine(val) { send({ type: 'outputLog', channel: name, text: String(val || '') + '\n' }); },
+        replace(val) { send({ type: 'outputLog', channel: name, text: String(val || '') }); },
+        clear() {}, show() {}, hide() {}, dispose() {}
+      };
     },
     registerWebviewViewProvider(viewId, _provider) {
       send({ type: 'registerWebviewViewProvider', viewId });
@@ -385,7 +404,19 @@ const vscode = {
         dispose() { watchers.delete(watcher); }
       };
     },
+    registerFileSystemProvider(scheme, provider) {
+      fileSystemProviders.set(scheme, provider);
+      return makeDisposable(() => fileSystemProviders.delete(scheme));
+    },
     registerTextDocumentContentProvider() { return makeDisposable(() => {}); }
+  },
+  tasks: {
+    registerTaskProvider(type, provider) {
+      taskProviders.set(type, provider);
+      return makeDisposable(() => taskProviders.delete(type));
+    },
+    fetchTasks() { return Promise.resolve([]); },
+    executeTask(task) { return Promise.resolve({ task, terminate() {} }); }
   },
   languages: {
     registerCompletionItemProvider(selector, provider) {
@@ -598,6 +629,10 @@ pendingLines.on('line', (line) => {
   let message;
   try { message = JSON.parse(line); } catch (_) { return; }
   if (message.type === 'execute') runCommand(message.command, message.args || []);
+  if (message.type === 'webviewPostMessage') {
+    const entry = webviewPanels.get(message.viewType);
+    if (entry && entry.msgEmitter) entry.msgEmitter.fire(message.message);
+  }
   if (message.type === 'activeEditor') {
     const file = message.file || '';
     const text = message.text || '';

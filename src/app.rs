@@ -1200,6 +1200,7 @@ struct EditorTab {
     extra_selections: Vec<(usize, usize)>,
     image: Option<image::RgbaImage>,
     diff_original: Option<String>,
+    webview_html: Option<(String, String, String)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1278,6 +1279,7 @@ impl EditorTab {
             extra_selections: Vec::new(),
             image: None,
             diff_original: None,
+            webview_html: None,
         }
     }
 
@@ -1319,6 +1321,7 @@ impl EditorTab {
             extra_selections: Vec::new(),
             image: image_data,
             diff_original: None,
+            webview_html: None,
         }
     }
 
@@ -1345,6 +1348,7 @@ impl EditorTab {
             extra_selections: Vec::new(),
             image: None,
             diff_original: None,
+            webview_html: None,
         }
     }
 
@@ -1371,6 +1375,7 @@ impl EditorTab {
             extra_selections: Vec::new(),
             image: None,
             diff_original: None,
+            webview_html: None,
         }
     }
 
@@ -1397,6 +1402,7 @@ impl EditorTab {
             extra_selections: Vec::new(),
             image: None,
             diff_original: None,
+            webview_html: None,
         }
     }
 
@@ -9121,6 +9127,8 @@ impl VSCodeClone {
         let editor_body = Rect::from_min_max(Pos2::new(rect.left() + 5.0, body_top), Pos2::new(rect.right(), rect.bottom()));
         if self.active_extension_detail.is_some() {
             self.draw_extension_detail_editor(ui, editor_body);
+        } else if self.tabs.get(self.active_tab).is_some_and(|tab| tab.webview_html.is_some()) {
+            self.draw_webview_tab(ui, editor_body);
         } else if self.tabs.get(self.active_tab).is_some_and(|tab| tab.diff_original.is_some()) {
             self.draw_diff_editor(ui, editor_body);
         } else if self.tabs.get(self.active_tab).is_some_and(|tab| tab.path.as_ref().and_then(|p| p.extension()).and_then(|e| e.to_str()) == Some("ipynb")) {
@@ -9339,6 +9347,90 @@ impl VSCodeClone {
         }
     }
 
+
+    fn draw_webview_tab(&mut self, ui: &mut Ui, rect: Rect) {
+        let Some((ext_id, view_type, html)) = self.tabs.get(self.active_tab).and_then(|t| t.webview_html.clone()) else { return; };
+        let p = ui.painter().with_clip_rect(rect);
+        p.rect_filled(rect, CornerRadius::ZERO, EDITOR_BG());
+        let mut y = rect.top() + 20.0;
+        let left = rect.left() + 28.0;
+        let width = (rect.width() - 56.0).max(120.0);
+        // Strip <style> and <script> blocks cleanly
+        let clean = regex::Regex::new(r"(?is)<(style|script)[^>]*>.*?</(style|script)>")
+            .map(|re| re.replace_all(&html, "").to_string())
+            .unwrap_or_else(|_| html.clone());
+        let tag_re = regex::Regex::new(r"(?is)<(h1|h2|h3|p|li|button|pre|code|a)[^>]*>(.*?)</(h1|h2|h3|p|li|button|pre|code|a)>").ok();
+        let strip_re = regex::Regex::new(r"(?is)<[^>]+>").ok();
+        let mut rendered_any = false;
+        let mut post_msg: Option<String> = None;
+        if let Some(re) = &tag_re {
+            for (idx, cap) in re.captures_iter(&clean).enumerate() {
+                if y > rect.bottom() - 24.0 { break; }
+                let tag = cap.get(1).map(|m| m.as_str().to_lowercase()).unwrap_or_default();
+                let inner_raw = cap.get(2).map(|m| m.as_str()).unwrap_or("");
+                let inner = strip_re.as_ref().map(|s| s.replace_all(inner_raw, "").to_string()).unwrap_or_else(|| inner_raw.to_string());
+                let text = inner.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").trim().to_string();
+                if text.is_empty() { continue; }
+                rendered_any = true;
+                match tag.as_str() {
+                    "h1" => {
+                        p.text(Pos2::new(left, y), Align2::LEFT_TOP, &text, bold(20.0), FG_BRIGHT());
+                        y += 30.0;
+                    }
+                    "h2" => {
+                        p.text(Pos2::new(left, y), Align2::LEFT_TOP, &text, bold(16.0), FG_BRIGHT());
+                        y += 25.0;
+                    }
+                    "h3" => {
+                        p.text(Pos2::new(left, y), Align2::LEFT_TOP, &text, bold(14.0), FG());
+                        y += 22.0;
+                    }
+                    "button" => {
+                        let btn_w = (text.chars().count() as f32 * 8.0 + 28.0).clamp(80.0, 260.0);
+                        let btn_r = Rect::from_min_size(Pos2::new(left, y), Vec2::new(btn_w, 28.0));
+                        if Self::text_button(ui, btn_r, &text, &format!("wv-btn-{idx}"), true) {
+                            post_msg = Some(text.clone());
+                        }
+                        y += 36.0;
+                    }
+                    "pre" | "code" => {
+                        let box_r = Rect::from_min_size(Pos2::new(left, y), Vec2::new(width, 28.0));
+                        p.rect_filled(box_r, CornerRadius::same(4), BG());
+                        p.rect_stroke(box_r, CornerRadius::same(4), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
+                        p.text(Pos2::new(left + 10.0, y + 7.0), Align2::LEFT_TOP, &text, mono(12.0), SYN_STRING());
+                        y += 36.0;
+                    }
+                    "li" => {
+                        p.text(Pos2::new(left + 10.0, y), Align2::LEFT_TOP, format!("• {text}"), font(13.0), FG());
+                        y += 20.0;
+                    }
+                    "a" => {
+                        p.text(Pos2::new(left, y), Align2::LEFT_TOP, &text, font(13.0), LINK());
+                        y += 20.0;
+                    }
+                    _ => {
+                        let galley = ui.fonts_mut(|f| f.layout(text.clone(), font(13.0), FG(), width));
+                        let h = galley.rect.height().max(18.0);
+                        p.galley(Pos2::new(left, y), galley, FG());
+                        y += h + 8.0;
+                    }
+                }
+            }
+        }
+        if !rendered_any {
+            let plain = strip_re.as_ref().map(|s| s.replace_all(&clean, " ").to_string()).unwrap_or(clean);
+            let galley = ui.fonts_mut(|f| f.layout(plain.trim().to_string(), font(13.0), FG(), width));
+            p.galley(Pos2::new(left, y), galley, FG());
+        }
+        if let Some(cmd) = post_msg {
+            self.extension_host.send_to(&ext_id, &serde_json::json!({
+                "type": "webviewPostMessage",
+                "viewType": view_type,
+                "message": { "command": cmd }
+            }));
+            self.notify(format!("Webview action sent: {cmd}"));
+        }
+    }
 
     fn draw_image_viewer(&mut self, ui: &mut Ui, rect: Rect) {
         let p = ui.painter().clone();
@@ -19594,6 +19686,30 @@ impl eframe::App for VSCodeClone {
                         self.extension_notifications.push((event.extension.clone(), id, message, items, std::time::Instant::now()));
                     } else {
                         self.notify(message);
+                    }
+                }
+                "webviewHtml" => {
+                    let view_type = event.value.get("viewType").and_then(serde_json::Value::as_str).unwrap_or("webview").to_string();
+                    let title = event.value.get("title").and_then(serde_json::Value::as_str).unwrap_or("Webview").to_string();
+                    let html = event.value.get("html").and_then(serde_json::Value::as_str).unwrap_or("").to_string();
+                    if let Some(idx) = self.tabs.iter().position(|t| t.webview_html.as_ref().is_some_and(|(e, vt, _)| e == &event.extension && vt == &view_type)) {
+                        self.tabs[idx].title = title;
+                        self.tabs[idx].webview_html = Some((event.extension.clone(), view_type, html));
+                        self.active_tab = idx;
+                    } else {
+                        let mut tab = EditorTab::untitled(self.tabs.len() + 1);
+                        tab.title = title;
+                        tab.read_only = true;
+                        tab.webview_html = Some((event.extension.clone(), view_type, html));
+                        self.tabs.push(tab);
+                        self.active_tab = self.tabs.len() - 1;
+                    }
+                }
+                "outputLog" => {
+                    let channel = event.value.get("channel").and_then(serde_json::Value::as_str).unwrap_or("Extension");
+                    let text = event.value.get("text").and_then(serde_json::Value::as_str).unwrap_or("").trim_end();
+                    if !text.is_empty() {
+                        self.output_log.push(format!("[{channel}] {text}"));
                     }
                 }
                 "progressStart" => {

@@ -3005,6 +3005,8 @@ impl VSCodeClone {
             lsp_selection_apply: None,
         };
         app.load_user_settings();
+        let ext_dir = config_dir().map(|d| d.join("extensions"));
+        crate::textmate::load_workspace_grammars(&app.workspace, ext_dir.as_deref());
         if app.tabs.len() == 1 && app.tabs[0].welcome {
             match app.str_setting("workbench.startupEditor", "welcomePage").as_str() {
                 "none" => { app.tabs.clear(); app.active_tab = 0; }
@@ -20035,6 +20037,29 @@ fn highlight_job_with_tokens(text: &str, extension: &str, tokens: &[(usize, usiz
 }
 
 fn highlight_job(text: &str, extension: &str) -> egui::text::LayoutJob {
+    if !matches!(extension, "rs" | "py" | "js" | "ts" | "jsx" | "tsx" | "json" | "md" | "html" | "css" | "toml" | "sh" | "c" | "cpp" | "h") {
+        if let Some(tm_spans) = crate::textmate::tokenize_with_global(text, extension) {
+            if !tm_spans.is_empty() {
+                use egui::text::{LayoutJob, TextWrapping};
+                let mut job = LayoutJob {
+                    text: text.to_string(),
+                    sections: Vec::new(),
+                    wrap: TextWrapping::default(),
+                    first_row_min_height: editor_line_height(),
+                    break_on_newline: true,
+                    halign: Align::LEFT,
+                    ..Default::default()
+                };
+                let mut pos = 0usize;
+                for (s, e, color) in tm_spans {
+                    if s > pos { push_section(&mut job, pos, s, EDITOR_FG()); }
+                    if e > s { push_section(&mut job, s, e, color); pos = e; }
+                }
+                if pos < text.len() { push_section(&mut job, pos, text.len(), EDITOR_FG()); }
+                return job;
+            }
+        }
+    }
     let (syn_string, syn_number, syn_function) = if extension == "py" {
         (Color32::from_rgb(0xce, 0x91, 0x78), Color32::from_rgb(0xb5, 0xce, 0xa8), Color32::from_rgb(0xdc, 0xdc, 0xaa))
     } else {

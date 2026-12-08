@@ -9,6 +9,7 @@ mod icons;
 mod lsp;
 mod mcp;
 mod sync;
+mod textmate;
 mod theme;
 mod updater;
 

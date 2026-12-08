@@ -13557,6 +13557,49 @@ impl VSCodeClone {
             let row = ((pos.y - body.top() - 5.0) / 17.0).floor().max(0.0) as usize;
             (row, col)
         };
+        if response.clicked() && ui.input(|i| i.modifiers.ctrl || i.modifiers.command) {
+            if let Some(pos) = response.interact_pointer_pos() {
+                let (row, col) = grid_pos(pos);
+                let line_text = self.terminal_parser.lock().ok().map(|p| {
+                    let screen = p.screen();
+                    let (_, cols) = screen.size();
+                    (0..cols).map(|c| screen.cell(row as u16, c).map(|cell| {
+                        let s = cell.contents();
+                        if s.is_empty() { " ".to_string() } else { s }
+                    }).unwrap_or_else(|| " ".into())).collect::<String>()
+                }).unwrap_or_default();
+                let chars: Vec<char> = line_text.chars().collect();
+                if col < chars.len() && !chars[col].is_whitespace() {
+                    let mut s = col;
+                    while s > 0 && !chars[s - 1].is_whitespace() { s -= 1; }
+                    let mut e = col;
+                    while e < chars.len() && !chars[e].is_whitespace() { e += 1; }
+                    let token: String = chars[s..e].iter().collect::<String>()
+                        .trim_matches(|c| matches!(c, '(' | ')' | '[' | ']' | '<' | '>' | '"' | '\'' | ',' | ';')).to_string();
+                    if token.starts_with("http://") || token.starts_with("https://") {
+                        let _ = crate::quiet_command(if cfg!(target_os = "macos") { "open" } else { "xdg-open" }).arg(&token).spawn();
+                        self.notify(format!("Opened link: {token}"));
+                    } else if !token.is_empty() {
+                        let parts: Vec<&str> = token.split(':').collect();
+                        let candidate = PathBuf::from(parts[0]);
+                        let resolved = if candidate.is_file() { Some(candidate) } else {
+                            let ws = self.workspace.join(parts[0]);
+                            if ws.is_file() { Some(ws) } else { None }
+                        };
+                        if let Some(file_path) = resolved {
+                            self.open_file(file_path);
+                            if let Some(line_num) = parts.get(1).and_then(|n| n.parse::<usize>().ok()) {
+                                if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                                    tab.cursor_line = line_num.saturating_sub(1);
+                                    tab.cursor_col = parts.get(2).and_then(|n| n.parse::<usize>().ok()).unwrap_or(1).saturating_sub(1);
+                                }
+                            }
+                            self.notify(format!("Opened {token}"));
+                        }
+                    }
+                }
+            }
+        }
         let (mouse_mode, mouse_encoding) = self.terminal_parser.lock().ok().map(|parser| {
             (parser.screen().mouse_protocol_mode(), parser.screen().mouse_protocol_encoding())
         }).unwrap_or((vt100::MouseProtocolMode::None, vt100::MouseProtocolEncoding::Default));

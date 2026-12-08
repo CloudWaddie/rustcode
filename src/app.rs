@@ -4787,15 +4787,21 @@ impl VSCodeClone {
         self.git_status_dirty = true;
         let trim_trailing = self.custom_setting("files.trimTrailingWhitespace", false);
         let insert_final = self.custom_setting("files.insertFinalNewline", true);
+        let trim_final = self.custom_setting("files.trimFinalNewlines", false);
+        let default_crlf = self.str_setting("files.eol", "LF") == "CRLF";
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
             if tab.path.is_none() && !tab.welcome {
                 let path = self.workspace.join(format!("{}.txt", tab.title));
                 tab.path = Some(path);
+                tab.crlf = default_crlf;
                 tab.title = tab.path.as_ref().unwrap().file_name().unwrap_or_default().to_string_lossy().to_string();
             }
             if trim_trailing {
                 tab.content = tab.content.lines().map(str::trim_end).collect::<Vec<_>>().join("\n");
                 if tab.saved.ends_with('\n') || tab.content.ends_with('\n') { tab.content.push('\n'); }
+            }
+            if trim_final {
+                while tab.content.ends_with("\n\n") { tab.content.pop(); }
             }
             if insert_final && !tab.content.is_empty() && !tab.content.ends_with('\n') {
                 tab.content.push('\n');
@@ -6077,7 +6083,8 @@ impl VSCodeClone {
         let mut x = rect.left();
         let gap = FLOATING_PANEL_MARGIN;
         let surface_bottom = rect.bottom() - gap;
-        if !self.zen_mode {
+        let show_activity_bar = !self.zen_mode && self.str_setting("workbench.activityBar.location", "default") != "hidden";
+        if show_activity_bar {
             let activity_rect = Rect::from_min_size(rect.min, Vec2::new(ACTIVITY_W, surface_bottom - rect.top()));
             self.draw_activity_bar(ui, activity_rect);
             x += ACTIVITY_W;
@@ -10560,13 +10567,15 @@ impl VSCodeClone {
                 p.text(bulb_rect.center(), Align2::CENTER_CENTER, icons::LIGHTBULB.to_string(), font(11.5), Color32::from_rgb(0xe5, 0xba, 0x7d));
                 if bulb_response.clicked() { self.code_action_open = true; }
             }
-            if let Some((_, marker)) = diff_marks.iter().find(|(changed, marker)| (*marker == '-' && *changed == line) || (*marker != '-' && *changed == line + 1)) {
-                let color = match *marker {
-                    '+' => Color32::from_rgb(0x4d, 0x78, 0x37),
-                    '~' => Color32::from_rgb(0x2d, 0x6f, 0x9f),
-                    _ => Color32::from_rgb(0x9d, 0x3b, 0x36),
-                };
-                p.rect_filled(Rect::from_min_size(Pos2::new(rect.left() + 2.0, y - editor_line_height() * 0.5), Vec2::new(2.0, editor_line_height())), CornerRadius::ZERO, color);
+            if self.custom_setting("git.decorations.enabled", true) {
+                if let Some((_, marker)) = diff_marks.iter().find(|(changed, marker)| (*marker == '-' && *changed == line) || (*marker != '-' && *changed == line + 1)) {
+                    let color = match *marker {
+                        '+' => Color32::from_rgb(0x4d, 0x78, 0x37),
+                        '~' => Color32::from_rgb(0x2d, 0x6f, 0x9f),
+                        _ => Color32::from_rgb(0x9d, 0x3b, 0x36),
+                    };
+                    p.rect_filled(Rect::from_min_size(Pos2::new(rect.left() + 2.0, y - editor_line_height() * 0.5), Vec2::new(2.0, editor_line_height())), CornerRadius::ZERO, color);
+                }
             }
             if Some(line) == debug_line {
                 p.rect_filled(Rect::from_min_size(Pos2::new(rect.left() + 24.0, y - editor_line_height() * 0.5), Vec2::new(rect.width() - 24.0, editor_line_height())), CornerRadius::ZERO, Color32::from_rgba_unmultiplied(0xd7, 0xba, 0x55, 24));
@@ -10604,8 +10613,40 @@ impl VSCodeClone {
                     }
                 }
             }
-            if self.line_numbers_enabled {
-                p.text(Pos2::new(rect.left() + 44.0, y + 1.0), Align2::RIGHT_CENTER, (line + 1).to_string(), mono(12.0), if active { EDITOR_FG() } else { Color32::from_rgb(0x85, 0x88, 0x89) });
+            let ln_mode = self.str_setting("editor.lineNumbers", if self.line_numbers_enabled { "on" } else { "off" });
+            if ln_mode != "off" {
+                let display_num = if ln_mode == "relative" && line != cursor_line {
+                    line.abs_diff(cursor_line)
+                } else {
+                    line + 1
+                };
+                p.text(Pos2::new(rect.left() + 44.0, y + 1.0), Align2::RIGHT_CENTER, display_num.to_string(), mono(12.0), if active { EDITOR_FG() } else { Color32::from_rgb(0x85, 0x88, 0x89) });
+            }
+            if active {
+                let cursor_style = self.str_setting("editor.cursorStyle", "line");
+                if cursor_style == "block" || cursor_style == "underline" {
+                    let cx = text_rect.left() + (cursor_col as f32) * indent_char_w;
+                    let cy_top = y - editor_line_height() * 0.5;
+                    if cursor_style == "block" {
+                        p.rect_filled(Rect::from_min_size(Pos2::new(cx, cy_top), Vec2::new(indent_char_w.max(7.0), editor_line_height())), CornerRadius::ZERO, Color32::from_rgba_unmultiplied(0xae, 0xaf, 0xad, 110));
+                    } else {
+                        p.rect_filled(Rect::from_min_size(Pos2::new(cx, cy_top + editor_line_height() - 2.0), Vec2::new(indent_char_w.max(7.0), 2.0)), CornerRadius::ZERO, Color32::from_rgb(0xae, 0xaf, 0xad));
+                    }
+                }
+            }
+            // Render vertical column rulers from editor.rulers (e.g. "80, 120")
+            let rulers_str = self.str_setting("editor.rulers", "");
+            if !rulers_str.trim().is_empty() {
+                for part in rulers_str.split(',') {
+                    if let Ok(col) = part.trim().parse::<usize>() {
+                        if col > 0 {
+                            let rx = text_rect.left() + (col as f32) * indent_char_w;
+                            if rx > text_rect.left() && rx < rect.right() {
+                                p.line_segment([Pos2::new(rx, y - editor_line_height() * 0.5), Pos2::new(rx, y + editor_line_height() * 0.5)], Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 18)));
+                            }
+                        }
+                    }
+                }
             }
             if overlay_folding_enabled {
                 if let Some(end) = folding_region_end(&editor_lines, line, &active_lsp_folds) {
@@ -13687,7 +13728,10 @@ impl VSCodeClone {
                 }
                 self.terminal_commands.retain(|entry| verified.iter().any(|v| v.0 == entry.0 && v.2 == entry.2));
                 let terminal_char_w = ui.fonts_mut(|f| f.glyph_width(&editor_mono(), 'm'));
-                paint_terminal_surface(&p, terminal_char_w, &self.terminal_parser, active_terminal_body, self.terminal_focused, cursor_blinking, self.terminal_selection, self.terminal_find_visible.then_some((self.terminal_find_query.as_str(), self.terminal_find_match)), &self.terminal_commands);
+                let shell_int = self.custom_setting("terminal.integrated.shellIntegration.enabled", true);
+                let empty_cmds: Vec<(u16, i32, String)> = Vec::new();
+                let cmds_ref = if shell_int { &self.terminal_commands } else { &empty_cmds };
+                paint_terminal_surface(&p, terminal_char_w, &self.terminal_parser, active_terminal_body, self.terminal_focused, cursor_blinking, self.terminal_selection, self.terminal_find_visible.then_some((self.terminal_find_query.as_str(), self.terminal_find_match)), cmds_ref);
                 if let Ok(mut parser) = self.terminal_parser.lock() {
                     let saved = parser.screen().scrollback();
                     parser.set_scrollback(usize::MAX / 2);
@@ -16744,6 +16788,7 @@ impl VSCodeClone {
     }
 
     fn draw_inline_chat(&mut self, ui: &mut Ui, root: Rect) {
+        if !self.custom_setting("chat.inlineChat.enabled", true) { return; }
         if ui.input(|i| (i.modifiers.ctrl || i.modifiers.command) && !i.modifiers.shift && i.key_pressed(Key::I)) {
             self.inline_chat_open = !self.inline_chat_open;
             self.inline_chat_input.clear();

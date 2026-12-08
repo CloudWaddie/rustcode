@@ -5926,21 +5926,31 @@ impl VSCodeClone {
             );
         }
 
-        let menus = ["File", "Edit", "Selection", "View", "Go", "Run", "..."];
-        let menu_centers = [54.0, 94.0, 152.0, 213.0, 253.0, 291.0, 331.0];
-        for (menu_index, name) in menus.iter().enumerate() {
-            let width = match *name { "Selection" => 58.0, "File" | "Edit" | "View" => 38.0, "Go" | "Run" => 34.0, _ => 26.0 };
-            let item = Rect::from_center_size(Pos2::new(rect.left() + menu_centers[menu_index], rect.center().y), Vec2::new(width, rect.height()));
-            let response = Self::hover_response(ui, item, &format!("menu-{name}"));
-            let open = self.open_menu == Some(name);
-            if response.hovered() || open {
-                p.rect_filled(item.shrink2(Vec2::new(2.0, 5.0)), CornerRadius::same(4), HOVER());
-            }
-            p.text(Pos2::new(item.center().x, item.center().y - 1.5), Align2::CENTER_CENTER, name, font(11.5), if open { FG() } else { FG_DIM() });
-            if response.clicked() {
-                self.open_menu = if open { None } else { Some(name) };
-                self.menu_selected = 0;
-                if self.open_menu.is_some() { self.mark_popup_open(ui.ctx()); }
+        let menu_vis = self.str_setting("window.menuBarVisibility", "classic");
+        if menu_vis == "compact" {
+            let item = Rect::from_center_size(Pos2::new(rect.left() + 44.0, rect.center().y), Vec2::new(28.0, rect.height()));
+            let response = Self::hover_response(ui, item, "menu-compact");
+            let open = self.open_menu.is_some();
+            if response.hovered() || open { p.rect_filled(item.shrink2(Vec2::new(2.0, 5.0)), CornerRadius::same(4), HOVER()); }
+            p.text(item.center(), Align2::CENTER_CENTER, "...", font(12.0), if open { FG() } else { FG_DIM() });
+            if response.clicked() { self.open_menu = if open { None } else { Some("File") }; self.menu_selected = 0; }
+        } else if menu_vis != "hidden" {
+            let menus = ["File", "Edit", "Selection", "View", "Go", "Run", "..."];
+            let menu_centers = [54.0, 94.0, 152.0, 213.0, 253.0, 291.0, 331.0];
+            for (menu_index, name) in menus.iter().enumerate() {
+                let width = match *name { "Selection" => 58.0, "File" | "Edit" | "View" => 38.0, "Go" | "Run" => 34.0, _ => 26.0 };
+                let item = Rect::from_center_size(Pos2::new(rect.left() + menu_centers[menu_index], rect.center().y), Vec2::new(width, rect.height()));
+                let response = Self::hover_response(ui, item, &format!("menu-{name}"));
+                let open = self.open_menu == Some(name);
+                if response.hovered() || open {
+                    p.rect_filled(item.shrink2(Vec2::new(2.0, 5.0)), CornerRadius::same(4), HOVER());
+                }
+                p.text(Pos2::new(item.center().x, item.center().y - 1.5), Align2::CENTER_CENTER, name, font(11.5), if open { FG() } else { FG_DIM() });
+                if response.clicked() {
+                    self.open_menu = if open { None } else { Some(name) };
+                    self.menu_selected = 0;
+                    if self.open_menu.is_some() { self.mark_popup_open(ui.ctx()); }
+                }
             }
         }
 
@@ -6090,9 +6100,12 @@ impl VSCodeClone {
             x += ACTIVITY_W;
         }
 
+        let sidebar_right = self.str_setting("workbench.sideBar.location", "left") == "right";
         let sidebar_t = ui.ctx().animate_bool(ui.id().with("sidebar-visible"), self.sidebar_visible && !self.zen_mode);
         let sidebar_w = self.sidebar_width * sidebar_t;
-        if sidebar_w > 0.5 {
+        let chat_t = ui.ctx().animate_bool(ui.id().with("chat-visible"), self.chat_visible && !self.zen_mode);
+        let chat_w = self.chat_width * chat_t;
+        if sidebar_w > 0.5 && !sidebar_right {
             let side_rect = Rect::from_min_size(Pos2::new(x, rect.top()), Vec2::new(self.sidebar_width, surface_bottom - rect.top()));
             if sidebar_t > 0.92 {
                 self.draw_sidebar(ui, side_rect);
@@ -6101,9 +6114,15 @@ impl VSCodeClone {
             }
             x += sidebar_w + gap;
         }
-
-        let chat_t = ui.ctx().animate_bool(ui.id().with("chat-visible"), self.chat_visible && !self.zen_mode);
-        let chat_w = self.chat_width * chat_t;
+        if sidebar_w > 0.5 && sidebar_right {
+            let side_x = rect.right() - chat_w - sidebar_w;
+            let side_rect = Rect::from_min_size(Pos2::new(side_x, rect.top()), Vec2::new(self.sidebar_width, surface_bottom - rect.top()));
+            if sidebar_t > 0.92 {
+                self.draw_sidebar(ui, side_rect);
+            } else {
+                ui.painter().rect_filled(Rect::from_min_size(side_rect.min, Vec2::new(sidebar_w, side_rect.height())), CornerRadius::ZERO, BG());
+            }
+        }
         if chat_w > 0.5 {
             let visual_width = (chat_w - 2.0 * gap).max(0.0);
             let chat_rect = Rect::from_min_max(
@@ -6117,7 +6136,7 @@ impl VSCodeClone {
             }
         }
 
-        if sidebar_w > 4.0 {
+        if sidebar_w > 4.0 && !sidebar_right {
             let sash = Rect::from_min_size(Pos2::new(x - 2.0, rect.top()), Vec2::new(5.0, rect.height()));
             let response = ui.interact(sash, ui.id().with("sidebar-sash"), Sense::drag());
             if response.hovered() || response.dragged() {
@@ -6138,7 +6157,7 @@ impl VSCodeClone {
             }
         }
 
-        let editor_right = rect.right() - chat_w;
+        let editor_right = rect.right() - chat_w - if sidebar_right && sidebar_w > 0.5 { sidebar_w + gap } else { 0.0 };
         let panel_t = ui.ctx().animate_bool(ui.id().with("panel-visible"), self.panel_visible && !self.zen_mode);
         let bottom_panel_h = self.panel_height * panel_t;
         let panel_top = surface_bottom - bottom_panel_h;
@@ -10454,7 +10473,7 @@ impl VSCodeClone {
             let y = rect.top() + visual_line as f32 * editor_line_height() - line_scroll_remainder + editor_line_height() * 0.5;
             let active = line == cursor_line;
             // Inline Completions (Ghost Text) on active cursor line
-            if active && !self.completion_open {
+            if active && !self.completion_open && self.custom_setting("editor.inlineSuggest.enabled", true) {
                 if let Some(line_str) = editor_lines.get(line) {
                     let line_chars = line_str.chars().count();
                     if cursor_col == line_chars && line_str.trim().len() >= 5 {
@@ -10503,6 +10522,7 @@ impl VSCodeClone {
             }
             // Unicode Highlighter (VS Code unicodeHighlighter contrib): highlight invisible/ambiguous chars
             if let Some(line_str) = editor_lines.get(line) {
+                if self.custom_setting("editor.unicodeHighlight.invisibleCharacters", true) {
                 for (col_idx, ch) in line_str.chars().enumerate() {
                     let suspicious = matches!(ch,
                         '\u{00A0}' | '\u{1680}' | '\u{2000}'..='\u{200F}' | '\u{2028}'..='\u{202F}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}' | '\u{3000}'
@@ -10514,8 +10534,9 @@ impl VSCodeClone {
                         p.rect_stroke(ur, CornerRadius::same(1), Stroke::new(1.0, Color32::from_rgb(0xd7, 0xba, 0x7d)), StrokeKind::Inside);
                     }
                 }
+                }
                 // Debug inline variable values on paused line (VS Code debug.inlineValues)
-                if Some(line) == debug_line && !self.debug_variables.is_empty() {
+                if Some(line) == debug_line && !self.debug_variables.is_empty() && self.custom_setting("debug.inlineValues", true) {
                     let inline_vals: Vec<String> = self.debug_variables.iter()
                         .filter(|(k, _)| line_str.contains(k.as_str()))
                         .take(4)

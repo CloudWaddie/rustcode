@@ -4004,7 +4004,14 @@ impl VSCodeClone {
         let Some(original) = tab.diff_original.clone() else { return; };
         let ext = tab.path.as_ref().and_then(|p| p.extension()).and_then(|e| e.to_str()).unwrap_or("").to_string();
         let current = tab.content.clone();
-        let all_rows = diff_rows(&original, &current);
+        let ignore_trim_ws = self.custom_setting("diffEditor.ignoreTrimWhitespace", true);
+        let all_rows = if ignore_trim_ws {
+            let orig_trim: String = original.lines().map(str::trim).collect::<Vec<_>>().join("\n");
+            let cur_trim: String = current.lines().map(str::trim).collect::<Vec<_>>().join("\n");
+            diff_rows(&orig_trim, &cur_trim)
+        } else {
+            diff_rows(&original, &current)
+        };
         let old_lines: Vec<&str> = original.lines().collect();
         let new_lines: Vec<&str> = current.lines().collect();
         let lh = editor_line_height();
@@ -8107,7 +8114,12 @@ impl VSCodeClone {
             let message = self.git_commit_message.trim().to_string();
             let has_staged = self.git_status_cache.lines().any(|line| line.chars().next().is_some_and(|status| status != ' ' && status != '?'));
             if !has_staged {
-                let _ = crate::quiet_command("git").args(["add", "-A"]).current_dir(&self.workspace).output();
+                if self.custom_setting("git.enableSmartCommit", true) {
+                    let _ = crate::quiet_command("git").args(["add", "-A"]).current_dir(&self.workspace).output();
+                } else {
+                    self.notify("No staged changes to commit (stage changes or enable git.enableSmartCommit)");
+                    return;
+                }
             }
             if let Ok(output) = crate::quiet_command("git").args(["commit", "-m"]).arg(&message).current_dir(&self.workspace).output() {
                 if output.status.success() {
@@ -8443,7 +8455,8 @@ impl VSCodeClone {
         if self.search_query.is_empty() { return; }
         let source = if self.search_regex { self.search_query.clone() } else { regex::escape(&self.search_query) };
         let source = if self.search_whole_word { format!(r"\b(?:{source})\b") } else { source };
-        let Some(re) = RegexBuilder::new(&source).case_insensitive(!self.search_case_sensitive).build().ok() else { return; };
+        let eff_case = self.search_case_sensitive || (self.custom_setting("search.smartCase", false) && self.search_query.chars().any(|c| c.is_uppercase()));
+        let Some(re) = RegexBuilder::new(&source).case_insensitive(!eff_case).build().ok() else { return; };
         let replacement = self.replace_query.clone();
         let include = self.search_include.clone();
         let exclude = self.search_exclude.clone();
@@ -8501,15 +8514,16 @@ impl VSCodeClone {
         }
         walk(&self.workspace, &mut lines);
         let query = self.search_query.clone();
+        let eff_case = self.search_case_sensitive || (self.custom_setting("search.smartCase", false) && query.chars().any(|c| c.is_uppercase()));
         let regex = if self.search_regex {
-            RegexBuilder::new(&query).case_insensitive(!self.search_case_sensitive).build().ok()
+            RegexBuilder::new(&query).case_insensitive(!eff_case).build().ok()
         } else { None };
         lines.into_iter().filter(|(path, _, line)| {
             let relative = path.strip_prefix(&self.workspace).unwrap_or(path).to_string_lossy();
             if !self.search_include.is_empty() && !glob_pattern_match(&self.search_include, &relative) { return false; }
             if !self.search_exclude.is_empty() && glob_pattern_match(&self.search_exclude, &relative) { return false; }
             if let Some(re) = &regex { return re.is_match(line); }
-            let (haystack, needle) = if self.search_case_sensitive { (line.clone(), query.clone()) } else { (line.to_lowercase(), query.to_lowercase()) };
+            let (haystack, needle) = if eff_case { (line.clone(), query.clone()) } else { (line.to_lowercase(), query.to_lowercase()) };
             if !self.search_whole_word { return haystack.contains(&needle); }
             haystack.match_indices(&needle).any(|(index, _)| {
                 let before = haystack[..index].chars().last();

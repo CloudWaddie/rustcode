@@ -3349,6 +3349,15 @@ impl VSCodeClone {
                 self.right_tabs[right_index].saved = saved;
             }
         }
+        if self.scroll_locked {
+            if self.focused_editor_group == 1 {
+                self.editor_scroll = self.right_editor_scroll;
+                self.editor_scroll_target = self.right_editor_scroll_target;
+            } else {
+                self.right_editor_scroll = self.editor_scroll;
+                self.right_editor_scroll_target = self.editor_scroll_target;
+            }
+        }
     }
 
     fn swap_editor_groups(&mut self) {
@@ -14456,6 +14465,8 @@ impl VSCodeClone {
             let mut y = msg_area.top() + 6.0 - self.chat_scroll;
             let wrap_w = (msg_area.width() - 20.0).max(120.0);
             let mut copied_reply = false;
+            let mut insert_code: Option<String> = None;
+            let mut run_code: Option<String> = None;
             for (idx, (role, text)) in self.chat_messages.iter().enumerate() {
                 let label_color = if role == "You" { ACCENT() } else { Color32::from_rgb(0x4e, 0xc9, 0xb0) };
                 if y + 18.0 >= msg_area.top() && y <= msg_area.bottom() {
@@ -14465,6 +14476,23 @@ impl VSCodeClone {
                         let cr = Self::hover_response(ui, copy_r, &format!("chat-copy-{idx}"));
                         mp.text(copy_r.center(), Align2::CENTER_CENTER, "Copy", font(9.5), if cr.hovered() { FG() } else { FG_DIM() });
                         if cr.clicked() { ui.ctx().copy_text(text.clone()); copied_reply = true; }
+                        // Extract first fenced code block if present for Insert / Run actions
+                        let snippet = if let Some(s) = text.find("```") {
+                            let after = &text[s + 3..];
+                            let body_start = after.find('\n').map(|n| n + 1).unwrap_or(0);
+                            let body = &after[body_start..];
+                            body.find("```").map(|e| body[..e].trim().to_string()).unwrap_or_else(|| text.clone())
+                        } else {
+                            text.clone()
+                        };
+                        let ins_r = Rect::from_min_size(Pos2::new(copy_r.left() - 46.0, y - 2.0), Vec2::new(42.0, 16.0));
+                        let ir = Self::hover_response(ui, ins_r, &format!("chat-insert-{idx}"));
+                        mp.text(ins_r.center(), Align2::CENTER_CENTER, "Insert", font(9.5), if ir.hovered() { FG() } else { FG_DIM() });
+                        if ir.clicked() { insert_code = Some(snippet.clone()); }
+                        let run_r = Rect::from_min_size(Pos2::new(ins_r.left() - 36.0, y - 2.0), Vec2::new(32.0, 16.0));
+                        let rr = Self::hover_response(ui, run_r, &format!("chat-run-{idx}"));
+                        mp.text(run_r.center(), Align2::CENTER_CENTER, "Run", font(9.5), if rr.hovered() { FG() } else { FG_DIM() });
+                        if rr.clicked() { run_code = Some(snippet); }
                     }
                 }
                 y += 18.0;
@@ -14476,6 +14504,24 @@ impl VSCodeClone {
                 y += gh + 14.0;
             }
             if copied_reply { self.notify("Copied response"); }
+            if let Some(code) = insert_code {
+                if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                    if !tab.content.ends_with('\n') && !tab.content.is_empty() { tab.content.push('\n'); }
+                    tab.content.push_str(&code);
+                    tab.content.push('\n');
+                }
+                self.notify("Inserted Copilot code into active editor");
+            }
+            if let Some(cmd) = run_code {
+                self.panel_visible = true;
+                self.bottom_tab = 3;
+                self.ensure_terminal();
+                if let Some(stdin) = &mut self.terminal_stdin {
+                    use std::io::Write;
+                    let _ = stdin.write_all(format!("{cmd}\n").as_bytes());
+                }
+                self.notify("Sent Copilot snippet to Terminal");
+            }
             if self.copilot_thinking && y <= msg_area.bottom() {
                 mp.text(Pos2::new(msg_area.left() + 8.0, y), Align2::LEFT_TOP, "Copilot is thinking...", italic(11.0), FG_DIM());
             }
@@ -17108,10 +17154,14 @@ impl VSCodeClone {
         if Self::text_button(ui, close_r, "Close", "merge-close", false) { self.merge_editor_open = false; return; }
         let complete_r = Rect::from_min_size(Pos2::new(close_r.left() - 126.0, hdr.top() + 6.0), Vec2::new(118.0, 24.0));
         if Self::text_button(ui, complete_r, "Complete Merge", "merge-complete", true) {
-            if let Some(path) = self.tabs.get(self.active_tab).and_then(|t| t.path.clone()) {
-                let _ = fs::write(&path, &content);
-                let _ = std::process::Command::new("git").args(["add", &path.to_string_lossy()]).current_dir(&self.workspace).status();
-                self.notify("Merge completed and staged with git add");
+            if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                let live_result = tab.content.clone();
+                if let Some(path) = tab.path.clone() {
+                    let _ = fs::write(&path, &live_result);
+                    tab.saved = live_result;
+                    let _ = std::process::Command::new("git").args(["add", &path.to_string_lossy()]).current_dir(&self.workspace).status();
+                    self.notify("Merge completed (saved edited Result) and staged with git add");
+                }
             }
             self.merge_editor_open = false;
             return;
@@ -17316,6 +17366,31 @@ impl VSCodeClone {
         tab.content = out;
         self.tabs.push(tab);
         self.active_tab = self.tabs.len() - 1;
+    }
+
+    fn restore_latest_local_history_for_active(&mut self) {
+        let Some(path) = self.tabs.get(self.active_tab).and_then(|t| t.path.clone()) else {
+            self.notify("Open a saved file to restore Local History");
+            return;
+        };
+        let Some(dir) = config_dir() else { return; };
+        let key = path.to_string_lossy().replace(['/', '\\', ':', ' '], "_");
+        let hist_dir = dir.join("local-history").join(&key);
+        let mut entries: Vec<PathBuf> = fs::read_dir(&hist_dir).ok().into_iter().flatten().flatten().map(|e| e.path()).collect();
+        entries.sort();
+        entries.reverse();
+        if let Some(latest) = entries.first() {
+            if let Ok(text) = fs::read_to_string(latest) {
+                if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                    tab.content = text.clone();
+                    tab.saved = text.clone();
+                }
+                let _ = fs::write(&path, &text);
+                self.notify(format!("Restored {} from Local History snapshot", path.file_name().and_then(|n| n.to_str()).unwrap_or("file")));
+                return;
+            }
+        }
+        self.notify("No Local History snapshot found for active file");
     }
 
     fn open_mcp_workspace_config(&mut self) {
@@ -18327,6 +18402,7 @@ impl VSCodeClone {
                 ("Developer: Open Process Explorer", "process-explorer"),
                 ("Developer: Startup Performance", "startup-performance"),
                 ("Local History: Find Entry to Restore", "local-history"),
+                ("Local History: Restore Latest Snapshot", "local-history-restore"),
                 ("MCP: List Servers", "mcp-list"),
                 ("MCP: Open Workspace Configuration (.vscode/mcp.json)", "mcp-open-config"),
                 ("Git: View All Changes (Multi-Diff Editor)", "multi-diff-editor"),
@@ -18845,6 +18921,7 @@ impl VSCodeClone {
                 "process-explorer" => self.open_process_explorer(),
                 "startup-performance" => self.open_startup_performance(),
                 "local-history" => self.open_local_history_for_active(),
+                "local-history-restore" => self.restore_latest_local_history_for_active(),
                 "mcp-list" => self.open_mcp_servers_view(),
                 "mcp-open-config" => self.open_mcp_workspace_config(),
                 "multi-diff-editor" => self.open_multi_diff_editor(),

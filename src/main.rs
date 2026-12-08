@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 
 mod app;
+mod copilot;
 mod dap;
 mod debug;
 mod exthost;

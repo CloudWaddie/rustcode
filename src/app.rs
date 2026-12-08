@@ -2229,6 +2229,13 @@ pub struct VSCodeClone {
     git_branch_query: String,
     git_branches: Vec<String>,
     debug_toolbar_offset: Vec2,
+    copilot_config: crate::copilot::CopilotConfig,
+    copilot_settings_open: bool,
+    copilot_device_code: Option<(String, String)>,
+    copilot_auth_rx: Option<std::sync::mpsc::Receiver<Result<(String, String), String>>>,
+    copilot_chat_rx: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
+    copilot_thinking: bool,
+    chat_scroll: f32,
     rename_symbol_open: bool,
     editor_cursor_pos: Option<Pos2>,
     rename_symbol_name: String,
@@ -2829,6 +2836,13 @@ impl VSCodeClone {
             git_branch_query: String::new(),
             git_branches: Vec::new(),
             debug_toolbar_offset: Vec2::ZERO,
+            copilot_config: crate::copilot::CopilotConfig::load(config_dir()),
+            copilot_settings_open: false,
+            copilot_device_code: None,
+            copilot_auth_rx: None,
+            copilot_chat_rx: None,
+            copilot_thinking: false,
+            chat_scroll: 0.0,
             rename_symbol_open: false,
             editor_cursor_pos: None,
             rename_symbol_name: String::new(),
@@ -5840,8 +5854,20 @@ impl VSCodeClone {
         let right = rect.right() - controls_w;
         // Sign-in button and the small agent/code action before it.
         let sign_rect = Rect::from_min_size(Pos2::new(rect.left() + 1052.0, rect.top() + 7.0), Vec2::new(59.0, 22.0));
-        if Self::text_button(ui, sign_rect, "Sign In", "sign-in", true) {
-            self.command_palette = true;
+        let sign_label = if !self.copilot_config.github_user.is_empty() {
+            format!("@{}", self.copilot_config.github_user.chars().take(7).collect::<String>())
+        } else if self.copilot_config.is_configured() {
+            "Copilot".into()
+        } else {
+            "Sign In".into()
+        };
+        if Self::text_button(ui, sign_rect, &sign_label, "sign-in", true) {
+            if self.copilot_config.is_configured() {
+                self.chat_visible = true;
+                self.copilot_settings_open = !self.copilot_settings_open;
+            } else {
+                self.start_copilot_sign_in(ui.ctx());
+            }
         }
         p.text(Pos2::new(sign_rect.left() - 18.0, rect.center().y), Align2::CENTER_CENTER, icons::VSCODE.to_string(), font(14.0), FG_DIM());
 
@@ -13745,7 +13771,73 @@ impl VSCodeClone {
         }
     }
 
+    fn start_copilot_sign_in(&mut self, ctx: &egui::Context) {
+        self.chat_visible = true;
+        match crate::copilot::start_github_device_flow() {
+            Ok(info) => {
+                ctx.copy_text(info.user_code.clone());
+                let _ = crate::quiet_command("xdg-open").arg(&info.verification_uri).spawn();
+                self.copilot_device_code = Some((info.user_code.clone(), info.verification_uri.clone()));
+                self.notify(format!("GitHub code {} copied — paste at {}", info.user_code, info.verification_uri));
+                let (tx, rx) = std::sync::mpsc::channel();
+                let dc = info.device_code.clone();
+                let interval = info.interval;
+                std::thread::spawn(move || { let _ = tx.send(crate::copilot::poll_github_device_token(&dc, interval)); });
+                self.copilot_auth_rx = Some(rx);
+            }
+            Err(e) => self.notify(e),
+        }
+    }
+
+    fn send_copilot_prompt(&mut self, prompt: String) {
+        if prompt.trim().is_empty() || self.copilot_thinking { return; }
+        self.chat_messages.push(("You".into(), prompt.clone()));
+        if !self.copilot_config.is_configured() {
+            self.chat_messages.push(("Copilot".into(), "Click 'Sign In' for GitHub Copilot or 'Add Models' to configure OpenAI, Anthropic, Ollama, or a custom endpoint.".into()));
+            return;
+        }
+        let cfg = self.copilot_config.clone();
+        let history = self.chat_messages.clone();
+        let file_ctx = self.tabs.get(self.active_tab).filter(|t| !t.welcome).map(|t| (t.title.clone(), t.content.clone()));
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || { let _ = tx.send(crate::copilot::send_chat_completion(&cfg, &history, file_ctx)); });
+        self.copilot_chat_rx = Some(rx);
+        self.copilot_thinking = true;
+    }
+
     fn draw_chat(&mut self, ui: &mut Ui, rect: Rect) {
+        // Poll async Copilot OAuth & Chat responses
+        if let Some(rx) = &self.copilot_auth_rx {
+            if let Ok(res) = rx.try_recv() {
+                self.copilot_auth_rx = None;
+                self.copilot_device_code = None;
+                match res {
+                    Ok((tok, user)) => {
+                        self.copilot_config.provider = "copilot".into();
+                        self.copilot_config.github_token = tok;
+                        self.copilot_config.github_user = user.clone();
+                        self.copilot_config.save(config_dir());
+                        self.notify(format!("Signed in to GitHub Copilot as @{user}"));
+                    }
+                    Err(e) => self.notify(e),
+                }
+            } else {
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+            }
+        }
+        if let Some(rx) = &self.copilot_chat_rx {
+            if let Ok(res) = rx.try_recv() {
+                self.copilot_chat_rx = None;
+                self.copilot_thinking = false;
+                match res {
+                    Ok(reply) => self.chat_messages.push(("Copilot".into(), reply)),
+                    Err(e) => self.chat_messages.push(("Copilot".into(), format!("Error: {e}"))),
+                }
+            } else {
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(120));
+            }
+        }
+
         let p = ui.painter().clone();
         let card_radius = CornerRadius::same(FLOATING_PANEL_RADIUS);
         p.rect_filled(rect, card_radius, BG());
@@ -13759,7 +13851,6 @@ impl VSCodeClone {
         p.line_segment([chat_tab.left_top() + Vec2::new(4.0, 0.0), chat_tab.right_top() + Vec2::new(-4.0, 0.0)], Stroke::new(1.0, BORDER()));
         p.line_segment([chat_tab.right_top(), chat_tab.right_bottom()], Stroke::new(1.0, BORDER()));
         p.text(header.left_center() + Vec2::new(15.0, 0.0), Align2::LEFT_CENTER, "Chat", font(11.5), FG());
-        // Chat title actions: new chat/dropdown, open in editor, overflow, maximize, close.
         for (i, (center_x, icon, size)) in [
             (-147.0, icons::ADD, 15.0),
             (-131.0, icons::CHEVRON_DOWN, 11.0),
@@ -13770,6 +13861,8 @@ impl VSCodeClone {
         ].iter().enumerate() {
             let r = Rect::from_center_size(Pos2::new(rect.right() + center_x, rect.top() + 16.0), Vec2::new(22.0, 24.0));
             let clicked = Self::draw_icon_button_sized(ui, r, *icon, &format!("chat-tool-{i}"), false, *size);
+            if clicked && i == 0 { self.chat_messages.clear(); self.chat_scroll = 0.0; }
+            if clicked && i == 3 { self.copilot_settings_open = !self.copilot_settings_open; }
             if clicked && i == 5 { self.chat_visible = false; }
         }
         p.line_segment(
@@ -13777,8 +13870,95 @@ impl VSCodeClone {
             Stroke::new(1.0, BORDER()),
         );
 
-        let center = Pos2::new(rect.center().x - 6.0, rect.top() + 223.0);
-        if self.chat_messages.is_empty() {
+        let configured = self.copilot_config.is_configured();
+        let show_enroll = !configured && !self.copilot_settings_open;
+        let card_h = if show_enroll { 149.0 } else { 0.0 };
+        let input_h = 103.0;
+        let input_top = rect.bottom() - 32.0 - input_h;
+        let msg_area = Rect::from_min_max(Pos2::new(rect.left() + 8.0, header.bottom() + 4.0), Pos2::new(rect.right() - 8.0, input_top - card_h - 6.0));
+
+        if self.copilot_settings_open {
+            let sp = ui.painter().with_clip_rect(msg_area);
+            let mut y = msg_area.top() + 8.0;
+            sp.text(Pos2::new(msg_area.left() + 8.0, y), Align2::LEFT_TOP, "Configure Copilot / AI Model", bold(12.0), FG());
+            y += 24.0;
+            let providers = [("copilot", "Copilot"), ("openai", "OpenAI"), ("anthropic", "Claude"), ("ollama", "Ollama"), ("custom", "Custom")];
+            let mut px = msg_area.left() + 6.0;
+            for (key, label) in providers {
+                let w = 52.0;
+                let pr = Rect::from_min_size(Pos2::new(px, y), Vec2::new(w, 22.0));
+                let active = self.copilot_config.provider == key;
+                let r = Self::hover_response(ui, pr, &format!("cop-prov-{key}"));
+                sp.rect_filled(pr, CornerRadius::same(3), if active { ACCENT() } else if r.hovered() { HOVER() } else { PANEL_ALT() });
+                sp.text(pr.center(), Align2::CENTER_CENTER, label, font(10.0), if active { Color32::WHITE } else { FG() });
+                if r.clicked() {
+                    self.copilot_config.provider = key.into();
+                    match key {
+                        "copilot" => self.copilot_config.model = "gpt-4o".into(),
+                        "openai" => { self.copilot_config.model = "gpt-4o-mini".into(); self.copilot_config.base_url = "https://api.openai.com/v1/chat/completions".into(); }
+                        "anthropic" => self.copilot_config.model = "claude-3-5-sonnet-20241022".into(),
+                        "ollama" => { self.copilot_config.model = "llama3.2".into(); self.copilot_config.base_url = "http://localhost:11434/v1/chat/completions".into(); }
+                        _ => {}
+                    }
+                }
+                px += w + 4.0;
+            }
+            y += 32.0;
+            sp.text(Pos2::new(msg_area.left() + 8.0, y), Align2::LEFT_TOP, "Model:", font(10.5), FG_DIM());
+            y += 16.0;
+            let mr = Rect::from_min_size(Pos2::new(msg_area.left() + 8.0, y), Vec2::new(msg_area.width() - 16.0, 24.0));
+            sp.rect_filled(mr, CornerRadius::same(3), EDITOR_BG());
+            sp.rect_stroke(mr, CornerRadius::same(3), Stroke::new(1.0, INPUT_BORDER()), StrokeKind::Inside);
+            ui.put(mr.shrink2(Vec2::new(4.0, 2.0)), egui::TextEdit::singleline(&mut self.copilot_config.model).frame(Frame::NONE).font(font(11.0)).text_color(FG()));
+            y += 32.0;
+            if self.copilot_config.provider != "copilot" && self.copilot_config.provider != "ollama" {
+                sp.text(Pos2::new(msg_area.left() + 8.0, y), Align2::LEFT_TOP, "API Key:", font(10.5), FG_DIM());
+                y += 16.0;
+                let kr = Rect::from_min_size(Pos2::new(msg_area.left() + 8.0, y), Vec2::new(msg_area.width() - 16.0, 24.0));
+                sp.rect_filled(kr, CornerRadius::same(3), EDITOR_BG());
+                sp.rect_stroke(kr, CornerRadius::same(3), Stroke::new(1.0, INPUT_BORDER()), StrokeKind::Inside);
+                ui.put(kr.shrink2(Vec2::new(4.0, 2.0)), egui::TextEdit::singleline(&mut self.copilot_config.api_key).password(true).frame(Frame::NONE).font(font(11.0)).text_color(FG()).hint_text("sk-..."));
+                y += 32.0;
+            }
+            if self.copilot_config.provider == "custom" || self.copilot_config.provider == "ollama" {
+                sp.text(Pos2::new(msg_area.left() + 8.0, y), Align2::LEFT_TOP, "Endpoint URL:", font(10.5), FG_DIM());
+                y += 16.0;
+                let ur = Rect::from_min_size(Pos2::new(msg_area.left() + 8.0, y), Vec2::new(msg_area.width() - 16.0, 24.0));
+                sp.rect_filled(ur, CornerRadius::same(3), EDITOR_BG());
+                sp.rect_stroke(ur, CornerRadius::same(3), Stroke::new(1.0, INPUT_BORDER()), StrokeKind::Inside);
+                ui.put(ur.shrink2(Vec2::new(4.0, 2.0)), egui::TextEdit::singleline(&mut self.copilot_config.base_url).frame(Frame::NONE).font(font(10.5)).text_color(FG()));
+                y += 32.0;
+            }
+            if self.copilot_config.provider == "copilot" {
+                let sign_btn = Rect::from_min_size(Pos2::new(msg_area.left() + 8.0, y), Vec2::new(150.0, 26.0));
+                if Self::text_button(ui, sign_btn, if self.copilot_config.github_token.is_empty() { "Sign In with GitHub" } else { "Re-authenticate GitHub" }, "cop-gh-signin", true) {
+                    self.start_copilot_sign_in(ui.ctx());
+                }
+                y += 34.0;
+            }
+            let save_btn = Rect::from_min_size(Pos2::new(msg_area.left() + 8.0, y), Vec2::new(92.0, 26.0));
+            if Self::text_button(ui, save_btn, "Save & Close", "cop-save", true) {
+                self.copilot_config.save(config_dir());
+                self.copilot_settings_open = false;
+                self.notify(format!("Copilot model set to {} ({})", self.copilot_config.model, self.copilot_config.provider));
+            }
+        } else if let Some((code, uri)) = self.copilot_device_code.clone() {
+            let sp = ui.painter().with_clip_rect(msg_area);
+            let mut y = msg_area.top() + 36.0;
+            sp.text(Pos2::new(msg_area.center().x, y), Align2::CENTER_TOP, "GitHub Copilot Sign-In", bold(13.0), FG());
+            y += 28.0;
+            sp.text(Pos2::new(msg_area.center().x, y), Align2::CENTER_TOP, "Enter this code on GitHub:", font(11.5), FG_DIM());
+            y += 26.0;
+            let code_box = Rect::from_center_size(Pos2::new(msg_area.center().x, y + 16.0), Vec2::new(156.0, 34.0));
+            sp.rect_filled(code_box, CornerRadius::same(5), PANEL_ALT());
+            sp.rect_stroke(code_box, CornerRadius::same(5), Stroke::new(1.0, ACCENT()), StrokeKind::Inside);
+            sp.text(code_box.center(), Align2::CENTER_CENTER, &code, bold(15.0), FG_BRIGHT());
+            y += 46.0;
+            sp.text(Pos2::new(msg_area.center().x, y), Align2::CENTER_TOP, &uri, font(11.0), LINK());
+            y += 24.0;
+            sp.text(Pos2::new(msg_area.center().x, y), Align2::CENTER_TOP, "Waiting for browser authorization...", italic(10.5), FG_DIM());
+        } else if self.chat_messages.is_empty() {
+            let center = Pos2::new(rect.center().x - 6.0, rect.top() + 223.0);
             p.text(center, Align2::CENTER_CENTER, icons::CHAT_SPARKLE.to_string(), font(39.0), FG_DIM());
             p.text(center + Vec2::new(0.0, 55.0), Align2::CENTER_CENTER, "Build with Agent", bold(13.0), FG());
             p.text(center + Vec2::new(0.0, 77.0), Align2::CENTER_CENTER, "AI responses may be inaccurate", font(12.0), FG_DIM());
@@ -13791,57 +13971,100 @@ impl VSCodeClone {
             p.text(Pos2::new(combined_left + link_w, center.y + 96.0), Align2::LEFT_CENTER, suffix_text, font(12.0), FG_DIM());
             p.text(center + Vec2::new(0.0, 113.0), Align2::CENTER_CENTER, "AI onto your codebase.", font(12.0), FG_DIM());
         } else {
-            let mut message_y = rect.top() + 48.0;
-            for (role, text) in self.chat_messages.iter().rev().take(12).rev() {
-                let label_color = if role == "You" { ACCENT() } else { FG_DIM() };
-                p.text(Pos2::new(rect.left() + 16.0, message_y), Align2::LEFT_CENTER, role.clone(), bold(10.5), label_color);
-                p.text(Pos2::new(rect.left() + 16.0, message_y + 18.0), Align2::LEFT_CENTER, text.chars().take(54).collect::<String>(), font(10.5), FG());
-                message_y += 48.0;
+            if ui.rect_contains_pointer(msg_area) {
+                let wheel = ui.input(|i| i.smooth_scroll_delta.y);
+                if wheel != 0.0 { self.chat_scroll = (self.chat_scroll - wheel).max(0.0); }
+            }
+            let mp = ui.painter().with_clip_rect(msg_area);
+            let mut y = msg_area.top() + 6.0 - self.chat_scroll;
+            let wrap_w = (msg_area.width() - 20.0).max(120.0);
+            let mut copied_reply = false;
+            for (idx, (role, text)) in self.chat_messages.iter().enumerate() {
+                let label_color = if role == "You" { ACCENT() } else { Color32::from_rgb(0x4e, 0xc9, 0xb0) };
+                if y + 18.0 >= msg_area.top() && y <= msg_area.bottom() {
+                    mp.text(Pos2::new(msg_area.left() + 8.0, y), Align2::LEFT_TOP, role, bold(11.0), label_color);
+                    if role != "You" {
+                        let copy_r = Rect::from_min_size(Pos2::new(msg_area.right() - 44.0, y - 2.0), Vec2::new(38.0, 16.0));
+                        let cr = Self::hover_response(ui, copy_r, &format!("chat-copy-{idx}"));
+                        mp.text(copy_r.center(), Align2::CENTER_CENTER, "Copy", font(9.5), if cr.hovered() { FG() } else { FG_DIM() });
+                        if cr.clicked() { ui.ctx().copy_text(text.clone()); copied_reply = true; }
+                    }
+                }
+                y += 18.0;
+                let galley = ui.fonts_mut(|f| f.layout(text.clone(), font(11.0), FG(), wrap_w));
+                let gh = galley.size().y;
+                if y + gh >= msg_area.top() && y <= msg_area.bottom() {
+                    mp.galley(Pos2::new(msg_area.left() + 8.0, y), galley, FG());
+                }
+                y += gh + 14.0;
+            }
+            if copied_reply { self.notify("Copied response"); }
+            if self.copilot_thinking && y <= msg_area.bottom() {
+                mp.text(Pos2::new(msg_area.left() + 8.0, y), Align2::LEFT_TOP, "Copilot is thinking...", italic(11.0), FG_DIM());
             }
         }
 
-        // Copilot enrollment card and composer are contiguous in the reference UI.
-        let card = Rect::from_min_size(Pos2::new(rect.left() + 13.0, rect.bottom() - 284.0), Vec2::new(rect.width() - 26.0, 149.0));
-        let card_radius = CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 };
-        p.rect_filled(card, card_radius, Color32::from_rgb(0x20, 0x25, 0x28));
-        p.rect_stroke(card, card_radius, Stroke::new(1.0, Color32::from_rgb(0x33, 0x35, 0x36)), StrokeKind::Inside);
-        p.text(card.left_top() + Vec2::new(13.0, 17.0), Align2::CENTER_CENTER, icons::INFO.to_string(), font(13.0), FG_DIM());
-        p.text(card.left_top() + Vec2::new(29.0, 21.0), Align2::LEFT_CENTER, "Choose how you want to use", bold(12.0), FG());
-        p.text(card.left_top() + Vec2::new(29.0, 39.0), Align2::LEFT_CENTER, "Copilot.", bold(12.0), FG());
-        p.text(card.left_top() + Vec2::new(29.0, 61.0), Align2::LEFT_CENTER, "Sign in to use GitHub Copilot", font(12.0), FG());
-        p.text(card.left_top() + Vec2::new(29.0, 79.0), Align2::LEFT_CENTER, "models, or add a model with your", font(12.0), FG());
-        p.text(card.left_top() + Vec2::new(29.0, 97.0), Align2::LEFT_CENTER, "own API key.", font(12.0), FG());
-        p.text(Pos2::new(card.right() - 133.0, card.bottom() - 25.0), Align2::CENTER_CENTER, "Add Models", font(11.2), FG_DIM());
-        let sign = Rect::from_min_size(Pos2::new(card.right() - 82.0, card.bottom() - 36.0), Vec2::new(64.0, 24.0));
-        Self::text_button(ui, sign, "Sign In", "chat-card-sign", true);
+        if show_enroll {
+            let card = Rect::from_min_size(Pos2::new(rect.left() + 13.0, rect.bottom() - 284.0), Vec2::new(rect.width() - 26.0, 149.0));
+            let card_radius = CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 };
+            p.rect_filled(card, card_radius, Color32::from_rgb(0x20, 0x25, 0x28));
+            p.rect_stroke(card, card_radius, Stroke::new(1.0, Color32::from_rgb(0x33, 0x35, 0x36)), StrokeKind::Inside);
+            p.text(card.left_top() + Vec2::new(13.0, 17.0), Align2::CENTER_CENTER, icons::INFO.to_string(), font(13.0), FG_DIM());
+            p.text(card.left_top() + Vec2::new(29.0, 21.0), Align2::LEFT_CENTER, "Choose how you want to use", bold(12.0), FG());
+            p.text(card.left_top() + Vec2::new(29.0, 39.0), Align2::LEFT_CENTER, "Copilot.", bold(12.0), FG());
+            p.text(card.left_top() + Vec2::new(29.0, 61.0), Align2::LEFT_CENTER, "Sign in to use GitHub Copilot", font(12.0), FG());
+            p.text(card.left_top() + Vec2::new(29.0, 79.0), Align2::LEFT_CENTER, "models, or add a model with your", font(12.0), FG());
+            p.text(card.left_top() + Vec2::new(29.0, 97.0), Align2::LEFT_CENTER, "own API key.", font(12.0), FG());
+            let add_models_r = Rect::from_min_size(Pos2::new(card.right() - 172.0, card.bottom() - 36.0), Vec2::new(82.0, 24.0));
+            let amr = Self::hover_response(ui, add_models_r, "chat-add-models");
+            p.text(add_models_r.center(), Align2::CENTER_CENTER, "Add Models", font(11.2), if amr.hovered() { FG() } else { FG_DIM() });
+            if amr.clicked() { self.copilot_settings_open = true; }
+            let sign = Rect::from_min_size(Pos2::new(card.right() - 82.0, card.bottom() - 36.0), Vec2::new(64.0, 24.0));
+            if Self::text_button(ui, sign, "Sign In", "chat-card-sign", true) {
+                self.start_copilot_sign_in(ui.ctx());
+            }
+        }
 
-        let input = Rect::from_min_size(Pos2::new(rect.left() + 13.0, card.bottom()), Vec2::new(rect.width() - 26.0, 103.0));
-        let input_radius = CornerRadius { nw: 0, ne: 0, sw: 5, se: 5 };
+        let input = Rect::from_min_size(Pos2::new(rect.left() + 13.0, input_top), Vec2::new(rect.width() - 26.0, input_h));
+        let input_radius = if show_enroll { CornerRadius { nw: 0, ne: 0, sw: 5, se: 5 } } else { CornerRadius::same(5) };
         p.rect_filled(input, input_radius, BG());
         p.rect_stroke(input, input_radius, Stroke::new(1.0, INPUT_BORDER()), StrokeKind::Inside);
         hline(&p, input, input.top(), INPUT_BORDER());
         if let Some(tab) = self.tabs.get(self.active_tab).filter(|t| !t.welcome) {
-            let chip = Rect::from_min_size(Pos2::new(input.left() + 6.0, input.top() + 9.0), Vec2::new(106.0, 24.0));
+            let chip = Rect::from_min_size(Pos2::new(input.left() + 6.0, input.top() + 9.0), Vec2::new(140.0, 24.0));
             p.text(chip.left_center() + Vec2::new(13.0, 0.0), Align2::CENTER_CENTER, icons::ADD.to_string(), font(13.0), FG_DIM());
             p.text(chip.left_center() + Vec2::new(36.0, 0.0), Align2::CENTER_CENTER, icons::INFO.to_string(), font(13.0), Color32::from_rgb(0x51,0x9a,0xba));
             p.text(chip.left_center() + Vec2::new(52.0, 0.0), Align2::LEFT_CENTER, tab.title.clone(), italic(11.0), FG());
         }
         let chat_edit = Rect::from_min_size(input.left_top() + Vec2::new(6.0, 33.0), Vec2::new(input.width() - 19.0, 33.0));
         let enter_pressed = ui.input(|i| i.key_pressed(Key::Enter));
+        let mut submit_prompt: Option<String> = None;
         ui.scope_builder(UiBuilder::new().max_rect(chat_edit).layout(Layout::left_to_right(Align::Center)), |ui| {
             let response = ui.add(egui::TextEdit::singleline(&mut self.chat_input).frame(Frame::NONE).margin(Margin::ZERO).font(font(11.0)).text_color(FG()).hint_text("Chat with Copilot").desired_width(chat_edit.width()));
             if response.lost_focus() && enter_pressed && !self.chat_input.trim().is_empty() {
-                let prompt = self.chat_input.trim().to_string();
-                self.chat_messages.push(("You".into(), prompt.clone()));
-                self.chat_messages.push(("Copilot".into(), "Sign in or add a model to use Copilot chat.".into()));
+                submit_prompt = Some(self.chat_input.trim().to_string());
                 self.chat_input.clear();
             }
         });
         p.text(input.left_bottom() + Vec2::new(13.0, -20.0), Align2::CENTER_CENTER, icons::ADD.to_string(), font(14.0), FG_DIM());
-        p.text(input.left_bottom() + Vec2::new(38.0, -20.0), Align2::LEFT_CENTER, "Models", font(10.5), FG_DIM());
+        let model_label = if configured { format!("{} ({})", self.copilot_config.model, self.copilot_config.provider) } else { "Models".into() };
+        let models_r = Rect::from_min_size(input.left_bottom() + Vec2::new(30.0, -30.0), Vec2::new(150.0, 20.0));
+        let mr = Self::hover_response(ui, models_r, "chat-models-pill");
+        p.text(models_r.left_center() + Vec2::new(4.0, 0.0), Align2::LEFT_CENTER, model_label, font(10.5), if mr.hovered() { FG() } else { FG_DIM() });
+        if mr.clicked() { self.copilot_settings_open = !self.copilot_settings_open; }
         p.text(input.right_bottom() + Vec2::new(-45.0, -20.0), Align2::CENTER_CENTER, icons::MIC.to_string(), font(14.0), FG_DIM());
-        p.text(input.right_bottom() + Vec2::new(-19.0, -20.0), Align2::CENTER_CENTER, icons::ARROW_UP.to_string(), font(14.0), FG_DIM());
-                p.text(Pos2::new(rect.left() + 17.0, rect.bottom() - 15.0), Align2::LEFT_CENTER, format!("{}  Copilot   {}", icons::COPILOT, icons::KEYBOARD), font(10.0), FG_DIM());
+        let send_r = Rect::from_center_size(input.right_bottom() + Vec2::new(-19.0, -20.0), Vec2::splat(22.0));
+        if Self::draw_icon_button_sized(ui, send_r, icons::ARROW_UP, "chat-send-btn", false, 14.0) && !self.chat_input.trim().is_empty() {
+            submit_prompt = Some(self.chat_input.trim().to_string());
+            self.chat_input.clear();
+        }
+        if let Some(prompt) = submit_prompt { self.send_copilot_prompt(prompt); }
+        let footer = if !self.copilot_config.github_user.is_empty() {
+            format!("{}  Copilot (@{})   {}", icons::COPILOT, self.copilot_config.github_user, icons::KEYBOARD)
+        } else {
+            format!("{}  Copilot   {}", icons::COPILOT, icons::KEYBOARD)
+        };
+        p.text(Pos2::new(rect.left() + 17.0, rect.bottom() - 15.0), Align2::LEFT_CENTER, footer, font(10.0), FG_DIM());
     }
 
     fn draw_statusbar(&mut self, ui: &mut Ui, rect: Rect) {

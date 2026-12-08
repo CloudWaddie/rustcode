@@ -7,6 +7,7 @@ mod debug;
 mod exthost;
 mod icons;
 mod lsp;
+mod sync;
 mod theme;
 mod updater;
 

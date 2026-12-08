@@ -2236,6 +2236,14 @@ pub struct VSCodeClone {
     copilot_chat_rx: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
     copilot_thinking: bool,
     chat_scroll: f32,
+    sync_state: crate::sync::SyncState,
+    accounts_menu_open: bool,
+    remote_menu_open: bool,
+    ssh_hosts: Vec<String>,
+    inline_chat_open: bool,
+    inline_chat_input: String,
+    inline_chat_rx: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
+    inline_chat_busy: bool,
     rename_symbol_open: bool,
     editor_cursor_pos: Option<Pos2>,
     rename_symbol_name: String,
@@ -2843,6 +2851,14 @@ impl VSCodeClone {
             copilot_chat_rx: None,
             copilot_thinking: false,
             chat_scroll: 0.0,
+            sync_state: crate::sync::SyncState::load(config_dir()),
+            accounts_menu_open: false,
+            remote_menu_open: false,
+            ssh_hosts: Vec::new(),
+            inline_chat_open: false,
+            inline_chat_input: String::new(),
+            inline_chat_rx: None,
+            inline_chat_busy: false,
             rename_symbol_open: false,
             editor_cursor_pos: None,
             rename_symbol_name: String::new(),
@@ -5669,6 +5685,9 @@ impl VSCodeClone {
         self.draw_hierarchy_panel(ui, rect);
         self.draw_git_branch_picker(ui, rect);
         self.draw_floating_debug_toolbar(ui, rect);
+        self.draw_accounts_menu(ui, rect);
+        self.draw_remote_menu(ui, rect);
+        self.draw_inline_chat(ui, rect);
         self.draw_color_picker(ui, rect);
         self.draw_breadcrumb_file_menu(ui, rect);
         self.draw_tab_menu(ui, rect);
@@ -6109,7 +6128,8 @@ impl VSCodeClone {
             let top = rect.bottom() - 84.0 + i as f32 * 44.0;
             let r = Rect::from_min_size(Pos2::new(rect.left() + 6.0, top), Vec2::splat(36.0));
             if Self::draw_icon_button_sized(ui, r, *icon, &format!("activity-bottom-{i}"), false, 24.0) {
-                if i == 1 { self.open_menu = Some("gear"); self.mark_popup_open(ui.ctx()); }
+                if i == 0 { self.accounts_menu_open = !self.accounts_menu_open; self.remote_menu_open = false; self.mark_popup_open(ui.ctx()); }
+                if i == 1 { self.open_menu = Some("gear"); self.accounts_menu_open = false; self.mark_popup_open(ui.ctx()); }
             }
         }
     }
@@ -14086,7 +14106,16 @@ impl VSCodeClone {
         let focused = ui.input(|i| i.viewport().focused).unwrap_or(true);
         let normal_background = if focused { WORKBENCH_2026_DARK.status_bar_background } else { EDITOR_BG() };
         p.rect_filled(rect, CornerRadius::ZERO, if self.debug_active { WORKBENCH_2026_DARK.status_bar_debugging_background } else { normal_background });
-        p.text(Pos2::new(rect.left() + 26.0, rect.center().y - 1.5), Align2::CENTER_CENTER, icons::REMOTE.to_string(), font(12.0), FG());
+        let remote_r = Rect::from_min_size(rect.min, Vec2::new(36.0, rect.height()));
+        let rem_resp = Self::hover_response(ui, remote_r, "status-remote-btn");
+        p.rect_filled(remote_r, CornerRadius::ZERO, if rem_resp.hovered() { BUTTON_HOVER() } else { BUTTON() });
+        p.text(remote_r.center(), Align2::CENTER_CENTER, icons::REMOTE.to_string(), font(13.0), Color32::WHITE);
+        if rem_resp.clicked() {
+            self.remote_menu_open = !self.remote_menu_open;
+            self.accounts_menu_open = false;
+            self.load_ssh_hosts();
+            self.mark_popup_open(ui.ctx());
+        }
         if !self.workspace_trusted {
             let pill = Rect::from_min_size(Pos2::new(rect.left() + 36.0, rect.top() + 4.0), Vec2::new(128.0, 24.0));
             p.rect_filled(pill, CornerRadius::same(3), ACCENT());
@@ -14437,6 +14466,10 @@ impl VSCodeClone {
                     self.notify(if ok { "Popped latest stash" } else { "Git stash pop failed" });
                     self.refresh_files();
                 }
+                "Settings Sync: Turn On..." | "Settings Sync: Sync Now" => self.run_settings_sync_push(),
+                "Settings Sync: Pull from Cloud" => self.run_settings_sync_pull(),
+                "Remote-SSH: Connect to Host..." => { self.load_ssh_hosts(); self.remote_menu_open = true; }
+                "Editor Inline Chat: Start" => { self.inline_chat_open = true; self.inline_chat_input.clear(); }
                 "Replace" => { self.find_visible = true; self.find_replace_open = true; self.find_needs_focus = true; }
                 "Undo" | "Redo" => {
                     let undo = action == "Undo";
@@ -16182,6 +16215,210 @@ impl VSCodeClone {
         tab.cursor_line = target_line;
         tab.cursor_col = target_col;
         self.editor_scroll_target = Some((target_line as f32 * editor_line_height() - 95.0).max(0.0));
+    }
+
+    fn run_settings_sync_push(&mut self) {
+        let Some(dir) = config_dir() else { self.notify("Config directory unavailable"); return; };
+        self.save_user_settings();
+        match crate::sync::push_settings_sync(dir, &self.copilot_config.github_token, &mut self.sync_state) {
+            Ok(msg) => self.notify(msg),
+            Err(e) => self.notify(e),
+        }
+    }
+
+    fn run_settings_sync_pull(&mut self) {
+        let Some(dir) = config_dir() else { self.notify("Config directory unavailable"); return; };
+        match crate::sync::pull_settings_sync(dir, &self.copilot_config.github_token, &mut self.sync_state) {
+            Ok(msg) => {
+                self.load_user_settings();
+                self.notify(msg);
+            }
+            Err(e) => self.notify(e),
+        }
+    }
+
+    fn load_ssh_hosts(&mut self) {
+        self.ssh_hosts.clear();
+        let home = std::env::var("HOME").unwrap_or_default();
+        if let Ok(text) = fs::read_to_string(PathBuf::from(home).join(".ssh/config")) {
+            for line in text.lines() {
+                let t = line.trim();
+                if let Some(rest) = t.strip_prefix("Host ").or_else(|| t.strip_prefix("host ")) {
+                    for host in rest.split_whitespace() {
+                        if !host.contains('*') && !host.contains('?') && !self.ssh_hosts.contains(&host.to_string()) {
+                            self.ssh_hosts.push(host.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn draw_accounts_menu(&mut self, ui: &mut Ui, root: Rect) {
+        if !self.accounts_menu_open { return; }
+        if ui.input(|i| i.key_pressed(Key::Escape)) { self.accounts_menu_open = false; return; }
+        let menu = Rect::from_min_size(Pos2::new(root.left() + 48.0, root.bottom() - 210.0), Vec2::new(260.0, 160.0));
+        let p = ui.painter().with_clip_rect(menu.expand(10.0));
+        p.rect_filled(menu.translate(Vec2::new(0.0, 4.0)), CornerRadius::same(6), Color32::from_black_alpha(130));
+        p.rect_filled(menu, CornerRadius::same(6), PANEL_ALT());
+        p.rect_stroke(menu, CornerRadius::same(6), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
+        let acct_label = if !self.copilot_config.github_user.is_empty() {
+            format!("@{} (GitHub)", self.copilot_config.github_user)
+        } else {
+            "Sign in with GitHub...".into()
+        };
+        let sync_label = if self.sync_state.enabled { "Settings Sync is On — Sync Now" } else { "Turn on Settings Sync..." };
+        let items = [
+            acct_label,
+            sync_label.into(),
+            "Pull Settings from Cloud".into(),
+            "Configure Copilot / AI Models...".into(),
+            "Sign Out".into(),
+        ];
+        let mut y = menu.top() + 8.0;
+        let mut chosen: Option<usize> = None;
+        for (i, label) in items.iter().enumerate() {
+            let row = Rect::from_min_size(Pos2::new(menu.left() + 6.0, y), Vec2::new(menu.width() - 12.0, 26.0));
+            let r = Self::hover_response(ui, row, &format!("acct-menu-{i}"));
+            if r.hovered() { p.rect_filled(row, CornerRadius::same(4), HOVER()); }
+            p.text(Pos2::new(row.left() + 10.0, row.center().y), Align2::LEFT_CENTER, label, font(11.5), FG());
+            if r.clicked() { chosen = Some(i); }
+            y += 28.0;
+        }
+        if let Some(idx) = chosen {
+            self.accounts_menu_open = false;
+            match idx {
+                0 => self.start_copilot_sign_in(ui.ctx()),
+                1 => self.run_settings_sync_push(),
+                2 => self.run_settings_sync_pull(),
+                3 => { self.chat_visible = true; self.copilot_settings_open = true; }
+                4 => {
+                    self.copilot_config.github_token.clear();
+                    self.copilot_config.github_user.clear();
+                    self.copilot_config.save(config_dir());
+                    self.notify("Signed out of GitHub");
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn draw_remote_menu(&mut self, ui: &mut Ui, root: Rect) {
+        if !self.remote_menu_open { return; }
+        if ui.input(|i| i.key_pressed(Key::Escape)) { self.remote_menu_open = false; return; }
+        let has_devcontainer = self.workspace.join(".devcontainer/devcontainer.json").exists() || self.workspace.join(".devcontainer.json").exists();
+        let rows = 2 + self.ssh_hosts.len().min(6);
+        let h = 38.0 + (rows as f32) * 28.0 + 12.0;
+        let box_r = Rect::from_min_size(Pos2::new(root.center().x - 240.0, root.top() + 38.0), Vec2::new(480.0, h));
+        let p = ui.painter().with_clip_rect(box_r.expand(10.0));
+        p.rect_filled(box_r.translate(Vec2::new(0.0, 4.0)), CornerRadius::same(6), Color32::from_black_alpha(130));
+        p.rect_filled(box_r, CornerRadius::same(6), PANEL_ALT());
+        p.rect_stroke(box_r, CornerRadius::same(6), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
+        p.text(Pos2::new(box_r.left() + 14.0, box_r.top() + 18.0), Align2::LEFT_CENTER, "Open a Remote Window", bold(12.0), FG());
+        let mut y = box_r.top() + 36.0;
+        let dc_label = if has_devcontainer { "Dev Containers: Reopen in Container (.devcontainer detected)" } else { "Dev Containers: Add Dev Container Configuration..." };
+        let r0 = Rect::from_min_size(Pos2::new(box_r.left() + 8.0, y), Vec2::new(box_r.width() - 16.0, 26.0));
+        let resp0 = Self::hover_response(ui, r0, "remote-dc");
+        if resp0.hovered() { p.rect_filled(r0, CornerRadius::same(4), HOVER()); }
+        p.text(Pos2::new(r0.left() + 10.0, r0.center().y), Align2::LEFT_CENTER, dc_label, font(11.5), FG());
+        if resp0.clicked() {
+            self.remote_menu_open = false;
+            self.panel_visible = true;
+            self.bottom_tab = 3;
+            let cmd = if has_devcontainer { "devcontainer up --workspace-folder .\n" } else { "mkdir -p .devcontainer && echo '{\"name\":\"Dev Container\",\"image\":\"mcr.microsoft.com/devcontainers/base:ubuntu\"}' > .devcontainer/devcontainer.json\n" };
+            self.terminal_write_bytes(cmd.as_bytes());
+            self.notify("Dev Container command sent to Terminal");
+        }
+        y += 28.0;
+        let r1 = Rect::from_min_size(Pos2::new(box_r.left() + 8.0, y), Vec2::new(box_r.width() - 16.0, 26.0));
+        let resp1 = Self::hover_response(ui, r1, "remote-ssh-new");
+        if resp1.hovered() { p.rect_filled(r1, CornerRadius::same(4), HOVER()); }
+        p.text(Pos2::new(r1.left() + 10.0, r1.center().y), Align2::LEFT_CENTER, "Remote-SSH: Open SSH Terminal...", font(11.5), LINK());
+        if resp1.clicked() {
+            self.remote_menu_open = false;
+            self.panel_visible = true;
+            self.bottom_tab = 3;
+            self.terminal_write_bytes(b"ssh ");
+        }
+        y += 28.0;
+        let hosts = self.ssh_hosts.clone();
+        for (i, host) in hosts.iter().take(6).enumerate() {
+            let rh = Rect::from_min_size(Pos2::new(box_r.left() + 8.0, y), Vec2::new(box_r.width() - 16.0, 26.0));
+            let resph = Self::hover_response(ui, rh, &format!("remote-ssh-host-{i}"));
+            if resph.hovered() { p.rect_filled(rh, CornerRadius::same(4), HOVER()); }
+            p.text(Pos2::new(rh.left() + 10.0, rh.center().y), Align2::LEFT_CENTER, format!("Remote-SSH: Connect to {host}"), font(11.5), FG());
+            if resph.clicked() {
+                self.remote_menu_open = false;
+                self.panel_visible = true;
+                self.bottom_tab = 3;
+                self.terminal_write_bytes(format!("ssh {host}\n").as_bytes());
+                self.notify(format!("Connecting via SSH to {host}"));
+            }
+            y += 28.0;
+        }
+    }
+
+    fn draw_inline_chat(&mut self, ui: &mut Ui, root: Rect) {
+        if ui.input(|i| i.modifiers.ctrl && !i.modifiers.shift && i.key_pressed(Key::I)) {
+            self.inline_chat_open = !self.inline_chat_open;
+            self.inline_chat_input.clear();
+        }
+        if let Some(rx) = &self.inline_chat_rx {
+            if let Ok(res) = rx.try_recv() {
+                self.inline_chat_rx = None;
+                self.inline_chat_busy = false;
+                match res {
+                    Ok(reply) => {
+                        let code = if let Some(s) = reply.split("```").nth(1) {
+                            s.lines().skip(1).collect::<Vec<_>>().join("\n")
+                        } else {
+                            reply
+                        };
+                        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                            let mut lines: Vec<String> = tab.content.lines().map(String::from).collect();
+                            let ins = tab.cursor_line.min(lines.len());
+                            lines.insert(ins, code);
+                            tab.content = lines.join("\n");
+                        }
+                        self.inline_chat_open = false;
+                        self.notify("Applied Inline Chat edit");
+                    }
+                    Err(e) => self.notify(e),
+                }
+            } else {
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(120));
+            }
+        }
+        if !self.inline_chat_open { return; }
+        if ui.input(|i| i.key_pressed(Key::Escape)) { self.inline_chat_open = false; return; }
+        let w = 480.0_f32.min(root.width() - 40.0);
+        let box_r = Rect::from_min_size(Pos2::new(root.center().x - w * 0.5, root.top() + 110.0), Vec2::new(w, 42.0));
+        let p = ui.painter().with_clip_rect(box_r.expand(10.0));
+        p.rect_filled(box_r.translate(Vec2::new(0.0, 4.0)), CornerRadius::same(6), Color32::from_black_alpha(140));
+        p.rect_filled(box_r, CornerRadius::same(6), PANEL_ALT());
+        p.rect_stroke(box_r, CornerRadius::same(6), Stroke::new(1.0, ACCENT()), StrokeKind::Inside);
+        let inp = Rect::from_min_size(Pos2::new(box_r.left() + 10.0, box_r.top() + 8.0), Vec2::new(w - 92.0, 26.0));
+        let enter = ui.input(|i| i.key_pressed(Key::Enter));
+        let mut q = self.inline_chat_input.clone();
+        ui.put(inp, egui::TextEdit::singleline(&mut q).frame(Frame::NONE).font(font(12.0)).text_color(FG()).hint_text(if self.inline_chat_busy { "Generating..." } else { "Ask Copilot to edit or generate code at cursor (Enter)..." }));
+        self.inline_chat_input = q;
+        let run_r = Rect::from_min_size(Pos2::new(box_r.right() - 74.0, box_r.top() + 8.0), Vec2::new(64.0, 26.0));
+        let clicked = Self::text_button(ui, run_r, if self.inline_chat_busy { "..." } else { "Apply" }, "inline-chat-apply", true);
+        if (clicked || enter) && !self.inline_chat_busy && !self.inline_chat_input.trim().is_empty() {
+            if !self.copilot_config.is_configured() {
+                self.notify("Sign in to Copilot or configure a model in Chat first");
+                self.chat_visible = true;
+                self.copilot_settings_open = true;
+            } else {
+                let cfg = self.copilot_config.clone();
+                let prompt = format!("Return ONLY the raw code to insert (no explanation): {}", self.inline_chat_input.trim());
+                let file_ctx = self.tabs.get(self.active_tab).map(|t| (t.title.clone(), t.content.clone()));
+                let (tx, rx) = std::sync::mpsc::channel();
+                std::thread::spawn(move || { let _ = tx.send(crate::copilot::send_chat_completion(&cfg, &[("You".into(), prompt)], file_ctx)); });
+                self.inline_chat_rx = Some(rx);
+                self.inline_chat_busy = true;
+            }
+        }
     }
 
     fn open_git_branch_picker(&mut self) {

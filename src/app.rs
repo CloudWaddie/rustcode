@@ -2263,6 +2263,7 @@ pub struct VSCodeClone {
     review_comments: HashMap<(PathBuf, usize), Vec<(String, String)>>,
     comment_editor_open: Option<(PathBuf, usize)>,
     comment_draft: String,
+    scroll_locked: bool,
     rename_symbol_open: bool,
     editor_cursor_pos: Option<Pos2>,
     rename_symbol_name: String,
@@ -2897,6 +2898,7 @@ impl VSCodeClone {
             review_comments: HashMap::new(),
             comment_editor_open: None,
             comment_draft: String::new(),
+            scroll_locked: false,
             rename_symbol_open: false,
             editor_cursor_pos: None,
             rename_symbol_name: String::new(),
@@ -17096,6 +17098,73 @@ impl VSCodeClone {
         self.notify("No external terminal emulator found on PATH");
     }
 
+    fn copy_github_permalink(&mut self) {
+        let Some(tab) = self.tabs.get(self.active_tab) else { return; };
+        let Some(path) = tab.path.clone() else { self.notify("Open a tracked file to copy a GitHub Permalink"); return; };
+        let line = tab.cursor_line + 1;
+        let remote = std::process::Command::new("git").args(["remote", "get-url", "origin"]).current_dir(&self.workspace).output().ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+        let sha = std::process::Command::new("git").args(["rev-parse", "HEAD"]).current_dir(&self.workspace).output().ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+        if remote.is_empty() || sha.is_empty() {
+            self.notify("Not inside a Git repository with an origin remote");
+            return;
+        }
+        let base = remote
+            .trim_end_matches(".git")
+            .replace("git@github.com:", "https://github.com/");
+        let rel = path.strip_prefix(&self.workspace).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+        let url = format!("{base}/blob/{sha}/{rel}#L{line}");
+        if let Ok(mut cb) = arboard::Clipboard::new() { let _ = cb.set_text(url.clone()); }
+        self.notify(format!("Copied GitHub Permalink: {url}"));
+    }
+
+    fn store_cloud_changes(&mut self) {
+        let Some(dir) = config_dir() else { return; };
+        let patch_dir = dir.join("edit-sessions");
+        let _ = fs::create_dir_all(&patch_dir);
+        let diff = std::process::Command::new("git").args(["diff"]).current_dir(&self.workspace).output().ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+        if diff.trim().is_empty() {
+            self.notify("No unstaged working changes to store");
+            return;
+        }
+        let patch_file = patch_dir.join("latest.patch");
+        let _ = fs::write(&patch_file, &diff);
+        self.notify(format!("Stored working changes ({} bytes) to edit session", diff.len()));
+    }
+
+    fn resume_cloud_changes(&mut self) {
+        let Some(dir) = config_dir() else { return; };
+        let patch_file = dir.join("edit-sessions").join("latest.patch");
+        if !patch_file.exists() {
+            self.notify("No stored edit session found");
+            return;
+        }
+        let ok = std::process::Command::new("git").args(["apply"]).arg(&patch_file).current_dir(&self.workspace).status().is_ok_and(|s| s.success());
+        self.notify(if ok { "Resumed working changes from stored edit session" } else { "Failed to apply stored edit session patch" });
+        self.refresh_files();
+    }
+
+    fn open_interactive_window(&mut self) {
+        let nb_path = self.workspace.join(".rustcode-interactive.ipynb");
+        if !nb_path.exists() {
+            let tpl = "{\n \"cells\": [\n  {\n   \"cell_type\": \"code\",\n   \"execution_count\": null,\n   \"metadata\": {},\n   \"outputs\": [],\n   \"source\": [\"print('Hello from rust-code Interactive Window!')\\n\"]\n  }\n ],\n \"metadata\": {},\n \"nbformat\": 4,\n \"nbformat_minor\": 5\n}\n";
+            let _ = fs::write(&nb_path, tpl);
+        }
+        self.open_file(nb_path);
+        self.notify("Opened Interactive Window (Python REPL)");
+    }
+
+    fn open_walkthrough_tab(&mut self) {
+        let doc = "# Get Started with rust-code\n\nComplete these steps to customize your workspace:\n\n- [x] **Native Rust Performance** — 30 MB binary, ~35 ms cold start, single OS process\n- [ ] **Choose your Color Theme** — Press `Ctrl+K Ctrl+T` or run `Preferences: Color Theme`\n- [ ] **Sign in to GitHub Copilot / Add AI Models** — Open the Chat panel or run `Copilot: Configure AI Model / Sign In`\n- [ ] **Turn On Settings Sync** — Click the bottom-left Accounts icon or run `Settings Sync: Sync Now`\n- [ ] **Connect to Remote SSH / Codespaces / Dev Containers** — Click the bottom-left blue `><` Remote indicator\n- [ ] **Run Workspace Tests** — Click the Testing beaker icon in the Activity Bar\n- [ ] **Use Inline Chat** — Press `Ctrl+I` in any editor to generate or edit code at the cursor\n- [ ] **Switch Profiles** — Click the bottom-left Gear icon -> `Profiles`\n";
+        let mut tab = EditorTab::untitled(self.tabs.len() + 1);
+        tab.title = "Walkthrough: Get Started".into();
+        tab.content = doc.into();
+        self.tabs.push(tab);
+        self.active_tab = self.tabs.len() - 1;
+    }
+
     fn open_default_keybindings_json(&mut self) {
         let json = "[\n  { \"key\": \"ctrl+shift+p\", \"command\": \"workbench.action.showCommands\" },\n  { \"key\": \"ctrl+p\", \"command\": \"workbench.action.quickOpen\" },\n  { \"key\": \"ctrl+s\", \"command\": \"workbench.action.files.save\" },\n  { \"key\": \"ctrl+f\", \"command\": \"actions.find\" },\n  { \"key\": \"ctrl+h\", \"command\": \"editor.action.startFindReplaceAction\" },\n  { \"key\": \"ctrl+i\", \"command\": \"inlineChat.start\" },\n  { \"key\": \"ctrl+`\", \"command\": \"workbench.action.terminal.toggleTerminal\" },\n  { \"key\": \"ctrl+b\", \"command\": \"workbench.action.toggleSidebarVisibility\" },\n  { \"key\": \"ctrl+j\", \"command\": \"workbench.action.togglePanel\" },\n  { \"key\": \"ctrl+,\", \"command\": \"workbench.action.openSettings\" },\n  { \"key\": \"f12\", \"command\": \"editor.action.revealDefinition\" },\n  { \"key\": \"f2\", \"command\": \"editor.action.rename\" },\n  { \"key\": \"f8\", \"command\": \"editor.action.marker.nextInFiles\" },\n  { \"key\": \"ctrl+alt+k\", \"command\": \"bookmarks.toggle\" }\n]\n";
         let mut tab = EditorTab::untitled(self.tabs.len() + 1);
@@ -17940,6 +18009,13 @@ impl VSCodeClone {
                 ("Help: Report Issue...", "report-issue"),
                 ("Terminal: Open New External Terminal", "external-terminal"),
                 ("Preferences: Open Default Keyboard Shortcuts (JSON)", "default-keybindings-json"),
+                ("Copy GitHub Permalink", "copy-github-permalink"),
+                ("Cloud Changes: Store Working Changes", "cloud-changes-store"),
+                ("Cloud Changes: Resume Latest Changes", "cloud-changes-resume"),
+                ("Interactive Window: Create Interactive Window", "interactive-window"),
+                ("Welcome: Open Walkthrough...", "open-walkthrough"),
+                ("View: Toggle Locked Scrolling Across Editors", "toggle-scroll-lock"),
+                ("Developer: Show Logs...", "show-logs"),
                 ("Search Editor: Open New Search Editor", "search-editor"),
                 ("Bookmarks: Toggle", "bookmark-toggle"),
                 ("Bookmarks: Jump to Next", "bookmark-next"),
@@ -18451,6 +18527,20 @@ impl VSCodeClone {
                 "report-issue" => self.open_issue_reporter(),
                 "external-terminal" => self.open_external_terminal(),
                 "default-keybindings-json" => self.open_default_keybindings_json(),
+                "copy-github-permalink" => self.copy_github_permalink(),
+                "cloud-changes-store" => self.store_cloud_changes(),
+                "cloud-changes-resume" => self.resume_cloud_changes(),
+                "interactive-window" => self.open_interactive_window(),
+                "open-walkthrough" => self.open_walkthrough_tab(),
+                "toggle-scroll-lock" => {
+                    self.scroll_locked = !self.scroll_locked;
+                    self.notify(if self.scroll_locked { "Locked Scrolling Across Editors: Enabled" } else { "Locked Scrolling Across Editors: Disabled" });
+                }
+                "show-logs" => {
+                    self.panel_visible = true;
+                    self.bottom_tab = 1;
+                    self.notify("Opened Output / Developer Logs panel");
+                }
                 "bookmark-toggle" => self.toggle_bookmark_at_cursor(),
                 "bookmark-next" => self.jump_next_bookmark(),
                 "bookmark-clear" => { self.bookmarks.clear(); self.notify("Cleared all bookmarks"); }

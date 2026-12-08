@@ -2264,6 +2264,10 @@ pub struct VSCodeClone {
     comment_editor_open: Option<(PathBuf, usize)>,
     comment_draft: String,
     scroll_locked: bool,
+    string_settings: HashMap<String, String>,
+    settings_category: String,
+    settings_scope_workspace: bool,
+    settings_open_dropdown: Option<String>,
     rename_symbol_open: bool,
     editor_cursor_pos: Option<Pos2>,
     rename_symbol_name: String,
@@ -2899,6 +2903,10 @@ impl VSCodeClone {
             comment_editor_open: None,
             comment_draft: String::new(),
             scroll_locked: false,
+            string_settings: HashMap::new(),
+            settings_category: "Commonly Used".into(),
+            settings_scope_workspace: false,
+            settings_open_dropdown: None,
             rename_symbol_open: false,
             editor_cursor_pos: None,
             rename_symbol_name: String::new(),
@@ -2978,10 +2986,26 @@ impl VSCodeClone {
         self.recent_workspaces.truncate(8);
     }
 
-    fn load_user_settings(&mut self) {
-        let Some(file) = Self::settings_file() else { return; };
-        let Ok(text) = fs::read_to_string(file) else { return; };
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(&strip_jsonc(&text)) else { return; };
+    fn str_setting(&self, id: &str, default: &str) -> String {
+        self.string_settings.get(id).cloned().unwrap_or_else(|| default.to_string())
+    }
+
+    fn num_setting(&self, id: &str, default: f32) -> f32 {
+        self.string_settings.get(id).and_then(|s| s.trim().parse::<f32>().ok()).unwrap_or(default)
+    }
+
+    fn load_settings_value(&mut self, value: &serde_json::Value) {
+        if let Some(obj) = value.as_object() {
+            for (k, v) in obj {
+                if let Some(b) = v.as_bool() {
+                    self.custom_settings.insert(k.clone(), b);
+                } else if let Some(s) = v.as_str() {
+                    self.string_settings.insert(k.clone(), s.to_string());
+                } else if let Some(n) = v.as_f64() {
+                    self.string_settings.insert(k.clone(), format!("{n}"));
+                }
+            }
+        }
         if let Some(theme) = value.get("workbench.colorTheme").and_then(serde_json::Value::as_str) {
             crate::theme::apply_theme(theme);
         }
@@ -3019,13 +3043,41 @@ impl VSCodeClone {
         }
     }
 
+    fn load_user_settings(&mut self) {
+        if let Some(file) = Self::settings_file() {
+            if let Ok(text) = fs::read_to_string(file) {
+                if let Ok(value) = serde_json::from_str::<serde_json::Value>(&strip_jsonc(&text)) {
+                    self.load_settings_value(&value);
+                }
+            }
+        }
+        let ws_settings = self.workspace.join(".vscode").join("settings.json");
+        if let Ok(text) = fs::read_to_string(ws_settings) {
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&strip_jsonc(&text)) {
+                self.load_settings_value(&value);
+            }
+        }
+    }
+
     fn save_user_settings(&self) {
-        let Some(file) = Self::settings_file() else { return; };
+        let target = if self.settings_scope_workspace {
+            Some(self.workspace.join(".vscode").join("settings.json"))
+        } else {
+            Self::settings_file()
+        };
+        let Some(file) = target else { return; };
         if let Some(parent) = file.parent() { let _ = fs::create_dir_all(parent); }
         let mut root = serde_json::Map::new();
+        for (k, v) in &self.custom_settings {
+            root.insert(k.clone(), serde_json::json!(v));
+        }
+        for (k, v) in &self.string_settings {
+            root.insert(k.clone(), serde_json::json!(v));
+        }
         root.insert("editor.minimap.enabled".into(), serde_json::json!(self.minimap_enabled));
         root.insert("editor.inlayHints.enabled".into(), serde_json::json!(self.inlay_hints_enabled));
-        root.insert("editor.lineNumbers".into(), serde_json::json!(if self.line_numbers_enabled { "on" } else { "off" }));
+        let ln_mode = self.str_setting("editor.lineNumbers", if self.line_numbers_enabled { "on" } else { "off" });
+        root.insert("editor.lineNumbers".into(), serde_json::json!(ln_mode));
         root.insert("files.autoSave".into(), serde_json::json!(self.auto_save_mode));
         root.insert("files.autoSaveDelay".into(), serde_json::json!(self.auto_save_delay));
         root.insert("editor.formatOnSave".into(), serde_json::json!(self.format_on_save));
@@ -9562,74 +9614,165 @@ impl VSCodeClone {
             self.settings_scroll = (self.settings_scroll - ui.input(|i| i.smooth_scroll_delta.y)).max(0.0);
         }
         let tabs_y = rect.top() + 88.0;
-        p.text(Pos2::new(x, tabs_y), Align2::LEFT_CENTER, "User", bold(11.5), FG());
-        p.text(Pos2::new(x + 44.0, tabs_y), Align2::LEFT_CENTER, "Workspace", font(11.5), FG_DIM());
-        p.line_segment([Pos2::new(x, tabs_y + 11.0), Pos2::new(x + 26.0, tabs_y + 11.0)], Stroke::new(1.5, ACCENT()));
+        let user_tab = Rect::from_min_size(Pos2::new(x - 4.0, tabs_y - 10.0), Vec2::new(36.0, 22.0));
+        let ws_tab = Rect::from_min_size(Pos2::new(x + 40.0, tabs_y - 10.0), Vec2::new(68.0, 22.0));
+        if Self::hover_response(ui, user_tab, "settings-tab-user").clicked() { self.settings_scope_workspace = false; }
+        if Self::hover_response(ui, ws_tab, "settings-tab-ws").clicked() { self.settings_scope_workspace = true; }
+        p.text(Pos2::new(x, tabs_y), Align2::LEFT_CENTER, "User", if !self.settings_scope_workspace { bold(11.5) } else { font(11.5) }, if !self.settings_scope_workspace { FG() } else { FG_DIM() });
+        p.text(Pos2::new(x + 44.0, tabs_y), Align2::LEFT_CENTER, "Workspace", if self.settings_scope_workspace { bold(11.5) } else { font(11.5) }, if self.settings_scope_workspace { FG() } else { FG_DIM() });
+        let ul_x0 = if self.settings_scope_workspace { x + 44.0 } else { x };
+        let ul_x1 = if self.settings_scope_workspace { x + 104.0 } else { x + 28.0 };
+        p.line_segment([Pos2::new(ul_x0, tabs_y + 11.0), Pos2::new(ul_x1, tabs_y + 11.0)], Stroke::new(1.5, ACCENT()));
         p.line_segment([Pos2::new(x, tabs_y + 12.0), Pos2::new(search.right(), tabs_y + 12.0)], Stroke::new(1.0, BORDER()));
         let backup = Rect::from_min_size(Pos2::new((search.right() - 158.0).max(x + 120.0), tabs_y - 10.0), Vec2::new(158.0, 22.0));
-        let backup_response = Self::hover_response(ui, backup, "settings-backup-sync");
-        p.rect_filled(backup, CornerRadius::same(2), BUTTON());
-        Self::paint_hover(ui, &backup_response, backup, 2, 0x20);
-        p.text(backup.center(), Align2::CENTER_CENTER, "Backup and Sync Settings", font(10.5), Color32::WHITE);
+        if Self::text_button(ui, backup, "Backup and Sync Settings", "settings-backup-sync", true) {
+            self.run_settings_sync_push();
+        }
         let body_rect = Rect::from_min_max(Pos2::new(rect.left(), tabs_y + 14.0), rect.max);
         let p = ui.painter().with_clip_rect(body_rect.intersect(ui.clip_rect()));
         let toc_y = body_rect.top() + 18.0;
-        p.text(Pos2::new(x, toc_y), Align2::LEFT_CENTER, "Commonly Used", bold(12.0), FG());
-        for (index, category) in ["Text Editor", "Workbench", "Window", "Chat", "Features", "Application", "Security", "Extensions"].iter().enumerate() {
-            p.text(Pos2::new(x, toc_y + 24.0 + index as f32 * 22.0), Align2::LEFT_CENTER, format!("{}  {}", icons::CHEVRON_RIGHT, category), font(11.5), FG_DIM());
+        let categories = ["Commonly Used", "Text Editor", "Workbench", "Window", "Chat", "Features", "Application", "Security", "Extensions"];
+        for (index, category) in categories.iter().enumerate() {
+            let cy = toc_y + index as f32 * 23.0;
+            let cat_r = Rect::from_min_size(Pos2::new(x - 6.0, cy - 10.0), Vec2::new(160.0, 21.0));
+            let cat_resp = Self::hover_response(ui, cat_r, &format!("settings-cat-{category}"));
+            let active = self.settings_category == *category;
+            if active {
+                p.rect_filled(cat_r, CornerRadius::same(3), ACTIVE());
+            } else {
+                Self::paint_hover(ui, &cat_resp, cat_r, 3, 0x10);
+            }
+            let label = if index == 0 { category.to_string() } else { format!("{}  {}", icons::CHEVRON_RIGHT, category) };
+            p.text(Pos2::new(x, cy), Align2::LEFT_CENTER, label, if active { bold(11.5) } else { font(11.5) }, if active { FG() } else { FG_DIM() });
+            if cat_resp.clicked() {
+                self.settings_category = category.to_string();
+                self.settings_scroll = 0.0;
+            }
         }
         let content_x = (rect.left() + 196.0).min(rect.right() - 220.0);
         let content_w = (rect.right() - content_x - 32.0).max(160.0);
         let mut y = body_rect.top() + 12.0 - self.settings_scroll;
         let query = self.settings_query.to_lowercase();
         if query.is_empty() {
-            p.text(Pos2::new(content_x, y + 12.0), Align2::LEFT_CENTER, "Commonly Used", bold(20.0), FG());
+            p.text(Pos2::new(content_x, y + 12.0), Align2::LEFT_CENTER, self.settings_category.clone(), bold(20.0), FG());
             y += 38.0;
         }
-        let rows: &[(&str, &str, &str)] = &[
-            ("editor.fontSize", "Editor: Font Size", "Controls the font size in pixels."),
-            ("editor.formatOnSave", "Editor: Format On Save", "Format a file on save. A formatter must be available, the file must not be saved after delay, and the editor must not be shutting down."),
-            ("files.autoSave", "Files: Auto Save", "Controls auto save of editors that have unsaved changes."),
-            ("editor.defaultFormatter", "Editor: Default Formatter", "Defines a default formatter which takes precedence over all other formatter settings."),
-            ("editor.fontFamily", "Editor: Font Family", "Controls the font family."),
-            ("editor.fontWeight", "Editor: Font Weight", "Controls the font weight. Accepts normal, bold, or numeric weights."),
-            ("editor.lineHeight", "Editor: Line Height", "Controls the line height in pixels. Use 0 for the computed default."),
-            ("editor.tabSize", "Editor: Tab Size", "The number of spaces a tab is equal to."),
-            ("editor.insertSpaces", "Editor: Insert Spaces", "Insert spaces when pressing Tab."),
-            ("editor.minimap.enabled", "Editor: Minimap Enabled", "Controls whether the minimap is shown."),
-            ("editor.renderWhitespace", "Editor: Render Whitespace", "Render spaces and tabs as visible glyphs."),
-            ("editor.wordWrap", "Editor: Word Wrap", "Wrap long lines at the editor viewport."),
-            ("editor.inlayHints.enabled", "Editor: Inlay Hints Enabled", "Controls whether editor inlay hints are shown."),
-            ("editor.lineNumbers", "Editor: Line Numbers", "Controls the display of line numbers."),
-            ("files.autoSaveDelay", "Files: Auto Save Delay", "Delay in milliseconds before dirty editors are saved."),
-            ("workbench.colorTheme", "Workbench: Color Theme", "Specifies the color theme used in the workbench."),
-            ("editor.smoothScrolling", "Editor: Smooth Scrolling", "Controls whether the editor scrolls with an animation."),
-            ("editor.stickyScroll.enabled", "Editor: Sticky Scroll Enabled", "Shows the nested scopes at the top of the editor."),
-            ("editor.bracketPairColorization.enabled", "Editor: Bracket Pair Colorization", "Colorize matching brackets in the editor text."),
-            ("editor.guides.bracketPairs", "Editor: Guides: Bracket Pairs", "Render guides for bracket pairs."),
-            ("editor.suggest.showWords", "Editor: Suggest: Show Words", "Include words from the document in suggestions."),
-            ("editor.quickSuggestions", "Editor: Quick Suggestions", "Show suggestions automatically while typing."),
-            ("editor.hover.enabled", "Editor: Hover Enabled", "Show documentation and type information on hover."),
-            ("editor.parameterHints.enabled", "Editor: Parameter Hints Enabled", "Show signature help while typing function arguments."),
-            ("editor.renderLineHighlight", "Editor: Render Line Highlight", "Highlight the current editor line."),
-            ("editor.folding", "Editor: Folding", "Controls whether code folding is enabled."),
-            ("editor.occurrencesHighlight", "Editor: Occurrences Highlight", "Highlight occurrences of the selected symbol."),
-            ("editor.detectIndentation", "Editor: Detect Indentation", "Detect indentation style when opening files."),
-            ("editor.selectionHighlight", "Editor: Selection Highlight", "Highlight other occurrences of selected text."),
-            ("editor.links", "Editor: Links", "Detect clickable links in editor text."),
-            ("editor.colorDecorators", "Editor: Color Decorators", "Show inline color previews for hex colors."),
-            ("diffEditor.renderSideBySide", "Diff Editor: Render Side By Side", "Show diffs in side-by-side panes when space allows."),
-            ("files.trimTrailingWhitespace", "Files: Trim Trailing Whitespace", "Remove trailing whitespace when saving files."),
-            ("files.insertFinalNewline", "Files: Insert Final Newline", "Insert a final newline when saving files."),
-            ("workbench.tree.renderIndentGuides", "Workbench: Tree Indent Guides", "Render indentation guides in tree views."),
-            ("workbench.statusBar.visible", "Workbench: Status Bar Visible", "Controls visibility of the status bar."),
-            ("terminal.integrated.cursorBlinking", "Terminal: Cursor Blinking", "Controls whether the terminal cursor blinks."),
-            ("git.autofetch", "Git: Autofetch", "Periodically fetch from remotes."),
-            ("git.confirmSync", "Git: Confirm Sync", "Ask before synchronizing Git branches."),
+        // (category, id, label, description)
+        let rows: &[(&str, &str, &str, &str)] = &[
+            ("Text Editor", "editor.fontSize", "Editor: Font Size", "Controls the font size in pixels."),
+            ("Text Editor", "editor.formatOnSave", "Editor: Format On Save", "Format a file on save. A formatter must be available."),
+            ("Text Editor", "files.autoSave", "Files: Auto Save", "Controls auto save of editors that have unsaved changes."),
+            ("Text Editor", "editor.defaultFormatter", "Editor: Default Formatter", "Defines a default formatter which takes precedence over all other formatter settings."),
+            ("Text Editor", "editor.fontFamily", "Editor: Font Family", "Controls the font family."),
+            ("Text Editor", "editor.fontWeight", "Editor: Font Weight", "Controls the font weight. Accepts normal, bold, or numeric weights."),
+            ("Text Editor", "editor.lineHeight", "Editor: Line Height", "Controls the line height in pixels. Use 0 for the computed default."),
+            ("Text Editor", "editor.tabSize", "Editor: Tab Size", "The number of spaces a tab is equal to."),
+            ("Text Editor", "editor.insertSpaces", "Editor: Insert Spaces", "Insert spaces when pressing Tab."),
+            ("Text Editor", "editor.lineNumbers", "Editor: Line Numbers", "Controls the display of line numbers (on, off, relative)."),
+            ("Text Editor", "editor.cursorStyle", "Editor: Cursor Style", "Controls the cursor style (line, block, underline)."),
+            ("Text Editor", "editor.cursorBlinking", "Editor: Cursor Blinking", "Control the cursor animation style (blink, smooth, solid)."),
+            ("Text Editor", "editor.rulers", "Editor: Rulers", "Render vertical rulers after a certain number of monospace characters (e.g. 80, 120)."),
+            ("Text Editor", "editor.minimap.enabled", "Editor: Minimap Enabled", "Controls whether the minimap is shown."),
+            ("Text Editor", "editor.minimap.side", "Editor: Minimap Side", "Controls the side where to render the minimap (right, left)."),
+            ("Text Editor", "editor.renderWhitespace", "Editor: Render Whitespace", "Controls how the editor should render whitespace characters."),
+            ("Text Editor", "editor.renderControlCharacters", "Editor: Render Control Characters", "Controls whether the editor should render control characters."),
+            ("Text Editor", "editor.wordWrap", "Editor: Word Wrap", "Controls how lines should wrap."),
+            ("Text Editor", "editor.wordWrapColumn", "Editor: Word Wrap Column", "Controls the wrapping column of the editor when word wrap is enabled."),
+            ("Text Editor", "editor.scrollBeyondLastLine", "Editor: Scroll Beyond Last Line", "Controls whether the editor will scroll beyond the last line."),
+            ("Text Editor", "editor.smoothScrolling", "Editor: Smooth Scrolling", "Controls whether the editor scrolls with an animation."),
+            ("Text Editor", "editor.stickyScroll.enabled", "Editor: Sticky Scroll Enabled", "Shows the nested current scopes during the scroll at the top of the editor."),
+            ("Text Editor", "editor.autoClosingBrackets", "Editor: Auto Closing Brackets", "Controls whether the editor should automatically close brackets after the user adds an opening bracket."),
+            ("Text Editor", "editor.bracketPairColorization.enabled", "Editor: Bracket Pair Colorization", "Controls whether bracket pair colorization is enabled or not."),
+            ("Text Editor", "editor.guides.indentation", "Editor: Guides: Indentation", "Controls whether the editor should render indent guides."),
+            ("Text Editor", "editor.guides.bracketPairs", "Editor: Guides: Bracket Pairs", "Controls whether bracket pair guides are enabled or not."),
+            ("Text Editor", "editor.codeLens", "Editor: Code Lens", "Controls whether the editor shows CodeLens."),
+            ("Text Editor", "editor.inlayHints.enabled", "Editor: Inlay Hints Enabled", "Enables the inlay hints in the editor."),
+            ("Text Editor", "editor.inlineSuggest.enabled", "Editor: Inline Suggest Enabled", "Controls whether to automatically show inline ghost-text suggestions."),
+            ("Text Editor", "editor.linkedEditing", "Editor: Linked Editing", "Controls whether the editor has linked editing enabled for HTML/XML tags."),
+            ("Text Editor", "editor.unicodeHighlight.invisibleCharacters", "Editor: Unicode Highlight: Invisible Characters", "Controls whether characters that just reserve space or have no width at all are highlighted."),
+            ("Text Editor", "editor.suggest.showWords", "Editor: Suggest: Show Words", "Include words from the document in suggestions."),
+            ("Text Editor", "editor.quickSuggestions", "Editor: Quick Suggestions", "Controls whether suggestions should automatically show up while typing."),
+            ("Text Editor", "editor.hover.enabled", "Editor: Hover Enabled", "Controls whether the hover is shown."),
+            ("Text Editor", "editor.parameterHints.enabled", "Editor: Parameter Hints Enabled", "Enables a pop-up that shows parameter documentation and type information as you type."),
+            ("Text Editor", "editor.renderLineHighlight", "Editor: Render Line Highlight", "Controls how the editor should render the current line highlight."),
+            ("Text Editor", "editor.folding", "Editor: Folding", "Controls whether the editor has code folding enabled."),
+            ("Text Editor", "editor.occurrencesHighlight", "Editor: Occurrences Highlight", "Controls whether the editor should highlight semantic symbol occurrences."),
+            ("Text Editor", "editor.detectIndentation", "Editor: Detect Indentation", "Controls whether tabSize and insertSpaces will be automatically detected when a file is opened."),
+            ("Text Editor", "editor.selectionHighlight", "Editor: Selection Highlight", "Controls whether the editor should highlight matches similar to the selection."),
+            ("Text Editor", "editor.links", "Editor: Links", "Controls whether the editor should detect links and make them clickable."),
+            ("Text Editor", "editor.colorDecorators", "Editor: Color Decorators", "Controls whether the editor should render the inline color decorators and color picker."),
+            ("Text Editor", "diffEditor.renderSideBySide", "Diff Editor: Render Side By Side", "Controls whether the diff editor shows the diff side by side or inline."),
+            ("Text Editor", "diffEditor.ignoreTrimWhitespace", "Diff Editor: Ignore Trim Whitespace", "When enabled, the diff editor ignores changes in leading or trailing whitespace."),
+            ("Text Editor", "diffEditor.hideUnchangedRegions.enabled", "Diff Editor: Hide Unchanged Regions", "Controls whether to show collapsed unchanged regions in diff editor."),
+            ("Workbench", "workbench.colorTheme", "Workbench: Color Theme", "Specifies the color theme used in the workbench."),
+            ("Workbench", "workbench.sideBar.location", "Workbench: Side Bar Location", "Controls the location of the primary side bar (left or right)."),
+            ("Workbench", "workbench.activityBar.location", "Workbench: Activity Bar Location", "Controls the location of the Activity Bar (default or hidden)."),
+            ("Workbench", "workbench.statusBar.visible", "Workbench: Status Bar Visible", "Controls the visibility of the status bar at the bottom of the workbench."),
+            ("Workbench", "workbench.editor.showTabs", "Workbench: Editor: Show Tabs", "Controls whether opened editors should show as tabs (multiple, single, none)."),
+            ("Workbench", "workbench.editor.enablePreview", "Workbench: Editor: Enable Preview", "Controls whether opened editors show as preview editors."),
+            ("Workbench", "workbench.startupEditor", "Workbench: Startup Editor", "Controls which editor is shown at startup (welcomePage, none, readme)."),
+            ("Workbench", "workbench.tree.renderIndentGuides", "Workbench: Tree Indent Guides", "Controls whether the tree should render indent guides."),
+            ("Workbench", "breadcrumbs.enabled", "Breadcrumbs: Enabled", "Enable/disable navigation breadcrumbs."),
+            ("Window", "window.zoomLevel", "Window: Zoom Level", "Adjust the default zoom level for all windows (-4 to 8)."),
+            ("Window", "window.menuBarVisibility", "Window: Menu Bar Visibility", "Control the visibility of the menu bar (classic, compact, hidden)."),
+            ("Chat", "chat.agent.enabled", "Chat: Agent Enabled", "Enable the AI Chat & Copilot panel in the secondary sidebar."),
+            ("Chat", "chat.inlineChat.enabled", "Chat: Inline Chat Enabled", "Enable Ctrl+I inline editor chat."),
+            ("Features", "files.autoSaveDelay", "Files: Auto Save Delay", "Controls the delay in ms after which an editor with unsaved changes is saved automatically."),
+            ("Features", "files.eol", "Files: Eol", "The default end of line character (LF or CRLF)."),
+            ("Features", "files.encoding", "Files: Encoding", "The default character set encoding to use when reading and writing files."),
+            ("Features", "files.exclude", "Files: Exclude", "Comma-separated folder/file names to exclude from Explorer (e.g. .git, target, node_modules)."),
+            ("Features", "files.trimTrailingWhitespace", "Files: Trim Trailing Whitespace", "When enabled, will trim trailing whitespace when saving a file."),
+            ("Features", "files.insertFinalNewline", "Files: Insert Final Newline", "When enabled, insert a final newline at the end of the file when saving it."),
+            ("Features", "files.trimFinalNewlines", "Files: Trim Final Newlines", "When enabled, will trim all new lines after the final new line at the end of the file when saving it."),
+            ("Features", "explorer.compactFolders", "Explorer: Compact Folders", "Controls whether the explorer should render folders in a compact form."),
+            ("Features", "explorer.confirmDelete", "Explorer: Confirm Delete", "Controls whether the explorer should ask for confirmation when deleting a file."),
+            ("Features", "explorer.sortOrder", "Explorer: Sort Order", "Controls sorting order of files and folders in the explorer (default, mixed, filesFirst, type)."),
+            ("Features", "search.smartCase", "Search: Smart Case", "Search case-insensitively if the pattern is all lowercase, otherwise, search case-sensitively."),
+            ("Features", "search.followSymlinks", "Search: Follow Symlinks", "Controls whether to follow symlinks while searching."),
+            ("Features", "terminal.integrated.fontSize", "Terminal: Integrated: Font Size", "Controls the font size in pixels of the terminal."),
+            ("Features", "terminal.integrated.cursorStyle", "Terminal: Integrated: Cursor Style", "Controls the style of terminal cursor (block, line, underline)."),
+            ("Features", "terminal.integrated.cursorBlinking", "Terminal: Integrated: Cursor Blinking", "Controls whether the terminal cursor blinks."),
+            ("Features", "terminal.integrated.scrollback", "Terminal: Integrated: Scrollback", "Controls the maximum amount of lines the terminal keeps in its buffer."),
+            ("Features", "terminal.integrated.shellIntegration.enabled", "Terminal: Integrated: Shell Integration", "Determines whether or not shell integration command status dots are shown."),
+            ("Features", "git.autofetch", "Git: Autofetch", "Periodically fetch changes from your remotes."),
+            ("Features", "git.confirmSync", "Git: Confirm Sync", "Confirm before synchronizing Git repositories."),
+            ("Features", "git.enableSmartCommit", "Git: Enable Smart Commit", "Commit all changes when there are no staged changes."),
+            ("Features", "git.decorations.enabled", "Git: Decorations Enabled", "Controls whether Git contributes colors and badges to the Explorer and editor gutter."),
+            ("Features", "debug.inlineValues", "Debug: Inline Values", "Show variable values inline in editor while debugging."),
+            ("Application", "telemetry.telemetryLevel", "Telemetry: Telemetry Level", "Controls usage data sent to telemetry (off, crash, error, all)."),
+            ("Security", "security.workspace.trust.enabled", "Security: Workspace Trust Enabled", "Controls whether or not Workspace Trust is enabled within rust-code."),
+            ("Extensions", "extensions.autoUpdate", "Extensions: Auto Update", "Controls automatic updating of extensions."),
         ];
-        for &(id, label, description) in rows {
-            if !query.is_empty() && !label.to_lowercase().contains(&query) && !id.contains(&query) { continue; }
-            let is_checkbox = !matches!(id, "editor.fontFamily" | "editor.fontWeight" | "editor.tabSize" | "files.autoSaveDelay" | "editor.fontSize" | "editor.lineHeight" | "workbench.colorTheme" | "editor.defaultFormatter" | "files.autoSave");
+        let enum_options = |id: &str| -> Option<(&'static str, &'static [&'static str])> {
+            match id {
+                "editor.lineNumbers" => Some(("on", &["on", "off", "relative"])),
+                "editor.cursorStyle" => Some(("line", &["line", "block", "underline"])),
+                "editor.cursorBlinking" => Some(("blink", &["blink", "smooth", "solid"])),
+                "editor.minimap.side" => Some(("right", &["right", "left"])),
+                "workbench.sideBar.location" => Some(("left", &["left", "right"])),
+                "workbench.activityBar.location" => Some(("default", &["default", "hidden"])),
+                "workbench.editor.showTabs" => Some(("multiple", &["multiple", "single", "none"])),
+                "workbench.startupEditor" => Some(("welcomePage", &["welcomePage", "none", "readme"])),
+                "window.menuBarVisibility" => Some(("classic", &["classic", "compact", "hidden"])),
+                "files.eol" => Some(("LF", &["LF", "CRLF"])),
+                "files.encoding" => Some(("utf8", &["utf8", "utf16le", "latin1"])),
+                "explorer.sortOrder" => Some(("default", &["default", "mixed", "filesFirst", "type"])),
+                "terminal.integrated.cursorStyle" => Some(("block", &["block", "line", "underline"])),
+                "telemetry.telemetryLevel" => Some(("off", &["off", "crash", "error", "all"])),
+                _ => None,
+            }
+        };
+        for &(cat, id, label, description) in rows {
+            if query.is_empty() && self.settings_category != "Commonly Used" && cat != self.settings_category {
+                continue;
+            }
+            if !query.is_empty() && !label.to_lowercase().contains(&query) && !id.to_lowercase().contains(&query) && !description.to_lowercase().contains(&query) {
+                continue;
+            }
+            let is_text = matches!(id, "editor.fontFamily" | "editor.fontWeight" | "editor.rulers" | "files.exclude");
+            let is_num = matches!(id, "editor.tabSize" | "files.autoSaveDelay" | "editor.fontSize" | "editor.lineHeight" | "editor.wordWrapColumn" | "window.zoomLevel" | "terminal.integrated.fontSize" | "terminal.integrated.scrollback");
+            let is_enum = enum_options(id).is_some() || matches!(id, "workbench.colorTheme" | "editor.defaultFormatter" | "files.autoSave");
+            let is_checkbox = !(is_text || is_num || is_enum);
             let desc_x_offset = if is_checkbox { 25.0 } else { 0.0 };
             let desc_galley = ui.fonts_mut(|f| f.layout(description.to_string(), font(11.0), FG_DIM(), (content_w - desc_x_offset - 12.0).max(120.0)));
             let desc_h = desc_galley.size().y.max(15.0);
@@ -9641,8 +9784,8 @@ impl VSCodeClone {
             }
             let response = Self::hover_response(ui, row, &format!("setting-{id}"));
             Self::paint_hover(ui, &response, row, 3, 0x10);
-            if let Some((cat, name)) = label.split_once(": ") {
-                let cat_text = format!("{cat}: ");
+            if let Some((cat_lbl, name)) = label.split_once(": ") {
+                let cat_text = format!("{cat_lbl}: ");
                 let cat_w = ui.fonts_mut(|f| f.layout_no_wrap(cat_text.clone(), font(12.0), FG_DIM()).size().x);
                 p.text(row.left_top() + Vec2::new(0.0, 12.0), Align2::LEFT_CENTER, cat_text, font(12.0), FG_DIM());
                 p.text(row.left_top() + Vec2::new(cat_w, 12.0), Align2::LEFT_CENTER, name, bold(12.0), FG());
@@ -9651,26 +9794,38 @@ impl VSCodeClone {
             }
             p.galley(row.left_top() + Vec2::new(desc_x_offset, 24.0), desc_galley, FG_DIM());
             let ctrl_top = row.top() + 28.0 + desc_h;
-            if matches!(id, "editor.fontFamily" | "editor.fontWeight") {
+            if is_text {
                 let input_rect = Rect::from_min_size(Pos2::new(row.left(), ctrl_top), Vec2::new(row.width().min(420.0), 23.0));
                 p.rect_filled(input_rect, CornerRadius::same(2), BG());
                 p.rect_stroke(input_rect, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER()), StrokeKind::Inside);
-                let mut value = if id == "editor.fontFamily" { self.editor_font_family.clone() } else { self.editor_font_weight.clone() };
-                let response = ui.scope_builder(UiBuilder::new().max_rect(input_rect.shrink2(Vec2::new(6.0, 2.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
-                    ui.add(egui::TextEdit::singleline(&mut value).frame(Frame::NONE).margin(Margin::ZERO).font(font(11.0)).text_color(FG()).desired_width(144.0))
+                let mut value = match id {
+                    "editor.fontFamily" => self.editor_font_family.clone(),
+                    "editor.fontWeight" => self.editor_font_weight.clone(),
+                    "editor.rulers" => self.str_setting("editor.rulers", ""),
+                    _ => self.str_setting("files.exclude", ".git, target, node_modules"),
+                };
+                let resp = ui.scope_builder(UiBuilder::new().max_rect(input_rect.shrink2(Vec2::new(6.0, 2.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
+                    ui.add(egui::TextEdit::singleline(&mut value).frame(Frame::NONE).margin(Margin::ZERO).font(font(11.0)).text_color(FG()).desired_width(390.0))
                 }).inner;
-                if response.changed() {
-                    if id == "editor.fontFamily" {
-                        self.editor_font_family = value;
-                        set_editor_font_family(select_editor_font_family(&self.editor_font_family));
-                        self.editor_fonts_installed_for = None;
-                    } else {
-                        self.editor_font_weight = value;
-                        set_editor_font_weight(parse_editor_font_weight(&self.editor_font_weight));
+                if resp.changed() {
+                    match id {
+                        "editor.fontFamily" => {
+                            self.editor_font_family = value;
+                            set_editor_font_family(select_editor_font_family(&self.editor_font_family));
+                            self.editor_fonts_installed_for = None;
+                        }
+                        "editor.fontWeight" => {
+                            self.editor_font_weight = value;
+                            set_editor_font_weight(parse_editor_font_weight(&self.editor_font_weight));
+                        }
+                        _ => {
+                            self.string_settings.insert(id.to_string(), value);
+                            if id == "files.exclude" { self.refresh_files(); }
+                        }
                     }
                     self.save_user_settings();
                 }
-            } else if matches!(id, "editor.tabSize" | "files.autoSaveDelay" | "editor.fontSize" | "editor.lineHeight") {
+            } else if is_num {
                 let input_rect = Rect::from_min_size(Pos2::new(row.left(), ctrl_top), Vec2::new(120.0, 23.0));
                 p.rect_filled(input_rect, CornerRadius::same(2), BG());
                 p.rect_stroke(input_rect, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER()), StrokeKind::Inside);
@@ -9678,24 +9833,25 @@ impl VSCodeClone {
                     "editor.tabSize" => self.tab_size.to_string(),
                     "files.autoSaveDelay" => self.auto_save_delay.to_string(),
                     "editor.fontSize" => format!("{}", self.editor_font_size),
-                    _ => format!("{}", self.editor_line_height),
+                    "editor.lineHeight" => format!("{}", self.editor_line_height),
+                    "window.zoomLevel" => format!("{}", self.zoom_level),
+                    "editor.wordWrapColumn" => self.str_setting(id, "80"),
+                    "terminal.integrated.fontSize" => self.str_setting(id, "13"),
+                    _ => self.str_setting(id, "1000"),
                 };
-                let response = ui.scope_builder(UiBuilder::new().max_rect(input_rect.shrink2(Vec2::new(6.0, 2.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
-                    ui.add(egui::TextEdit::singleline(&mut value).frame(Frame::NONE).margin(Margin::ZERO).font(font(11.0)).text_color(FG()).desired_width(58.0))
+                let resp = ui.scope_builder(UiBuilder::new().max_rect(input_rect.shrink2(Vec2::new(6.0, 2.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
+                    ui.add(egui::TextEdit::singleline(&mut value).frame(Frame::NONE).margin(Margin::ZERO).font(font(11.0)).text_color(FG()).desired_width(96.0))
                 }).inner;
-                if response.changed() {
-                    if matches!(id, "editor.fontSize" | "editor.lineHeight") {
-                        if let Ok(number) = value.trim().parse::<f32>() {
-                            if id == "editor.fontSize" { self.editor_font_size = number.clamp(6.0, 72.0); }
-                            else { self.editor_line_height = if number == 0.0 { 19.0 } else { number.clamp(8.0, 120.0) }; }
-                            set_editor_typography(self.editor_font_size, self.editor_line_height);
-                            self.save_user_settings();
-                        }
-                    } else if let Ok(size) = value.trim().parse::<usize>() {
-                        if id == "editor.tabSize" { self.tab_size = size.clamp(1, 16); }
-                        else { self.auto_save_delay = size.clamp(0, 60_000) as u64; }
-                        self.save_user_settings();
+                if resp.changed() {
+                    match id {
+                        "editor.fontSize" => if let Ok(n) = value.trim().parse::<f32>() { self.editor_font_size = n.clamp(6.0, 72.0); set_editor_typography(self.editor_font_size, self.editor_line_height); }
+                        "editor.lineHeight" => if let Ok(n) = value.trim().parse::<f32>() { self.editor_line_height = if n == 0.0 { 19.0 } else { n.clamp(8.0, 120.0) }; set_editor_typography(self.editor_font_size, self.editor_line_height); }
+                        "editor.tabSize" => if let Ok(n) = value.trim().parse::<usize>() { self.tab_size = n.clamp(1, 16); }
+                        "files.autoSaveDelay" => if let Ok(n) = value.trim().parse::<u64>() { self.auto_save_delay = n.clamp(0, 60_000); }
+                        "window.zoomLevel" => if let Ok(n) = value.trim().parse::<i32>() { self.zoom_level = n.clamp(-4, 8); }
+                        _ => { self.string_settings.insert(id.to_string(), value); }
                     }
+                    self.save_user_settings();
                 }
             } else if id == "workbench.colorTheme" {
                 let theme_rect = Rect::from_min_size(Pos2::new(row.left(), ctrl_top), Vec2::new(240.0, 23.0));
@@ -9716,7 +9872,7 @@ impl VSCodeClone {
                 let fmt_rect = Rect::from_min_size(Pos2::new(row.left(), ctrl_top), Vec2::new(240.0, 23.0));
                 p.rect_filled(fmt_rect, CornerRadius::same(2), BG());
                 p.rect_stroke(fmt_rect, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER()), StrokeKind::Inside);
-                p.text(fmt_rect.left_center() + Vec2::new(9.0, 0.0), Align2::LEFT_CENTER, "None", font(11.0), FG());
+                p.text(fmt_rect.left_center() + Vec2::new(9.0, 0.0), Align2::LEFT_CENTER, "LSP / Built-in", font(11.0), FG());
                 p.text(fmt_rect.right_center() + Vec2::new(-13.0, 0.0), Align2::CENTER_CENTER, icons::CHEVRON_DOWN.to_string(), font(10.0), FG_DIM());
             } else if id == "files.autoSave" {
                 let mode_rect = Rect::from_min_size(Pos2::new(row.left(), ctrl_top), Vec2::new(240.0, 23.0));
@@ -9745,16 +9901,49 @@ impl VSCodeClone {
                         }
                     }
                 }
+            } else if let Some((default_val, opts)) = enum_options(id) {
+                let current_val = self.str_setting(id, default_val);
+                let dd_rect = Rect::from_min_size(Pos2::new(row.left(), ctrl_top), Vec2::new(240.0, 23.0));
+                let dd_resp = Self::hover_response(ui, dd_rect, &format!("settings-dd-{id}"));
+                p.rect_filled(dd_rect, CornerRadius::same(2), BG());
+                p.rect_stroke(dd_rect, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER()), StrokeKind::Inside);
+                Self::paint_hover(ui, &dd_resp, dd_rect, 2, 0x10);
+                p.text(dd_rect.left_center() + Vec2::new(9.0, 0.0), Align2::LEFT_CENTER, current_val.clone(), font(11.0), FG());
+                p.text(dd_rect.right_center() + Vec2::new(-13.0, 0.0), Align2::CENTER_CENTER, icons::CHEVRON_DOWN.to_string(), font(10.0), FG_DIM());
+                if dd_resp.clicked() {
+                    if self.settings_open_dropdown.as_deref() == Some(id) {
+                        self.settings_open_dropdown = None;
+                    } else {
+                        self.settings_open_dropdown = Some(id.to_string());
+                    }
+                }
+                if self.settings_open_dropdown.as_deref() == Some(id) {
+                    let menu = Rect::from_min_size(dd_rect.left_bottom() + Vec2::new(0.0, 3.0), Vec2::new(dd_rect.width(), opts.len() as f32 * 23.0 + 6.0));
+                    let mp = ui.painter().with_clip_rect(menu.expand(4.0));
+                    mp.rect_filled(menu, CornerRadius::same(3), PANEL_ALT());
+                    mp.rect_stroke(menu, CornerRadius::same(3), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
+                    for (idx, opt) in opts.iter().enumerate() {
+                        let item = Rect::from_min_size(Pos2::new(menu.left() + 3.0, menu.top() + 3.0 + idx as f32 * 23.0), Vec2::new(menu.width() - 6.0, 22.0));
+                        let ir = Self::hover_response(ui, item, &format!("settings-dd-{id}-{opt}"));
+                        if ir.hovered() { mp.rect_filled(item, CornerRadius::same(2), HOVER()); }
+                        mp.text(item.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, *opt, font(10.5), if current_val == *opt { FG() } else { FG_DIM() });
+                        if ir.clicked() {
+                            self.string_settings.insert(id.to_string(), opt.to_string());
+                            if id == "editor.lineNumbers" { self.line_numbers_enabled = *opt != "off"; }
+                            if id == "explorer.sortOrder" { self.refresh_files(); }
+                            self.settings_open_dropdown = None;
+                            self.save_user_settings();
+                        }
+                    }
+                }
             } else {
                 let checked = match id {
                     "editor.insertSpaces" => self.insert_spaces,
                     "editor.minimap.enabled" => self.minimap_enabled,
-                    "editor.lineNumbers" => self.line_numbers_enabled,
                     "editor.formatOnSave" => self.format_on_save,
                     "editor.renderWhitespace" => self.render_whitespace,
                     "editor.wordWrap" => self.word_wrap,
                     "editor.inlayHints.enabled" => self.inlay_hints_enabled,
-                    "files.autoSave" => self.auto_save,
                     _ => *self.custom_settings.get(id).unwrap_or(&true),
                 };
                 let check_rect = Rect::from_min_size(Pos2::new(row.left(), row.top() + 24.0), Vec2::new(17.0, 17.0));
@@ -9765,16 +9954,15 @@ impl VSCodeClone {
                     match id {
                         "editor.insertSpaces" => self.insert_spaces = !self.insert_spaces,
                         "editor.minimap.enabled" => self.minimap_enabled = !self.minimap_enabled,
-                        "editor.lineNumbers" => self.line_numbers_enabled = !self.line_numbers_enabled,
                         "editor.formatOnSave" => self.format_on_save = !self.format_on_save,
                         "editor.renderWhitespace" => self.render_whitespace = !self.render_whitespace,
                         "editor.wordWrap" => self.word_wrap = !self.word_wrap,
                         "editor.inlayHints.enabled" => self.inlay_hints_enabled = !self.inlay_hints_enabled,
-                        "files.autoSave" => {
-                            self.auto_save = !self.auto_save;
-                            self.auto_save_mode = if self.auto_save { "afterDelay" } else { "off" }.to_string();
+                        _ => {
+                            let enabled = !*self.custom_settings.get(id).unwrap_or(&true);
+                            self.custom_settings.insert(id.to_string(), enabled);
+                            if id == "chat.agent.enabled" { self.chat_visible = enabled; }
                         }
-                        _ => { let enabled = !*self.custom_settings.get(id).unwrap_or(&true); self.custom_settings.insert(id.to_string(), enabled); }
                     }
                     self.save_user_settings();
                 }

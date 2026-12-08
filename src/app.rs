@@ -15252,7 +15252,8 @@ impl VSCodeClone {
                 "Zoom In" => { self.zoom_level += 1; }
                 "Zoom Out" => { self.zoom_level -= 1; }
                 "Reset Zoom" => { self.zoom_level = 0; }
-                "Split Editor Right" | "Split Editor Down" => self.editor_split = true,
+                "Split Editor Right" => { self.editor_split = true; self.editor_split_horizontal = false; }
+                "Split Editor Down" => { self.editor_split = true; self.editor_split_horizontal = true; }
                 "Single Editor" => self.editor_split = false,
                 "Two Columns" => self.editor_split = true,
                 "Close Editor Group" => self.editor_split = false,
@@ -19117,6 +19118,21 @@ impl VSCodeClone {
                 "toggle-scroll-lock" => {
                     self.scroll_locked = !self.scroll_locked;
                     self.notify(if self.scroll_locked { "Locked Scrolling Across Editors: Enabled" } else { "Locked Scrolling Across Editors: Disabled" });
+                }
+                "split-editor-down" => {
+                    self.editor_split = true;
+                    self.editor_split_horizontal = true;
+                    self.notify("Split Editor Down");
+                }
+                "split-editor-right" => {
+                    self.editor_split = true;
+                    self.editor_split_horizontal = false;
+                    self.notify("Split Editor Right");
+                }
+                "toggle-editor-layout" => {
+                    self.editor_split = true;
+                    self.editor_split_horizontal = !self.editor_split_horizontal;
+                    self.notify(if self.editor_split_horizontal { "Editor Group Layout: Horizontal (Top/Bottom)" } else { "Editor Group Layout: Vertical (Side-by-Side)" });
                 }
                 "show-logs" => {
                     self.panel_visible = true;

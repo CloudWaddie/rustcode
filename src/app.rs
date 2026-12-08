@@ -908,8 +908,9 @@ fn terminal_find_count(screen: &vt100::Screen, rows: u16, cols: u16, query: &str
     (0..rows).map(|row| terminal_line_text(screen, row, cols).to_lowercase().match_indices(&needle).count()).sum()
 }
 
-fn paint_terminal_surface(p: &egui::Painter, char_w: f32, parser: &std::sync::Arc<std::sync::Mutex<vt100::Parser>>, rect: Rect, focused: bool, blinking: bool, selection: Option<((usize, usize), (usize, usize))>, find: Option<(&str, usize)>, commands: &[(u16, i32, String)]) {
-    let row_h = 17.0;
+fn paint_terminal_surface(p: &egui::Painter, char_w: f32, font_size: f32, cursor_style: &str, parser: &std::sync::Arc<std::sync::Mutex<vt100::Parser>>, rect: Rect, focused: bool, blinking: bool, selection: Option<((usize, usize), (usize, usize))>, find: Option<(&str, usize)>, commands: &[(u16, i32, String)]) {
+    let row_h = (font_size * 1.32).clamp(13.0, 34.0);
+    let term_font = mono(font_size.clamp(9.0, 28.0));
     let rows = ((rect.height() - 9.0) / row_h).floor().max(1.0) as u16;
     let cols = ((rect.width() - 24.0) / char_w).floor().max(1.0) as u16;
     let origin = rect.left_top() + Vec2::new(12.0, 5.0);
@@ -959,7 +960,7 @@ fn paint_terminal_surface(p: &egui::Painter, char_w: f32, parser: &std::sync::Ar
                 }
                 let contents = cell.contents();
                 if !contents.trim().is_empty() {
-                    p.text(cell_rect.left_top() + Vec2::new(0.0, 1.0), Align2::LEFT_TOP, contents, editor_mono(), fg);
+                    p.text(cell_rect.left_top() + Vec2::new(0.0, 1.0), Align2::LEFT_TOP, contents, term_font.clone(), fg);
                     if cell.underline() {
                         p.line_segment([cell_rect.left_bottom() + Vec2::new(0.0, -2.0), cell_rect.right_bottom() + Vec2::new(0.0, -2.0)], Stroke::new(1.0, fg));
                     }
@@ -1002,9 +1003,13 @@ fn paint_terminal_surface(p: &egui::Painter, char_w: f32, parser: &std::sync::Ar
                 let phase = p.ctx().input(|input| input.time) % 1.1;
                 let visible = !blinking || phase < 0.65;
                 if visible {
-                    let cursor_rect = Rect::from_min_size(origin + Vec2::new(cursor_col as f32 * char_w, cursor_row as f32 * row_h + 1.0), Vec2::new(char_w, row_h - 2.0));
+                    let cursor_rect = match cursor_style {
+                        "line" => Rect::from_min_size(origin + Vec2::new(cursor_col as f32 * char_w, cursor_row as f32 * row_h + 1.0), Vec2::new(2.0, row_h - 2.0)),
+                        "underline" => Rect::from_min_size(origin + Vec2::new(cursor_col as f32 * char_w, (cursor_row as f32 + 1.0) * row_h - 3.0), Vec2::new(char_w, 2.0)),
+                        _ => Rect::from_min_size(origin + Vec2::new(cursor_col as f32 * char_w, cursor_row as f32 * row_h + 1.0), Vec2::new(char_w, row_h - 2.0)),
+                    };
                     if focused {
-                        p.rect_filled(cursor_rect, CornerRadius::ZERO, Color32::from_white_alpha(72));
+                        p.rect_filled(cursor_rect, CornerRadius::ZERO, Color32::from_white_alpha(if cursor_style == "block" { 72 } else { 200 }));
                     } else {
                         p.rect_stroke(cursor_rect, CornerRadius::ZERO, Stroke::new(1.0, FG_DIM()), StrokeKind::Inside);
                     }
@@ -1049,23 +1054,44 @@ struct FileNode {
 
 impl FileNode {
     fn read(path: &Path) -> Vec<FileNode> {
+        Self::read_with_options(path, &[".git", "target", "node_modules"], "default")
+    }
+
+    fn read_with_options(path: &Path, excludes: &[&str], sort_order: &str) -> Vec<FileNode> {
         let mut nodes = Vec::new();
         if let Ok(entries) = fs::read_dir(path) {
             for entry in entries.flatten() {
                 let path = entry.path();
                 let name = entry.file_name().to_string_lossy().to_string();
-                if name.starts_with('.') || name == "target" || name == "node_modules" {
+                if (name.starts_with('.') && name != ".vscode" && name != ".devcontainer") || excludes.iter().any(|ex| !ex.is_empty() && name == *ex) {
                     continue;
                 }
                 let is_dir = path.is_dir();
-                let children = if is_dir { Self::read(&path) } else { Vec::new() };
+                let children = if is_dir { Self::read_with_options(&path, excludes, sort_order) } else { Vec::new() };
                 nodes.push(FileNode { path, name, is_dir, children });
             }
         }
-        nodes.sort_by(|a, b| match (a.is_dir, b.is_dir) {
-            (true, false) => std::cmp::Ordering::Less,
-            (false, true) => std::cmp::Ordering::Greater,
-            _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+        nodes.sort_by(|a, b| match sort_order {
+            "mixed" => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+            "filesFirst" => match (a.is_dir, b.is_dir) {
+                (false, true) => std::cmp::Ordering::Less,
+                (true, false) => std::cmp::Ordering::Greater,
+                _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+            },
+            "type" => {
+                let ext_a = a.path.extension().and_then(|s| s.to_str()).unwrap_or("").to_lowercase();
+                let ext_b = b.path.extension().and_then(|s| s.to_str()).unwrap_or("").to_lowercase();
+                match (a.is_dir, b.is_dir) {
+                    (true, false) => std::cmp::Ordering::Less,
+                    (false, true) => std::cmp::Ordering::Greater,
+                    _ => ext_a.cmp(&ext_b).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())),
+                }
+            }
+            _ => match (a.is_dir, b.is_dir) {
+                (true, false) => std::cmp::Ordering::Less,
+                (false, true) => std::cmp::Ordering::Greater,
+                _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+            },
         });
         nodes
     }
@@ -3382,7 +3408,10 @@ impl VSCodeClone {
     }
 
     fn refresh_files(&mut self) {
-        self.tree = FileNode::read(&self.workspace);
+        let ex_str = self.str_setting("files.exclude", ".git, target, node_modules");
+        let excludes: Vec<&str> = ex_str.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
+        let sort_order = self.str_setting("explorer.sortOrder", "default");
+        self.tree = FileNode::read_with_options(&self.workspace, &excludes, &sort_order);
         self.git_status_dirty = true;
     }
 
@@ -13750,11 +13779,13 @@ impl VSCodeClone {
                     }
                 }
                 self.terminal_commands.retain(|entry| verified.iter().any(|v| v.0 == entry.0 && v.2 == entry.2));
-                let terminal_char_w = ui.fonts_mut(|f| f.glyph_width(&editor_mono(), 'm'));
+                let term_font_size = self.num_setting("terminal.integrated.fontSize", 13.0).clamp(9.0, 28.0);
+                let term_cursor_style = self.str_setting("terminal.integrated.cursorStyle", "block");
+                let terminal_char_w = ui.fonts_mut(|f| f.glyph_width(&mono(term_font_size), 'm'));
                 let shell_int = self.custom_setting("terminal.integrated.shellIntegration.enabled", true);
                 let empty_cmds: Vec<(u16, i32, String)> = Vec::new();
                 let cmds_ref = if shell_int { &self.terminal_commands } else { &empty_cmds };
-                paint_terminal_surface(&p, terminal_char_w, &self.terminal_parser, active_terminal_body, self.terminal_focused, cursor_blinking, self.terminal_selection, self.terminal_find_visible.then_some((self.terminal_find_query.as_str(), self.terminal_find_match)), cmds_ref);
+                paint_terminal_surface(&p, terminal_char_w, term_font_size, &term_cursor_style, &self.terminal_parser, active_terminal_body, self.terminal_focused, cursor_blinking, self.terminal_selection, self.terminal_find_visible.then_some((self.terminal_find_query.as_str(), self.terminal_find_match)), cmds_ref);
                 if let Ok(mut parser) = self.terminal_parser.lock() {
                     let saved = parser.screen().scrollback();
                     parser.set_scrollback(usize::MAX / 2);
@@ -13851,6 +13882,8 @@ impl VSCodeClone {
                 }
             }
             if let (Some(other), Some(other_rect)) = (other_index, inactive_terminal_body) {
+                let term_font_size = self.num_setting("terminal.integrated.fontSize", 13.0).clamp(9.0, 28.0);
+                let term_cursor_style = self.str_setting("terminal.integrated.cursorStyle", "block");
                 if let Some(stored) = self.terminal_sessions.get_mut(other).and_then(|stored| stored.as_mut()) {
                     let rows = ((other_rect.height() - 9.0) / row_h).floor().max(1.0) as u16;
                     let cols = ((other_rect.width() - 24.0) / char_w).floor().max(1.0) as u16;
@@ -13861,8 +13894,8 @@ impl VSCodeClone {
                             let _ = master.resize(portable_pty::PtySize { rows, cols, pixel_width: 0, pixel_height: 0 });
                         }
                     }
-                    let inactive_char_w = ui.fonts_mut(|f| f.glyph_width(&editor_mono(), 'm'));
-                    paint_terminal_surface(&p, inactive_char_w, &stored.parser, other_rect, false, cursor_blinking, None, None, &stored.commands);
+                    let inactive_char_w = ui.fonts_mut(|f| f.glyph_width(&mono(term_font_size), 'm'));
+                    paint_terminal_surface(&p, inactive_char_w, term_font_size, &term_cursor_style, &stored.parser, other_rect, false, cursor_blinking, None, None, &stored.commands);
                 }
             }
             let list = Rect::from_min_max(Pos2::new(body.right() - terminal_list_width, body.top()), body.max);

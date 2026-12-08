@@ -2192,6 +2192,8 @@ pub struct VSCodeClone {
     extensions_collapsed: HashSet<String>,
     output_channel: usize,
     output_scroll: f32,
+    diff_inline: bool,
+    diff_hide_unchanged: bool,
     rename_symbol_open: bool,
     editor_cursor_pos: Option<Pos2>,
     rename_symbol_name: String,
@@ -2695,6 +2697,8 @@ impl VSCodeClone {
             extensions_collapsed: HashSet::new(),
             output_channel: 0,
             output_scroll: 0.0,
+            diff_inline: false,
+            diff_hide_unchanged: false,
             rename_symbol_open: false,
             editor_cursor_pos: None,
             rename_symbol_name: String::new(),
@@ -3505,21 +3509,80 @@ impl VSCodeClone {
         let Some(original) = tab.diff_original.clone() else { return; };
         let ext = tab.path.as_ref().and_then(|p| p.extension()).and_then(|e| e.to_str()).unwrap_or("").to_string();
         let current = tab.content.clone();
-        let rows = diff_rows(&original, &current);
+        let all_rows = diff_rows(&original, &current);
         let old_lines: Vec<&str> = original.lines().collect();
         let new_lines: Vec<&str> = current.lines().collect();
         let lh = editor_line_height();
+        let hunk_starts_all: Vec<usize> = all_rows.iter().enumerate().filter_map(|(i, (lo, ro))| {
+            let is_chg = lo.is_none() || ro.is_none();
+            let prev_chg = i > 0 && (all_rows[i - 1].0.is_none() || all_rows[i - 1].1.is_none());
+            if is_chg && !prev_chg { Some(i) } else { None }
+        }).collect();
+
+        // Top 26px Diff Toolbar (VS Code diffEditor actions)
+        let toolbar = Rect::from_min_size(rect.min, Vec2::new(rect.width(), 26.0));
+        p.rect_filled(toolbar, CornerRadius::ZERO, BG());
+        p.line_segment([toolbar.left_bottom(), toolbar.right_bottom()], Stroke::new(1.0, BORDER()));
+        let change_label = if hunk_starts_all.len() == 1 { "1 change".to_string() } else { format!("{} changes", hunk_starts_all.len()) };
+        p.text(toolbar.left_center() + Vec2::new(12.0, 0.0), Align2::LEFT_CENTER, change_label, font(11.0), FG_DIM());
+
+        let mut jump_dir: i32 = 0;
+        let inline_btn = Rect::from_min_size(Pos2::new(toolbar.right() - 296.0, toolbar.top() + 3.0), Vec2::new(88.0, 20.0));
+        if Self::text_button(ui, inline_btn, if self.diff_inline { "Side by Side" } else { "Inline View" }, "diff-toggle-inline", false) {
+            self.diff_inline = !self.diff_inline;
+        }
+        let fold_btn = Rect::from_min_size(Pos2::new(toolbar.right() - 202.0, toolbar.top() + 3.0), Vec2::new(104.0, 20.0));
+        if Self::text_button(ui, fold_btn, if self.diff_hide_unchanged { "Show Unchanged" } else { "Hide Unchanged" }, "diff-toggle-unchanged", false) {
+            self.diff_hide_unchanged = !self.diff_hide_unchanged;
+        }
+        let prev_btn = Rect::from_center_size(Pos2::new(toolbar.right() - 78.0, toolbar.center().y), Vec2::splat(20.0));
+        let next_btn = Rect::from_center_size(Pos2::new(toolbar.right() - 54.0, toolbar.center().y), Vec2::splat(20.0));
+        let revert_btn = Rect::from_center_size(Pos2::new(toolbar.right() - 26.0, toolbar.center().y), Vec2::splat(20.0));
+        if Self::draw_icon_button_sized(ui, prev_btn, icons::ARROW_UP, "diff-prev-hunk", false, 11.5) { jump_dir = -1; }
+        if Self::draw_icon_button_sized(ui, next_btn, icons::ARROW_DOWN, "diff-next-hunk", false, 11.5) { jump_dir = 1; }
+        if Self::draw_icon_button_sized(ui, revert_btn, icons::DISCARD, "diff-revert-all", false, 11.5) {
+            if let Some(tab_mut) = self.tabs.get_mut(self.active_tab) {
+                tab_mut.content = original.clone();
+                if let Some(path) = tab_mut.path.clone() { let _ = fs::write(&path, &original); }
+            }
+            self.notify("Reverted file to HEAD");
+            return;
+        }
+
+        // Build visible display rows (either full or with unchanged runs > 8 collapsed)
+        enum DiffItem { Row(Option<usize>, Option<usize>, usize), Collapsed(usize) }
+        let mut display_rows: Vec<DiffItem> = Vec::with_capacity(all_rows.len());
+        if !self.diff_hide_unchanged {
+            for (i, &(lo, ro)) in all_rows.iter().enumerate() { display_rows.push(DiffItem::Row(lo, ro, i)); }
+        } else {
+            let mut i = 0;
+            while i < all_rows.len() {
+                if all_rows[i].0.is_some() && all_rows[i].1.is_some() {
+                    let start = i;
+                    while i < all_rows.len() && all_rows[i].0.is_some() && all_rows[i].1.is_some() { i += 1; }
+                    let run = i - start;
+                    if run > 8 {
+                        for k in start..(start + 3) { display_rows.push(DiffItem::Row(all_rows[k].0, all_rows[k].1, k)); }
+                        display_rows.push(DiffItem::Collapsed(run - 6));
+                        for k in (i - 3)..i { display_rows.push(DiffItem::Row(all_rows[k].0, all_rows[k].1, k)); }
+                    } else {
+                        for k in start..i { display_rows.push(DiffItem::Row(all_rows[k].0, all_rows[k].1, k)); }
+                    }
+                } else {
+                    display_rows.push(DiffItem::Row(all_rows[i].0, all_rows[i].1, i));
+                    i += 1;
+                }
+            }
+        }
+
+        let body_rect = Rect::from_min_max(Pos2::new(rect.left(), toolbar.bottom()), rect.max);
         let ruler_w = 14.0;
-        let content_rect = Rect::from_min_max(rect.min, Pos2::new((rect.right() - ruler_w).max(rect.left() + 100.0), rect.bottom()));
-        let half = content_rect.width() / 2.0;
-        let mid_x = content_rect.left() + half;
-        let max_scroll = (rows.len() as f32 * lh - content_rect.height() + lh * 2.0).max(0.0);
+        let content_rect = Rect::from_min_max(body_rect.min, Pos2::new((body_rect.right() - ruler_w).max(body_rect.left() + 100.0), body_rect.bottom()));
+        let max_scroll = (display_rows.len() as f32 * lh - content_rect.height() + lh * 2.0).max(0.0);
         let wheel = ui.input(|input| input.smooth_scroll_delta.y);
-        if wheel != 0.0 && rect.contains(ui.input(|i| i.pointer.hover_pos().unwrap_or_default())) {
+        if wheel != 0.0 && body_rect.contains(ui.input(|i| i.pointer.hover_pos().unwrap_or_default())) {
             self.editor_scroll = (self.editor_scroll - wheel).clamp(0.0, max_scroll);
         }
-        // Alt+F5 / Shift+Alt+F5 navigate next/previous diff hunk
-        let mut jump_dir: i32 = 0;
         ui.input(|input| {
             if input.key_pressed(Key::ArrowDown) { self.editor_scroll = (self.editor_scroll + lh).min(max_scroll); }
             if input.key_pressed(Key::ArrowUp) { self.editor_scroll = (self.editor_scroll - lh).max(0.0); }
@@ -3533,16 +3596,16 @@ impl VSCodeClone {
         });
         if jump_dir != 0 {
             let cur_row = (self.editor_scroll / lh).floor().max(0.0) as usize;
-            let hunk_starts: Vec<usize> = rows.iter().enumerate().filter_map(|(i, (lo, ro))| {
-                let is_chg = lo.is_none() || ro.is_none();
-                let prev_chg = i > 0 && (rows[i - 1].0.is_none() || rows[i - 1].1.is_none());
+            let disp_hunks: Vec<usize> = display_rows.iter().enumerate().filter_map(|(i, item)| {
+                let is_chg = matches!(item, DiffItem::Row(None, _, _) | DiffItem::Row(_, None, _));
+                let prev_chg = i > 0 && matches!(display_rows[i - 1], DiffItem::Row(None, _, _) | DiffItem::Row(_, None, _));
                 if is_chg && !prev_chg { Some(i) } else { None }
             }).collect();
-            if !hunk_starts.is_empty() {
+            if !disp_hunks.is_empty() {
                 let target = if jump_dir > 0 {
-                    hunk_starts.iter().copied().find(|&r| r > cur_row + 1).unwrap_or(hunk_starts[0])
+                    disp_hunks.iter().copied().find(|&r| r > cur_row + 1).unwrap_or(disp_hunks[0])
                 } else {
-                    hunk_starts.iter().rev().copied().find(|&r| r + 1 < cur_row).unwrap_or(*hunk_starts.last().unwrap())
+                    disp_hunks.iter().rev().copied().find(|&r| r + 1 < cur_row).unwrap_or(*disp_hunks.last().unwrap())
                 };
                 self.editor_scroll = ((target as f32 * lh) - lh * 2.0).clamp(0.0, max_scroll);
             }
@@ -3553,77 +3616,129 @@ impl VSCodeClone {
         let removed_bg = Color32::from_rgba_unmultiplied(0xff, 0x00, 0x00, 32);
         let added_bg = Color32::from_rgba_unmultiplied(0x9b, 0xb9, 0x55, 32);
         let filler = Color32::from_rgb(0x18, 0x19, 0x1a);
-        let gutter_w = 52.0;
-        let body_top = content_rect.top();
         let char_w = ui.fonts_mut(|f| f.glyph_width(&editor_mono(), 'm'));
-        for side in 0..2 {
-            let pane_left = if side == 0 { content_rect.left() } else { mid_x };
-            let pane = Rect::from_min_max(Pos2::new(pane_left, body_top), Pos2::new(pane_left + half, content_rect.bottom()));
-            let pane_p = ui.painter().with_clip_rect(pane.intersect(ui.clip_rect()));
+
+        if self.diff_inline {
+            // Inline (Unified) diff view
+            let pane_p = ui.painter().with_clip_rect(content_rect.intersect(ui.clip_rect()));
+            let gutter_w = 88.0;
             let mut row_index = first_row;
-            let mut y = body_top - scroll_rem;
-            while y < content_rect.bottom() && row_index < rows.len() {
-                let (lo, ro) = rows[row_index];
-                let line_opt = if side == 0 { lo } else { ro };
-                let lines = if side == 0 { &old_lines } else { &new_lines };
-                let changed = lo.is_none() || ro.is_none();
-                if let Some(li) = line_opt {
-                    if changed {
-                        let bg = if side == 0 { removed_bg } else { added_bg };
-                        pane_p.rect_filled(Rect::from_min_size(Pos2::new(pane.left(), y), Vec2::new(pane.width(), lh)), CornerRadius::ZERO, bg);
-                        let sign = if side == 0 { "-" } else { "+" };
-                        let sign_col = if side == 0 { Color32::from_rgb(0xf4, 0x87, 0x71) } else { Color32::from_rgb(0x73, 0xc9, 0x91) };
-                        pane_p.text(Pos2::new(pane.left() + gutter_w + 1.0, y + lh * 0.5), Align2::CENTER_CENTER, sign, mono(11.0), sign_col);
+            let mut y = content_rect.top() - scroll_rem;
+            while y < content_rect.bottom() && row_index < display_rows.len() {
+                match display_rows[row_index] {
+                    DiffItem::Collapsed(count) => {
+                        let r = Rect::from_min_size(Pos2::new(content_rect.left(), y), Vec2::new(content_rect.width(), lh));
+                        pane_p.rect_filled(r, CornerRadius::ZERO, Color32::from_rgb(0x1e, 0x22, 0x28));
+                        pane_p.text(r.center(), Align2::CENTER_CENTER, format!("↕  {count} unchanged lines hidden (click to show all)"), font(10.5), LINK());
+                        if Self::hover_response(ui, r, &format!("diff-expand-{row_index}")).clicked() { self.diff_hide_unchanged = false; }
                     }
-                    pane_p.text(Pos2::new(pane.left() + gutter_w - 10.0, y + lh * 0.5), Align2::RIGHT_CENTER, format!("{}", li + 1), mono(11.5), FG_DIM());
-                    let text = lines.get(li).copied().unwrap_or("");
-                    if changed {
-                        let counterpart: Option<&str> = if side == 0 {
-                            rows.get(row_index + 1).and_then(|(nlo, nro)| if nlo.is_none() { nro.and_then(|ni| new_lines.get(ni).copied()) } else { None })
-                                .or_else(|| row_index.checked_sub(1).and_then(|pi| rows.get(pi)).and_then(|(plo, pro)| if plo.is_none() { pro.and_then(|ni| new_lines.get(ni).copied()) } else { None }))
-                        } else {
-                            row_index.checked_sub(1).and_then(|pi| rows.get(pi)).and_then(|(plo, pro)| if pro.is_none() { plo.and_then(|ni| old_lines.get(ni).copied()) } else { None })
-                                .or_else(|| rows.get(row_index + 1).and_then(|(nlo, nro)| if nro.is_none() { nlo.and_then(|ni| old_lines.get(ni).copied()) } else { None }))
-                        };
-                        if let Some(other) = counterpart {
-                            let a: Vec<char> = text.chars().collect();
-                            let b: Vec<char> = other.chars().collect();
-                            let mut pre = 0;
-                            while pre < a.len() && pre < b.len() && a[pre] == b[pre] { pre += 1; }
-                            let mut suf = 0;
-                            while suf < a.len() - pre && suf < b.len() - pre && a[a.len() - 1 - suf] == b[b.len() - 1 - suf] { suf += 1; }
-                            let changed_chars = a.len().saturating_sub(pre + suf);
-                            if changed_chars > 0 {
-                                let hx = pane.left() + gutter_w + 10.0 + pre as f32 * char_w;
-                                let hw = changed_chars as f32 * char_w;
-                                let strong = if side == 0 { Color32::from_rgba_unmultiplied(0xff, 0x00, 0x00, 72) } else { Color32::from_rgba_unmultiplied(0x9b, 0xb9, 0x55, 72) };
-                                pane_p.rect_filled(Rect::from_min_size(Pos2::new(hx, y + 1.0), Vec2::new(hw, lh - 2.0)), CornerRadius::same(2), strong);
-                            }
+                    DiffItem::Row(lo, ro, _) => {
+                        let is_del = lo.is_some() && ro.is_none();
+                        let is_add = lo.is_none() && ro.is_some();
+                        if is_del || is_add {
+                            pane_p.rect_filled(Rect::from_min_size(Pos2::new(content_rect.left(), y), Vec2::new(content_rect.width(), lh)), CornerRadius::ZERO, if is_del { removed_bg } else { added_bg });
+                            let sign_col = if is_del { Color32::from_rgb(0xf4, 0x87, 0x71) } else { Color32::from_rgb(0x73, 0xc9, 0x91) };
+                            pane_p.text(Pos2::new(content_rect.left() + gutter_w - 4.0, y + lh * 0.5), Align2::CENTER_CENTER, if is_del { "-" } else { "+" }, mono(11.0), sign_col);
                         }
+                        if let Some(li) = lo { pane_p.text(Pos2::new(content_rect.left() + 36.0, y + lh * 0.5), Align2::RIGHT_CENTER, format!("{}", li + 1), mono(11.0), FG_DIM()); }
+                        if let Some(ri) = ro { pane_p.text(Pos2::new(content_rect.left() + 74.0, y + lh * 0.5), Align2::RIGHT_CENTER, format!("{}", ri + 1), mono(11.0), FG_DIM()); }
+                        let text = if let Some(ri) = ro { new_lines.get(ri).copied().unwrap_or("") } else if let Some(li) = lo { old_lines.get(li).copied().unwrap_or("") } else { "" };
+                        let job = highlight_job(text, &ext);
+                        let galley = ui.fonts_mut(|f| f.layout_job(job));
+                        pane_p.galley(Pos2::new(content_rect.left() + gutter_w + 8.0, y + (lh - galley.size().y) * 0.5), galley, EDITOR_FG());
                     }
-                    let job = highlight_job(text, &ext);
-                    let galley = ui.fonts_mut(|f| f.layout_job(job));
-                    pane_p.galley(Pos2::new(pane.left() + gutter_w + 10.0, y + (lh - galley.size().y) * 0.5), galley, EDITOR_FG());
-                } else {
-                    pane_p.rect_filled(Rect::from_min_size(Pos2::new(pane.left(), y), Vec2::new(pane.width(), lh)), CornerRadius::ZERO, filler);
                 }
                 y += lh;
                 row_index += 1;
             }
+        } else {
+            // Side-by-side diff view
+            let half = content_rect.width() / 2.0;
+            let mid_x = content_rect.left() + half;
+            let gutter_w = 52.0;
+            for side in 0..2 {
+                let pane_left = if side == 0 { content_rect.left() } else { mid_x };
+                let pane = Rect::from_min_max(Pos2::new(pane_left, content_rect.top()), Pos2::new(pane_left + half, content_rect.bottom()));
+                let pane_p = ui.painter().with_clip_rect(pane.intersect(ui.clip_rect()));
+                let mut row_index = first_row;
+                let mut y = content_rect.top() - scroll_rem;
+                while y < content_rect.bottom() && row_index < display_rows.len() {
+                    match display_rows[row_index] {
+                        DiffItem::Collapsed(count) => {
+                            let r = Rect::from_min_size(Pos2::new(pane.left(), y), Vec2::new(pane.width(), lh));
+                            pane_p.rect_filled(r, CornerRadius::ZERO, Color32::from_rgb(0x1e, 0x22, 0x28));
+                            if side == 0 {
+                                pane_p.text(r.left_center() + Vec2::new(14.0, 0.0), Align2::LEFT_CENTER, format!("↕  {count} unchanged lines hidden (click to show)"), font(10.5), LINK());
+                            }
+                            if Self::hover_response(ui, r, &format!("diff-expand-{side}-{row_index}")).clicked() { self.diff_hide_unchanged = false; }
+                        }
+                        DiffItem::Row(lo, ro, orig_i) => {
+                            let line_opt = if side == 0 { lo } else { ro };
+                            let lines = if side == 0 { &old_lines } else { &new_lines };
+                            let changed = lo.is_none() || ro.is_none();
+                            if let Some(li) = line_opt {
+                                if changed {
+                                    let bg = if side == 0 { removed_bg } else { added_bg };
+                                    pane_p.rect_filled(Rect::from_min_size(Pos2::new(pane.left(), y), Vec2::new(pane.width(), lh)), CornerRadius::ZERO, bg);
+                                    let sign = if side == 0 { "-" } else { "+" };
+                                    let sign_col = if side == 0 { Color32::from_rgb(0xf4, 0x87, 0x71) } else { Color32::from_rgb(0x73, 0xc9, 0x91) };
+                                    pane_p.text(Pos2::new(pane.left() + gutter_w + 1.0, y + lh * 0.5), Align2::CENTER_CENTER, sign, mono(11.0), sign_col);
+                                }
+                                pane_p.text(Pos2::new(pane.left() + gutter_w - 10.0, y + lh * 0.5), Align2::RIGHT_CENTER, format!("{}", li + 1), mono(11.5), FG_DIM());
+                                let text = lines.get(li).copied().unwrap_or("");
+                                if changed {
+                                    let counterpart: Option<&str> = if side == 0 {
+                                        all_rows.get(orig_i + 1).and_then(|(nlo, nro)| if nlo.is_none() { nro.and_then(|ni| new_lines.get(ni).copied()) } else { None })
+                                            .or_else(|| orig_i.checked_sub(1).and_then(|pi| all_rows.get(pi)).and_then(|(plo, pro)| if plo.is_none() { pro.and_then(|ni| new_lines.get(ni).copied()) } else { None }))
+                                    } else {
+                                        orig_i.checked_sub(1).and_then(|pi| all_rows.get(pi)).and_then(|(plo, pro)| if pro.is_none() { plo.and_then(|ni| old_lines.get(ni).copied()) } else { None })
+                                            .or_else(|| all_rows.get(orig_i + 1).and_then(|(nlo, nro)| if nro.is_none() { nlo.and_then(|ni| old_lines.get(ni).copied()) } else { None }))
+                                    };
+                                    if let Some(other) = counterpart {
+                                        let a: Vec<char> = text.chars().collect();
+                                        let b: Vec<char> = other.chars().collect();
+                                        let mut pre = 0;
+                                        while pre < a.len() && pre < b.len() && a[pre] == b[pre] { pre += 1; }
+                                        let mut suf = 0;
+                                        while suf < a.len() - pre && suf < b.len() - pre && a[a.len() - 1 - suf] == b[b.len() - 1 - suf] { suf += 1; }
+                                        let changed_chars = a.len().saturating_sub(pre + suf);
+                                        if changed_chars > 0 {
+                                            let hx = pane.left() + gutter_w + 10.0 + pre as f32 * char_w;
+                                            let hw = changed_chars as f32 * char_w;
+                                            let strong = if side == 0 { Color32::from_rgba_unmultiplied(0xff, 0x00, 0x00, 72) } else { Color32::from_rgba_unmultiplied(0x9b, 0xb9, 0x55, 72) };
+                                            pane_p.rect_filled(Rect::from_min_size(Pos2::new(hx, y + 1.0), Vec2::new(hw, lh - 2.0)), CornerRadius::same(2), strong);
+                                        }
+                                    }
+                                }
+                                let job = highlight_job(text, &ext);
+                                let galley = ui.fonts_mut(|f| f.layout_job(job));
+                                pane_p.galley(Pos2::new(pane.left() + gutter_w + 10.0, y + (lh - galley.size().y) * 0.5), galley, EDITOR_FG());
+                            } else {
+                                pane_p.rect_filled(Rect::from_min_size(Pos2::new(pane.left(), y), Vec2::new(pane.width(), lh)), CornerRadius::ZERO, filler);
+                            }
+                        }
+                    }
+                    y += lh;
+                    row_index += 1;
+                }
+            }
+            p.line_segment([Pos2::new(mid_x, body_rect.top()), Pos2::new(mid_x, body_rect.bottom())], Stroke::new(1.0, BORDER()));
         }
-        p.line_segment([Pos2::new(mid_x, rect.top()), Pos2::new(mid_x, rect.bottom())], Stroke::new(1.0, BORDER()));
+
         // Diff overview ruler on right edge
-        let ruler = Rect::from_min_max(Pos2::new(content_rect.right(), rect.top()), rect.max);
+        let ruler = Rect::from_min_max(Pos2::new(content_rect.right(), body_rect.top()), body_rect.max);
         p.rect_filled(ruler, CornerRadius::ZERO, BG());
         p.line_segment([ruler.left_top(), ruler.left_bottom()], Stroke::new(1.0, BORDER()));
-        if !rows.is_empty() {
-            let total = rows.len() as f32;
-            for (i, (lo, ro)) in rows.iter().enumerate() {
-                if lo.is_none() || ro.is_none() {
-                    let ry = ruler.top() + (i as f32 / total) * ruler.height();
-                    let rh = (ruler.height() / total).clamp(2.0, 6.0);
-                    let col = if ro.is_none() { Color32::from_rgb(0xf4, 0x87, 0x71) } else { Color32::from_rgb(0x73, 0xc9, 0x91) };
-                    p.rect_filled(Rect::from_min_size(Pos2::new(ruler.left() + 3.0, ry), Vec2::new(ruler.width() - 6.0, rh)), CornerRadius::ZERO, col);
+        if !display_rows.is_empty() {
+            let total = display_rows.len() as f32;
+            for (i, item) in display_rows.iter().enumerate() {
+                if let DiffItem::Row(lo, ro, _) = item {
+                    if lo.is_none() || ro.is_none() {
+                        let ry = ruler.top() + (i as f32 / total) * ruler.height();
+                        let rh = (ruler.height() / total).clamp(2.0, 6.0);
+                        let col = if ro.is_none() { Color32::from_rgb(0xf4, 0x87, 0x71) } else { Color32::from_rgb(0x73, 0xc9, 0x91) };
+                        p.rect_filled(Rect::from_min_size(Pos2::new(ruler.left() + 3.0, ry), Vec2::new(ruler.width() - 6.0, rh)), CornerRadius::ZERO, col);
+                    }
                 }
             }
             let ruler_resp = Self::hover_response(ui, ruler, "diff-overview-ruler");
@@ -9308,6 +9423,69 @@ impl VSCodeClone {
         if cursor_line < line_count {
             let y = rect.top() + cursor_visual_line as f32 * editor_line_height() - self.editor_scroll;
             p.rect_filled(Rect::from_min_size(Pos2::new(text_left + 5.0, y), Vec2::new(rect.right() - text_left - 5.0, editor_line_height())), CornerRadius::ZERO, LINE_HIGHLIGHT());
+        }
+        // Inline Git Merge Conflict decorations & Accept Current / Incoming / Both actions
+        if let Some(tab_content) = self.tabs.get(self.active_tab).map(|t| t.content.clone()) {
+            let lines_mc: Vec<&str> = tab_content.lines().collect();
+            let mut conflicts: Vec<(usize, usize, usize)> = Vec::new();
+            let mut ci = 0;
+            while ci < lines_mc.len() {
+                if lines_mc[ci].starts_with("<<<<<<<") {
+                    if let Some(sep_off) = lines_mc[ci + 1..].iter().position(|l| l.starts_with("=======")) {
+                        let sep = ci + 1 + sep_off;
+                        if let Some(end_off) = lines_mc[sep + 1..].iter().position(|l| l.starts_with(">>>>>>>")) {
+                            let end = sep + 1 + end_off;
+                            conflicts.push((ci, sep, end));
+                            ci = end + 1;
+                            continue;
+                        }
+                    }
+                }
+                ci += 1;
+            }
+            let mut resolve_action: Option<(usize, usize, usize, u8)> = None;
+            let lh_mc = editor_line_height();
+            for &(start, sep, end) in &conflicts {
+                for line_i in start..=end {
+                    let y = rect.top() + line_i as f32 * lh_mc - self.editor_scroll;
+                    if y + lh_mc < rect.top() || y > rect.bottom() { continue; }
+                    let bg = if line_i == start { Color32::from_rgba_unmultiplied(64, 200, 174, 88) }
+                        else if line_i < sep { Color32::from_rgba_unmultiplied(64, 200, 174, 34) }
+                        else if line_i == sep { Color32::from_rgba_unmultiplied(128, 128, 128, 40) }
+                        else if line_i < end { Color32::from_rgba_unmultiplied(64, 166, 255, 34) }
+                        else { Color32::from_rgba_unmultiplied(64, 166, 255, 88) };
+                    p.rect_filled(Rect::from_min_size(Pos2::new(text_left + 5.0, y), Vec2::new(rect.right() - text_left - 5.0, lh_mc)), CornerRadius::ZERO, bg);
+                }
+                let action_y = rect.top() + start as f32 * lh_mc - self.editor_scroll;
+                if action_y + lh_mc >= rect.top() && action_y <= rect.bottom() {
+                    let actions = [("Accept Current", 0u8, 92.0), ("Accept Incoming", 1u8, 98.0), ("Accept Both", 2u8, 76.0)];
+                    let mut ax = (rect.right() - 390.0).max(text_left + 180.0);
+                    for (label, mode, w) in actions {
+                        let ar = Rect::from_min_size(Pos2::new(ax, action_y + 1.0), Vec2::new(w, lh_mc - 2.0));
+                        let aresp = Self::hover_response(ui, ar, &format!("mc-{start}-{mode}"));
+                        p.rect_filled(ar, CornerRadius::same(3), if aresp.hovered() { ACTIVE() } else { PANEL_ALT() });
+                        p.text(ar.center(), Align2::CENTER_CENTER, label, font(10.0), LINK());
+                        if aresp.clicked() { resolve_action = Some((start, sep, end, mode)); }
+                        ax += w + 6.0;
+                    }
+                }
+            }
+            if let Some((start, sep, end, mode)) = resolve_action {
+                let mut new_lines: Vec<String> = Vec::new();
+                for l in &lines_mc[..start] { new_lines.push((*l).to_string()); }
+                match mode {
+                    0 => for l in &lines_mc[start + 1..sep] { new_lines.push((*l).to_string()); },
+                    1 => for l in &lines_mc[sep + 1..end] { new_lines.push((*l).to_string()); },
+                    _ => {
+                        for l in &lines_mc[start + 1..sep] { new_lines.push((*l).to_string()); }
+                        for l in &lines_mc[sep + 1..end] { new_lines.push((*l).to_string()); }
+                    }
+                }
+                for l in &lines_mc[end + 1..] { new_lines.push((*l).to_string()); }
+                if let Some(tab_mut) = self.tabs.get_mut(self.active_tab) {
+                    tab_mut.content = new_lines.join("\n");
+                }
+            }
         }
         let first_line = (self.editor_scroll / editor_line_height()).floor().max(0.0) as usize;
         let inlay_path = self.tabs.get(self.active_tab).and_then(|tab| tab.path.clone()).filter(|path| path_lsp_language(path).is_some());

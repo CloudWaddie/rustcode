@@ -1882,16 +1882,35 @@ fn glob_pattern_match(patterns: &str, path: &str) -> bool {
     })
 }
 
-fn collect_rows(nodes: &[FileNode], expanded: &HashSet<PathBuf>, depth: usize, out: &mut Vec<Row>) {
+fn collect_rows(nodes: &[FileNode], expanded: &HashSet<PathBuf>, depth: usize, compact: bool, out: &mut Vec<Row>) {
     for node in nodes {
-        out.push(Row {
-            path: node.path.clone(),
-            name: node.name.clone(),
-            is_dir: node.is_dir,
-            depth,
-        });
-        if node.is_dir && expanded.contains(&node.path) {
-            collect_rows(&node.children, expanded, depth + 1, out);
+        if compact && node.is_dir {
+            let mut cur = node;
+            let mut combined = node.name.clone();
+            while cur.is_dir && cur.children.len() == 1 && cur.children[0].is_dir {
+                cur = &cur.children[0];
+                combined.push('/');
+                combined.push_str(&cur.name);
+            }
+            out.push(Row {
+                path: cur.path.clone(),
+                name: combined,
+                is_dir: true,
+                depth,
+            });
+            if expanded.contains(&cur.path) {
+                collect_rows(&cur.children, expanded, depth + 1, compact, out);
+            }
+        } else {
+            out.push(Row {
+                path: node.path.clone(),
+                name: node.name.clone(),
+                is_dir: node.is_dir,
+                depth,
+            });
+            if node.is_dir && expanded.contains(&node.path) {
+                collect_rows(&node.children, expanded, depth + 1, compact, out);
+            }
         }
     }
 }
@@ -2984,6 +3003,19 @@ impl VSCodeClone {
             lsp_selection_apply: None,
         };
         app.load_user_settings();
+        if app.tabs.len() == 1 && app.tabs[0].welcome {
+            match app.str_setting("workbench.startupEditor", "welcomePage").as_str() {
+                "none" => { app.tabs.clear(); app.active_tab = 0; }
+                "readme" => {
+                    let readme = app.workspace.join("README.md");
+                    if readme.is_file() {
+                        app.tabs.clear();
+                        app.open_file(readme);
+                    }
+                }
+                _ => {}
+            }
+        }
         if app.extension_installed.get("rust-lang.rust-analyzer") == Some(&false) {
             app.lsp_startup = None;
         }
@@ -7547,8 +7579,9 @@ impl VSCodeClone {
             git_badges.insert(path_text.to_string(), (badge, color));
         }
         let mut rows = Vec::new();
+        let compact_folders = self.custom_setting("explorer.compactFolders", true);
         if self.expanded.contains(&self.workspace) {
-            collect_rows(&self.tree, &self.expanded, 0, &mut rows);
+            collect_rows(&self.tree, &self.expanded, 0, compact_folders, &mut rows);
         }
         let row_h = 22.0;
         let mut y = section_y + 22.0;
@@ -10809,6 +10842,20 @@ impl VSCodeClone {
                             if ch == ' ' { p.circle_filled(Pos2::new(x, y), 0.8, Color32::from_rgb(0x4b, 0x4d, 0x4e)); }
                             else { p.line_segment([Pos2::new(x - 3.0, y), Pos2::new(x + 3.0, y)], Stroke::new(1.0, Color32::from_rgb(0x4b, 0x4d, 0x4e))); }
                         }
+                    }
+                }
+                if self.custom_setting("editor.codeLens", true) {
+                    let trimmed = text.trim();
+                    let lens_label = if trimmed == "#[test]" || trimmed.starts_with("def test_") {
+                        Some("▶ Run Test")
+                    } else if trimmed.starts_with("fn main(") {
+                        Some("▶ Run")
+                    } else {
+                        None
+                    };
+                    if let Some(lbl) = lens_label {
+                        let lx = (text_left + (text.chars().count() as f32 + 2.0) * indent_char_w).min(rect.right() - 180.0);
+                        p.text(Pos2::new(lx, y), Align2::LEFT_CENTER, lbl, font(10.5), Color32::from_rgb(0x99, 0x99, 0x99));
                     }
                 }
                 if self.custom_setting("editor.renderControlCharacters", false) {

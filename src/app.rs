@@ -2194,6 +2194,8 @@ pub struct VSCodeClone {
     output_scroll: f32,
     diff_inline: bool,
     diff_hide_unchanged: bool,
+    snippet_tab_stops: Vec<(usize, usize)>,
+    snippet_tab_index: usize,
     rename_symbol_open: bool,
     editor_cursor_pos: Option<Pos2>,
     rename_symbol_name: String,
@@ -2243,6 +2245,81 @@ pub struct VSCodeClone {
     lsp_selection_request: Option<(u64, PathBuf, bool)>,
     lsp_selection_ranges: Vec<(usize, usize)>,
     lsp_selection_apply: Option<bool>,
+}
+
+fn expand_textmate_snippet(template: &str, filename: &str) -> (String, Vec<(usize, usize)>) {
+    let base = std::path::Path::new(filename).file_stem().and_then(|s| s.to_str()).unwrap_or(filename);
+    let expanded = template
+        .replace("$TM_FILENAME_BASE", base)
+        .replace("$TM_FILENAME", filename)
+        .replace("${TM_FILENAME_BASE}", base)
+        .replace("${TM_FILENAME}", filename)
+        .replace("$CURRENT_YEAR", "2026");
+    let mut out = String::new();
+    let mut stops: Vec<(usize, usize, usize)> = Vec::new();
+    let chars: Vec<char> = expanded.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '$' && i + 1 < chars.len() {
+            if chars[i + 1] == '{' {
+                if let Some(close_rel) = chars[i + 2..].iter().position(|&c| c == '}') {
+                    let inner: String = chars[i + 2..i + 2 + close_rel].iter().collect();
+                    let start = out.chars().count();
+                    if let Some((num_s, rest)) = inner.split_once(':') {
+                        if let Ok(n) = num_s.parse::<usize>() {
+                            out.push_str(rest);
+                            let end = out.chars().count();
+                            stops.push((n, start, end));
+                            i += 3 + close_rel;
+                            continue;
+                        }
+                    } else if let Some((num_s, rest)) = inner.split_once('|') {
+                        if let Ok(n) = num_s.parse::<usize>() {
+                            let first_choice = rest.trim_end_matches('|').split(',').next().unwrap_or("");
+                            out.push_str(first_choice);
+                            let end = out.chars().count();
+                            stops.push((n, start, end));
+                            i += 3 + close_rel;
+                            continue;
+                        }
+                    }
+                }
+            } else if chars[i + 1].is_ascii_digit() {
+                let mut j = i + 1;
+                while j < chars.len() && chars[j].is_ascii_digit() { j += 1; }
+                let num_s: String = chars[i + 1..j].iter().collect();
+                if let Ok(n) = num_s.parse::<usize>() {
+                    let pos = out.chars().count();
+                    stops.push((n, pos, pos));
+                    i = j;
+                    continue;
+                }
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    stops.sort_by_key(|(n, _, _)| if *n == 0 { usize::MAX } else { *n });
+    let ranges = stops.into_iter().map(|(_, s, e)| (s, e)).collect();
+    (out, ranges)
+}
+
+fn sync_linked_html_tag(line: &str, old_line: &str) -> Option<String> {
+    let extract_open = |s: &str| -> Option<String> {
+        let lt = s.find('<')?;
+        let rest = &s[lt + 1..];
+        if rest.starts_with('/') || rest.starts_with('!') { return None; }
+        let name: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect();
+        if name.is_empty() { None } else { Some(name) }
+    };
+    let old_tag = extract_open(old_line)?;
+    let new_tag = extract_open(line)?;
+    if old_tag == new_tag { return None; }
+    let old_close = format!("</{old_tag}>");
+    if line.contains(&old_close) {
+        return Some(line.replacen(&old_close, &format!("</{new_tag}>"), 1));
+    }
+    None
 }
 
 fn strip_jsonc(text: &str) -> String {
@@ -2699,6 +2776,8 @@ impl VSCodeClone {
             output_scroll: 0.0,
             diff_inline: false,
             diff_hide_unchanged: false,
+            snippet_tab_stops: Vec::new(),
+            snippet_tab_index: 0,
             rename_symbol_open: false,
             editor_cursor_pos: None,
             rename_symbol_name: String::new(),
@@ -9633,6 +9712,35 @@ impl VSCodeClone {
             let Some(line) = visible_editor_lines.get(visual_index).copied() else { break; };
             let y = rect.top() + visual_line as f32 * editor_line_height() - line_scroll_remainder + editor_line_height() * 0.5;
             let active = line == cursor_line;
+            // Unicode Highlighter (VS Code unicodeHighlighter contrib): highlight invisible/ambiguous chars
+            if let Some(line_str) = editor_lines.get(line) {
+                for (col_idx, ch) in line_str.chars().enumerate() {
+                    let suspicious = matches!(ch,
+                        '\u{00A0}' | '\u{1680}' | '\u{2000}'..='\u{200F}' | '\u{2028}'..='\u{202F}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}' | '\u{3000}'
+                    );
+                    if suspicious {
+                        let ux = text_rect.left() + col_idx as f32 * indent_char_w;
+                        let ur = Rect::from_min_size(Pos2::new(ux, y - editor_line_height() * 0.5 + 1.0), Vec2::new(indent_char_w.max(6.0), editor_line_height() - 2.0));
+                        p.rect_filled(ur, CornerRadius::same(1), Color32::from_rgba_unmultiplied(0xd7, 0xba, 0x7d, 42));
+                        p.rect_stroke(ur, CornerRadius::same(1), Stroke::new(1.0, Color32::from_rgb(0xd7, 0xba, 0x7d)), StrokeKind::Inside);
+                    }
+                }
+                // Debug inline variable values on paused line (VS Code debug.inlineValues)
+                if Some(line) == debug_line && !self.debug_variables.is_empty() {
+                    let inline_vals: Vec<String> = self.debug_variables.iter()
+                        .filter(|(k, _)| line_str.contains(k.as_str()))
+                        .take(4)
+                        .map(|(k, v)| format!("{k} = {}", v.chars().take(24).collect::<String>()))
+                        .collect();
+                    if !inline_vals.is_empty() {
+                        let end_x = text_rect.left() + (line_str.chars().count() as f32 + 2.0) * indent_char_w;
+                        let label = inline_vals.join(", ");
+                        let pill = Rect::from_min_size(Pos2::new(end_x, y - 8.0), Vec2::new((label.len() as f32 * 6.5 + 10.0).min(280.0), 16.0));
+                        p.rect_filled(pill, CornerRadius::same(3), Color32::from_rgba_unmultiplied(0x2d, 0x3b, 0x45, 190));
+                        p.text(pill.left_center() + Vec2::new(5.0, 0.0), Align2::LEFT_CENTER, label, mono(10.5), Color32::from_rgb(0x9c, 0xdc, 0xfe));
+                    }
+                }
+            }
             let gutter_hit = Rect::from_min_size(Pos2::new(rect.left(), y - editor_line_height() * 0.5), Vec2::new(24.0, editor_line_height()));
             let gutter_response = ui.interact(gutter_hit, ui.id().with(("breakpoint", line)), Sense::click());
             if gutter_response.clicked() && active_file.is_some() { toggle_breakpoint = Some(line + 1); }

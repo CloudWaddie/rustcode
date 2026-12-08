@@ -2125,6 +2125,10 @@ pub struct VSCodeClone {
     debug_function: String,
     debug_frames: Vec<(usize, String, Option<PathBuf>, usize)>,
     debug_variables: Vec<(String, String)>,
+    debug_var_refs: HashMap<String, u64>,
+    debug_expanded_vars: HashSet<u64>,
+    debug_var_children: HashMap<u64, Vec<(String, String)>>,
+    debug_var_child_requests: HashMap<u64, u64>,
     debug_stack_request: Option<u64>,
     debug_variables_request: Option<u64>,
     debug_eval_requests: HashMap<u64, String>,
@@ -2765,6 +2769,10 @@ impl VSCodeClone {
             debug_function: String::new(),
             debug_frames: Vec::new(),
             debug_variables: Vec::new(),
+            debug_var_refs: HashMap::new(),
+            debug_expanded_vars: HashSet::new(),
+            debug_var_children: HashMap::new(),
+            debug_var_child_requests: HashMap::new(),
             debug_stack_request: None,
             debug_variables_request: None,
             debug_eval_requests: HashMap::new(),
@@ -6810,6 +6818,10 @@ impl VSCodeClone {
         self.debug_function.clear();
         self.debug_frames.clear();
         self.debug_variables.clear();
+        self.debug_var_refs.clear();
+        self.debug_expanded_vars.clear();
+        self.debug_var_children.clear();
+        self.debug_var_child_requests.clear();
         self.debug_stack_request = None;
         self.debug_variables_request = None;
         self.debug_eval_requests.clear();
@@ -6954,12 +6966,20 @@ impl VSCodeClone {
                         }
                         "variables" => {
                             let mut variables = Vec::new();
+                            let mut refs = HashMap::new();
                             for variable in message.get("body").and_then(|body| body.get("variables")).and_then(serde_json::Value::as_array).into_iter().flatten().take(100) {
                                 let name = variable.get("name").and_then(serde_json::Value::as_str).unwrap_or_default().to_string();
                                 let value = variable.get("value").and_then(serde_json::Value::as_str).unwrap_or_default().to_string();
+                                let vref = variable.get("variablesReference").and_then(serde_json::Value::as_u64).unwrap_or(0);
+                                if vref > 0 { refs.insert(name.clone(), vref); }
                                 variables.push((name, value));
                             }
-                            self.debug_variables = variables;
+                            if let Some(parent_ref) = self.debug_var_child_requests.remove(&request_seq) {
+                                self.debug_var_children.insert(parent_ref, variables);
+                            } else {
+                                self.debug_variables = variables;
+                                self.debug_var_refs = refs;
+                            }
                         }
                         "evaluate" => {
                             if let Some(result) = message.get("body").and_then(|body| body.get("result")).and_then(serde_json::Value::as_str) {
@@ -7371,10 +7391,38 @@ impl VSCodeClone {
                             p.text(Pos2::new(rect.left() + 34.0, y + 1.0), Align2::LEFT_CENTER, if self.debug_stopped { "No variables in scope" } else { "Variables are available when paused" }, font(10.5), FG_DIM());
                             y += 21.0;
                         } else {
-                            for (name, value) in self.debug_variables.iter().take(10) {
+                            let mut toggle_ref: Option<u64> = None;
+                            for (idx, (name, value)) in self.debug_variables.iter().take(14).enumerate() {
+                                let vref = self.debug_var_refs.get(name).copied().unwrap_or(0);
+                                let row_r = Rect::from_min_size(Pos2::new(rect.left() + 14.0, y - 9.0), Vec2::new(rect.width() - 24.0, 20.0));
+                                if vref > 0 {
+                                    let is_open = self.debug_expanded_vars.contains(&vref);
+                                    p.text(Pos2::new(rect.left() + 20.0, y + 1.0), Align2::LEFT_CENTER, if is_open { "▾" } else { "▸" }, font(10.0), FG_DIM());
+                                    if ui.interact(row_r, ui.scope_id().with(("dbg-var", idx, vref)), Sense::click()).clicked() {
+                                        toggle_ref = Some(vref);
+                                    }
+                                }
                                 p.text(Pos2::new(rect.left() + 34.0, y + 1.0), Align2::LEFT_CENTER, name, font(11.0), FG());
                                 p.text(Pos2::new(rect.right() - 18.0, y + 1.0), Align2::RIGHT_CENTER, value.chars().take(22).collect::<String>(), mono(10.5), FG_DIM());
                                 y += 20.0;
+                                if vref > 0 && self.debug_expanded_vars.contains(&vref) {
+                                    if let Some(children) = self.debug_var_children.get(&vref) {
+                                        for (cname, cval) in children.iter().take(12) {
+                                            p.text(Pos2::new(rect.left() + 48.0, y + 1.0), Align2::LEFT_CENTER, cname, font(10.5), FG_DIM());
+                                            p.text(Pos2::new(rect.right() - 18.0, y + 1.0), Align2::RIGHT_CENTER, cval.chars().take(18).collect::<String>(), mono(10.0), FG_DIM());
+                                            y += 18.0;
+                                        }
+                                    }
+                                }
+                            }
+                            if let Some(vref) = toggle_ref {
+                                if !self.debug_expanded_vars.remove(&vref) {
+                                    self.debug_expanded_vars.insert(vref);
+                                    if let Some(client) = &mut self.dap_client {
+                                        let seq = client.variables(vref);
+                                        self.debug_var_child_requests.insert(seq, vref);
+                                    }
+                                }
                             }
                         }
                     }
@@ -18689,6 +18737,12 @@ impl VSCodeClone {
             ("View: Split Editor Down", "split-editor-down"),
             ("View: Split Editor Right", "split-editor-right"),
             ("View: Toggle Editor Group Layout (Vertical/Horizontal)", "toggle-editor-layout"),
+            ("Git: Rebase Current Branch onto main", "git-rebase-main"),
+            ("Git: Abort Rebase", "git-rebase-abort"),
+            ("Git: Continue Rebase", "git-rebase-continue"),
+            ("Git: Cherry-Pick Previous Commit (HEAD~1)", "git-cherry-pick"),
+            ("Git: Update Submodules (--init --recursive)", "git-submodule-update"),
+            ("Git: Show Commit Graph (git log --graph)", "git-log-graph"),
                 ("Developer: Show Logs...", "show-logs"),
                 ("Search Editor: Open New Search Editor", "search-editor"),
                 ("Bookmarks: Toggle", "bookmark-toggle"),
@@ -19225,6 +19279,42 @@ impl VSCodeClone {
                     self.editor_split = true;
                     self.editor_split_horizontal = !self.editor_split_horizontal;
                     self.notify(if self.editor_split_horizontal { "Editor Group Layout: Horizontal (Top/Bottom)" } else { "Editor Group Layout: Vertical (Side-by-Side)" });
+                }
+                "git-rebase-main" => {
+                    let out = crate::quiet_command("git").args(["rebase", "main"]).current_dir(&self.workspace).output();
+                    let ok = out.as_ref().is_ok_and(|o| o.status.success());
+                    self.notify(if ok { "Rebased current branch onto main" } else { "Git rebase onto main had conflicts or failed — check Source Control" });
+                }
+                "git-rebase-abort" => {
+                    let _ = crate::quiet_command("git").args(["rebase", "--abort"]).current_dir(&self.workspace).output();
+                    self.notify("Git rebase aborted");
+                }
+                "git-rebase-continue" => {
+                    let _ = crate::quiet_command("git").args(["rebase", "--continue"]).current_dir(&self.workspace).output();
+                    self.notify("Git rebase continued");
+                }
+                "git-cherry-pick" => {
+                    let out = crate::quiet_command("git").args(["cherry-pick", "HEAD~1"]).current_dir(&self.workspace).output();
+                    let ok = out.as_ref().is_ok_and(|o| o.status.success());
+                    self.notify(if ok { "Cherry-picked HEAD~1" } else { "Git cherry-pick failed or conflicted" });
+                }
+                "git-submodule-update" => {
+                    let _ = crate::quiet_command("git").args(["submodule", "update", "--init", "--recursive"]).current_dir(&self.workspace).output();
+                    self.notify("Updated Git submodules (--init --recursive)");
+                }
+                "git-log-graph" => {
+                    let txt = crate::quiet_command("git")
+                        .args(["log", "--graph", "--oneline", "--decorate", "-n", "60"])
+                        .current_dir(&self.workspace)
+                        .output()
+                        .ok()
+                        .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+                        .unwrap_or_else(|| "No Git history found.".into());
+                    let mut tab = EditorTab::untitled(self.tabs.len() + 1);
+                    tab.title = "Git Commit Graph".into();
+                    tab.content = txt;
+                    self.tabs.push(tab);
+                    self.active_tab = self.tabs.len() - 1;
                 }
                 "show-logs" => {
                     self.panel_visible = true;

@@ -2314,6 +2314,8 @@ pub struct VSCodeClone {
     settings_scope_workspace: bool,
     settings_open_dropdown: Option<String>,
     mcp_manager: crate::mcp::McpManager,
+    editor_split_horizontal: bool,
+    editor_split_ratio: f32,
     rename_symbol_open: bool,
     editor_cursor_pos: Option<Pos2>,
     rename_symbol_name: String,
@@ -2954,6 +2956,8 @@ impl VSCodeClone {
             settings_scope_workspace: false,
             settings_open_dropdown: None,
             mcp_manager: crate::mcp::McpManager::new(),
+            editor_split_horizontal: false,
+            editor_split_ratio: 0.5,
             rename_symbol_open: false,
             editor_cursor_pos: None,
             rename_symbol_name: String::new(),
@@ -6264,22 +6268,46 @@ impl VSCodeClone {
             ui.painter().line_segment([editor_rect.right_top(), editor_rect.right_bottom()], Stroke::new(1.0, BORDER()));
         }
         if self.editor_split {
-            let left = Rect::from_min_max(editor_rect.min, Pos2::new(editor_rect.left() + editor_rect.width() * 0.5, editor_rect.bottom()));
-            let right = Rect::from_min_max(Pos2::new(left.right(), editor_rect.top()), editor_rect.max);
+            let ratio = self.editor_split_ratio.clamp(0.15, 0.85);
+            let (first_rect, second_rect, sash_rect, sep_a, sep_b) = if self.editor_split_horizontal {
+                let split_y = editor_rect.top() + editor_rect.height() * ratio;
+                let top = Rect::from_min_max(editor_rect.min, Pos2::new(editor_rect.right(), split_y));
+                let bot = Rect::from_min_max(Pos2::new(editor_rect.left(), split_y), editor_rect.max);
+                let sash = Rect::from_min_max(Pos2::new(editor_rect.left(), split_y - 3.0), Pos2::new(editor_rect.right(), split_y + 3.0));
+                (top, bot, sash, Pos2::new(editor_rect.left(), split_y), Pos2::new(editor_rect.right(), split_y))
+            } else {
+                let split_x = editor_rect.left() + editor_rect.width() * ratio;
+                let left = Rect::from_min_max(editor_rect.min, Pos2::new(split_x, editor_rect.bottom()));
+                let right = Rect::from_min_max(Pos2::new(split_x, editor_rect.top()), editor_rect.max);
+                let sash = Rect::from_min_max(Pos2::new(split_x - 3.0, editor_rect.top()), Pos2::new(split_x + 3.0, editor_rect.bottom()));
+                (left, right, sash, Pos2::new(split_x, editor_rect.top()), Pos2::new(split_x, editor_rect.bottom()))
+            };
+            let sash_resp = ui.interact(sash_rect, ui.scope_id().with("editor-split-sash"), Sense::drag());
+            if sash_resp.hovered() || sash_resp.dragged() {
+                ui.ctx().set_cursor_icon(if self.editor_split_horizontal { egui::CursorIcon::ResizeVertical } else { egui::CursorIcon::ResizeHorizontal });
+            }
+            if sash_resp.dragged() {
+                let delta = sash_resp.drag_delta();
+                if self.editor_split_horizontal && editor_rect.height() > 1.0 {
+                    self.editor_split_ratio = (ratio + delta.y / editor_rect.height()).clamp(0.15, 0.85);
+                } else if !self.editor_split_horizontal && editor_rect.width() > 1.0 {
+                    self.editor_split_ratio = (ratio + delta.x / editor_rect.width()).clamp(0.15, 0.85);
+                }
+            }
             let focus_right = self.focused_editor_group == 1;
             if focus_right {
                 self.swap_editor_groups();
-                ui.push_id("editor-left", |ui| self.draw_editor_group(ui, left, 0));
+                ui.push_id("editor-left", |ui| self.draw_editor_group(ui, first_rect, 0));
                 self.swap_editor_groups();
             } else {
-                ui.push_id("editor-left", |ui| self.draw_editor_group(ui, left, 0));
+                ui.push_id("editor-left", |ui| self.draw_editor_group(ui, first_rect, 0));
             }
-            ui.painter().line_segment([left.right_top(), left.right_bottom()], Stroke::new(1.0, BORDER()));
+            ui.painter().line_segment([sep_a, sep_b], Stroke::new(1.0, if sash_resp.hovered() || sash_resp.dragged() { ACCENT() } else { BORDER() }));
             if focus_right {
-                ui.push_id("editor-right", |ui| self.draw_editor_group(ui, right, 1));
+                ui.push_id("editor-right", |ui| self.draw_editor_group(ui, second_rect, 1));
             } else {
                 self.swap_editor_groups();
-                ui.push_id("editor-right", |ui| self.draw_editor_group(ui, right, 1));
+                ui.push_id("editor-right", |ui| self.draw_editor_group(ui, second_rect, 1));
                 self.swap_editor_groups();
             }
         } else {
@@ -18565,6 +18593,9 @@ impl VSCodeClone {
                 ("Interactive Window: Create Interactive Window", "interactive-window"),
                 ("Welcome: Open Walkthrough...", "open-walkthrough"),
                 ("View: Toggle Locked Scrolling Across Editors", "toggle-scroll-lock"),
+            ("View: Split Editor Down", "split-editor-down"),
+            ("View: Split Editor Right", "split-editor-right"),
+            ("View: Toggle Editor Group Layout (Vertical/Horizontal)", "toggle-editor-layout"),
                 ("Developer: Show Logs...", "show-logs"),
                 ("Search Editor: Open New Search Editor", "search-editor"),
                 ("Bookmarks: Toggle", "bookmark-toggle"),

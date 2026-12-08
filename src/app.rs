@@ -6839,10 +6839,17 @@ impl VSCodeClone {
         }
     }
 
+    fn collect_tree_files(nodes: &[FileNode], out: &mut Vec<PathBuf>) {
+        for n in nodes {
+            if n.is_dir { Self::collect_tree_files(&n.children, out); } else { out.push(n.path.clone()); }
+        }
+    }
+
     fn discover_workspace_tests(&mut self) {
         self.test_items.clear();
         self.tests_discovered = true;
-        let files: Vec<PathBuf> = self.tree.iter().filter(|f| !f.is_dir).map(|f| f.path.clone()).collect();
+        let mut files = Vec::new();
+        Self::collect_tree_files(&self.tree, &mut files);
         for path in files.into_iter().take(150) {
             let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
             if !matches!(ext, "rs" | "py" | "ts" | "tsx" | "js" | "jsx") { continue; }
@@ -16055,7 +16062,8 @@ impl VSCodeClone {
         self.hierarchy_items.clear();
         let sym = self.hierarchy_symbol.clone();
         if sym.is_empty() { return; }
-        let mut files: Vec<PathBuf> = self.tree.iter().filter(|f| !f.is_dir).map(|f| f.path.clone()).collect();
+        let mut files = Vec::new();
+        Self::collect_tree_files(&self.tree, &mut files);
         if files.is_empty() {
             if let Some(p) = self.tabs.get(self.active_tab).and_then(|t| t.path.clone()) { files.push(p); }
         }

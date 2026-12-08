@@ -5615,11 +5615,12 @@ impl VSCodeClone {
     fn text_button(ui: &mut Ui, rect: Rect, label: &str, salt: &str, primary: bool) -> bool {
         let response = Self::hover_response(ui, rect, salt);
         let t = ui.ctx().animate_bool(response.id, response.hovered());
-        let fill = if primary { mix(BUTTON(), BUTTON_HOVER(), t) } else { mix(PANEL_ALT(), HOVER(), t) };
-        ui.painter().rect_filled(rect, CornerRadius::same(3), fill);
-        if !primary {
-            ui.painter().rect_stroke(rect, CornerRadius::same(3), Stroke::new(1.0, INPUT_BORDER()), StrokeKind::Inside);
-        }
+        let sec_bg = Color32::from_rgb(0x31, 0x32, 0x33);
+        let sec_hover = Color32::from_rgb(0x3e, 0x3f, 0x41);
+        let fill = if primary { mix(BUTTON(), BUTTON_HOVER(), t) } else { mix(sec_bg, sec_hover, t) };
+        ui.painter().rect_filled(rect, CornerRadius::same(4), fill);
+        let border = if primary { Color32::from_rgba_unmultiplied(255, 255, 255, 26) } else { Color32::from_rgb(0x45, 0x46, 0x48) };
+        ui.painter().rect_stroke(rect, CornerRadius::same(4), Stroke::new(1.0, border), StrokeKind::Inside);
         ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, font(11.5), if primary { Color32::WHITE } else { FG() });
         response.clicked()
     }
@@ -13879,21 +13880,30 @@ impl VSCodeClone {
 
         if self.copilot_settings_open {
             let sp = ui.painter().with_clip_rect(msg_area);
-            let mut y = msg_area.top() + 8.0;
-            sp.text(Pos2::new(msg_area.left() + 8.0, y), Align2::LEFT_TOP, "Configure Copilot / AI Model", bold(12.0), FG());
+            let inner_l = msg_area.left() + 8.0;
+            let inner_w = (msg_area.width() - 16.0).max(160.0);
+            let mut y = msg_area.top() + 10.0;
+            sp.text(Pos2::new(inner_l, y), Align2::LEFT_TOP, "Configure Copilot / AI Model", bold(12.0), FG());
             y += 24.0;
+            // Full-width segmented provider control
             let providers = [("copilot", "Copilot"), ("openai", "OpenAI"), ("anthropic", "Claude"), ("ollama", "Ollama"), ("custom", "Custom")];
-            let mut px = msg_area.left() + 6.0;
-            for (key, label) in providers {
-                let w = 52.0;
-                let pr = Rect::from_min_size(Pos2::new(px, y), Vec2::new(w, 22.0));
-                let active = self.copilot_config.provider == key;
+            let seg_outer = Rect::from_min_size(Pos2::new(inner_l, y), Vec2::new(inner_w, 26.0));
+            sp.rect_filled(seg_outer, CornerRadius::same(4), EDITOR_BG());
+            sp.rect_stroke(seg_outer, CornerRadius::same(4), Stroke::new(1.0, INPUT_BORDER()), StrokeKind::Inside);
+            let seg_w = inner_w / providers.len() as f32;
+            for (idx, (key, label)) in providers.iter().enumerate() {
+                let pr = Rect::from_min_size(Pos2::new(inner_l + idx as f32 * seg_w + 2.0, y + 2.0), Vec2::new(seg_w - 4.0, 22.0));
+                let active = self.copilot_config.provider == *key;
                 let r = Self::hover_response(ui, pr, &format!("cop-prov-{key}"));
-                sp.rect_filled(pr, CornerRadius::same(3), if active { ACCENT() } else if r.hovered() { HOVER() } else { PANEL_ALT() });
-                sp.text(pr.center(), Align2::CENTER_CENTER, label, font(10.0), if active { Color32::WHITE } else { FG() });
+                if active {
+                    sp.rect_filled(pr, CornerRadius::same(3), BUTTON());
+                } else if r.hovered() {
+                    sp.rect_filled(pr, CornerRadius::same(3), HOVER());
+                }
+                sp.text(pr.center(), Align2::CENTER_CENTER, *label, font(10.5), if active { Color32::WHITE } else { FG() });
                 if r.clicked() {
-                    self.copilot_config.provider = key.into();
-                    match key {
+                    self.copilot_config.provider = (*key).into();
+                    match *key {
                         "copilot" => self.copilot_config.model = "gpt-4o".into(),
                         "openai" => { self.copilot_config.model = "gpt-4o-mini".into(); self.copilot_config.base_url = "https://api.openai.com/v1/chat/completions".into(); }
                         "anthropic" => self.copilot_config.model = "claude-3-5-sonnet-20241022".into(),
@@ -13901,46 +13911,50 @@ impl VSCodeClone {
                         _ => {}
                     }
                 }
-                px += w + 4.0;
             }
-            y += 32.0;
-            sp.text(Pos2::new(msg_area.left() + 8.0, y), Align2::LEFT_TOP, "Model:", font(10.5), FG_DIM());
-            y += 16.0;
-            let mr = Rect::from_min_size(Pos2::new(msg_area.left() + 8.0, y), Vec2::new(msg_area.width() - 16.0, 24.0));
-            sp.rect_filled(mr, CornerRadius::same(3), EDITOR_BG());
-            sp.rect_stroke(mr, CornerRadius::same(3), Stroke::new(1.0, INPUT_BORDER()), StrokeKind::Inside);
-            ui.put(mr.shrink2(Vec2::new(4.0, 2.0)), egui::TextEdit::singleline(&mut self.copilot_config.model).frame(Frame::NONE).font(font(11.0)).text_color(FG()));
-            y += 32.0;
+            y += 38.0;
+            sp.text(Pos2::new(inner_l, y), Align2::LEFT_TOP, "Model", font(11.0), FG_DIM());
+            y += 18.0;
+            let mr = Rect::from_min_size(Pos2::new(inner_l, y), Vec2::new(inner_w, 26.0));
+            sp.rect_filled(mr, CornerRadius::same(4), EDITOR_BG());
+            sp.rect_stroke(mr, CornerRadius::same(4), Stroke::new(1.0, INPUT_BORDER()), StrokeKind::Inside);
+            ui.put(mr.shrink2(Vec2::new(6.0, 3.0)), egui::TextEdit::singleline(&mut self.copilot_config.model).frame(Frame::NONE).font(font(11.5)).text_color(FG()));
+            y += 36.0;
             if self.copilot_config.provider != "copilot" && self.copilot_config.provider != "ollama" {
-                sp.text(Pos2::new(msg_area.left() + 8.0, y), Align2::LEFT_TOP, "API Key:", font(10.5), FG_DIM());
-                y += 16.0;
-                let kr = Rect::from_min_size(Pos2::new(msg_area.left() + 8.0, y), Vec2::new(msg_area.width() - 16.0, 24.0));
-                sp.rect_filled(kr, CornerRadius::same(3), EDITOR_BG());
-                sp.rect_stroke(kr, CornerRadius::same(3), Stroke::new(1.0, INPUT_BORDER()), StrokeKind::Inside);
-                ui.put(kr.shrink2(Vec2::new(4.0, 2.0)), egui::TextEdit::singleline(&mut self.copilot_config.api_key).password(true).frame(Frame::NONE).font(font(11.0)).text_color(FG()).hint_text("sk-..."));
-                y += 32.0;
+                sp.text(Pos2::new(inner_l, y), Align2::LEFT_TOP, "API Key", font(11.0), FG_DIM());
+                y += 18.0;
+                let kr = Rect::from_min_size(Pos2::new(inner_l, y), Vec2::new(inner_w, 26.0));
+                sp.rect_filled(kr, CornerRadius::same(4), EDITOR_BG());
+                sp.rect_stroke(kr, CornerRadius::same(4), Stroke::new(1.0, INPUT_BORDER()), StrokeKind::Inside);
+                ui.put(kr.shrink2(Vec2::new(6.0, 3.0)), egui::TextEdit::singleline(&mut self.copilot_config.api_key).password(true).frame(Frame::NONE).font(font(11.5)).text_color(FG()).hint_text("sk-..."));
+                y += 36.0;
             }
             if self.copilot_config.provider == "custom" || self.copilot_config.provider == "ollama" {
-                sp.text(Pos2::new(msg_area.left() + 8.0, y), Align2::LEFT_TOP, "Endpoint URL:", font(10.5), FG_DIM());
-                y += 16.0;
-                let ur = Rect::from_min_size(Pos2::new(msg_area.left() + 8.0, y), Vec2::new(msg_area.width() - 16.0, 24.0));
-                sp.rect_filled(ur, CornerRadius::same(3), EDITOR_BG());
-                sp.rect_stroke(ur, CornerRadius::same(3), Stroke::new(1.0, INPUT_BORDER()), StrokeKind::Inside);
-                ui.put(ur.shrink2(Vec2::new(4.0, 2.0)), egui::TextEdit::singleline(&mut self.copilot_config.base_url).frame(Frame::NONE).font(font(10.5)).text_color(FG()));
-                y += 32.0;
+                sp.text(Pos2::new(inner_l, y), Align2::LEFT_TOP, "Endpoint URL", font(11.0), FG_DIM());
+                y += 18.0;
+                let ur = Rect::from_min_size(Pos2::new(inner_l, y), Vec2::new(inner_w, 26.0));
+                sp.rect_filled(ur, CornerRadius::same(4), EDITOR_BG());
+                sp.rect_stroke(ur, CornerRadius::same(4), Stroke::new(1.0, INPUT_BORDER()), StrokeKind::Inside);
+                ui.put(ur.shrink2(Vec2::new(6.0, 3.0)), egui::TextEdit::singleline(&mut self.copilot_config.base_url).frame(Frame::NONE).font(font(11.0)).text_color(FG()));
+                y += 36.0;
             }
             if self.copilot_config.provider == "copilot" {
-                let sign_btn = Rect::from_min_size(Pos2::new(msg_area.left() + 8.0, y), Vec2::new(150.0, 26.0));
+                let sign_btn = Rect::from_min_size(Pos2::new(inner_l, y), Vec2::new(inner_w, 28.0));
                 if Self::text_button(ui, sign_btn, if self.copilot_config.github_token.is_empty() { "Sign In with GitHub" } else { "Re-authenticate GitHub" }, "cop-gh-signin", true) {
                     self.start_copilot_sign_in(ui.ctx());
                 }
-                y += 34.0;
+                y += 36.0;
             }
-            let save_btn = Rect::from_min_size(Pos2::new(msg_area.left() + 8.0, y), Vec2::new(92.0, 26.0));
-            if Self::text_button(ui, save_btn, "Save & Close", "cop-save", true) {
+            let btn_w = (inner_w - 8.0) * 0.5;
+            let save_btn = Rect::from_min_size(Pos2::new(inner_l, y), Vec2::new(btn_w, 28.0));
+            if Self::text_button(ui, save_btn, "Save", "cop-save", self.copilot_config.provider != "copilot") {
                 self.copilot_config.save(config_dir());
                 self.copilot_settings_open = false;
                 self.notify(format!("Copilot model set to {} ({})", self.copilot_config.model, self.copilot_config.provider));
+            }
+            let cancel_btn = Rect::from_min_size(Pos2::new(inner_l + btn_w + 8.0, y), Vec2::new(btn_w, 28.0));
+            if Self::text_button(ui, cancel_btn, "Close", "cop-cancel", false) {
+                self.copilot_settings_open = false;
             }
         } else if let Some((code, uri)) = self.copilot_device_code.clone() {
             let sp = ui.painter().with_clip_rect(msg_area);

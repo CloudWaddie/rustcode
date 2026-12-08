@@ -11,7 +11,7 @@ python3 scripts/capture_gallery.py
 python3 scripts/update_gallery.py
 ```
 
-Currently indexed comparisons: **68**
+Currently indexed comparisons: **73**
 
 ## Workbench and navigation
 
@@ -434,6 +434,36 @@ Comparison key: `about-dialog`
 ![Unsaved changes confirm dialog](docs/gallery/save-confirm-dialog.png)
 
 Comparison key: `save-confirm-dialog`
+
+### Testing Explorer sidebar (auto-discovered Rust tests)
+
+![Testing Explorer sidebar (auto-discovered Rust tests)](docs/gallery/testing-explorer.png)
+
+Comparison key: `testing-explorer`
+
+### Terminal with Shell Integration command status dots
+
+![Terminal with Shell Integration command status dots](docs/gallery/terminal-shell-integration.png)
+
+Comparison key: `terminal-shell-integration`
+
+### GitHub Copilot & BYOK AI Model configuration
+
+![GitHub Copilot & BYOK AI Model configuration](docs/gallery/copilot-models.png)
+
+Comparison key: `copilot-models`
+
+### Accounts menu & GitHub Gist Settings Sync
+
+![Accounts menu & GitHub Gist Settings Sync](docs/gallery/accounts-settings-sync.png)
+
+Comparison key: `accounts-settings-sync`
+
+### Remote Window menu (Dev Containers, Codespaces, Tunnels, SSH)
+
+![Remote Window menu (Dev Containers, Codespaces, Tunnels, SSH)](docs/gallery/remote-codespaces.png)
+
+Comparison key: `remote-codespaces`
 
 ## Coverage expansion checklist
 

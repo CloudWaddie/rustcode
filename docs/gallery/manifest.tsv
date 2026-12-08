@@ -66,3 +66,8 @@ debug-python	Python debug stopped state	docs/gallery/debug-python.png
 debug-stepped	Python debug stepped into frame	docs/gallery/debug-stepped.png
 debug-variables	Debug variables and watch	docs/gallery/debug-variables.png
 debug-call-stack	Debug call stack and toolbar	docs/gallery/debug-call-stack.png
+testing-explorer	Testing Explorer sidebar (auto-discovered Rust tests)	docs/gallery/testing-explorer.png
+terminal-shell-integration	Terminal with Shell Integration command status dots	docs/gallery/terminal-shell-integration.png
+copilot-models	GitHub Copilot & BYOK AI Model configuration	docs/gallery/copilot-models.png
+accounts-settings-sync	Accounts menu & GitHub Gist Settings Sync	docs/gallery/accounts-settings-sync.png
+remote-codespaces	Remote Window menu (Dev Containers, Codespaces, Tunnels, SSH)	docs/gallery/remote-codespaces.png

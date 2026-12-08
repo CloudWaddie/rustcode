@@ -2244,6 +2244,11 @@ pub struct VSCodeClone {
     inline_chat_input: String,
     inline_chat_rx: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
     inline_chat_busy: bool,
+    active_profile: String,
+    profiles: Vec<String>,
+    profile_picker_open: bool,
+    profile_new_name: String,
+    workspace_folders: Vec<PathBuf>,
     rename_symbol_open: bool,
     editor_cursor_pos: Option<Pos2>,
     rename_symbol_name: String,
@@ -2859,6 +2864,11 @@ impl VSCodeClone {
             inline_chat_input: String::new(),
             inline_chat_rx: None,
             inline_chat_busy: false,
+            active_profile: "Default".into(),
+            profiles: vec!["Default".into()],
+            profile_picker_open: false,
+            profile_new_name: String::new(),
+            workspace_folders: Vec::new(),
             rename_symbol_open: false,
             editor_cursor_pos: None,
             rename_symbol_name: String::new(),
@@ -5688,6 +5698,7 @@ impl VSCodeClone {
         self.draw_accounts_menu(ui, rect);
         self.draw_remote_menu(ui, rect);
         self.draw_inline_chat(ui, rect);
+        self.draw_profile_picker(ui, rect);
         self.draw_color_picker(ui, rect);
         self.draw_breadcrumb_file_menu(ui, rect);
         self.draw_tab_menu(ui, rect);
@@ -14293,7 +14304,7 @@ impl VSCodeClone {
             "View" => &[("Command Palette...", "Ctrl+Shift+P"), ("Open View...", ""), ("Appearance", ">"), ("Editor Layout", ">"), ("-", ""), ("Explorer", "Ctrl+Shift+E"), ("Search", "Ctrl+Shift+F"), ("Source Control", "Ctrl+Shift+G"), ("Run", "Ctrl+Shift+D"), ("Extensions", "Ctrl+Shift+X"), ("-", ""), ("Chat", "Ctrl+Alt+I"), ("Browser", ""), ("-", ""), ("Problems", "Ctrl+Shift+M"), ("Output", "Ctrl+Shift+U"), ("Debug Console", "Ctrl+Shift+Y"), ("Terminal", "Ctrl+`"), ("-", ""), ("Word Wrap", "Alt+Z")],
             "Go" => &[("Back", "Alt+LeftArrow"), ("Forward", "Alt+RightArrow"), ("Last Edit Location", "Ctrl+K Ctrl+Q"), ("-", ""), ("Switch Editor", ">"), ("Switch Group", ">"), ("-", ""), ("Go to File...", "Ctrl+P"), ("Go to Symbol in Workspace...", "Ctrl+T"), ("-", ""), ("Go to Symbol in Editor...", "Ctrl+Shift+O"), ("Go to Definition", "F12"), ("Go to Declaration", ""), ("Go to Type Definition", ""), ("Go to Implementations", ""), ("Go to References", "Shift+F12"), ("-", ""), ("Go to Line/Column...", "Ctrl+G"), ("Go to Bracket", "Ctrl+Shift+\\"), ("-", ""), ("Next Problem", "F8"), ("Previous Problem", "Shift+F8"), ("-", ""), ("Next Change", ""), ("Previous Change", "")],
             "Run" => &[("Start Debugging", "F5"), ("Run Without Debugging", "Ctrl+F5"), ("Stop Debugging", "Shift+F5"), ("Restart Debugging", "Ctrl+Shift+F5"), ("-", ""), ("Open Configurations", ""), ("Add Configuration...", ""), ("-", ""), ("Step Over", "F10"), ("Step Into", "F11"), ("Step Out", "Shift+F11"), ("Continue", "F5"), ("-", ""), ("Toggle Breakpoint", "F9"), ("New Breakpoint", ">"), ("-", ""), ("Enable All Breakpoints", ""), ("Disable All Breakpoints", ""), ("Remove All Breakpoints", ""), ("-", ""), ("Install Additional Debuggers...", "")],
-            "gear" => &[("Settings", "Ctrl+,"), ("Extensions", "Ctrl+Shift+X"), ("Keyboard Shortcuts", "Ctrl+K Ctrl+S")],
+            "gear" => &[("Profiles", ">"), ("Settings", "Ctrl+,"), ("Extensions", "Ctrl+Shift+X"), ("Keyboard Shortcuts", "Ctrl+K Ctrl+S"), ("-", ""), ("Settings Sync is On", ""), ("Check for Updates...", "")],
             "..." => &[("New Terminal", "Ctrl+Shift+`"), ("Run Build Task...", "Ctrl+Shift+B"), ("Welcome", ""), ("Keyboard Shortcuts", "Ctrl+K Ctrl+S"), ("About", "")],
             _ => &[("Command Palette...", "Ctrl+Shift+P"), ("Settings", ""), ("About", "")],
         };
@@ -14470,6 +14481,15 @@ impl VSCodeClone {
                 "Settings Sync: Pull from Cloud" => self.run_settings_sync_pull(),
                 "Remote-SSH: Connect to Host..." => { self.load_ssh_hosts(); self.remote_menu_open = true; }
                 "Editor Inline Chat: Start" => { self.inline_chat_open = true; self.inline_chat_input.clear(); }
+                "Profiles" | "Profiles: Switch Profile..." | "Profiles: Create Profile..." | "New Window with Profile" => {
+                    self.load_profiles_list();
+                    self.profile_picker_open = true;
+                    self.profile_new_name.clear();
+                }
+                "Settings Sync is On" => self.run_settings_sync_push(),
+                "Add Folder to Workspace..." => self.add_folder_to_workspace(),
+                "Save Workspace As..." => self.save_workspace_as(),
+                "Open Workspace from File..." => self.open_workspace_file(),
                 "Replace" => { self.find_visible = true; self.find_replace_open = true; self.find_needs_focus = true; }
                 "Undo" | "Redo" => {
                     let undo = action == "Undo";
@@ -16443,6 +16463,164 @@ impl VSCodeClone {
                 std::thread::spawn(move || { let _ = tx.send(crate::copilot::send_chat_completion(&cfg, &[("You".into(), prompt)], file_ctx)); });
                 self.inline_chat_rx = Some(rx);
                 self.inline_chat_busy = true;
+            }
+        }
+    }
+
+    fn load_profiles_list(&mut self) {
+        let Some(dir) = config_dir() else { return; };
+        let pfile = dir.join("profiles.json");
+        if let Ok(raw) = fs::read_to_string(&pfile) {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+                if let Some(act) = v.get("active").and_then(|x| x.as_str()) {
+                    self.active_profile = act.to_string();
+                }
+                if let Some(arr) = v.get("profiles").and_then(|x| x.as_array()) {
+                    let list: Vec<String> = arr.iter().filter_map(|x| x.as_str().map(String::from)).collect();
+                    if !list.is_empty() { self.profiles = list; }
+                }
+            }
+        }
+        if !self.profiles.iter().any(|p| p == "Default") {
+            self.profiles.insert(0, "Default".into());
+        }
+    }
+
+    fn save_profiles_list(&self) {
+        let Some(dir) = config_dir() else { return; };
+        let _ = fs::create_dir_all(&dir);
+        let val = serde_json::json!({ "active": self.active_profile, "profiles": self.profiles });
+        let _ = fs::write(dir.join("profiles.json"), serde_json::to_string_pretty(&val).unwrap_or_default());
+    }
+
+    fn switch_profile(&mut self, name: &str) {
+        let Some(dir) = config_dir() else { return; };
+        let pdir = dir.join("profiles");
+        let _ = fs::create_dir_all(pdir.join(&self.active_profile));
+        let _ = fs::create_dir_all(pdir.join(name));
+        self.save_user_settings();
+        if let Ok(cur) = fs::read_to_string(dir.join("settings.json")) {
+            let _ = fs::write(pdir.join(&self.active_profile).join("settings.json"), cur);
+        }
+        if let Ok(target) = fs::read_to_string(pdir.join(name).join("settings.json")) {
+            let _ = fs::write(dir.join("settings.json"), target);
+        }
+        self.active_profile = name.to_string();
+        if !self.profiles.iter().any(|p| p == name) {
+            self.profiles.push(name.to_string());
+        }
+        self.save_profiles_list();
+        self.load_user_settings();
+        self.notify(format!("Switched to profile '{name}'"));
+    }
+
+    fn draw_profile_picker(&mut self, ui: &mut Ui, root: Rect) {
+        if !self.profile_picker_open { return; }
+        if ui.input(|i| i.key_pressed(Key::Escape)) { self.profile_picker_open = false; return; }
+        let w = 420.0;
+        let h = (112.0 + (self.profiles.len().min(8) as f32) * 28.0).min(380.0);
+        let box_r = Rect::from_min_size(Pos2::new(root.center().x - w * 0.5, root.top() + 48.0), Vec2::new(w, h));
+        let p = ui.painter().with_clip_rect(box_r.expand(10.0));
+        p.rect_filled(box_r.translate(Vec2::new(0.0, 4.0)), CornerRadius::same(6), Color32::from_black_alpha(140));
+        p.rect_filled(box_r, CornerRadius::same(6), PANEL_ALT());
+        p.rect_stroke(box_r, CornerRadius::same(6), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
+        p.text(Pos2::new(box_r.left() + 14.0, box_r.top() + 18.0), Align2::LEFT_CENTER, format!("Profiles — Active: {}", self.active_profile), bold(12.0), FG());
+        let inp = Rect::from_min_size(Pos2::new(box_r.left() + 12.0, box_r.top() + 34.0), Vec2::new(w - 104.0, 26.0));
+        p.rect_filled(inp, CornerRadius::same(4), EDITOR_BG());
+        p.rect_stroke(inp, CornerRadius::same(4), Stroke::new(1.0, INPUT_BORDER()), StrokeKind::Inside);
+        let enter = ui.input(|i| i.key_pressed(Key::Enter));
+        let mut new_name = self.profile_new_name.clone();
+        ui.put(inp.shrink2(Vec2::new(6.0, 3.0)), egui::TextEdit::singleline(&mut new_name).frame(Frame::NONE).font(font(11.5)).text_color(FG()).hint_text("New profile name..."));
+        self.profile_new_name = new_name;
+        let create_r = Rect::from_min_size(Pos2::new(box_r.right() - 84.0, box_r.top() + 34.0), Vec2::new(72.0, 26.0));
+        if (Self::text_button(ui, create_r, "Create", "prof-create", true) || enter) && !self.profile_new_name.trim().is_empty() {
+            let nm = self.profile_new_name.trim().to_string();
+            self.profile_new_name.clear();
+            self.switch_profile(&nm);
+            self.profile_picker_open = false;
+            return;
+        }
+        let mut y = box_r.top() + 70.0;
+        let list = self.profiles.clone();
+        let mut switch_to: Option<String> = None;
+        let mut delete_name: Option<String> = None;
+        for (i, prof) in list.iter().take(8).enumerate() {
+            let row = Rect::from_min_size(Pos2::new(box_r.left() + 8.0, y), Vec2::new(w - 16.0, 26.0));
+            let is_act = *prof == self.active_profile;
+            let del_r = Rect::from_min_size(Pos2::new(row.right() - 26.0, row.top() + 3.0), Vec2::new(22.0, 20.0));
+            let del_clicked = prof != "Default" && Self::hover_response(ui, del_r, &format!("prof-del-{i}")).clicked();
+            let r = Self::hover_response(ui, row, &format!("prof-row-{i}"));
+            if r.hovered() || is_act { p.rect_filled(row, CornerRadius::same(4), if is_act { ACTIVE() } else { HOVER() }); }
+            p.text(Pos2::new(row.left() + 10.0, row.center().y), Align2::LEFT_CENTER, if is_act { format!("✓ {prof}") } else { prof.clone() }, font(11.5), if is_act { Color32::WHITE } else { FG() });
+            if prof != "Default" {
+                p.text(del_r.center(), Align2::CENTER_CENTER, icons::CLOSE.to_string(), font(11.0), FG_DIM());
+            }
+            if del_clicked { delete_name = Some(prof.clone()); } else if r.clicked() { switch_to = Some(prof.clone()); }
+            y += 28.0;
+        }
+        if let Some(dn) = delete_name {
+            self.profiles.retain(|x| x != &dn);
+            if self.active_profile == dn { self.switch_profile("Default"); } else { self.save_profiles_list(); }
+            self.notify(format!("Deleted profile '{dn}'"));
+        } else if let Some(st) = switch_to {
+            self.switch_profile(&st);
+            self.profile_picker_open = false;
+        }
+    }
+
+    fn add_folder_to_workspace(&mut self) {
+        if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+            if folder != self.workspace && !self.workspace_folders.contains(&folder) {
+                self.workspace_folders.push(folder.clone());
+                let name = folder.file_name().and_then(|n| n.to_str()).unwrap_or("folder").to_string();
+                let children = FileNode::read(&folder);
+                self.tree.push(FileNode { name: format!("[Workspace] {name}"), path: folder.clone(), is_dir: true, children });
+                self.notify(format!("Added folder '{}' to workspace", folder.display()));
+            }
+        }
+    }
+
+    fn save_workspace_as(&mut self) {
+        if let Some(dest) = rfd::FileDialog::new().set_file_name("workspace.code-workspace").add_filter("VS Code Workspace", &["code-workspace"]).save_file() {
+            let mut folders = vec![serde_json::json!({ "path": self.workspace.to_string_lossy() })];
+            for f in &self.workspace_folders {
+                folders.push(serde_json::json!({ "path": f.to_string_lossy() }));
+            }
+            let doc = serde_json::json!({ "folders": folders, "settings": {} });
+            match fs::write(&dest, serde_json::to_string_pretty(&doc).unwrap_or_default()) {
+                Ok(_) => self.notify(format!("Saved workspace to {}", dest.display())),
+                Err(e) => self.notify(format!("Failed to save workspace: {e}")),
+            }
+        }
+    }
+
+    fn open_workspace_file(&mut self) {
+        if let Some(src) = rfd::FileDialog::new().add_filter("VS Code Workspace", &["code-workspace"]).pick_file() {
+            if let Ok(raw) = fs::read_to_string(&src) {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+                    if let Some(arr) = v.get("folders").and_then(|x| x.as_array()) {
+                        let base = src.parent().unwrap_or(Path::new("."));
+                        let mut paths: Vec<PathBuf> = Vec::new();
+                        for item in arr {
+                            if let Some(ps) = item.get("path").and_then(|x| x.as_str()) {
+                                let p = PathBuf::from(ps);
+                                let abs = if p.is_absolute() { p } else { base.join(p) };
+                                if abs.is_dir() { paths.push(abs); }
+                            }
+                        }
+                        if let Some(first) = paths.first().cloned() {
+                            self.workspace = first;
+                            self.workspace_folders = paths.into_iter().skip(1).collect();
+                            self.refresh_files();
+                            for extra in self.workspace_folders.clone() {
+                                let name = extra.file_name().and_then(|n| n.to_str()).unwrap_or("folder").to_string();
+                                let children = FileNode::read(&extra);
+                                self.tree.push(FileNode { name: format!("[Workspace] {name}"), path: extra, is_dir: true, children });
+                            }
+                            self.notify(format!("Opened workspace {}", src.file_name().and_then(|n| n.to_str()).unwrap_or("")));
+                        }
+                    }
+                }
             }
         }
     }

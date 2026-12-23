@@ -1,0 +1,1048 @@
+//! The workspace tree keeps keyboard focus separate from the active editor.
+//! Only visible rows need interaction IDs, labels and decorations.
+use super::*;
+use controls::{label, scrollbar};
+use std::time::{Duration, Instant};
+
+const ROW: f32 = 22.;
+
+#[derive(Default)]
+pub(super) struct Explorer {
+    pub selected: Option<PathBuf>,
+    pub delete: Option<PathBuf>,
+    pub focused: bool,
+    active: Option<PathBuf>,
+    scroll: f32,
+    reveal: bool,
+    page: usize,
+    name_parent: Option<PathBuf>,
+    first_edit: bool,
+    compare: Option<PathBuf>,
+    options: Option<Pos2>,
+    typed: String,
+    typed_at: Option<Instant>,
+    timeline_file: Option<PathBuf>,
+}
+
+fn parent_row(rows: &[Row], current: usize) -> Option<usize> {
+    let depth = rows.get(current)?.depth;
+    (0..current).rev().find(|&i| rows[i].depth < depth)
+}
+
+fn scroll_to_item(offset: f32, index: usize, height: f32) -> f32 {
+    let y = index as f32 * ROW;
+    offset.min(y).max(y + ROW - height).max(0.)
+}
+
+impl VSCodeClone {
+    fn file_rows(&self) -> Vec<Row> {
+        let mut rows = Vec::new();
+        if self.expanded.contains(&self.workspace) {
+            collect_rows(
+                &self.tree,
+                &self.expanded,
+                0,
+                self.custom_setting("explorer.compactFolders", true),
+                &mut rows,
+            );
+        }
+        rows
+    }
+
+    pub(super) fn focus_explorer(&mut self, ctx: &egui::Context) {
+        self.activity = Activity::Explorer;
+        self.sidebar_visible = true;
+        self.explorer.focused = true;
+        self.explorer.reveal = true;
+        self.terminal_focused = false;
+        self.editor_focus_request = false;
+        self.editor_focused = false;
+        ctx.memory_mut(|m| m.stop_text_input());
+        if self.explorer.selected.is_none() {
+            self.explorer.selected = self.file_rows().into_iter().next().map(|r| r.path);
+        }
+    }
+
+    pub(super) fn reveal_in_explorer(&mut self, path: &Path) {
+        self.activity = Activity::Explorer;
+        self.sidebar_visible = true;
+        self.select_file_row(path.to_owned(), true);
+    }
+
+    fn select_file_row(&mut self, path: PathBuf, reveal: bool) {
+        if reveal && path.starts_with(&self.workspace) {
+            for parent in path
+                .ancestors()
+                .skip(1)
+                .take_while(|p| p.starts_with(&self.workspace))
+            {
+                self.expanded.insert(parent.to_path_buf());
+            }
+            self.explorer.reveal = true;
+        }
+        self.explorer.selected = Some(path);
+    }
+
+    fn collapse_explorer(&mut self) {
+        self.expanded.clear();
+        self.expanded.insert(self.workspace.clone());
+        self.explorer.scroll = 0.;
+        self.explorer.selected = None;
+    }
+
+    fn directory_for(&self, path: &Path) -> PathBuf {
+        if path.is_dir() {
+            path.to_owned()
+        } else {
+            path.parent().unwrap_or(&self.workspace).to_owned()
+        }
+    }
+
+    fn open_tree_row(&mut self, ctx: &egui::Context, path: PathBuf, preview: bool, side: bool) {
+        self.select_file_row(path.clone(), false);
+        if path.is_dir() {
+            if !self.expanded.remove(&path) {
+                self.expanded.insert(path);
+            }
+            self.focus_explorer(ctx);
+        } else {
+            if side {
+                self.open_to_side(path);
+            } else {
+                self.open_editor(path, preview);
+            }
+            if preview {
+                self.focus_explorer(ctx);
+            } else {
+                self.explorer.focused = false;
+            }
+        }
+    }
+
+    pub(super) fn new_explorer_entry(&mut self, folder: bool) {
+        let dir = self
+            .explorer
+            .selected
+            .as_deref()
+            .filter(|p| p.starts_with(&self.workspace))
+            .map(|p| self.directory_for(p))
+            .unwrap_or_else(|| self.workspace.clone());
+        self.begin_name_edit(dir, folder, None);
+    }
+
+    fn begin_name_edit(&mut self, parent: PathBuf, folder: bool, rename: Option<PathBuf>) {
+        self.reveal_in_explorer(&parent);
+        self.expanded.insert(parent.clone());
+        self.explorer.name_parent = Some(parent);
+        self.explorer.first_edit = true;
+        self.new_file_name = rename
+            .as_deref()
+            .and_then(Path::file_name)
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if let Some(path) = &rename {
+            self.explorer.selected = Some(path.clone());
+        }
+        self.renaming_path = rename;
+        self.creating_file = true;
+        self.creating_folder = folder;
+        self.explorer.focused = true;
+        self.editor_focus_request = false;
+        self.terminal_focused = false;
+    }
+
+    fn end_name_edit(&mut self) {
+        self.renaming_path = None;
+        self.creating_file = false;
+        self.creating_folder = false;
+        self.explorer.name_parent = None;
+        self.new_file_name.clear();
+    }
+
+    fn edit_explorer_name(&mut self, ui: &mut Ui, row: Rect, depth: usize) {
+        let x = (row.left() + 30. + 14. * depth as f32).min(row.right() - 65.);
+        let input = Rect::from_min_max(Pos2::new(x, row.top()), row.max - Vec2::new(3., 0.));
+        let p = ui.painter().clone();
+        let (glyph, color, face) = if self.creating_folder {
+            (icons::CHEVRON_RIGHT, FG_DIM(), font(14.))
+        } else {
+            let (glyph, color) = file_icon(&self.new_file_name);
+            (glyph, color, seti_font(17.))
+        };
+        p.text(
+            input.left_center() - Vec2::new(12., 0.),
+            Align2::CENTER_CENTER,
+            glyph.to_string(),
+            face,
+            color,
+        );
+        p.rect_filled(input, 2, EDITOR_BG());
+        p.rect_stroke(input, 2, Stroke::new(1., ACCENT()), StrokeKind::Inside);
+        let enter = ui.input(|i| i.key_pressed(Key::Enter));
+        let cancel = ui.input(|i| {
+            i.key_pressed(Key::Escape)
+                || (!self.explorer.first_edit
+                    && i.pointer.any_pressed()
+                    && i.pointer
+                        .interact_pos()
+                        .is_some_and(|pos| !row.contains(pos)))
+        });
+        let area = input.shrink2(Vec2::new(4., 1.));
+        ui.scope_builder(
+            UiBuilder::new()
+                .max_rect(area)
+                .layout(Layout::left_to_right(Align::Center)),
+            |ui| {
+                let mut output = egui::TextEdit::singleline(&mut self.new_file_name)
+                    .id(ui.scope_id().with("new-entry"))
+                    .frame(Frame::NONE)
+                    .margin(Margin::ZERO)
+                    .font(font(13.))
+                    .text_color(FG())
+                    .desired_width(area.width())
+                    .show(ui);
+                output.response.request_focus();
+                if self.explorer.first_edit && self.renaming_path.is_some() {
+                    let name = &self.new_file_name;
+                    let len = if self.creating_folder {
+                        name.chars().count()
+                    } else {
+                        Path::new(name)
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or(name)
+                            .chars()
+                            .count()
+                    };
+                    let cursor = egui::text::CCursorRange::two(
+                        egui::text::CCursor::new(0),
+                        egui::text::CCursor::new(len),
+                    );
+                    output.state.cursor.set_char_range(Some(cursor));
+                    output.state.store(ui.ctx(), output.response.id);
+                }
+            },
+        );
+        self.explorer.first_edit = false;
+        if cancel {
+            self.end_name_edit();
+            ui.ctx().memory_mut(|m| m.stop_text_input());
+        } else if enter {
+            let name = self.new_file_name.clone();
+            let result = if let Some(old) = self.renaming_path.clone() {
+                self.rename_entry(&old, &name)
+            } else {
+                let parent = self
+                    .explorer
+                    .name_parent
+                    .as_deref()
+                    .unwrap_or(&self.workspace);
+                file_ops::create_entry(parent, &name, self.creating_folder)
+            };
+            match result {
+                Ok(path) => {
+                    let rename = self.renaming_path.is_some();
+                    self.end_name_edit();
+                    ui.ctx().memory_mut(|m| m.stop_text_input());
+                    self.refresh_files();
+                    self.select_file_row(path.clone(), true);
+                    if path.is_dir() {
+                        self.expanded.insert(path);
+                    } else if !rename {
+                        self.open_file(path);
+                        self.explorer.focused = false;
+                    }
+                }
+                Err(e) => self.notify(format!("Could not use that name. {e}")),
+            }
+        }
+    }
+
+    pub(super) fn explorer_keys(&mut self, ctx: &egui::Context) -> bool {
+        if self.explorer.delete.is_some()
+            || self.explorer_menu.is_some()
+            || self.explorer.options.is_some()
+        {
+            return true;
+        }
+        if self.activity != Activity::Explorer
+            || !self.sidebar_visible
+            || self.command_palette
+            || self.open_menu.is_some()
+        {
+            self.explorer.focused = false;
+            return false;
+        }
+        if self.creating_file {
+            return true;
+        }
+        if !self.explorer.focused
+            || !ctx.input(|i| {
+                i.events.iter().any(|e| {
+                    matches!(
+                        e,
+                        egui::Event::Key { pressed: true, .. }
+                            | egui::Event::Text(_)
+                            | egui::Event::Copy
+                            | egui::Event::Cut
+                            | egui::Event::Paste(_)
+                    )
+                })
+            })
+        {
+            return false;
+        }
+        let rows = self.file_rows();
+        let current = self
+            .explorer
+            .selected
+            .as_ref()
+            .and_then(|p| rows.iter().position(|row| &row.path == p));
+        let index = current.unwrap_or(0);
+        let count = rows.len();
+        let mut next = None;
+        let mut action = None;
+        let page = self.explorer.page.max(1);
+        let path = current
+            .map(|n| rows[n].path.clone())
+            .unwrap_or_else(|| self.workspace.clone());
+        let is_root = path == self.workspace;
+        let mut handled = false;
+        let mut side = false;
+        for event in ctx.input(|i| i.events.clone()) {
+            match event {
+                egui::Event::Copy if !is_root => action = Some("copy"),
+                egui::Event::Cut if !is_root => action = Some("cut"),
+                egui::Event::Paste(_) => action = Some("paste"),
+                egui::Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } => {
+                    match key {
+                        Key::C if modifiers.ctrl && modifiers.alt => {
+                            action = Some(if modifiers.shift {
+                                "copy-rel-path"
+                            } else {
+                                "copy-path"
+                            })
+                        }
+                        Key::C if modifiers.ctrl && !is_root => action = Some("copy"),
+                        Key::X if modifiers.ctrl && !is_root => action = Some("cut"),
+                        Key::V if modifiers.ctrl => action = Some("paste"),
+                        Key::Enter if current.is_some() => {
+                            action = Some("open");
+                            side = modifiers.ctrl;
+                        }
+                        _ if modifiers.ctrl || modifiers.alt || modifiers.command => continue,
+                        Key::ArrowDown => next = Some(current.map_or(0, |i| i + 1)),
+                        Key::ArrowUp => next = Some(index.saturating_sub(1)),
+                        Key::Home => next = Some(0),
+                        Key::End => next = Some(count.saturating_sub(1)),
+                        Key::PageUp => next = Some(index.saturating_sub(page)),
+                        Key::PageDown => next = Some(index + page),
+                        Key::ArrowRight if path.is_dir() => {
+                            if !self.expanded.insert(path.clone())
+                                && (is_root
+                                    || rows
+                                        .get(index + 1)
+                                        .is_some_and(|r| r.depth > rows[index].depth))
+                            {
+                                next = Some(if is_root { 0 } else { index + 1 });
+                            }
+                        }
+                        Key::ArrowLeft => {
+                            if !self.expanded.remove(&path) {
+                                next = parent_row(&rows, index);
+                            }
+                        }
+                        Key::Space if !is_root => action = Some("preview"),
+                        Key::F2 if !is_root => action = Some("rename"),
+                        Key::Delete if !is_root => action = Some("delete"),
+                        Key::Escape => {
+                            self.explorer.focused = false;
+                            self.editor_focus_request = true;
+                        }
+                        _ => continue,
+                    }
+                    handled = true;
+                }
+                egui::Event::Text(text) if !text.trim().is_empty() => {
+                    if self
+                        .explorer
+                        .typed_at
+                        .is_none_or(|t| t.elapsed() > Duration::from_millis(800))
+                    {
+                        self.explorer.typed.clear();
+                    }
+                    self.explorer.typed.push_str(&text.to_lowercase());
+                    self.explorer.typed_at = Some(Instant::now());
+                    next = (0..count).map(|n| (index + n) % count).find(|&n| {
+                        rows[n]
+                            .name
+                            .to_lowercase()
+                            .starts_with(&self.explorer.typed)
+                    });
+                    handled = true;
+                }
+                _ => {}
+            }
+        }
+        if let Some(row) = next.and_then(|i| rows.get(i.min(count.saturating_sub(1)))) {
+            self.explorer.selected = Some(row.path.clone());
+            self.explorer.reveal = true;
+        }
+        if let Some(name) = action {
+            self.explorer_action(ctx, path, if side { "open-side" } else { name });
+            handled = true;
+        }
+        if handled {
+            ctx.input_mut(|i| {
+                i.events.retain(|e| {
+                    !matches!(
+                        e,
+                        egui::Event::Text(_)
+                            | egui::Event::Paste(_)
+                            | egui::Event::Key { pressed: true, .. }
+                    )
+                })
+            });
+        }
+        handled
+    }
+
+    fn explorer_action(&mut self, ctx: &egui::Context, path: PathBuf, name: &str) {
+        match name {
+            "open" | "preview" | "open-side" => {
+                self.open_tree_row(ctx, path, name == "preview", name == "open-side")
+            }
+            "new-file" | "new-folder" => {
+                self.begin_name_edit(self.directory_for(&path), name == "new-folder", None)
+            }
+            "rename" => self.begin_name_edit(
+                path.parent().unwrap_or(&self.workspace).to_owned(),
+                path.is_dir(),
+                Some(path),
+            ),
+            "delete" => {
+                self.explorer.delete = Some(path);
+                self.mark_popup_open(ctx);
+            }
+            "copy" | "cut" => {
+                ctx.copy_text(path.to_string_lossy().into_owned());
+                self.explorer_clipboard = Some((path, name == "cut"));
+            }
+            "paste" => self.paste_explorer_clipboard(path),
+            "copy-path" => ctx.copy_text(path.to_string_lossy().into_owned()),
+            "copy-rel-path" => ctx.copy_text(
+                path.strip_prefix(&self.workspace)
+                    .unwrap_or(&path)
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+            "open-containing" => Self::open_folder_in_os(&self.directory_for(&path)),
+            "open-terminal" => {
+                self.panel_visible = true;
+                self.bottom_tab = 3;
+                self.explorer.focused = false;
+                self.create_terminal_at(default_terminal_shell(), self.directory_for(&path));
+            }
+            "compare" => self.explorer.compare = Some(path),
+            "diff" => {
+                if let Some(left) = self.explorer.compare.take() {
+                    self.open_file_diff(left, path, None);
+                }
+            }
+            "open-timeline" => {
+                self.open_file(path);
+                self.timeline_expanded = true;
+                self.refresh_timeline();
+            }
+            "add-to-chat" => {
+                self.open_editor(path, true);
+                self.focus_chat();
+            }
+            "refresh" => self.refresh_files(),
+            "collapse" => self.collapse_explorer(),
+            _ => {}
+        }
+    }
+
+    pub(super) fn open_folder_in_os(path: &Path) {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let app = "xdg-open";
+        #[cfg(target_os = "macos")]
+        let app = "open";
+        #[cfg(windows)]
+        let app = "explorer";
+        let _ = crate::quiet_command(app).arg(path).spawn();
+    }
+
+    pub(super) fn draw_explorer_menu(&mut self, ui: &mut Ui, root: Rect) {
+        let open = self.popup_opening_this_frame(ui.ctx());
+        if let Some(pos) = self.explorer.options {
+            let compact = self.custom_setting("explorer.compactFolders", true);
+            let items = [
+                ("New File…", "new-file", "", true),
+                ("New Folder…", "new-folder", "", true),
+                ("Refresh Explorer", "refresh", "", true),
+                ("Collapse Folders in Explorer", "collapse", "", true),
+                ("", "sep", "", false),
+                (
+                    if compact {
+                        "✓  Compact Folders"
+                    } else {
+                        "Compact Folders"
+                    },
+                    "compact",
+                    "",
+                    true,
+                ),
+                (
+                    if self.outline_expanded {
+                        "✓  Outline"
+                    } else {
+                        "Outline"
+                    },
+                    "outline",
+                    "",
+                    true,
+                ),
+                (
+                    if self.timeline_expanded {
+                        "✓  Timeline"
+                    } else {
+                        "Timeline"
+                    },
+                    "timeline",
+                    "",
+                    true,
+                ),
+            ];
+            if let Some(action) =
+                controls::context_menu(ui, root, pos, "explorer-actions", &items, open)
+            {
+                self.explorer.options = None;
+                match action {
+                    "compact" => {
+                        self.custom_settings
+                            .insert("explorer.compactFolders".into(), !compact);
+                        self.save_user_settings();
+                    }
+                    "outline" => self.outline_expanded = !self.outline_expanded,
+                    "timeline" => {
+                        self.timeline_expanded = !self.timeline_expanded;
+                        if self.timeline_expanded {
+                            self.refresh_timeline();
+                        }
+                    }
+                    "new-file" | "new-folder" => self.new_explorer_entry(action == "new-folder"),
+                    _ => self.explorer_action(ui.ctx(), self.workspace.clone(), action),
+                }
+            }
+        }
+        let Some((path, pos)) = self.explorer_menu.clone() else {
+            return;
+        };
+        let root_dir = path == self.workspace;
+        let mut items = if path.is_dir() {
+            vec![
+                ("New File…", "new-file", "", true),
+                ("New Folder…", "new-folder", "", true),
+            ]
+        } else {
+            vec![
+                ("Open", "open", "Enter", true),
+                ("Open to the Side", "open-side", "Ctrl+Enter", true),
+            ]
+        };
+        items.extend([
+            (
+                "Reveal in File Manager",
+                "open-containing",
+                "Ctrl+Alt+R",
+                true,
+            ),
+            ("Open in Integrated Terminal", "open-terminal", "", true),
+            ("", "sep", "", false),
+        ]);
+        if path.is_file() {
+            if self.explorer.compare.as_ref().is_some_and(|p| p != &path) {
+                items.push(("Compare with Selected", "diff", "", true));
+            }
+            items.extend([
+                ("Select for Compare", "compare", "", true),
+                ("Open Timeline", "open-timeline", "", true),
+                ("Add File to Chat", "add-to-chat", "", true),
+                ("", "sep", "", false),
+            ]);
+        }
+        if !root_dir {
+            items.extend([
+                ("Cut", "cut", "Ctrl+X", true),
+                ("Copy", "copy", "Ctrl+C", true),
+            ]);
+        }
+        items.extend([
+            (
+                "Paste",
+                "paste",
+                "Ctrl+V",
+                self.explorer_clipboard.is_some(),
+            ),
+            ("Copy Path", "copy-path", "Ctrl+Alt+C", true),
+            (
+                "Copy Relative Path",
+                "copy-rel-path",
+                "Ctrl+Shift+Alt+C",
+                true,
+            ),
+        ]);
+        if !root_dir {
+            items.extend([
+                ("", "sep", "", false),
+                ("Rename…", "rename", "F2", true),
+                ("Delete", "delete", "Delete", true),
+            ]);
+        }
+        if let Some(action) =
+            controls::context_menu(ui, root, pos, "explorer-context", &items, open)
+        {
+            self.explorer_menu = None;
+            self.explorer_action(ui.ctx(), path, action);
+        }
+    }
+    pub(super) fn draw_explorer(&mut self, ui: &mut Ui, rect: Rect) {
+        let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+        if ui.input(|i| {
+            i.pointer.any_pressed()
+                && i.pointer
+                    .interact_pos()
+                    .is_some_and(|pos| !rect.contains(pos))
+        }) && self.explorer_menu.is_none()
+            && self.explorer.options.is_none()
+        {
+            self.explorer.focused = false;
+        }
+        let active_path = self
+            .tabs
+            .get(self.active_tab)
+            .and_then(|tab| tab.path.clone());
+        if self.explorer.active != active_path {
+            self.explorer.active = active_path.clone();
+            if self.custom_setting("explorer.autoReveal", true) && !self.creating_file {
+                if let Some(path) = active_path.filter(|p| p.starts_with(&self.workspace)) {
+                    self.select_file_row(path, true);
+                } else if !self.explorer.focused {
+                    self.explorer.selected = None;
+                }
+            }
+        }
+        if self.timeline_expanded && self.explorer.timeline_file != self.explorer.active {
+            self.explorer.timeline_file = self.explorer.active.clone();
+            self.refresh_timeline();
+        }
+        p.text(
+            rect.min + Vec2::new(13., 17.),
+            Align2::LEFT_CENTER,
+            "Explorer",
+            bold(12.),
+            FG(),
+        );
+        let more =
+            Rect::from_center_size(rect.right_top() + Vec2::new(-16., 17.), Vec2::splat(22.));
+        if Self::draw_icon_button(ui, more, icons::ELLIPSIS, "explorer-more", false) {
+            self.explorer.options = Some(more.left_bottom());
+            self.mark_popup_open(ui.ctx());
+        }
+        let header = Rect::from_min_size(
+            rect.min + Vec2::new(5., 33.),
+            Vec2::new(rect.width() - 11., 28.),
+        );
+        let expanded = self.expanded.contains(&self.workspace);
+        let tools = (ui.rect_contains_pointer(rect) || self.explorer.focused || self.creating_file)
+            && expanded;
+        let tool_count = if !tools {
+            0
+        } else if rect.width() < 212. {
+            2
+        } else {
+            4
+        };
+        let button = Rect::from_min_max(
+            header.min,
+            header.max - Vec2::new(tool_count as f32 * 24., 0.),
+        );
+        let root = Self::hover_response(ui, button, "explorer-workspace");
+        Self::paint_hover(ui, &root, button, 3, 0x0a);
+        let chevron = if expanded {
+            icons::CHEVRON_DOWN
+        } else {
+            icons::CHEVRON_RIGHT
+        };
+        p.text(
+            header.left_center() + Vec2::new(14., 1.),
+            Align2::CENTER_CENTER,
+            chevron.to_string(),
+            font(14.),
+            FG(),
+        );
+        let name_rect = Rect::from_min_max(
+            button.min + Vec2::new(24., 0.),
+            button.max - Vec2::new(3., 0.),
+        );
+        if label(&p, name_rect, &self.workspace_name, bold(12.), FG()) {
+            root.clone().on_hover_text(&self.workspace_name);
+        }
+        if root.clicked() {
+            if expanded {
+                self.expanded.remove(&self.workspace);
+                self.end_name_edit();
+            } else {
+                self.expanded.insert(self.workspace.clone());
+            }
+            self.explorer.selected = None;
+            self.focus_explorer(ui.ctx());
+        }
+        if root.secondary_clicked() {
+            self.explorer_menu = Some((
+                self.workspace.clone(),
+                root.interact_pointer_pos().unwrap_or(header.center()),
+            ));
+            self.mark_popup_open(ui.ctx());
+        }
+        let tools = [
+            (icons::NEW_FILE, "New File…"),
+            (icons::NEW_FOLDER, "New Folder…"),
+            (icons::REFRESH, "Refresh Explorer"),
+            (icons::COLLAPSE_ALL, "Collapse Folders in Explorer"),
+        ];
+        for (i, (icon, tip)) in tools.into_iter().take(tool_count).enumerate() {
+            let r = Rect::from_center_size(
+                header.right_center() - Vec2::new(14. + (tool_count - i - 1) as f32 * 24., 0.),
+                Vec2::splat(22.),
+            );
+            let response = ui
+                .interact(r, ui.scope_id().with(("explorer-tool", i)), Sense::click())
+                .on_hover_text(tip);
+            Self::paint_hover(ui, &response, r, 4, 0x18);
+            p.text(
+                r.center(),
+                Align2::CENTER_CENTER,
+                icon.to_string(),
+                font(16.),
+                if response.hovered() { FG() } else { FG_DIM() },
+            );
+            if response.clicked() {
+                match i {
+                    0 | 1 => self.new_explorer_entry(i == 1),
+                    2 => self.refresh_files(),
+                    _ => self.collapse_explorer(),
+                }
+            }
+        }
+        let spare = (rect.height() - 61. - 2. * 28. - 45.).max(0.);
+        let outline_extra = if self.outline_expanded {
+            spare.min(132.)
+        } else {
+            0.
+        };
+        let timeline_extra = if self.timeline_expanded {
+            (spare - outline_extra).min(115.)
+        } else {
+            0.
+        };
+        let timeline = Rect::from_min_max(
+            rect.left_bottom() - Vec2::new(0., 29. + timeline_extra),
+            rect.max - Vec2::Y,
+        );
+        let outline = Rect::from_min_max(
+            timeline.left_top() - Vec2::new(0., 28. + outline_extra),
+            timeline.right_top(),
+        );
+        let port = Rect::from_min_max(
+            Pos2::new(rect.left() + 1., header.bottom()),
+            outline.right_top() - Vec2::X,
+        );
+        if port.is_positive() {
+            ui.scope_builder(
+                UiBuilder::new().id_salt("explorer-tree").max_rect(port),
+                |ui| {
+                    ui.set_clip_rect(port.intersect(ui.clip_rect()));
+                    self.draw_file_rows(ui, port);
+                },
+            );
+        }
+        self.draw_explorer_details(ui, rect, outline, timeline);
+    }
+
+    fn draw_file_rows(&mut self, ui: &mut Ui, port: Rect) {
+        let p = ui.painter().clone();
+        let empty = ui.interact(port, ui.scope_id().with("empty"), Sense::click());
+        if empty.secondary_clicked() {
+            self.explorer_menu = Some((
+                self.workspace.clone(),
+                empty.interact_pointer_pos().unwrap_or(port.center()),
+            ));
+            self.mark_popup_open(ui.ctx());
+        } else if empty.clicked() {
+            self.focus_explorer(ui.ctx());
+            self.explorer.selected = None;
+        }
+        let mut rows = self.file_rows();
+        let mut edit_index = None;
+        if self.creating_file {
+            let parent = self
+                .explorer
+                .name_parent
+                .as_ref()
+                .unwrap_or(&self.workspace);
+            let parent_index = rows.iter().position(|r| r.path == *parent);
+            let depth = parent_index.map_or(0, |i| rows[i].depth + 1);
+            if let Some(path) = &self.renaming_path {
+                edit_index = rows.iter().position(|r| r.path == *path);
+            } else {
+                let index = parent_index.map_or(0, |i| i + 1);
+                rows.insert(
+                    index,
+                    Row {
+                        path: parent.clone(),
+                        name: String::new(),
+                        is_dir: self.creating_folder,
+                        depth,
+                    },
+                );
+                edit_index = Some(index);
+            }
+        }
+        let visible = port.height();
+        let content = rows.len() as f32 * ROW;
+        let max = (content - visible).max(0.);
+        self.explorer.page = (visible / ROW).floor() as usize;
+        if self.explorer.reveal || self.explorer.first_edit {
+            let selected = self
+                .explorer
+                .selected
+                .as_ref()
+                .and_then(|path| rows.iter().position(|r| r.path == *path));
+            if let Some(index) = edit_index.or(selected) {
+                self.explorer.scroll = scroll_to_item(self.explorer.scroll, index, visible);
+            }
+            self.explorer.reveal = false;
+        }
+        if ui.rect_contains_pointer(port)
+            && self.explorer_menu.is_none()
+            && self.explorer.options.is_none()
+        {
+            self.explorer.scroll -= ui.input(|i| i.smooth_scroll_delta.y);
+        }
+        self.explorer.scroll = self.explorer.scroll.clamp(0., max);
+        let start = (self.explorer.scroll / ROW) as usize;
+        let paint_guides = self.custom_setting("workbench.tree.renderIndentGuides", true)
+            && ui.rect_contains_pointer(port);
+        let status = self.git_status();
+        let badges: HashMap<&str, (char, Color32)> = status
+            .lines()
+            .filter_map(|line| {
+                let file = line.get(3..)?.trim();
+                let code = line.get(..2)?;
+                let decoration = if code.contains('?') {
+                    ('U', SUCCESS())
+                } else if code.contains('A') {
+                    ('A', SUCCESS())
+                } else if code.contains('D') {
+                    ('D', ERROR())
+                } else {
+                    ('M', WARNING())
+                };
+                Some((file, decoration))
+            })
+            .collect();
+        let mut click = None;
+        let offset = port.top() - self.explorer.scroll.round();
+        for (i, row) in rows
+            .iter()
+            .enumerate()
+            .skip(start)
+            .take(self.explorer.page + 2)
+        {
+            let top = offset + i as f32 * ROW;
+            let bounds = Rect::from_min_size(
+                Pos2::new(port.left() + 4., top),
+                Vec2::new(port.width() - 9., ROW),
+            );
+            if !bounds.intersects(port) {
+                continue;
+            }
+            if edit_index == Some(i) {
+                self.edit_explorer_name(ui, bounds, row.depth);
+                continue;
+            }
+            let selected = self.explorer.selected.as_ref() == Some(&row.path);
+            let response = ui.interact(bounds, ui.scope_id().with(&row.path), Sense::click());
+            if selected {
+                let active = self.explorer.focused;
+                let fill = if BG() == THEME_2026_DARK.bg {
+                    if active {
+                        Color32::from_rgb(54, 55, 56)
+                    } else {
+                        Color32::from_rgb(44, 45, 46)
+                    }
+                } else {
+                    ACTIVE()
+                };
+                p.rect_filled(bounds, 4, fill);
+                if active {
+                    p.rect_stroke(
+                        bounds,
+                        4,
+                        Stroke::new(1., controls::focus_border()),
+                        StrokeKind::Inside,
+                    );
+                }
+            } else if response.hovered() {
+                p.rect_filled(bounds, 4, HOVER());
+            }
+            let x = bounds.left() + 18. + row.depth as f32 * 14.;
+            if paint_guides {
+                for level in 0..row.depth {
+                    let x = bounds.left() + 18. + level as f32 * 14.;
+                    vline(&p, bounds, x + 0.5, BORDER());
+                }
+            }
+            let mut fg = if selected { FG_BRIGHT() } else { FG() };
+            let mut right = bounds.right() - 6.;
+            let center = Pos2::new(x, bounds.center().y);
+            if row.is_dir {
+                let glyph = if self.expanded.contains(&row.path) {
+                    icons::CHEVRON_DOWN
+                } else {
+                    icons::CHEVRON_RIGHT
+                };
+                p.text(
+                    center,
+                    Align2::CENTER_CENTER,
+                    glyph.to_string(),
+                    font(14.),
+                    FG_DIM(),
+                );
+            } else {
+                let (icon, color) = file_icon(&row.name);
+                p.text(
+                    center,
+                    Align2::CENTER_CENTER,
+                    icon.to_string(),
+                    seti_font(18.),
+                    color,
+                );
+                if !badges.is_empty() {
+                    let relative = row
+                        .path
+                        .strip_prefix(&self.workspace)
+                        .unwrap_or(&row.path)
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    if let Some(&(glyph, color)) = badges.get(relative.as_str()) {
+                        p.text(
+                            bounds.right_center() - Vec2::new(10., 1.),
+                            Align2::RIGHT_CENTER,
+                            glyph.to_string(),
+                            bold(10.),
+                            color,
+                        );
+                        right -= 19.;
+                        if !selected {
+                            fg = color;
+                        }
+                    }
+                }
+                let worst = [
+                    &self.lsp_diagnostics,
+                    &self.extension_diagnostics,
+                    &self.task_diagnostics,
+                ]
+                .into_iter()
+                .filter_map(|source| source.get(&row.path))
+                .flatten()
+                .map(|item| item.5)
+                .min();
+                if !selected {
+                    if worst == Some(1) {
+                        fg = ERROR();
+                    } else if worst == Some(2) {
+                        fg = WARNING();
+                    }
+                }
+            }
+            if self
+                .explorer_clipboard
+                .as_ref()
+                .is_some_and(|(path, cut)| *cut && path == &row.path)
+            {
+                fg = FG_DISABLED();
+            }
+            let name = Rect::from_min_max(
+                Pos2::new(x + 12., bounds.top() - 2.),
+                Pos2::new(right, bounds.bottom() - 2.),
+            );
+            if label(&p, name, &row.name, font(13.), fg) {
+                response.clone().on_hover_text(&row.name);
+            }
+            if response.clicked() || response.double_clicked() {
+                click = Some((
+                    row.path.clone(),
+                    !response.double_clicked(),
+                    ui.input(|i| i.modifiers.alt),
+                ));
+            }
+            if response.secondary_clicked() {
+                self.focus_explorer(ui.ctx());
+                self.explorer.selected = Some(row.path.clone());
+                self.explorer_menu = Some((
+                    row.path.clone(),
+                    response.interact_pointer_pos().unwrap_or(bounds.center()),
+                ));
+                self.mark_popup_open(ui.ctx());
+            }
+        }
+        let mut y = offset + content;
+        if self.workspace_trusted {
+            self.draw_extension_tree_views(ui, port, &p, &mut y);
+        }
+        scrollbar(
+            ui,
+            ui.scope_id().with("scroll"),
+            port,
+            content,
+            &mut self.explorer.scroll,
+        );
+        if let Some((path, preview, side)) = click {
+            self.open_tree_row(ui.ctx(), path, preview, side);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn page_navigation_keeps_the_whole_row_visible() {
+        assert_eq!(scroll_to_item(0., 2, 88.), 0.);
+        assert_eq!(scroll_to_item(0., 8, 88.), 110.);
+        assert_eq!(scroll_to_item(110., 0, 88.), 0.);
+        assert_eq!(scroll_to_item(47., 2, 88.), 44.);
+    }
+    #[test]
+    fn left_arrow_uses_tree_depth_in_compact_folders() {
+        let rows = [0, 1, 2, 2, 1, 0].map(|depth| Row {
+            path: PathBuf::new(),
+            name: String::new(),
+            is_dir: true,
+            depth,
+        });
+        assert_eq!(parent_row(&rows, 3), Some(1));
+        assert_eq!(parent_row(&rows, 4), Some(0));
+        assert_eq!(parent_row(&rows, 5), None);
+    }
+}

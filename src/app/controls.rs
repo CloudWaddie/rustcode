@@ -87,3 +87,200 @@ pub(super) fn popup(p: &egui::Painter, rect: Rect) {
 pub(super) fn focus_border() -> Color32 {
     mix(BG(), ACCENT(), 0.7)
 }
+/// A scroll thumb for virtualized lists. Call after drawing the rows so the
+/// thumb wins hit-testing without making the row labels narrower.
+pub(super) fn scrollbar(ui: &mut Ui, id: egui::Id, port: Rect, height: f32, offset: &mut f32) {
+    if !port.is_positive() || height <= port.height() {
+        *offset = 0.;
+        return;
+    }
+    let track = Rect::from_min_max(Pos2::new(port.right() - 10., port.top()), port.max);
+    let h =
+        (port.height() * port.height() / height).clamp(18.0_f32.min(port.height()), port.height());
+    let max = height - port.height();
+    *offset = offset.clamp(0., max);
+    let top = port.top() + *offset / max * (port.height() - h);
+    let thumb = Rect::from_min_size(Pos2::new(track.left(), top), Vec2::new(track.width(), h));
+    let resp = ui.interact(track, id, Sense::click_and_drag());
+    let mut changed = false;
+    if let Some(pos) = resp.interact_pointer_pos() {
+        if resp.drag_started() {
+            let start = ui.input(|i| i.pointer.press_origin()).unwrap_or(pos);
+            let grab = if thumb.contains(start) {
+                start.y - top
+            } else {
+                h * 0.5
+            };
+            ui.data_mut(|d| d.insert_temp(id, grab));
+        }
+        if resp.dragged() || (resp.clicked() && !thumb.contains(pos)) {
+            let grab = if resp.clicked() {
+                h * 0.5
+            } else {
+                ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(h * 0.5)
+            };
+            *offset =
+                ((pos.y - port.top() - grab) / (port.height() - h).max(1.)).clamp(0., 1.) * max;
+            changed = true;
+        }
+    }
+    if ui.rect_contains_pointer(port) || resp.dragged() {
+        let amount = if resp.dragged() {
+            0.58
+        } else if resp.hovered() {
+            0.48
+        } else {
+            0.31
+        };
+        ui.painter()
+            .rect_filled(thumb, 0, mix(BG(), FG_DIM(), amount));
+    }
+    if changed {
+        ui.ctx().request_repaint();
+    }
+}
+
+#[derive(Clone, Default)]
+struct ListState {
+    selected: Option<usize>,
+    scroll: f32,
+}
+
+pub(super) type MenuItem<'a> = (&'a str, &'a str, &'a str, bool);
+
+/// Context menus are drawn at the root, never inside a clipped editor or
+/// sidebar. Actions use a stable id; an empty result dismisses the menu.
+pub(super) fn context_menu<'a>(
+    ui: &mut Ui,
+    root: Rect,
+    anchor: Pos2,
+    salt: &str,
+    items: &[MenuItem<'a>],
+    opening: bool,
+) -> Option<&'a str> {
+    let p = ui.painter().clone();
+    let id = ui.scope_id().with(salt);
+    let mut state = if opening {
+        ListState::default()
+    } else {
+        ui.data(|d| d.get_temp::<ListState>(id)).unwrap_or_default()
+    };
+    let mut width = 205.0_f32;
+    let mut height = 0.0_f32;
+    let mut rows = Vec::with_capacity(items.len());
+    for (title, action, keys, _) in items {
+        let row_height = if *action == "sep" { 9. } else { 25. };
+        width = width.max(text_width(&p, title, font(13.)) + text_width(&p, keys, font(12.)) + 78.);
+        rows.push((height, row_height));
+        height += row_height;
+    }
+    width = width.min((root.width() - 12.).max(10.)).ceil();
+    let outer_height = (height + 10.).min((root.height() - 12.).max(10.));
+    let min = Pos2::new(
+        anchor
+            .x
+            .min(root.right() - width - 6.)
+            .max(root.left() + 6.),
+        anchor
+            .y
+            .min(root.bottom() - outer_height - 6.)
+            .max(root.top() + 6.),
+    );
+    let popup_rect = Rect::from_min_size(min, Vec2::new(width, outer_height));
+    let port = popup_rect.shrink(5.);
+    let mut result = None;
+    if ui.input(|i| i.key_pressed(Key::Escape))
+        || (!opening
+            && ui.input(|i| {
+                i.pointer.any_pressed()
+                    && i.pointer
+                        .interact_pos()
+                        .is_some_and(|pos| !popup_rect.contains(pos))
+            }))
+    {
+        return Some("");
+    }
+    let next = ui.input(|i| i.key_pressed(Key::ArrowDown));
+    let previous = ui.input(|i| i.key_pressed(Key::ArrowUp));
+    if next || previous {
+        let indices = items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| item.3 && item.1 != "sep")
+            .map(|(i, _)| i)
+            .collect::<Vec<_>>();
+        if !indices.is_empty() {
+            let index = state
+                .selected
+                .and_then(|i| indices.iter().position(|j| *j == i));
+            let selected = if next {
+                index.map_or(0, |j| (j + 1) % indices.len())
+            } else {
+                index
+                    .unwrap_or(0)
+                    .checked_sub(1)
+                    .unwrap_or(indices.len() - 1)
+            };
+            state.selected = Some(indices[selected]);
+            let (y, h) = rows[indices[selected]];
+            state.scroll = state.scroll.max(y + h - port.height()).min(y).max(0.);
+        }
+    }
+    if ui.rect_contains_pointer(port) {
+        state.scroll = (state.scroll - ui.input(|i| i.smooth_scroll_delta.y))
+            .clamp(0., (height - port.height()).max(0.));
+    }
+    ui.interact(root, id.with("backdrop"), Sense::click());
+    popup(&p, popup_rect);
+    let p = p.with_clip_rect(port);
+    for (i, (title, action, keys, enabled)) in items.iter().enumerate() {
+        let (y, h) = rows[i];
+        let row = Rect::from_min_size(
+            port.min + Vec2::new(0., y - state.scroll.round()),
+            Vec2::new(port.width(), h),
+        );
+        if !row.intersects(port) {
+            continue;
+        }
+        if *action == "sep" {
+            hline(&p, row.shrink2(Vec2::new(7., 0.)), row.center().y, BORDER());
+            continue;
+        }
+        let resp = ui.interact(row.intersect(port), id.with(i), Sense::click());
+        if *enabled && resp.hovered() && ui.input(|i| i.pointer.delta() != Vec2::ZERO) {
+            state.selected = Some(i);
+        }
+        let selected = state.selected == Some(i) && *enabled;
+        if selected {
+            p.rect_filled(row, 4, ACTIVE());
+        }
+        let color = if *enabled {
+            if selected { FG_BRIGHT() } else { FG() }
+        } else {
+            FG_DISABLED()
+        };
+        let keys_w = text_width(&p, keys, font(12.));
+        let title_rect = Rect::from_min_max(
+            row.min + Vec2::new(18., -1.),
+            row.max - Vec2::new(23. + keys_w, 1.),
+        );
+        label(&p, title_rect, title, font(13.), color);
+        if !keys.is_empty() {
+            p.text(
+                row.right_center() - Vec2::new(12., 1.),
+                Align2::RIGHT_CENTER,
+                *keys,
+                font(12.),
+                if *enabled { FG_DIM() } else { FG_DISABLED() },
+            );
+        }
+        if *enabled && (resp.clicked() || (selected && ui.input(|i| i.key_pressed(Key::Enter)))) {
+            result = Some(*action);
+        }
+    }
+    scrollbar(ui, id.with("scroll"), port, height, &mut state.scroll);
+    if result.is_none() {
+        ui.data_mut(|d| d.insert_temp(id, state));
+    }
+    result
+}

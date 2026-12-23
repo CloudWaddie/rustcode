@@ -1,11 +1,14 @@
 mod controls;
 mod documents;
 mod groups;
+mod explorer;
+mod file_ops;
 mod editor_layout;
 mod tabs;
 mod customize;
 mod titlebar;
 mod session;
+mod status;
 mod layout;
 
 use crate::icons;
@@ -1073,11 +1076,11 @@ impl FileNode {
             for entry in entries.flatten() {
                 let path = entry.path();
                 let name = entry.file_name().to_string_lossy().to_string();
-                if (name.starts_with('.') && name != ".vscode" && name != ".devcontainer") || excludes.iter().any(|ex| !ex.is_empty() && name == *ex) {
+                if excludes.iter().any(|ex| !ex.is_empty() && (name == *ex || ex.strip_prefix("**/")==Some(name.as_str()))) {
                     continue;
                 }
                 let is_dir = path.is_dir();
-                let children = if is_dir { Self::read_with_options(&path, excludes, sort_order) } else { Vec::new() };
+                let children = if is_dir && !path.is_symlink() { Self::read_with_options(&path, excludes, sort_order) } else { Vec::new() };
                 nodes.push(FileNode { path, name, is_dir, children });
             }
         }
@@ -2140,7 +2143,7 @@ pub struct VSCodeClone {
     branch_menu_open: bool,
     debug_console_input: String,
     git_status_dirty: bool,
-    git_blame_cache: Option<((PathBuf, usize), String)>,
+    blame: status::Blame,
     chat_input: String,
     chat_messages: Vec<(String, String)>,
     terminal_cwd: PathBuf,
@@ -2225,7 +2228,7 @@ pub struct VSCodeClone {
     pending_workspace: Option<PathBuf>,
 
     renaming_path: Option<PathBuf>,
-    rename_name: String,
+    explorer: explorer::Explorer,
     outline_expanded: bool,
     timeline_expanded: bool,
     timeline_cache: Vec<(String, String)>,
@@ -2792,7 +2795,7 @@ impl VSCodeClone {
             branch_menu_open: false,
             debug_console_input: String::new(),
             git_status_dirty: true,
-            git_blame_cache: None,
+            blame: status::Blame::default(),
             chat_input: String::new(),
             chat_messages: Vec::new(),
             terminal_cwd,
@@ -2879,7 +2882,7 @@ impl VSCodeClone {
             pending_workspace: None,
 
             renaming_path: None,
-            rename_name: String::new(),
+            explorer: explorer::Explorer::default(),
             outline_expanded: false,
             timeline_expanded: false,
             timeline_cache: Vec::new(),
@@ -5599,7 +5602,7 @@ impl VSCodeClone {
             self.tabs.push(tab);
             self.select_tab(self.tabs.len() - 1);
         }
-        if explorer { self.activity = Activity::Explorer; self.sidebar_visible = true; }
+        if explorer {self.focus_explorer(ctx);}
         if extensions { self.activity = Activity::Extensions; self.sidebar_visible = true; }
         if source_control { self.activity = Activity::SourceControl; self.sidebar_visible = true; }
         if run_view { self.activity = Activity::Run; self.sidebar_visible = true; }
@@ -5739,7 +5742,6 @@ impl VSCodeClone {
         self.draw_confirm_discard(ui, rect);
         self.draw_confirm_git_sync(ui, rect);
         self.draw_breakpoint_condition_dialog(ui, rect);
-        ui.ctx().animate_bool(ui.scope_id().with("rename-dialog"), self.renaming_path.is_some());
         ui.ctx().animate_bool(ui.scope_id().with("folder-dialog"), self.folder_dialog_open);
         ui.ctx().animate_bool(ui.scope_id().with("about-dialog"), self.about_open);
         ui.ctx().animate_bool(ui.scope_id().with("trust-dialog"), self.trust_dialog_open);
@@ -5747,7 +5749,7 @@ impl VSCodeClone {
         ui.ctx().animate_bool(ui.scope_id().with("replace-all-dialog"), self.confirm_replace_all);
         ui.ctx().animate_bool(ui.scope_id().with("git-sync-dialog"), self.confirm_git_sync);
         ui.ctx().animate_bool(ui.scope_id().with("breakpoint-condition-dialog"), self.breakpoint_condition_edit.is_some());
-        self.draw_rename_dialog(ui, rect);
+        self.draw_explorer_menu(ui, rect);
         self.draw_symbol_rename(ui, rect);
         self.draw_code_actions(ui, rect);
         self.draw_peek_definition(ui, rect);
@@ -5772,6 +5774,7 @@ impl VSCodeClone {
         self.draw_about_dialog(ui, rect);
         self.draw_trust_dialog(ui, rect);
         self.draw_confirm_close(ui, rect);
+        self.draw_delete_dialog(ui, rect);
         self.draw_language_menu(ui, rect);
         self.draw_encoding_menu(ui, rect);
         self.draw_eol_menu(ui, rect);
@@ -5969,6 +5972,8 @@ impl VSCodeClone {
                     self.activity = *activity;
                     self.sidebar_visible = true;
                 }
+                if self.sidebar_visible && self.activity==Activity::Explorer {self.focus_explorer(ui.ctx());}
+                else {self.explorer.focused=false;}
             }
         }
         for (i, icon) in [icons::ACCOUNT, icons::SETTINGS_GEAR].iter().enumerate() {
@@ -7223,258 +7228,33 @@ impl VSCodeClone {
         }
     }
 
-    fn draw_explorer(&mut self, ui: &mut Ui, rect: Rect) {
-        let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
-        p.text(Pos2::new(rect.left() + 16.0, rect.top() + 16.0), Align2::LEFT_CENTER, "Explorer", font(11.5), FG());
-        let more = Rect::from_center_size(Pos2::new(rect.right() - 19.0, rect.top() + 18.0), Vec2::splat(22.0));
-        Self::draw_icon_button(ui, more, icons::ELLIPSIS, "explorer-more", false);
-
-        let section_y = rect.top() + 37.0;
-        p.text(Pos2::new(rect.left() + 17.0, section_y + 10.0), Align2::CENTER_CENTER, icons::CHEVRON_DOWN.to_string(), font(13.0), FG());
-        p.text(Pos2::new(rect.left() + 33.0, section_y + 10.0), Align2::LEFT_CENTER, self.workspace_name.as_str(), bold(11.5), FG());
-
-        let toolbar = [icons::NEW_FILE, icons::NEW_FOLDER, icons::REFRESH, icons::COLLAPSE_ALL];
-        for (i, icon) in toolbar.iter().enumerate() {
-            let r = Rect::from_center_size(Pos2::new(rect.right() - 92.0 + i as f32 * 24.0, section_y + 10.0), Vec2::splat(20.0));
-            if Self::draw_icon_button(ui, r, *icon, &format!("explorer-tool-{i}"), false) {
-                match i {
-                    0 => { self.creating_file = true; self.creating_folder = false; self.new_file_name.clear(); }
-                    1 => { self.creating_file = true; self.creating_folder = true; self.new_file_name.clear(); }
-                    2 => self.refresh_files(),
-                    3 => self.expanded.retain(|p| p == &self.workspace),
-                    _ => {}
-                }
-            }
-        }
-
-        let git_status_text = self.git_status();
-        let mut git_badges: HashMap<String, (char, Color32)> = HashMap::new();
-        for line in git_status_text.lines() {
-            let path_text = line.get(3..).unwrap_or("").trim();
-            if path_text.is_empty() { continue; }
-            let x_status = line.chars().next().unwrap_or(' ');
-            let y_status = line.chars().nth(1).unwrap_or(' ');
-            let (badge, color) = if x_status == '?' || y_status == '?' { ('U', Color32::from_rgb(0x73, 0xc9, 0x91)) }
-                else if x_status == 'D' || y_status == 'D' { ('D', Color32::from_rgb(0xf4, 0x87, 0x71)) }
-                else if x_status == 'A' || y_status == 'A' { ('A', Color32::from_rgb(0x73, 0xc9, 0x91)) }
-                else { ('M', Color32::from_rgb(0xe2, 0xc0, 0x8d)) };
-            git_badges.insert(path_text.to_string(), (badge, color));
-        }
-        let mut rows = Vec::new();
-        let compact_folders = self.custom_setting("explorer.compactFolders", true);
-        if self.expanded.contains(&self.workspace) {
-            collect_rows(&self.tree, &self.expanded, 0, compact_folders, &mut rows);
-        }
-        let row_h = 22.0;
-        let mut y = section_y + 22.0;
-        if self.creating_file {
-            let create_enter = ui.input(|i| i.key_pressed(Key::Enter));
-            let input_rect = Rect::from_min_size(Pos2::new(rect.left() + 25.0, y + 1.0), Vec2::new(rect.width() - 38.0, 20.0));
-            ui.scope_builder(UiBuilder::new().max_rect(input_rect).layout(Layout::left_to_right(Align::Center)), |ui| {
-                let edit = egui::TextEdit::singleline(&mut self.new_file_name)
-                    .frame(Frame::NONE)
-                    .margin(Margin::ZERO)
-                    .font(font(13.0))
-                    .text_color(FG())
-                    .desired_width(input_rect.width());
-                let out = ui.add(edit);
-                out.request_focus();
-            });
-            p.rect_stroke(input_rect, CornerRadius::same(2), Stroke::new(1.0, ACCENT()), StrokeKind::Inside);
-            if create_enter && !self.new_file_name.trim().is_empty() {
-                let path = self.workspace.join(self.new_file_name.trim());
-                let created = if self.creating_folder {
-                    fs::create_dir_all(&path).is_ok()
-                } else {
-                    fs::write(&path, "").is_ok()
-                };
-                if created {
-                    self.refresh_files();
-                    if self.creating_folder { self.expanded.insert(path); } else { self.open_file(path); }
-                }
-                self.creating_file = false;
-                self.creating_folder = false;
-            }
-            y += row_h;
-        }
-
-        let active_path = self.tabs.get(self.active_tab).and_then(|t| t.path.clone());
-        for row in rows {
-            if y > rect.bottom() - 62.0 { break; }
-            let row_rect = Rect::from_min_size(Pos2::new(rect.left() + 7.0, y), Vec2::new(rect.width() - 15.0, row_h));
-            let selected = active_path.as_ref() == Some(&row.path);
-            let response = Self::hover_response(ui, row_rect, &format!("row-{}", row.path.display()));
-            if selected {
-                p.rect_filled(row_rect, CornerRadius::same(4), Color32::from_rgb(0x36, 0x37, 0x38));
-                p.rect_stroke(row_rect, CornerRadius::same(4), Stroke::new(1.0, ACCENT()), StrokeKind::Inside);
-            } else {
-                Self::paint_hover(ui, &response, row_rect, 4, 0x14);
-            }
-            let indent = 18.0 + row.depth as f32 * 14.0;
-            if self.custom_setting("workbench.tree.renderIndentGuides", true) && row.depth > 0 {
-                for guide in 1..=row.depth {
-                    let x = row_rect.left() + 18.0 + (guide - 1) as f32 * 14.0;
-                    p.line_segment([Pos2::new(x, row_rect.top() + 2.0), Pos2::new(x, row_rect.bottom() - 2.0)], Stroke::new(1.0, Color32::from_white_alpha(10)));
-                }
-            }
-            if row.is_dir {
-                let expanded = self.expanded.contains(&row.path);
-                p.text(Pos2::new(row_rect.left() + indent, row_rect.center().y), Align2::CENTER_CENTER, if expanded { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT }.to_string(), font(10.5), FG_DIM());
-                p.text(Pos2::new(row_rect.left() + indent + 15.0, row_rect.center().y), Align2::LEFT_CENTER, row.name.clone(), font(13.0), FG());
-            } else {
-                let (icon, icon_color) = file_icon(&row.name);
-                p.text(Pos2::new(row_rect.left() + indent - 3.0, row_rect.center().y), Align2::CENTER_CENTER, icon.to_string(), seti_font(18.0), icon_color);
-                let relative = row.path.strip_prefix(&self.workspace).unwrap_or(&row.path).to_string_lossy().replace('\\', "/");
-                let git_badge = git_badges.get(&relative).copied();
-                let problem_color = {
-                    let mut worst: u64 = 0;
-                    let mut result = None;
-                    for source in [&self.lsp_diagnostics, &self.extension_diagnostics] {
-                        if let Some(diagnostics) = source.get(&row.path) {
-                            for (_, _, _, _, _, severity) in diagnostics {
-                                if *severity == 1 { result = Some(Color32::from_rgb(0xf4, 0x87, 0x71)); worst = 1; break; }
-                                if *severity == 2 && worst == 0 { worst = 2; result = Some(Color32::from_rgb(0xe5, 0xba, 0x7d)); }
-                            }
-                        }
-                        if worst == 1 { break; }
+    fn refresh_timeline(&mut self){
+                let mut command = crate::quiet_command("git");
+                command.args(["log", "-8", "--pretty=format:%h%x00%s"]).current_dir(&self.workspace);
+                if let Some(path) = self.tabs.get(self.active_tab).and_then(|tab| tab.path.as_ref()) {
+                    if let Ok(relative) = path.strip_prefix(&self.workspace) {
+                        command.arg("--").arg(relative);
                     }
-                    result
-                };
-                let text_color = if selected { FG_BRIGHT() } else { problem_color.or(git_badge.map(|(_, color)| color)).unwrap_or(FG()) };
-                p.text(Pos2::new(row_rect.left() + indent + 11.0, row_rect.center().y), Align2::LEFT_CENTER, row.name.clone(), font(13.0), text_color);
-                if let Some((badge, color)) = git_badge {
-                    p.text(row_rect.right_center() + Vec2::new(-9.0, 0.0), Align2::RIGHT_CENTER, badge.to_string(), bold(9.5), color);
                 }
-            }
-            if response.clicked() {
-                if row.is_dir {
-                    if self.expanded.contains(&row.path) { self.expanded.remove(&row.path); } else { self.expanded.insert(row.path.clone()); }
-                } else {
-                    self.open_editor(row.path.clone(), !response.double_clicked());
-                }
-            }
-            if response.secondary_clicked() {
-                self.explorer_menu = Some((row.path.clone(), response.interact_pointer_pos().unwrap_or(row_rect.center())));
-            }
-            y += row_h;
-        }
+                self.timeline_cache = command.output().ok()
+                    .filter(|output| output.status.success())
+                    .map(|output| String::from_utf8_lossy(&output.stdout).lines().filter_map(|line| {
+                        let (hash, subject) = line.split_once('\0')?;
+                        Some((hash.to_string(), subject.to_string()))
+                    }).collect())
+                    .unwrap_or_default();
+    }
 
-
-        self.draw_extension_tree_views(ui, rect, &p, &mut y);
-
-        let mut menu_action = None;
-        if let Some((menu_path, menu_pos)) = self.explorer_menu.clone() {
-            let is_dir = menu_path.is_dir();
-            let items: Vec<(&str, &str, &str)> = if is_dir {
-                vec![
-                    ("New File...", "new-file", ""),
-                    ("New Folder...", "new-folder", ""),
-                    ("-", "", ""),
-                    ("Open in Integrated Terminal", "open-terminal", ""),
-                    ("-", "", ""),
-                    ("Cut", "cut", "Ctrl+X"),
-                    ("Copy", "copy", "Ctrl+C"),
-                    ("Paste", "paste", "Ctrl+V"),
-                    ("Copy Path", "copy-path", "Ctrl+Alt+C"),
-                    ("Copy Relative Path", "copy-rel-path", "Ctrl+Shift+Alt+C"),
-                    ("-", "", ""),
-                    ("Rename...", "rename", "F2"),
-                    ("Delete", "delete", "Del"),
-                ]
-            } else {
-                vec![
-                    ("Open", "open", ""),
-                    ("Open to the Side", "open-side", "Ctrl+Enter"),
-                    ("Open Containing Folder", "open-containing", "Ctrl+Alt+R"),
-                    ("Open With...", "open-with", ""),
-                    ("Open in Integrated Terminal", "open-terminal", ""),
-                    ("-", "", ""),
-                    ("Select for Compare", "select-compare", ""),
-                    ("Open Timeline", "open-timeline", ""),
-                    ("-", "", ""),
-                    ("Add File to Chat", "add-to-chat", ""),
-                    ("-", "", ""),
-                    ("Cut", "cut", "Ctrl+X"),
-                    ("Copy", "copy", "Ctrl+C"),
-                    ("Copy Path", "copy-path", "Ctrl+Alt+C"),
-                    ("Copy Relative Path", "copy-rel-path", "Ctrl+Shift+Alt+C"),
-                    ("-", "", ""),
-                    ("Rename...", "rename", "F2"),
-                    ("Delete", "delete", "Del"),
-                ]
-            };
-            let width = 250.0;
-            let height = items.iter().map(|(label, _, _)| if *label == "-" { 11.0 } else { 23.0 }).sum::<f32>() + 10.0;
-            let menu_rect = Rect::from_min_size(menu_pos, Vec2::new(width, height));
-            p.rect_filled(menu_rect, CornerRadius::same(4), PANEL_ALT());
-            p.rect_stroke(menu_rect, CornerRadius::same(4), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
-            let mut item_y = menu_rect.top() + 5.0;
-            for (i, (label, action, keys)) in items.iter().enumerate() {
-                let row_h = if *label == "-" { 11.0 } else { 23.0 };
-                let item = Rect::from_min_size(Pos2::new(menu_rect.left() + 4.0, item_y), Vec2::new(menu_rect.width() - 8.0, row_h));
-                item_y += row_h;
-                if *label == "-" {
-                    p.line_segment([Pos2::new(item.left() + 10.0, item.center().y), Pos2::new(item.right() - 10.0, item.center().y)], Stroke::new(1.0, BORDER()));
-                    continue;
-                }
-                let response = Self::hover_response(ui, item, &format!("explorer-menu-{i}"));
-                Self::paint_hover(ui, &response, item, 3, 0x18);
-                p.text(item.left_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER, *label, font(11.5), FG());
-                if !keys.is_empty() { p.text(item.right_center() + Vec2::new(-10.0, 0.0), Align2::RIGHT_CENTER, *keys, font(10.0), FG_DIM()); }
-                if response.clicked() { menu_action = Some((menu_path.clone(), *action)); }
-            }
-            if ui.input(|i| i.pointer.any_click()) {
-                if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
-                    if !menu_rect.contains(pos) { self.explorer_menu = None; }
-                }
-            }
-        }
-        if let Some((path, action)) = menu_action {
-            match action {
-                "open" if path.is_file() => self.open_file(path),
-                "open-side" => self.open_to_side(path),
-                "open-containing" => { if let Some(parent) = path.parent() { let _ = crate::quiet_command("xdg-open").arg(parent).spawn(); } }
-                "open-terminal" => {
-                    self.panel_visible = true; self.bottom_tab = 3;
-                    let dir = if path.is_dir() { path.clone() } else { path.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| self.workspace.clone()) };
-                    self.terminal_write_bytes(format!("cd {}\n", dir.display()).as_bytes());
-                }
-                "add-to-chat" => { self.chat_visible = true; }
-                "copy-path" => ui.ctx().copy_text(path.to_string_lossy().to_string()),
-                "copy-rel-path" => ui.ctx().copy_text(path.strip_prefix(&self.workspace).unwrap_or(&path).to_string_lossy().to_string()),
-                "open-with" | "select-compare" | "open-timeline" => {}
-                "new-file" => { self.creating_file = true; self.creating_folder = false; self.new_file_name.clear(); }
-                "new-folder" => { self.creating_file = true; self.creating_folder = true; self.new_file_name.clear(); }
-                "cut" => self.explorer_clipboard = Some((path, true)),
-                "copy" => self.explorer_clipboard = Some((path, false)),
-                "paste" => self.paste_explorer_clipboard(path),
-                "rename" => {
-                    self.rename_name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
-                    self.renaming_path = Some(path);
-                }
-                "delete" => {
-                    if path.is_dir() { let _ = fs::remove_dir_all(&path); } else { let _ = fs::remove_file(&path); }
-                    if let Some(index) = self.tabs.iter().position(|tab| tab.path.as_ref() == Some(&path)) { self.close_tab(index); }
-                    self.refresh_files();
-                }
-                _ => {}
-            }
-            self.explorer_menu = None;
-        }
-
-        let section_h = 28.0;
-        let bottom_padding = 6.0;
-        let outline_h = if self.outline_expanded { 160.0 } else { section_h };
-        let timeline_h = if self.timeline_expanded { 104.0 } else { section_h };
-        let outline = Rect::from_min_size(Pos2::new(rect.left(), rect.bottom() - bottom_padding - timeline_h - outline_h), Vec2::new(rect.width(), outline_h));
-        let timeline = Rect::from_min_size(Pos2::new(rect.left(), rect.bottom() - bottom_padding - timeline_h), Vec2::new(rect.width(), timeline_h));
-        hline(&p, rect, outline.top(), BORDER());
+    fn draw_explorer_details(&mut self,ui:&mut Ui,rect:Rect,outline:Rect,timeline:Rect){
+        let p=ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+        let section_h=28.;
+        hline(&p, rect.shrink2(Vec2::new(9.,0.)), outline.top()+0.5, BORDER());
         let header = Rect::from_min_size(outline.min, Vec2::new(rect.width(), section_h));
         let response = Self::hover_response(ui, header, "outline-header");
         Self::paint_hover(ui, &response, header, 0, 0x10);
         if response.clicked() { self.outline_expanded = !self.outline_expanded; }
-        p.text(header.left_center() + Vec2::new(16.0, 0.0), Align2::CENTER_CENTER, if self.outline_expanded { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT }.to_string(), font(10.5), FG_DIM());
-        p.text(header.left_center() + Vec2::new(33.0, 0.0), Align2::LEFT_CENTER, "Outline", font(13.0), FG_DIM());
+        p.text(header.left_center() + Vec2::new(19.0, 0.0), Align2::CENTER_CENTER, if self.outline_expanded { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT }.to_string(), font(14.), FG_DIM());
+        p.text(header.left_center() + Vec2::new(29.0, 0.0), Align2::LEFT_CENTER, "Outline", bold(12.), FG());
         if self.outline_expanded {
             let active_symbol_document = self.tabs.get(self.active_tab).and_then(|tab| tab.path.clone()).filter(|path| path_lsp_language(path).is_some());
             if let Some(path) = active_symbol_document.clone() {
@@ -7545,37 +7325,24 @@ impl VSCodeClone {
                     p.text(row.left_center() + Vec2::new(indentation + 9.0, 0.0), Align2::LEFT_CENTER, name, font(13.0), FG());
                     if response.clicked() {
                         if let Some(tab) = self.tabs.get_mut(self.active_tab) { tab.cursor_line = line_index; tab.cursor_col = 0; }
+                        self.editor_cursor_restore=true;
+                        self.editor_focus_request=true;
                         self.editor_scroll_target = Some((line_index as f32 * editor_line_height() - 95.0).max(0.0));
                     }
                     y += 19.0;
                 }
             }
         }
-        hline(&p, rect, timeline.top(), BORDER());
+        hline(&p, rect.shrink2(Vec2::new(9.,0.)), timeline.top()+0.5, BORDER());
         let timeline_header = Rect::from_min_size(timeline.min, Vec2::new(rect.width(), section_h));
         let response = Self::hover_response(ui, timeline_header, "timeline-header");
         Self::paint_hover(ui, &response, timeline_header, 0, 0x10);
         if response.clicked() {
             self.timeline_expanded = !self.timeline_expanded;
-            if self.timeline_expanded && self.timeline_cache.is_empty() {
-                let mut command = crate::quiet_command("git");
-                command.args(["log", "-8", "--pretty=format:%h%x00%s"]).current_dir(&self.workspace);
-                if let Some(path) = self.tabs.get(self.active_tab).and_then(|tab| tab.path.as_ref()) {
-                    if let Ok(relative) = path.strip_prefix(&self.workspace) {
-                        command.arg("--").arg(relative);
-                    }
-                }
-                self.timeline_cache = command.output().ok()
-                    .filter(|output| output.status.success())
-                    .map(|output| String::from_utf8_lossy(&output.stdout).lines().filter_map(|line| {
-                        let (hash, subject) = line.split_once('\0')?;
-                        Some((hash.to_string(), subject.to_string()))
-                    }).collect())
-                    .unwrap_or_default();
-            }
+            if self.timeline_expanded {self.refresh_timeline();}
         }
-        p.text(timeline_header.left_center() + Vec2::new(16.0, 0.0), Align2::CENTER_CENTER, if self.timeline_expanded { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT }.to_string(), font(10.5), FG_DIM());
-        p.text(timeline_header.left_center() + Vec2::new(33.0, 0.0), Align2::LEFT_CENTER, "Timeline", font(13.0), FG_DIM());
+        p.text(timeline_header.left_center() + Vec2::new(19.0, 0.0), Align2::CENTER_CENTER, if self.timeline_expanded { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT }.to_string(), font(14.), FG_DIM());
+        p.text(timeline_header.left_center() + Vec2::new(29.0, 0.0), Align2::LEFT_CENTER, "Timeline", bold(12.), FG());
         if self.timeline_expanded {
             if self.timeline_cache.is_empty() {
                 p.text(Pos2::new(rect.left() + 27.0, timeline_header.bottom() + 18.0), Align2::LEFT_CENTER, "No timeline entries", font(10.5), FG_DIM());
@@ -7583,6 +7350,7 @@ impl VSCodeClone {
                 let mut open_revision = None;
                 for (index, (hash, subject)) in self.timeline_cache.clone().iter().take(5).enumerate() {
                     let y = timeline_header.bottom() + 15.0 + index as f32 * 19.0;
+                    if y+9. > timeline.bottom() {break;}
                     let row = Rect::from_min_size(Pos2::new(rect.left() + 12.0, y - 9.0), Vec2::new(rect.width() - 24.0, 18.0));
                     let response = Self::hover_response(ui, row, &format!("timeline-{hash}"));
                     Self::paint_hover(ui, &response, row, 3, 0x10);
@@ -7633,40 +7401,6 @@ impl VSCodeClone {
         tab.read_only = true;
         self.tabs.push(tab);
         self.active_tab = self.tabs.len() - 1;
-    }
-
-    fn paste_explorer_clipboard(&mut self, target: PathBuf) {
-        let Some((source, cut)) = self.explorer_clipboard.clone() else { return; };
-        let directory = if target.is_dir() { target } else { target.parent().unwrap_or(&self.workspace).to_path_buf() };
-        let Some(name) = source.file_name() else { return; };
-        let mut destination = directory.join(name);
-        if destination == source { return; }
-        if destination.exists() {
-            let stem = destination.file_stem().unwrap_or_default().to_string_lossy().to_string();
-            let extension = destination.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
-            destination = directory.join(format!("{stem} copy{extension}"));
-        }
-        fn copy_recursive(source: &Path, destination: &Path) -> std::io::Result<()> {
-            if source.is_dir() {
-                fs::create_dir_all(destination)?;
-                for entry in fs::read_dir(source)? {
-                    let entry = entry?;
-                    copy_recursive(&entry.path(), &destination.join(entry.file_name()))?;
-                }
-            } else {
-                fs::copy(source, destination)?;
-            }
-            Ok(())
-        }
-        let ok = if cut {
-            fs::rename(&source, &destination).is_ok()
-        } else {
-            !source.starts_with(&destination) && copy_recursive(&source, &destination).is_ok()
-        };
-        if ok {
-            if cut { self.explorer_clipboard = None; }
-            self.refresh_files();
-        }
     }
 
     fn git_status(&mut self) -> String {
@@ -8220,6 +7954,7 @@ impl VSCodeClone {
                     let p = entry.path();
                     let name = entry.file_name().to_string_lossy().to_string();
                     if name.starts_with('.') || name == "target" || name == "node_modules" { continue; }
+                    if p.is_symlink() {continue;}
                     if p.is_dir() { walk(&p, out); }
                     else if p.is_file() && p.metadata().map(|m| m.len() < 512_000).unwrap_or(false) {
                         if let Ok(text) = fs::read_to_string(&p) {
@@ -8554,6 +8289,7 @@ impl VSCodeClone {
         if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
             if ui.input(|i| i.pointer.any_click()) && rect.contains(pos) {
                 self.focused_editor_group = group;
+                self.explorer.focused=false;
                 self.terminal_focused = false;
             }
         }
@@ -10096,9 +9832,6 @@ impl VSCodeClone {
                 p.rect_filled(Rect::from_min_size(Pos2::new(rect.left() + 24.0, y - editor_line_height() * 0.5), Vec2::new(rect.width() - 24.0, editor_line_height())), CornerRadius::ZERO, Color32::from_rgba_unmultiplied(0xd7, 0xba, 0x55, 24));
                 p.text(Pos2::new(rect.left() + 32.0, y), Align2::CENTER_CENTER, icons::DEBUG_STACKFRAME_ACTIVE.to_string(), font(10.5), Color32::from_rgb(0xd7, 0xba, 0x55));
             }
-            if active && self.custom_setting("editor.renderLineHighlight", true) {
-                p.rect_filled(Rect::from_min_size(Pos2::new(rect.left() + 52.0, y - editor_line_height() * 0.5), Vec2::new(rect.width() - 52.0, editor_line_height())), CornerRadius::ZERO, Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 5));
-            }
             if self.custom_setting("editor.guides.indentation", true) {
                 let indent_cols = |index: usize| -> Option<usize> {
                     let text = editor_lines.get(index)?;
@@ -10135,7 +9868,7 @@ impl VSCodeClone {
                 } else {
                     line + 1
                 };
-                p.text(Pos2::new(chrome.gutter.right() - 26.0, y - 1.0), Align2::RIGHT_CENTER, display_num.to_string(), editor_mono(), if active { EDITOR_FG() } else { Color32::from_rgb(0x85, 0x88, 0x89) });
+                p.text(Pos2::new(chrome.gutter.right() - 27.0, y - 2.0), Align2::RIGHT_CENTER, display_num.to_string(), editor_mono(), if active { EDITOR_FG() } else { Color32::from_rgb(0x85, 0x88, 0x89) });
             }
             if active {
                 let cursor_style = self.str_setting("editor.cursorStyle", "line");
@@ -10661,9 +10394,11 @@ impl VSCodeClone {
                         }
                     }
                     let [selection_start, selection_end] = cursor.sorted_cursors();
-                    self.editor_selection_len = selection_end.index.0.saturating_sub(selection_start.index.0);
-                    self.editor_selection_start = selection_start.index.0;
-                    self.editor_selection_end = selection_end.index.0;
+                    if focused_group {
+                        self.editor_selection_len = selection_end.index.0.saturating_sub(selection_start.index.0);
+                        self.editor_selection_start = selection_start.index.0;
+                        self.editor_selection_end = selection_end.index.0;
+                    }
                     let ccursor = cursor.primary;
                     let before = tab.content.chars().take(ccursor.index.0).collect::<String>();
                     tab.cursor_line = before.matches('\n').count();
@@ -12403,11 +12138,16 @@ impl VSCodeClone {
     }
 
     fn create_terminal_with_shell(&mut self, shell: String) {
+        self.create_terminal_at(shell,self.workspace.clone());
+    }
+
+    fn create_terminal_at(&mut self, shell: String, cwd:PathBuf) {
         self.terminal_explicitly_closed = false;
         self.terminal_focused = true;
         self.store_active_terminal();
         self.clear_active_terminal_state();
         self.terminal_shell = shell;
+        self.terminal_cwd = cwd;
         self.active_terminal = self.terminal_sessions.len();
         self.terminal_sessions.push(None);
         self.ensure_terminal();
@@ -14175,189 +13915,6 @@ impl VSCodeClone {
         p.text(Pos2::new(rect.left() + 17.0, rect.bottom() - 15.0), Align2::LEFT_CENTER, footer, font(10.0), FG_DIM());
     }
 
-    fn draw_statusbar(&mut self, ui: &mut Ui, rect: Rect) {
-        let p = ui.painter().clone();
-        let focused = ui.input(|i| i.viewport().focused).unwrap_or(true);
-        let normal_background = if focused { WORKBENCH_2026_DARK.status_bar_background } else { EDITOR_BG() };
-        p.rect_filled(rect, CornerRadius::ZERO, if self.debug_active { WORKBENCH_2026_DARK.status_bar_debugging_background } else { normal_background });
-        let remote_r = Rect::from_min_size(rect.min, Vec2::new(36.0, rect.height()));
-        let rem_resp = Self::hover_response(ui, remote_r, "status-remote-btn");
-        p.rect_filled(remote_r, CornerRadius::ZERO, if rem_resp.hovered() { BUTTON_HOVER() } else { BUTTON() });
-        p.text(remote_r.center(), Align2::CENTER_CENTER, icons::REMOTE.to_string(), font(13.0), Color32::WHITE);
-        if rem_resp.clicked() {
-            self.remote_menu_open = !self.remote_menu_open;
-            self.accounts_menu_open = false;
-            self.load_ssh_hosts();
-            self.mark_popup_open(ui.ctx());
-        }
-        if !self.workspace_trusted {
-            let pill = Rect::from_min_size(Pos2::new(rect.left() + 36.0, rect.top() + 4.0), Vec2::new(128.0, 24.0));
-            p.rect_filled(pill, CornerRadius::same(3), ACCENT());
-            p.text(pill.left_center() + Vec2::new(17.0, 0.0), Align2::CENTER_CENTER, icons::SHIELD.to_string(), font(13.0), Color32::WHITE);
-            p.text(pill.left_center() + Vec2::new(31.0, 0.0), Align2::LEFT_CENTER, "Restricted Mode", font(11.0), Color32::WHITE);
-        }
-        let problem_count = self.active_diagnostics().iter().filter(|diagnostic| diagnostic.5 == 1).count();
-        let warning_count = self.active_diagnostics().iter().filter(|diagnostic| diagnostic.5 == 2).count();
-        let _ = self.git_status();
-        let branch = self.git_branch_cache.clone();
-        let mut status_x = if self.workspace_trusted { 48.0 } else { 177.0 };
-        if !branch.is_empty() {
-            let branch_rect = Rect::from_min_size(Pos2::new(rect.left() + status_x - 4.0, rect.top() + 3.0), Vec2::new(34.0 + branch.len() as f32 * 6.5, rect.height() - 6.0));
-            let branch_response = Self::hover_response(ui, branch_rect, "status-branch");
-            Self::paint_hover(ui, &branch_response, branch_rect, 3, 0x14);
-            if branch_response.clicked() { self.activity = Activity::SourceControl; self.sidebar_visible = true; }
-            let dirty_mark = if self.git_status_cache.trim().is_empty() { "" } else { "*" };
-            p.text(rect.left_center() + Vec2::new(status_x, 0.0), Align2::LEFT_CENTER, format!("{} {}{}", icons::SOURCE_CONTROL, branch, dirty_mark), font(11.5), FG_DIM());
-            status_x += 30.0 + branch.len() as f32 * 6.5 + if dirty_mark.is_empty() { 0.0 } else { 6.0 };
-            if self.git_has_upstream || self.git_ahead > 0 || self.git_behind > 0 || !self.git_has_upstream {
-                let sync_text = if self.git_has_upstream {
-                    if self.git_behind == 0 && self.git_ahead == 0 { format!("{}", icons::SYNC) }
-                    else if self.git_behind == 0 { format!("{} ↑{}", icons::SYNC, self.git_ahead) }
-                    else if self.git_ahead == 0 { format!("{} ↓{}", icons::SYNC, self.git_behind) }
-                    else { format!("{} ↓{} ↑{}", icons::SYNC, self.git_behind, self.git_ahead) }
-                } else { format!("{} Publish", icons::CLOUD_UPLOAD) };
-                let sync_rect = Rect::from_min_size(Pos2::new(rect.left() + status_x - 2.0, rect.top() + 3.0), Vec2::new(62.0, rect.height() - 6.0));
-                let sync_response = Self::hover_response(ui, sync_rect, "status-git-sync");
-                Self::paint_hover(ui, &sync_response, sync_rect, 3, 0x14);
-                if sync_response.clicked() {
-                    if !self.git_has_upstream {
-                        let workspace = self.workspace.clone();
-                        std::thread::spawn(move || {
-                            let _ = crate::quiet_command("git").args(["push", "-u", "origin", "HEAD"]).current_dir(workspace).output();
-                        });
-                        self.notify("Publishing branch");
-                    } else if self.custom_setting("git.confirmSync", true) {
-                        self.confirm_git_sync = true;
-                    } else {
-                        self.start_git_sync();
-                    }
-                }
-                p.text(rect.left_center() + Vec2::new(status_x, 0.0), Align2::LEFT_CENTER, sync_text, font(10.5), FG_DIM());
-                status_x += 66.0;
-            }
-        }
-        let problems_rect = Rect::from_min_size(Pos2::new(rect.left() + status_x - 5.0, rect.top() + 3.0), Vec2::new(72.0, rect.height() - 6.0));
-        let problems_response = Self::hover_response(ui, problems_rect, "status-problems");
-        Self::paint_hover(ui, &problems_response, problems_rect, 3, 0x14);
-        if problems_response.clicked() { self.panel_visible = true; self.bottom_tab = 0; }
-        p.text(rect.left_center() + Vec2::new(status_x, 0.0), Align2::LEFT_CENTER, format!("{} {}   {} {}", icons::ERROR, problem_count, icons::WARNING, warning_count), font(13.0), FG_DIM());
-        status_x += 76.0;
-        let mut status_items: Vec<(String, String, bool, String)> = self.extension_status_items.values().cloned().collect();
-        status_items.sort();
-        for (text, tooltip, visible, command) in status_items {
-            if !visible || text.is_empty() { continue; }
-            let width = text.chars().count() as f32 * 6.4 + 13.0;
-            let item_rect = Rect::from_min_size(Pos2::new(rect.left() + status_x - 3.0, rect.top() + 3.0), Vec2::new(width, rect.height() - 6.0));
-            let response = Self::hover_response(ui, item_rect, &format!("extension-status-{text}"));
-            Self::paint_hover(ui, &response, item_rect, 3, 0x14);
-            if !tooltip.is_empty() { response.clone().on_hover_text(tooltip); }
-            if response.clicked() && !command.is_empty() { self.extension_host.execute_command(&command); }
-            p.text(rect.left_center() + Vec2::new(status_x, 0.0), Align2::LEFT_CENTER, codicon_markup(&text), font(11.0), FG_DIM());
-            status_x += width + 5.0;
-        }
-        if let Ok(update) = self.update_state.lock() {
-            if update.update_ready {
-                let update_rect = Rect::from_min_size(Pos2::new(rect.left() + 252.0, rect.top() + 3.0), Vec2::new(190.0, rect.height() - 6.0));
-                let response = Self::hover_response(ui, update_rect, "status-update-restart");
-                Self::paint_hover(ui, &response, update_rect, 3, 0x14);
-                if response.clicked() && update.restart_required {
-                    if let Ok(exe) = std::env::current_exe() {
-                        if crate::quiet_command(exe).arg(&self.workspace).spawn().is_ok() {
-                            ui.ctx().send_viewport_cmd(ViewportCommand::Close);
-                        }
-                    }
-                }
-                p.text(rect.left_center() + Vec2::new(256.0, 0.0), Align2::LEFT_CENTER, update.detail.clone(), font(11.0), ACCENT());
-            }
-        }
-
-        let (line, col, lang) = self.tabs.get(self.active_tab).map(|t| {
-            let lang = if t.welcome { String::new() } else { Self::language_for(t) };
-            (t.cursor_line + 1, t.cursor_col + 1, lang)
-        }).unwrap_or((1, 1, String::new()));
-        let bell = Rect::from_center_size(rect.right_center() + Vec2::new(-26.0, 0.0), Vec2::splat(26.0));
-        if Self::draw_icon_button(ui, bell, icons::BELL, "status-bell", false) {
-            self.notification_center_open = !self.notification_center_open;
-        }
-        let copilot_rect = Rect::from_center_size(rect.right_center() + Vec2::new(-57.0, -1.5), Vec2::splat(25.0));
-        let copilot_response = Self::hover_response(ui, copilot_rect, "status-copilot");
-        Self::paint_hover(ui, &copilot_response, copilot_rect, 3, 0x14);
-        if copilot_response.clicked() { self.chat_visible = !self.chat_visible; }
-        p.text(rect.right_center() + Vec2::new(-57.0, -1.5), Align2::CENTER_CENTER, icons::COPILOT.to_string(), font(12.0), FG_DIM());
-        if !lang.is_empty() {
-            let base = rect.right();
-            let position_rect = Rect::from_min_size(Pos2::new(base - 402.0, rect.top() + 3.0), Vec2::new(112.0, rect.height() - 6.0));
-            let position_response = Self::hover_response(ui, position_rect, "status-position");
-            Self::paint_hover(ui, &position_response, position_rect, 3, 0x14);
-            if position_response.clicked() { self.command_palette = true; self.command_query = ":".into(); self.command_selected = 0; }
-            if let Some(tab) = self.tabs.get(self.active_tab) {
-                if let Some(path) = tab.path.clone() {
-                    let cursor_line = tab.cursor_line;
-                    let key_matches = self.git_blame_cache.as_ref().map(|((p, l), _)| *p == path && *l == cursor_line).unwrap_or(false);
-                    if !key_matches {
-                        let blame = crate::quiet_command("git")
-                            .args(["blame", "-L", &format!("{},{}", cursor_line + 1, cursor_line + 1), "--porcelain", "--"])
-                            .arg(&path)
-                            .current_dir(&self.workspace)
-                            .output()
-                            .ok()
-                            .and_then(|output| {
-                                if !output.status.success() { return None; }
-                                let text = String::from_utf8_lossy(&output.stdout).to_string();
-                                let author = text.lines().find_map(|l| l.strip_prefix("author ")).unwrap_or("").to_string();
-                                let time = text.lines().find_map(|l| l.strip_prefix("author-time ")).and_then(|v| v.trim().parse::<i64>().ok()).unwrap_or(0);
-                                if author.is_empty() || time == 0 { return None; }
-                                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
-                                let delta = (now - time).max(0);
-                                let rel = if delta < 3600 { format!("{} minutes ago", (delta / 60).max(1)) }
-                                    else if delta < 86400 { format!("{} hours ago", delta / 3600) }
-                                    else if delta < 86400 * 30 { format!("{} days ago", delta / 86400) }
-                                    else if delta < 86400 * 365 { format!("{} months ago", delta / 86400 / 30) }
-                                    else { format!("{} years ago", delta / 86400 / 365) };
-                                Some(format!("{author} ({rel})"))
-                            })
-                            .unwrap_or_default();
-                        self.git_blame_cache = Some(((path.clone(), cursor_line), blame));
-                    }
-                    if let Some((_, text)) = &self.git_blame_cache {
-                        if !text.is_empty() {
-                            p.text(Pos2::new(base - 406.0, rect.center().y - 1.5), Align2::RIGHT_CENTER, format!("{}  {}", icons::ACCOUNT, text.clone()), font(12.0), FG_DIM());
-                        }
-                    }
-                }
-            }
-            p.text(Pos2::new(base - 398.0, rect.center().y - 1.5), Align2::LEFT_CENTER, format!("Ln {}, Col {}{}", line, col, if self.editor_selection_len > 0 { format!(" ({} selected)", self.editor_selection_len) } else { String::new() }), font(12.0), FG_DIM());
-            let indent_rect = Rect::from_min_size(Pos2::new(base - 322.0, rect.top() + 3.0), Vec2::new(72.0, rect.height() - 6.0));
-            let indent_response = Self::hover_response(ui, indent_rect, "status-indentation");
-            Self::paint_hover(ui, &indent_response, indent_rect, 3, 0x14);
-            if indent_response.clicked() { self.indentation_menu_open = true; self.mark_popup_open(ui.ctx()); }
-            p.text(Pos2::new(base - 318.0, rect.center().y - 1.5), Align2::LEFT_CENTER, if self.insert_spaces { format!("Spaces: {}", self.tab_size) } else { format!("Tab Size: {}", self.tab_size) }, font(12.0), FG_DIM());
-            let encoding = self.tabs.get(self.active_tab).map(|tab| match tab.encoding {
-                FileEncoding::Utf8 => "UTF-8",
-                FileEncoding::Utf8Bom => "UTF-8 with BOM",
-                FileEncoding::Utf16Le => "UTF-16 LE",
-                FileEncoding::Utf16Be => "UTF-16 BE",
-            }).unwrap_or("UTF-8");
-            let encoding_rect = Rect::from_min_size(Pos2::new(base - 247.0, rect.top() + 3.0), Vec2::new(58.0, rect.height() - 6.0));
-            let encoding_response = Self::hover_response(ui, encoding_rect, "status-encoding");
-            Self::paint_hover(ui, &encoding_response, encoding_rect, 3, 0x14);
-            if encoding_response.clicked() { self.encoding_menu_open = true; self.mark_popup_open(ui.ctx()); }
-            p.text(Pos2::new(base - 244.0, rect.center().y - 1.5), Align2::LEFT_CENTER, encoding, font(12.0), FG_DIM());
-            let line_ending_rect = Rect::from_min_size(Pos2::new(base - 196.0, rect.top() + 3.0), Vec2::new(42.0, rect.height() - 6.0));
-            let line_ending_response = Self::hover_response(ui, line_ending_rect, "status-line-ending");
-            Self::paint_hover(ui, &line_ending_response, line_ending_rect, 3, 0x14);
-            let crlf = self.tabs.get(self.active_tab).is_some_and(|tab| tab.crlf);
-            if line_ending_response.clicked() { self.eol_menu_open = true; self.mark_popup_open(ui.ctx()); }
-            p.text(Pos2::new(base - 193.0, rect.center().y - 1.5), Align2::LEFT_CENTER, if crlf { "CRLF" } else { "LF" }, font(12.0), FG_DIM());
-            p.text(Pos2::new(base - 162.0, rect.center().y - 1.5), Align2::LEFT_CENTER, "{}", font(12.0), FG_DIM());
-            let lang_rect = Rect::from_min_size(Pos2::new(base - 145.0, rect.top() + 3.0), Vec2::new(78.0, rect.height() - 6.0));
-            let lang_response = Self::hover_response(ui, lang_rect, "status-language");
-            Self::paint_hover(ui, &lang_response, lang_rect, 3, 0x14);
-            if lang_response.clicked() { self.language_menu_open = true; self.mark_popup_open(ui.ctx()); }
-            p.text(Pos2::new(base - 141.0, rect.center().y - 1.5), Align2::LEFT_CENTER, lang, font(12.0), FG_DIM());
-        }
-    }
-
     fn draw_menu_overlay(&mut self, ui: &mut Ui, root: Rect) {
         let Some(menu) = self.open_menu else { return; };
         let overflow: Vec<_> = titlebar::MENUS.iter().skip(self.visible_menu_count).map(|&name| (name, "")).collect();
@@ -14581,7 +14138,7 @@ impl VSCodeClone {
                 "Open File..." => self.open_file_picker(),
                 "Open Folder..." => self.open_folder_picker(),
                 "Open Recent..." => { self.command_palette = true; self.command_query.clear(); self.command_selected = 0; }
-                "New File..." => { self.creating_file = true; self.creating_folder = false; self.new_file_name.clear(); self.sidebar_visible = true; self.activity = Activity::Explorer; }
+                "New File..." => self.new_explorer_entry(false),
                 "Settings" => self.open_settings(),
                 "About" => self.about_open = true,
                 "Keyboard Shortcuts" => self.open_keybindings(),
@@ -15231,41 +14788,6 @@ impl VSCodeClone {
             self.save_workspace_state();
             self.breakpoint_condition_edit = None;
         }
-    }
-
-    fn draw_rename_dialog(&mut self, ui: &mut Ui, root: Rect) {
-        let Some(path) = self.renaming_path.clone() else { return; };
-        let t = ui.ctx().animate_bool(ui.scope_id().with("rename-dialog"), true);
-        let rect = Rect::from_center_size(root.center() + Vec2::new(0.0, (1.0 - t) * 8.0), Vec2::new(360.0, 112.0) * (0.96 + 0.04 * t));
-        let p = ui.painter().clone();
-        p.rect_filled(root, CornerRadius::ZERO, Color32::from_black_alpha((50.0 * t) as u8));
-        p.rect_filled(rect, CornerRadius::same(5), PANEL_ALT());
-        p.rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
-        p.text(rect.left_top() + Vec2::new(18.0, 24.0), Align2::LEFT_CENTER, "Rename", bold(12.5), FG());
-        let enter_pressed = ui.input(|i| i.key_pressed(Key::Enter));
-        let escape_pressed = ui.input(|i| i.key_pressed(Key::Escape));
-        let input = Rect::from_min_size(Pos2::new(rect.left() + 18.0, rect.top() + 42.0), Vec2::new(rect.width() - 36.0, 26.0));
-        p.rect_stroke(input, CornerRadius::same(2), Stroke::new(1.0, ACCENT()), StrokeKind::Inside);
-        ui.scope_builder(UiBuilder::new().max_rect(input.shrink2(Vec2::new(7.0, 3.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
-            let out = ui.add(egui::TextEdit::singleline(&mut self.rename_name).frame(Frame::NONE).margin(Margin::ZERO).font(font(11.5)).text_color(FG()).desired_width(input.width()));
-            out.request_focus();
-        });
-        let rename_rect = Rect::from_min_size(Pos2::new(rect.right() - 92.0, rect.bottom() - 38.0), Vec2::new(74.0, 26.0));
-        let confirmed = Self::text_button(ui, rename_rect, "Rename", "rename-confirm", true) || enter_pressed;
-        if confirmed && !self.rename_name.trim().is_empty() {
-            let target = path.parent().unwrap_or(&self.workspace).join(self.rename_name.trim());
-            if fs::rename(&path, &target).is_ok() {
-                for tab in &mut self.tabs {
-                    if tab.path.as_ref() == Some(&path) {
-                        tab.path = Some(target.clone());
-                        tab.title = target.file_name().unwrap_or_default().to_string_lossy().to_string();
-                    }
-                }
-                self.refresh_files();
-            }
-            self.renaming_path = None;
-        }
-        if escape_pressed { self.renaming_path = None; }
     }
 
     fn open_file_picker(&mut self) {
@@ -17714,34 +17236,9 @@ impl VSCodeClone {
         }
     }
 
-    fn reveal_in_explorer(&mut self, path: &Path) {
-        self.activity = Activity::Explorer;
-        self.sidebar_visible = true;
-        let mut current = path.parent();
-        while let Some(parent) = current {
-            if !parent.starts_with(&self.workspace) { break; }
-            self.expanded.insert(parent.to_path_buf());
-            if parent == self.workspace { break; }
-            current = parent.parent();
-        }
-        self.expanded.insert(self.workspace.clone());
-    }
-
     fn workspace_files(&self) -> Vec<PathBuf> {
-        let mut out = Vec::new();
-        fn walk(path: &Path, out: &mut Vec<PathBuf>) {
-            if out.len() >= 200 { return; }
-            if let Ok(entries) = fs::read_dir(path) {
-                for entry in entries.flatten() {
-                    let path = entry.path();
-                    let name = entry.file_name().to_string_lossy().to_string();
-                    if name.starts_with('.') || name == "target" || name == "node_modules" { continue; }
-                    if path.is_dir() { walk(&path, out); } else { out.push(path); }
-                }
-            }
-        }
-        walk(&self.workspace, &mut out);
-        out.sort();
+        let mut out=Vec::new();
+        Self::collect_tree_files(&self.tree,&mut out);
         out
     }
 
@@ -18399,7 +17896,7 @@ impl VSCodeClone {
                 "move-line-down" => self.move_active_line(1),
                 "move-line-up" => self.move_active_line(-1),
                 "split-editor" => self.split_active_editor(),
-                "new" => { self.creating_file = true; self.sidebar_visible = true; self.activity = Activity::Explorer; }
+                "new" => self.new_explorer_entry(false),
                 "open-file" => self.open_file_picker(),
                 "open-folder" => self.open_folder_picker(),
                 "customize-layout" => self.toggle_layout_picker(ui.ctx()),
@@ -18991,7 +18488,7 @@ impl eframe::App for VSCodeClone {
         if self.layout_picker.is_some() {
             self.layout_keys(ctx);
         } else {
-            if self.confirm_close.is_none() {self.handle_keys(ctx);}
+            if self.confirm_close.is_none() && self.tab_menu.is_none() && !self.explorer_keys(ctx) {self.handle_keys(ctx);}
         }
         self.poll_terminal();
         self.poll_lsp();

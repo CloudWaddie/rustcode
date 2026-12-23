@@ -343,8 +343,8 @@ impl VSCodeClone {
                 right -= text_width(&p, &slot.badge, font(11.)) + 10.;
             }
             let title = Rect::from_min_max(
-                tr.min + Vec2::new(29., -1.),
-                Pos2::new(right, tr.bottom() - 1.),
+                tr.min + Vec2::new(28., -2.),
+                Pos2::new(right, tr.bottom() - 2.),
             );
             styled_label(
                 &painter,
@@ -516,7 +516,7 @@ impl VSCodeClone {
                 .on_hover_text("Switch between text editor and Markdown preview");
             Self::paint_hover(ui, &resp, button, 3, 0x16);
             p.text(
-                button.right_center() - Vec2::new(18., 1.),
+                button.right_center() - Vec2::new(19., 2.),
                 Align2::RIGHT_CENTER,
                 if self.markdown_full() {
                     "Preview"
@@ -603,7 +603,7 @@ impl VSCodeClone {
         );
         label(
             &painter,
-            Rect::from_min_max(fh.min + Vec2::new(21., -1.), fh.max + Vec2::new(2., -1.)),
+            Rect::from_min_max(fh.min + Vec2::new(21., -2.), fh.max + Vec2::new(2., -2.)),
             &tab.title,
             font(13.),
             FG_DIM(),
@@ -676,7 +676,7 @@ impl VSCodeClone {
                 );
                 label(
                     &painter,
-                    Rect::from_min_max(hit.min + Vec2::new(34., -1.), hit.max - Vec2::Y),
+                    Rect::from_min_max(hit.min + Vec2::new(35., -2.), hit.max - Vec2::Y * 2.),
                     name,
                     font(13.),
                     FG_DIM(),

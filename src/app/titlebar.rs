@@ -86,7 +86,7 @@ impl VSCodeClone {
             {
                 self.menu_anchor = hit.left();
             }
-            x += size;
+            x += size - if index == 1 { 1. } else { 0. };
             if overflow {
                 break;
             }

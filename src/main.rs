@@ -8,6 +8,7 @@ mod exthost;
 mod icons;
 mod lsp;
 mod mcp;
+mod storage;
 mod sync;
 mod textmate;
 mod theme;

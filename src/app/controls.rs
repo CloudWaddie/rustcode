@@ -2,6 +2,17 @@
 //! workspace names, Unicode, custom DPI and system fonts all get the same layout.
 use super::*;
 
+/// egui's consume_key intentionally ignores extra Shift/Alt modifiers.
+/// Prompt fields must leave Shift+Enter available to the multiline editor.
+pub(super) fn take_plain_key(input: &mut egui::InputState, key: Key) -> bool {
+    let before = input.events.len();
+    input.events.retain(|event| {
+        !matches!(event, egui::Event::Key { key: pressed, pressed: true, modifiers, .. }
+            if *pressed == key && modifiers.is_none())
+    });
+    before != input.events.len()
+}
+
 pub(super) fn text_width(p: &egui::Painter, text: &str, id: FontId) -> f32 {
     p.layout_no_wrap(text.to_owned(), id, FG()).rect.width()
 }

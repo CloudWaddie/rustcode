@@ -27,13 +27,11 @@ impl Default for CopilotConfig {
         if let Ok(k) = std::env::var("OPENAI_API_KEY") {
             if !k.trim().is_empty() {
                 cfg.provider = "openai".into();
-                cfg.api_key = k;
                 cfg.model = "gpt-4o-mini".into();
             }
         } else if let Ok(k) = std::env::var("ANTHROPIC_API_KEY") {
             if !k.trim().is_empty() {
                 cfg.provider = "anthropic".into();
-                cfg.api_key = k;
                 cfg.model = "claude-3-5-sonnet-20241022".into();
             }
         }
@@ -42,11 +40,25 @@ impl Default for CopilotConfig {
 }
 
 impl CopilotConfig {
+    // Resolve environment credentials only at request time, and only for
+    // their original vendor. Never save those keys to the settings file.
+    fn effective_key(&self) -> String {
+        if !self.api_key.trim().is_empty() {
+            return self.api_key.clone();
+        }
+        let name = match self.provider.as_str() {
+            "openai" => "OPENAI_API_KEY",
+            "anthropic" => "ANTHROPIC_API_KEY",
+            _ => return String::new(),
+        };
+        std::env::var(name).unwrap_or_default()
+    }
+
     pub fn is_configured(&self) -> bool {
         match self.provider.as_str() {
             "copilot" => !self.github_token.trim().is_empty(),
             "ollama" => !self.model.trim().is_empty(),
-            _ => !self.api_key.trim().is_empty(),
+            _ => !self.effective_key().trim().is_empty(),
         }
     }
 
@@ -64,9 +76,8 @@ impl CopilotConfig {
         cfg
     }
 
-    pub fn save(&self, config_dir: Option<PathBuf>) {
-        let Some(dir) = config_dir else { return; };
-        let _ = fs::create_dir_all(&dir);
+    pub fn save(&self, config_dir: Option<PathBuf>) -> std::io::Result<()> {
+        let dir = config_dir.ok_or(std::io::ErrorKind::NotFound)?;
         let val = json!({
             "provider": self.provider,
             "model": self.model,
@@ -75,7 +86,7 @@ impl CopilotConfig {
             "github_token": self.github_token,
             "github_user": self.github_user,
         });
-        let _ = fs::write(dir.join("copilot.json"), serde_json::to_string_pretty(&val).unwrap_or_default());
+        crate::storage::write_private(&dir.join("copilot.json"), &serde_json::to_vec_pretty(&val)?)
     }
 }
 
@@ -170,7 +181,7 @@ pub fn send_chat_completion(
             "messages": msgs,
         });
         let resp = ureq::post("https://api.anthropic.com/v1/messages")
-            .set("x-api-key", &cfg.api_key)
+            .set("x-api-key", &cfg.effective_key())
             .set("anthropic-version", "2023-06-01")
             .set("Content-Type", "application/json")
             .send_bytes(&serde_json::to_vec(&body).map_err(|e| e.to_string())?)
@@ -182,7 +193,7 @@ pub fn send_chat_completion(
             .and_then(|c| c.get("text"))
             .and_then(Value::as_str)
             .map(String::from)
-            .ok_or_else(|| format!("Unexpected Anthropic response: {val}"));
+            .ok_or_else(|| String::from("No message returned by Anthropic"));
     }
 
     let (url, bearer, extra_copilot) = match cfg.provider.as_str() {
@@ -191,12 +202,12 @@ pub fn send_chat_completion(
             ("https://api.githubcopilot.com/chat/completions".to_string(), tok, true)
         }
         "ollama" => (
-            if cfg.base_url.contains("11434") { cfg.base_url.clone() } else { "http://localhost:11434/v1/chat/completions".into() },
+            if !cfg.base_url.trim().is_empty() && cfg.base_url != "https://api.openai.com/v1/chat/completions" { cfg.base_url.clone() } else { "http://localhost:11434/v1/chat/completions".into() },
             String::new(),
             false,
         ),
         "custom" => (cfg.base_url.clone(), cfg.api_key.clone(), false),
-        _ => ("https://api.openai.com/v1/chat/completions".into(), cfg.api_key.clone(), false),
+        _ => ("https://api.openai.com/v1/chat/completions".into(), cfg.effective_key(), false),
     };
 
     let mut msgs = vec![json!({ "role": "system", "content": sys })];
@@ -217,7 +228,10 @@ pub fn send_chat_completion(
     }
     let resp = req
         .send_bytes(&serde_json::to_vec(&body).map_err(|e| e.to_string())?)
-        .map_err(|e| format!("Chat API error ({url}): {e}"))?;
+        .map_err(|e| match e {
+            ureq::Error::Status(status, _) => format!("Chat API returned HTTP {status}"),
+            ureq::Error::Transport(err) => format!("Chat connection failed ({})", err.kind()),
+        })?;
     let val: Value = serde_json::from_str(&resp.into_string().map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
     val.get("choices").and_then(Value::as_array)
@@ -226,5 +240,5 @@ pub fn send_chat_completion(
         .and_then(|m| m.get("content"))
         .and_then(Value::as_str)
         .map(String::from)
-        .ok_or_else(|| format!("Unexpected response: {val}"))
+        .ok_or_else(|| String::from("No message returned by the model"))
 }

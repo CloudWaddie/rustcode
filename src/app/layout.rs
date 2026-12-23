@@ -216,6 +216,18 @@ impl LayoutSizes<'_> {
 
 impl VSCodeClone {
     pub(super) fn draw_workbench(&mut self, ui: &mut Ui, rect: Rect) {
+        if self.chat.maximized && self.chat_visible && !self.zen_mode {
+            let area = rect.shrink2(Vec2::new(FLOATING_PANEL_MARGIN, 0.));
+            let area = Rect::from_min_max(area.min, area.max - Vec2::Y * FLOATING_PANEL_MARGIN);
+            ui.scope_builder(
+                UiBuilder::new().id_salt("secondary-sidebar").max_rect(area),
+                |ui| {
+                    ui.set_clip_rect(area.intersect(ui.clip_rect()));
+                    self.draw_chat(ui, area);
+                },
+            );
+            return;
+        }
         let side_t = ui.ctx().animate_bool(
             ui.scope_id().with("sidebar-visible"),
             self.sidebar_visible && !self.zen_mode,

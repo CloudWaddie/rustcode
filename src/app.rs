@@ -1,4 +1,5 @@
 mod chat;
+mod welcome;
 mod controls;
 mod documents;
 mod groups;
@@ -2344,6 +2345,7 @@ pub struct VSCodeClone {
     copilot_chat_rx: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
     copilot_thinking: bool,
     chat: chat::Chat,
+    welcome_start: Option<Option<usize>>,
     sync_state: crate::sync::SyncState,
     accounts_menu_open: bool,
     remote_menu_open: bool,
@@ -2998,6 +3000,7 @@ impl VSCodeClone {
             copilot_chat_rx: None,
             copilot_thinking: false,
             chat: chat::Chat::default(),
+            welcome_start: None,
             sync_state: crate::sync::SyncState::load(config_dir()),
             accounts_menu_open: false,
             remote_menu_open: false,
@@ -3113,6 +3116,14 @@ impl VSCodeClone {
         app.remember_workspace();
         app.save_user_settings();
         app.load_workspace_state();
+        if app.str_setting("workbench.startupEditor","welcomePage") != "welcomePage" {
+            for (tabs, active) in [(&mut app.tabs,&mut app.active_tab),(&mut app.right_tabs,&mut app.right_active_tab)] {
+                let current=tabs.get(*active).map(|t|t.view_id);
+                tabs.retain(|tab| !tab.welcome || tab.pinned);
+                *active=tabs.iter().position(|t|Some(t.view_id)==current).unwrap_or(0);
+            }
+            if app.right_tabs.is_empty() {app.editor_split=false;app.focused_editor_group=0;}
+        }
         app
     }
 
@@ -5595,14 +5606,7 @@ impl VSCodeClone {
         if panel { self.panel_visible = !self.panel_visible; }
         if close { let ix = self.active_tab; self.close_tab(ix); }
         if find { self.activity = Activity::Search; self.sidebar_visible = true; }
-        if new_file {
-            self.untitled_count += 1;
-            let mut tab=EditorTab::untitled(self.untitled_count);
-            tab.crlf=matches!(self.str_setting("files.eol","auto").as_str(),"CRLF"|"\r\n") || (cfg!(windows) && self.str_setting("files.eol","auto")=="auto");
-            tab.disk_format=(tab.crlf,tab.encoding);
-            self.tabs.push(tab);
-            self.select_tab(self.tabs.len() - 1);
-        }
+        if new_file {self.new_untitled();}
         if explorer {self.focus_explorer(ctx);}
         if extensions { self.activity = Activity::Extensions; self.sidebar_visible = true; }
         if source_control { self.activity = Activity::SourceControl; self.sidebar_visible = true; }
@@ -9220,119 +9224,6 @@ impl VSCodeClone {
             }
             y += row_h + 4.0;
         }
-    }
-
-    fn draw_welcome(&mut self, ui: &mut Ui, rect: Rect) {
-        let p = ui.painter().clone();
-        p.rect_filled(rect, CornerRadius::ZERO, EDITOR_BG());
-        let cx = rect.left() + 78.0;
-        let top = rect.top() + 100.0;
-        p.text(Pos2::new(cx, top), Align2::LEFT_TOP, "Visual Studio Code", bold(24.0), FG());
-        p.text(Pos2::new(cx + 1.0, top + 31.0), Align2::LEFT_TOP, "Editing evolved", font(14.0), FG_DIM());
-        let mut y = top + 88.0;
-        p.text(Pos2::new(cx, y), Align2::LEFT_CENTER, "Start", bold(14.0), FG());
-        y += 26.0;
-        let mut welcome_action = None;
-        for (index, (icon, label)) in [
-            (icons::NEW_FILE, "New File..."),
-            (icons::GO_TO_FILE, "Open File..."),
-            (icons::FOLDER_OPENED, "Open Folder..."),
-            (icons::SOURCE_CONTROL, "Clone Git Repository..."),
-            (icons::REMOTE, "Connect to..."),
-        ].iter().enumerate() {
-            let row = Rect::from_min_size(Pos2::new(cx - 5.0, y - 13.0), Vec2::new(175.0, 27.0));
-            let response = Self::hover_response(ui, row, &format!("welcome-start-{index}"));
-            Self::paint_hover(ui, &response, row, 3, 0x10);
-            p.text(Pos2::new(cx, y), Align2::CENTER_CENTER, icon.to_string(), font(14.0), Color32::from_rgb(0x51,0x9a,0xba));
-            p.text(Pos2::new(cx + 22.0, y), Align2::LEFT_CENTER, *label, font(12.5), LINK());
-            if response.clicked() { welcome_action = Some(index); }
-            y += 33.0;
-        }
-        match welcome_action {
-            Some(0) => {
-                self.untitled_count += 1;
-                self.tabs.push(EditorTab::untitled(self.untitled_count));
-                self.active_tab = self.tabs.len() - 1;
-            }
-            Some(1) => self.open_file_picker(),
-            Some(2) => self.open_folder_picker(),
-            _ => {}
-        }
-        y += 10.0;
-        p.text(Pos2::new(cx, y), Align2::LEFT_CENTER, "Recent", bold(14.0), FG());
-        y += 27.0;
-        let recents: Vec<PathBuf> = self.recent_workspaces.iter().filter(|path| **path != self.workspace).take(5).cloned().collect();
-        if recents.is_empty() {
-            p.text(Pos2::new(cx, y), Align2::LEFT_CENTER, "You have no recent folders,", font(11.0), FG_DIM());
-            p.text(Pos2::new(cx + 164.0, y), Align2::LEFT_CENTER, "open a folder", font(11.0), LINK());
-            p.text(Pos2::new(cx + 244.0, y), Align2::LEFT_CENTER, "to", font(11.0), FG_DIM());
-            p.text(Pos2::new(cx, y + 25.0), Align2::LEFT_CENTER, "start.", font(11.0), FG_DIM());
-        } else {
-            let mut open_recent = None;
-            for recent in recents {
-                let row = Rect::from_min_size(Pos2::new(cx - 4.0, y - 10.0), Vec2::new(300.0, 22.0));
-                let response = Self::hover_response(ui, row, &format!("recent-{}", recent.display()));
-                Self::paint_hover(ui, &response, row, 3, 0x10);
-                let name = recent.file_name().unwrap_or_default().to_string_lossy().to_string();
-                p.text(Pos2::new(cx, y), Align2::LEFT_CENTER, name, font(11.0), LINK());
-                p.text(Pos2::new(cx + 92.0, y), Align2::LEFT_CENTER, recent.parent().unwrap_or(&recent).to_string_lossy().chars().take(34).collect::<String>(), font(10.5), FG_DIM());
-                if response.clicked() { open_recent = Some(recent.clone()); }
-                y += 25.0;
-            }
-            if let Some(recent) = open_recent { self.pending_workspace = Some(recent); }
-        }
-
-        let wx = cx + 345.0;
-        let mut wy = top + 88.0;
-        p.text(Pos2::new(wx, wy), Align2::LEFT_CENTER, "Walkthroughs", bold(14.0), FG());
-        wy += 20.0;
-        for (title, sub, h) in [
-            ("Get started with VS Code", "Customize your editor, learn the\nbasics, and start coding", 69.0),
-            ("Learn the Fundamentals", "", 31.0),
-        ] {
-            let card = Rect::from_min_size(Pos2::new(wx, wy), Vec2::new(279.0, h));
-            p.rect_filled(card, CornerRadius::same(3), WELCOME_CARD());
-            p.rect_stroke(card, CornerRadius::same(3), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
-            if h > 40.0 {
-                let badge = Rect::from_min_size(card.left_top(), Vec2::new(20.0, 20.0));
-                p.rect_filled(badge, CornerRadius::same(3), Color32::from_rgb(48, 126, 159));
-                p.text(badge.center(), Align2::CENTER_CENTER, icons::ZAP.to_string(), font(14.0), Color32::WHITE);
-            } else {
-                p.text(card.left_center() + Vec2::new(10.0, 0.0), Align2::CENTER_CENTER, icons::LIGHTBULB.to_string(), font(16.0), Color32::from_rgb(72, 160, 199));
-            }
-            p.text(card.left_center() + Vec2::new(34.0, if h > 40.0 { -12.0 } else { 0.0 }), Align2::LEFT_CENTER, title, bold(12.0), FG());
-            if !sub.is_empty() {
-                p.text(card.left_top() + Vec2::new(29.0, 29.0), Align2::LEFT_TOP, sub, font(11.0), FG_DIM());
-            }
-            wy += h + 17.0;
-        }
-
-        let banner = Rect::from_min_size(Pos2::new(cx, rect.bottom() - 252.0), Vec2::new(640.0, 198.0));
-        p.rect_filled(banner, CornerRadius::same(5), WELCOME_CARD());
-        let mark_center = banner.left_top() + Vec2::new(31.0, 31.0);
-        p.circle_filled(mark_center, 14.0, Color32::from_rgb(51, 51, 51));
-        p.text(mark_center, Align2::CENTER_CENTER, icons::GITHUB_INVERTED.to_string(), font(16.0), FG());
-        p.text(banner.left_top() + Vec2::new(66.0, 30.0), Align2::LEFT_CENTER, "Build software with GitHub Copilot", bold(17.0), FG());
-        p.text(banner.left_top() + Vec2::new(66.0, 54.0), Align2::LEFT_CENTER, "agents", bold(17.0), FG());
-        let lines: [(char, &[&str], f32); 3] = [
-            (icons::COPILOT_COMPACT, &["Try the free GitHub Copilot features"], 83.0),
-            (icons::AGENT_COMPACT, &["Hand off tasks to powerful agents that plan, code", "and test"], 107.0),
-            (icons::WINDOW_COMPACT, &["Run several agents at once in the new Agents", "window"], 151.0),
-        ];
-        for (icon, item_lines, yoff) in lines {
-            p.text(banner.left_top() + Vec2::new(72.0, yoff), Align2::CENTER_CENTER, icon.to_string(), font(10.5), FG_DIM());
-            for (line_index, line) in item_lines.iter().enumerate() {
-                p.text(banner.left_top() + Vec2::new(94.0, yoff + line_index as f32 * 19.0), Align2::LEFT_CENTER, *line, font(11.5), FG_DIM());
-            }
-        }
-        let sign = Rect::from_min_size(Pos2::new(banner.right() - 178.0, banner.bottom() - 48.0), Vec2::new(158.0, 31.0));
-        Self::text_button(ui, sign, "Sign in to GitHub", "welcome-sign", true);
-
-        let check = Rect::from_center_size(Pos2::new(cx + 203.0, rect.bottom() - 25.0), Vec2::new(18.0, 18.0));
-        p.rect_stroke(check, CornerRadius::same(2), Stroke::new(1.0, FG_DIM()), StrokeKind::Inside);
-        p.line_segment([check.left_center() + Vec2::new(3.0, 0.0), check.center() + Vec2::new(-1.0, 4.0)], Stroke::new(1.5, FG_DIM()));
-        p.line_segment([check.center() + Vec2::new(-1.0, 4.0), check.right_center() + Vec2::new(-2.0, -4.0)], Stroke::new(1.5, FG_DIM()));
-        p.text(Pos2::new(check.right() + 17.0, check.center().y), Align2::LEFT_CENTER, "Show welcome page on startup", font(11.5), FG_DIM());
     }
 
     fn paint_markdown_inline(p: &egui::Painter, pos: Pos2, text: &str, size: f32) {
@@ -13765,11 +13656,7 @@ impl VSCodeClone {
                     }));
                 }
                 "Extensions" => { self.activity = Activity::Extensions; self.sidebar_visible = true; }
-                "New Text File" => {
-                    self.untitled_count += 1;
-                    self.tabs.push(EditorTab::untitled(self.untitled_count));
-                    self.active_tab = self.tabs.len() - 1;
-                }
+                "New Text File" => self.new_untitled(),
                 "New Window" => {
                     if let Ok(exe) = std::env::current_exe() { let _ = crate::quiet_command(exe).spawn(); }
                 }
@@ -13783,10 +13670,7 @@ impl VSCodeClone {
                 "Chat" => self.chat_visible = !self.chat_visible,
                 "Terminal" => { self.panel_visible = true; self.bottom_tab = 3; }
                 "New Terminal" => { self.panel_visible = true; self.bottom_tab = 3; self.create_terminal(); }
-                "Welcome" => {
-                    if let Some(index) = self.tabs.iter().position(|tab| tab.welcome) { self.active_tab = index; }
-                    else { self.tabs.push(EditorTab::welcome()); self.active_tab = self.tabs.len() - 1; }
-                }
+                "Welcome" => self.show_welcome(),
                 "Word Wrap" => { self.word_wrap = !self.word_wrap; self.save_user_settings(); }
                 "Minimap" => { self.minimap_enabled = !self.minimap_enabled; self.save_user_settings(); }
                 "Split Editor" => self.split_active_editor(),
@@ -16272,15 +16156,6 @@ impl VSCodeClone {
         self.notify("Opened Interactive Window (Python REPL)");
     }
 
-    fn open_walkthrough_tab(&mut self) {
-        let doc = "# Get Started with rust-code\n\nComplete these steps to customize your workspace:\n\n- [x] **Native Rust Performance** — 30 MB binary, ~35 ms cold start, single OS process\n- [ ] **Choose your Color Theme** — Press `Ctrl+K Ctrl+T` or run `Preferences: Color Theme`\n- [ ] **Sign in to GitHub Copilot / Add AI Models** — Open the Chat panel or run `Copilot: Configure AI Model / Sign In`\n- [ ] **Turn On Settings Sync** — Click the bottom-left Accounts icon or run `Settings Sync: Sync Now`\n- [ ] **Connect to Remote SSH / Codespaces / Dev Containers** — Click the bottom-left blue `><` Remote indicator\n- [ ] **Run Workspace Tests** — Click the Testing beaker icon in the Activity Bar\n- [ ] **Use Inline Chat** — Press `Ctrl+I` in any editor to generate or edit code at the cursor\n- [ ] **Switch Profiles** — Click the bottom-left Gear icon -> `Profiles`\n";
-        let mut tab = EditorTab::untitled(self.tabs.len() + 1);
-        tab.title = "Walkthrough: Get Started".into();
-        tab.content = doc.into();
-        self.tabs.push(tab);
-        self.active_tab = self.tabs.len() - 1;
-    }
-
     fn open_default_keybindings_json(&mut self) {
         let json = "[\n  { \"key\": \"ctrl+shift+p\", \"command\": \"workbench.action.showCommands\" },\n  { \"key\": \"ctrl+p\", \"command\": \"workbench.action.quickOpen\" },\n  { \"key\": \"ctrl+s\", \"command\": \"workbench.action.files.save\" },\n  { \"key\": \"ctrl+f\", \"command\": \"actions.find\" },\n  { \"key\": \"ctrl+h\", \"command\": \"editor.action.startFindReplaceAction\" },\n  { \"key\": \"ctrl+i\", \"command\": \"inlineChat.start\" },\n  { \"key\": \"ctrl+`\", \"command\": \"workbench.action.terminal.toggleTerminal\" },\n  { \"key\": \"ctrl+b\", \"command\": \"workbench.action.toggleSidebarVisibility\" },\n  { \"key\": \"ctrl+j\", \"command\": \"workbench.action.togglePanel\" },\n  { \"key\": \"ctrl+,\", \"command\": \"workbench.action.openSettings\" },\n  { \"key\": \"f12\", \"command\": \"editor.action.revealDefinition\" },\n  { \"key\": \"f2\", \"command\": \"editor.action.rename\" },\n  { \"key\": \"f8\", \"command\": \"editor.action.marker.nextInFiles\" },\n  { \"key\": \"ctrl+alt+k\", \"command\": \"bookmarks.toggle\" }\n]\n";
         let mut tab = EditorTab::untitled(self.tabs.len() + 1);
@@ -17538,7 +17413,7 @@ impl VSCodeClone {
                 "move-line-down" => self.move_active_line(1),
                 "move-line-up" => self.move_active_line(-1),
                 "split-editor" => self.split_active_editor(),
-                "new" => self.new_explorer_entry(false),
+                "new" => self.new_untitled(),
                 "open-file" => self.open_file_picker(),
                 "open-folder" => self.open_folder_picker(),
                 "customize-layout" => self.toggle_layout_picker(ui.ctx()),
@@ -17777,14 +17652,7 @@ impl VSCodeClone {
                 "git-pop-stash" => { let _ = crate::quiet_command("git").args(["stash", "pop"]).current_dir(&self.workspace).output(); self.git_status_dirty = true; self.notify("Popped stash"); }
                 "markdown-preview" => self.toggle_markdown_preview(false),
                 "find" => { self.find_visible = true; self.find_needs_focus = true; }
-                "welcome" => {
-                    if let Some(index) = self.tabs.iter().position(|tab| tab.welcome) {
-                        self.active_tab = index;
-                    } else {
-                        self.tabs.push(EditorTab::welcome());
-                        self.active_tab = self.tabs.len() - 1;
-                    }
-                }
+                "welcome" => self.show_welcome(),
                 "select-theme" => { self.theme_picker = true; self.theme_before_picker = crate::theme::current_theme_name("2026 Dark"); self.command_palette = true; self.command_query.clear(); self.command_selected = 0; return; }
                 "quick-open" => { self.command_palette = true; self.command_query.clear(); self.command_selected = 0; return; }
                 "revert" => {

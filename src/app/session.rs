@@ -1,0 +1,240 @@
+//! Editor restoration must not go through Quick Open or the preview replacement
+//! logic. Otherwise each restored file can silently replace its predecessor.
+use super::*;
+use serde_json::{Value, json};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+pub(super) fn new_editor_id() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+impl EditorTab {
+    pub(super) fn replaceable(&self) -> bool {
+        self.preview && !self.pinned && !self.dirty()
+    }
+
+    fn session_entry(&self) -> Option<Value> {
+        // Don't persist generated reports, webviews, or other transient editors as files.
+        let kind = if self.diff_original.is_some() || self.webview_html.is_some() {
+            return None;
+        } else if self.welcome {
+            "welcome"
+        } else if self.settings_ui {
+            "settings"
+        } else if self.keybindings_ui {
+            "keybindings"
+        } else if self.path.is_some() {
+            "file"
+        } else if self
+            .title
+            .strip_prefix("Untitled-")?
+            .parse::<usize>()
+            .is_ok()
+        {
+            "untitled"
+        } else {
+            return None;
+        };
+        Some(json!({
+            "kind":kind,"path": self.path, "title":self.title,
+            "line":self.cursor_line, "col":self.cursor_col,
+            "language":self.language_override, "crlf":self.crlf, "encoding":encoding_state_name(self.encoding),
+            "foldedLines":self.folded_lines,"pinned":self.pinned,"preview":self.replaceable(),
+            "unsavedContent": self.dirty().then_some(self.content.as_str()),
+            "diskFingerprint": self.disk_fingerprint,
+            "markdownMode": match self.markdown_mode {tabs::MarkdownMode::Preview=>"preview",tabs::MarkdownMode::Side=>"side",_=>"source"},
+        }))
+    }
+
+    fn restore(entry: &Value) -> Option<Self> {
+        let mut tab = match entry.get("kind").and_then(Value::as_str).unwrap_or("file") {
+            "welcome" => Self::welcome(),
+            "settings" => Self::settings(),
+            "keybindings" => Self::keybindings(),
+            "untitled" => Self::untitled(
+                entry
+                    .get("title")?
+                    .as_str()?
+                    .strip_prefix("Untitled-")?
+                    .parse()
+                    .ok()?,
+            ),
+            "file" => {
+                let path = PathBuf::from(entry.as_str().or_else(|| entry.get("path")?.as_str())?);
+                if !path.is_file() && !entry.get("unsavedContent").is_some_and(Value::is_string) {
+                    return None;
+                }
+                Self::file(path)
+            }
+            _ => return None,
+        };
+        if let Some(content) = entry
+            .get("unsavedContent")
+            .and_then(Value::as_str)
+            .filter(|_| !tab.read_only)
+        {
+            // Keep the original, decoded disk contents as the undo/revert baseline.
+            tab.content = content.replace("\r\n", "\n");
+            if let Some(hash) = entry.get("diskFingerprint").and_then(Value::as_u64) {
+                tab.disk_fingerprint = Some(hash);
+            }
+        }
+        let mut lines = tab.content.split('\n');
+        tab.cursor_line = entry.get("line").and_then(Value::as_u64).unwrap_or(0) as usize;
+        tab.cursor_line = tab
+            .cursor_line
+            .min(editor_line_count(&tab.content).saturating_sub(1));
+        tab.cursor_col = entry.get("col").and_then(Value::as_u64).unwrap_or(0) as usize;
+        tab.cursor_col = tab
+            .cursor_col
+            .min(lines.nth(tab.cursor_line).unwrap_or("").chars().count());
+        tab.language_override = entry
+            .get("language")
+            .and_then(Value::as_str)
+            .map(String::from);
+        tab.markdown_mode = match entry.get("markdownMode").and_then(Value::as_str) {
+            Some("preview") => tabs::MarkdownMode::Preview,
+            Some("side") => tabs::MarkdownMode::Side,
+            _ => tabs::MarkdownMode::Source,
+        };
+        if tab.path.is_none() || entry.get("unsavedContent").is_some_and(Value::is_string) {
+            tab.crlf = entry
+                .get("crlf")
+                .and_then(Value::as_bool)
+                .unwrap_or(tab.crlf);
+            if let Some(encoding) = entry
+                .get("encoding")
+                .and_then(Value::as_str)
+                .and_then(encoding_from_state_name)
+            {
+                tab.encoding = encoding;
+            }
+        }
+        tab.folded_lines = entry
+            .get("foldedLines")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_u64)
+            .map(|n| n as usize)
+            .collect();
+        tab.pinned = entry
+            .get("pinned")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        tab.preview = entry
+            .get("preview")
+            .and_then(Value::as_bool)
+            .unwrap_or(tab.preview)
+            && !tab.pinned
+            && !tab.dirty();
+        tab.restore_position = true;
+        Some(tab)
+    }
+}
+
+pub(super) fn save_group(tabs: &[EditorTab], active: usize) -> (Vec<Value>, usize) {
+    let mut entries = Vec::new();
+    let mut current = 0;
+    for (index, tab) in tabs.iter().enumerate() {
+        if let Some(item) = tab.session_entry() {
+            if index <= active {
+                current = entries.len();
+            }
+            entries.push(item);
+        }
+    }
+    (entries, current)
+}
+
+pub(super) fn load_group(saved: &Value, secondary: bool) -> Option<(Vec<EditorTab>, usize)> {
+    let (list, active_key) = if secondary {
+        ("rightFiles", "rightActiveFile")
+    } else {
+        ("files", "activeFile")
+    };
+    let entries = saved.get(list)?.as_array()?;
+    let active = saved.get(active_key).and_then(Value::as_u64).unwrap_or(0) as usize;
+    let legacy = saved.get("version").and_then(Value::as_u64).unwrap_or(1) < 2;
+    let mut tabs = Vec::new();
+    if legacy
+        && !secondary
+        && saved
+            .get("welcomeVisible")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    {
+        tabs.push(EditorTab::welcome());
+    }
+    let mut current = 0;
+    for (i, entry) in entries.iter().enumerate() {
+        if let Some(mut tab) = EditorTab::restore(entry) {
+            if i <= active {
+                current = tabs.len();
+            }
+            if legacy && i != active {
+                tab.preview = false;
+            }
+            tabs.push(tab);
+        }
+    }
+    if legacy && tabs.is_empty() {
+        return None;
+    }
+    // Previous sessions didn't distinguish permanent/preview tabs. Keep at most one.
+    let preview = if tabs.get(current).is_some_and(EditorTab::replaceable) {
+        Some(current)
+    } else {
+        tabs.iter().rposition(EditorTab::replaceable)
+    };
+    for (i, tab) in tabs.iter_mut().enumerate() {
+        tab.preview = Some(i) == preview;
+    }
+    Some((tabs, current))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trips_preview_pin_untitled_and_selection() {
+        let mut one = EditorTab::untitled(42);
+        one.content = "first\nλ🚀\n".into();
+        one.cursor_line = 1;
+        one.cursor_col = 2;
+        one.pinned = true;
+        one.folded_lines.insert(0);
+        let mut preview = EditorTab::welcome();
+        preview.preview = true;
+        let (files, active) = save_group(&[one, EditorTab::settings(), preview], 1);
+        let value = json!({"version":2,"files":files,"activeFile":active});
+        let (tabs, index) = load_group(&value, false).unwrap();
+        assert_eq!(index, 1);
+        assert!(tabs[1].settings_ui && tabs[2].replaceable());
+        assert!(tabs[0].pinned && tabs[0].dirty() && tabs[0].folded_lines.contains(&0));
+        assert_eq!(tabs[0].title, "Untitled-42");
+        assert_eq!((tabs[0].cursor_line, tabs[0].cursor_col), (1, 2));
+        assert_eq!(tabs[0].content, "first\nλ🚀\n");
+    }
+
+    #[test]
+    fn keeps_all_legacy_files_and_restores_active_one() {
+        let base = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let state = json!({"files":[base.join("Cargo.toml"),base.join("src/icons.rs"),base.join("src/main.rs")],
+            "activeFile":1,"welcomeVisible":true});
+        let (tabs, active) = load_group(&state, false).unwrap();
+        assert_eq!(tabs.len(), 4);
+        assert_eq!(&tabs[active].title, "icons.rs");
+        assert_eq!(tabs.iter().filter(|t| t.replaceable()).count(), 1);
+    }
+
+    #[test]
+    fn keeps_unsaved_text_when_disk_file_was_removed() {
+        let value = json!({"version":2,"rightFiles":[{"path":"missing-nonexistent-test.rs","unsavedContent":"unsaved","preview":true}]});
+        let (tabs, _) = load_group(&value, true).unwrap();
+        assert_eq!(tabs[0].content, "unsaved");
+        assert!(tabs[0].dirty() && !tabs[0].replaceable());
+    }
+}

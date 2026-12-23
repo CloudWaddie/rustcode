@@ -3093,6 +3093,8 @@ dependencies = [
  "regex",
  "rfd",
  "serde_json",
+ "tempfile",
+ "ttf-parser",
  "ureq",
  "vt100",
 ]

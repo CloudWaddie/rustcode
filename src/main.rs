@@ -18,6 +18,14 @@ use eframe::egui;
 use egui::{FontData, FontDefinitions, FontFamily};
 use std::sync::Arc;
 
+// Fontconfig may resolve a generic family to a web font (WOFF/WOFF2).
+// egui expects sfnt data and panics when an invalid face is first used.
+fn read_font(path: impl AsRef<std::path::Path>) -> Option<Vec<u8>> {
+    let data = std::fs::read(path).ok()?;
+    ttf_parser::Face::parse(&data, 0).ok()?;
+    Some(data)
+}
+
 pub fn quiet_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
     let mut command = std::process::Command::new(program);
     #[cfg(windows)]
@@ -42,21 +50,27 @@ fn exact_system_font(family: &str, bold: bool) -> Option<Vec<u8>> {
     let exact = matched.split(',').next().unwrap_or_default().trim().eq_ignore_ascii_case(family);
     if !exact { return None; }
     let path = fontconfig_match(&query, "%{file}")?;
-    std::fs::read(path).ok()
+    read_font(path)
 }
 
 #[cfg(not(windows))]
 fn generic_system_font(family: &str, bold: bool) -> Option<Vec<u8>> {
     let query = if bold { format!("{family}:style=Bold") } else { family.to_string() };
     let path = fontconfig_match(&query, "%{file}")?;
-    std::fs::read(path).ok()
+    read_font(path)
 }
 
 fn install_fonts(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
     #[cfg(windows)]
-    if let Ok(segoe) = std::fs::read(r"C:\Windows\Fonts\segoeui.ttf") {
+    if let Some(segoe) = read_font(r"C:\Windows\Fonts\segoeui.ttf") {
         fonts.font_data.insert("Segoe UI".into(), Arc::new(FontData::from_owned(segoe)));
+        if let Some(bold) = read_font(r"C:\Windows\Fonts\segoeuib.ttf") {
+            fonts.font_data.insert("SystemUIBold".into(), Arc::new(FontData::from_owned(bold)));
+        }
+        if let Some(italic) = read_font(r"C:\Windows\Fonts\segoeuii.ttf") {
+            fonts.font_data.insert("SystemUIItalic".into(), Arc::new(FontData::from_owned(italic)));
+        }
     }
     #[cfg(not(windows))]
     {
@@ -79,7 +93,7 @@ fn install_fonts(ctx: &egui::Context) {
             fontconfig_match("monospace", "%{file}")
         };
         if let Some(path) = mono_path {
-            if let Ok(regular) = std::fs::read(&path) {
+            if let Some(regular) = read_font(&path) {
                 fonts.font_data.insert("SystemMono".into(), Arc::new(FontData::from_owned(regular)));
             }
             let family = fontconfig_match("monospace", "%{family}").unwrap_or_default();
@@ -106,10 +120,10 @@ fn install_fonts(ctx: &egui::Context) {
     }
     #[cfg(windows)]
     {
-        if let Ok(consolas) = std::fs::read(r"C:\Windows\Fonts\consola.ttf") {
+        if let Some(consolas) = read_font(r"C:\Windows\Fonts\consola.ttf") {
             fonts.font_data.insert("SystemMono".into(), Arc::new(FontData::from_owned(consolas)));
         }
-        if let Ok(consolas_bold) = std::fs::read(r"C:\Windows\Fonts\consolab.ttf") {
+        if let Some(consolas_bold) = read_font(r"C:\Windows\Fonts\consolab.ttf") {
             fonts.font_data.insert("SystemMonoBold".into(), Arc::new(FontData::from_owned(consolas_bold)));
         }
     }
@@ -162,7 +176,7 @@ fn install_fonts(ctx: &egui::Context) {
     );
     fonts.families.insert(
         FontFamily::Name("italic".into()),
-        vec!["DejaVuSansOblique".into(), "DejaVuSans".into(), "codicon".into(), "seti".into()],
+        vec![if fonts.font_data.contains_key("SystemUIItalic") { "SystemUIItalic".into() } else { "DejaVuSansOblique".into() }, "DejaVuSans".into(), "codicon".into(), "seti".into()],
     );
     fonts.families.insert(
         FontFamily::Name("mono-bold".into()),
@@ -173,6 +187,9 @@ fn install_fonts(ctx: &egui::Context) {
         vec![if fonts.font_data.contains_key("SystemUIBold") { "SystemUIBold".into() } else { "DejaVuSansBold".into() }, if fonts.font_data.contains_key("SystemUI") { "SystemUI".into() } else { "DejaVuSans".into() }, "codicon".into(), "seti".into()],
     );
     ctx.set_fonts(fonts);
+    ctx.all_styles_mut(|style| {
+        style.visuals.text_options.color_transfer_function = egui::epaint::FontColorTransferFunction::Gamma(0.88);
+    });
 }
 
 fn main() -> eframe::Result<()> {

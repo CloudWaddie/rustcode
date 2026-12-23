@@ -41,7 +41,7 @@ pub const STATUS_H: f32 = STATUS_BAR_HEIGHT + STATUS_BAR_FLOATING_BOTTOM_PADDING
 pub const ACTIVITY_W: f32 = 48.0;
 pub const SIDEBAR_W: f32 = 300.0;
 pub const CHAT_W: f32 = 300.0;
-pub const TAB_H: f32 = 31.0;
+pub const TAB_H: f32 = 33.0;
 pub const CRUMB_H: f32 = 22.0;
 pub const LINE_H: f32 = 19.0;
 pub const FLOATING_PANEL_MARGIN: f32 = 4.0;
@@ -101,8 +101,8 @@ pub struct Palette {
         border: Color32::from_rgb(0x2a,0x2b,0x2c),
         input_border: Color32::from_rgb(0x33, 0x35, 0x36),
         accent: Color32::from_rgb(0x39, 0x94, 0xBC),
-        button: Color32::from_rgb(0x00, 0x78, 0xD4),
-        button_hover: Color32::from_rgb(0x18, 0x8B, 0xE6),
+        button: Color32::from_rgb(0x29, 0x7a, 0xa0),
+        button_hover: Color32::from_rgb(0x2b, 0x7d, 0xa3),
         badge: Color32::from_rgb(0x30,0x7e,0x9f),
         link: Color32::from_rgb(0x48, 0xA0, 0xC7),
         selection: Color32::from_rgba_premultiplied(0x27,0x67,0x82,0xdd),

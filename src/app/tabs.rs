@@ -1,0 +1,835 @@
+//! The editor group owns its tab strip. Scroll and drag state are keyed by
+//! view rather than by the index of a tab (which changes on close or reorder).
+use super::*;
+use controls::{keycaps, label, styled_label, text_width};
+
+#[derive(Clone, Copy, Default)]
+struct Strip {
+    offset: f32,
+    width: f32,
+    active: u64,
+}
+
+impl Strip {
+    fn arrange(&mut self, active: u64, start: f32, end: f32, width: f32, total: f32, delta: f32) {
+        if active != self.active || self.width != width {
+            self.offset = self.offset.max(end - width).min(start);
+        }
+        self.active = active;
+        self.width = width;
+        self.offset = (self.offset - delta).clamp(0., (total - width).max(0.));
+    }
+}
+
+#[derive(Copy, Clone, Default, PartialEq, Eq)]
+pub(super) enum MarkdownMode {
+    #[default]
+    Source,
+    Preview,
+    Side,
+}
+
+struct TabSlot {
+    index: usize,
+    rect: Rect,
+    badge: String,
+    color: Option<Color32>,
+}
+
+pub(super) fn moved_index(index: usize, from: usize, to: usize) -> usize {
+    if index == from {
+        to
+    } else if index > from && index <= to {
+        index - 1
+    } else if index < from && index >= to {
+        index + 1
+    } else {
+        index
+    }
+}
+
+impl VSCodeClone {
+    pub(super) fn toggle_markdown_preview(&mut self, side: bool) {
+        let Some(tab) = self.tabs.get_mut(self.active_tab) else {
+            return;
+        };
+        if Self::syntax_extension_for(tab) != "md" {
+            return;
+        }
+        let desired = if side {
+            MarkdownMode::Side
+        } else {
+            MarkdownMode::Preview
+        };
+        tab.markdown_mode = if tab.markdown_mode == desired {
+            MarkdownMode::Source
+        } else {
+            desired
+        };
+        self.editor_focus_request = tab.markdown_mode != MarkdownMode::Preview;
+    }
+
+    fn markdown_full(&self) -> bool {
+        self.tabs
+            .get(self.active_tab)
+            .is_some_and(|t| t.markdown_mode == MarkdownMode::Preview)
+    }
+
+    pub(super) fn toggle_terminal_panel(&mut self) {
+        self.panel_visible = !(self.panel_visible && self.bottom_tab == 3 && self.terminal_focused);
+        self.bottom_tab = 3;
+        self.terminal_focused = self.panel_visible;
+        self.editor_focus_request = !self.panel_visible;
+        if self.panel_visible {
+            self.terminal_explicitly_closed = false;
+        }
+    }
+
+    pub(super) fn select_tab(&mut self, index: usize) {
+        let Some(tab) = self.tabs.get(index) else {
+            return;
+        };
+        self.editor_focus_request = !tab.welcome && !tab.settings_ui && !tab.keybindings_ui;
+        self.terminal_focused = false;
+        self.active_tab = index;
+        self.record_tab_mru();
+    }
+
+    pub(super) fn pin_tab(&mut self, index: usize) {
+        let Some(tab) = self.tabs.get_mut(index) else {
+            return;
+        };
+        tab.preview = false;
+        tab.pinned = !tab.pinned;
+        let target = self.tabs.iter().filter(|t| t.pinned).count();
+        self.move_tab(
+            index,
+            if self.tabs[index].pinned {
+                target - 1
+            } else {
+                target
+            },
+        );
+    }
+
+    fn tab_badge(&self, index: usize) -> (String, Option<Color32>) {
+        let tab_path = &self.tabs[index].path;
+        let (tab_git_letter, tab_git_color) = tab_path
+            .as_ref()
+            .and_then(|path| {
+                let relative = path
+                    .strip_prefix(&self.workspace)
+                    .unwrap_or(path)
+                    .to_string_lossy()
+                    .to_string();
+                self.git_status_cache.lines().find_map(|line| {
+                    let path_text = line.get(3..).unwrap_or("").trim();
+                    if path_text != relative {
+                        return None;
+                    }
+                    let x_status = line.chars().next().unwrap_or(' ');
+                    let y_status = line.chars().nth(1).unwrap_or(' ');
+                    if x_status == '?' || y_status == '?' {
+                        Some(('U', Color32::from_rgb(0x73, 0xc9, 0x91)))
+                    } else if x_status == 'A' {
+                        Some(('A', Color32::from_rgb(0x73, 0xc9, 0x91)))
+                    } else if x_status == 'D' || y_status == 'D' {
+                        Some(('D', Color32::from_rgb(0xf4, 0x87, 0x71)))
+                    } else {
+                        Some(('M', Color32::from_rgb(0xe2, 0xc0, 0x8d)))
+                    }
+                })
+            })
+            .map(|(ch, c)| (Some(ch), Some(c)))
+            .unwrap_or((None, None));
+        let (tab_problem_count, tab_problem_color) = tab_path
+            .as_ref()
+            .map(|path| {
+                let mut count = 0usize;
+                let mut has_error = false;
+                let mut has_warn = false;
+                for source in [&self.lsp_diagnostics, &self.extension_diagnostics] {
+                    if let Some(diagnostics) = source.get(path.as_path()) {
+                        for (_, _, _, _, _, severity) in diagnostics {
+                            if *severity <= 2 {
+                                count += 1;
+                            }
+                            if *severity == 1 {
+                                has_error = true;
+                            } else if *severity == 2 {
+                                has_warn = true;
+                            }
+                        }
+                    }
+                }
+                let color = if has_error {
+                    Some(Color32::from_rgb(0xf4, 0x87, 0x71))
+                } else if has_warn {
+                    Some(Color32::from_rgb(0xe2, 0xc0, 0x8d))
+                } else {
+                    None
+                };
+                (count, color)
+            })
+            .unwrap_or((0, None));
+        let badge_text = match (tab_problem_count > 0, tab_git_letter) {
+            (true, Some(g)) => format!("{}, {}", tab_problem_count.min(99), g),
+            (true, None) => format!("{}", tab_problem_count.min(99)),
+            (false, Some(g)) => g.to_string(),
+            (false, None) => String::new(),
+        };
+        (badge_text, tab_problem_color.or(tab_git_color))
+    }
+
+    pub(super) fn draw_tabs(&mut self, ui: &mut Ui, rect: Rect) -> f32 {
+        let mode = self.str_setting("workbench.editor.showTabs", "multiple");
+        if self.tabs.is_empty()
+            || mode == "none"
+            || (self.zen_mode && self.custom_setting("zenMode.hideTabs", true))
+        {
+            return 0.0;
+        }
+        self.active_tab = self.active_tab.min(self.tabs.len() - 1);
+        let p = ui.painter().clone();
+        let bar = Rect::from_min_size(rect.min, Vec2::new(rect.width(), TAB_H));
+        let top = CornerRadius {
+            nw: 7,
+            ne: 7,
+            sw: 0,
+            se: 0,
+        };
+        p.rect_filled(bar.shrink2(Vec2::new(1., 0.)), top, PANEL_ALT());
+        let markdown = Self::syntax_extension_for(&self.tabs[self.active_tab]) == "md";
+        let actions = if bar.width() < 92. {
+            0
+        } else if bar.width() < 160. {
+            1
+        } else if markdown && bar.width() >= 270. {
+            4
+        } else {
+            2
+        };
+        let mut port = bar;
+        port.max.x -= actions as f32 * 26. + 4.;
+        if !port.is_positive() {
+            return TAB_H;
+        }
+        let mut slots = Vec::with_capacity(self.tabs.len());
+        let mut x = 0.;
+        let mut selected = (0., 0.);
+        if self.git_status_dirty {
+            self.git_status();
+        }
+        for index in 0..self.tabs.len() {
+            let active = self.active_tab == index;
+            if mode == "single" && !active {
+                continue;
+            }
+            let tab = &self.tabs[index];
+            let (badge, color) = self.tab_badge(index);
+            let extra = if badge.is_empty() {
+                0.
+            } else {
+                text_width(&p, &badge, font(11.)).ceil() + 8.
+            };
+            let width = (text_width(&p, &tab.title, font(13.)).ceil() + 60. + extra)
+                .clamp(84., 285.)
+                .min(port.width());
+            let bounds = Rect::from_min_size(Pos2::new(x, bar.top()), Vec2::new(width, TAB_H));
+            if active {
+                selected = (x, x + width);
+            }
+            slots.push(TabSlot {
+                index,
+                rect: bounds,
+                badge,
+                color,
+            });
+            x += width;
+        }
+        let strip_id = ui.scope_id().with("tab-strip");
+        let mut state = ui
+            .data(|d| d.get_temp::<Strip>(strip_id))
+            .unwrap_or_default();
+        let delta = ui.input(|i| {
+            if i.pointer.hover_pos().is_some_and(|pos| port.contains(pos)) {
+                i.smooth_scroll_delta.x + i.smooth_scroll_delta.y
+            } else {
+                0.
+            }
+        });
+        state.arrange(
+            self.tabs[self.active_tab].view_id,
+            selected.0,
+            selected.1,
+            port.width(),
+            x,
+            delta,
+        );
+        let offset = port.left() - state.offset.round();
+        let painter = p.with_clip_rect(ui.clip_rect().intersect(port));
+        let mut close = None;
+        let mut toggle_pin = None;
+        let mut activate = None;
+        let mut reorder = None;
+        let mut menu = None;
+        let mut drag_marker = None;
+        for slot in &slots {
+            let index = slot.index;
+            let tr = slot.rect.translate(Vec2::new(offset, 0.));
+            let hit = tr.intersect(port);
+            let tab = &self.tabs[index];
+            let id = ui.scope_id().with(("tab", tab.view_id));
+            if !hit.is_positive() && !ui.ctx().is_being_dragged(id) {
+                continue;
+            }
+            let response = ui.interact(hit, id, Sense::click_and_drag()).on_hover_text(
+                tab.path
+                    .as_ref()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|| tab.title.clone()),
+            );
+            let active = index == self.active_tab;
+            let fg = slot
+                .color
+                .unwrap_or(if active { FG_BRIGHT() } else { FG() });
+            let center_y = tr.center().y;
+            let close_rect =
+                Rect::from_center_size(Pos2::new(tr.right() - 16., center_y), Vec2::splat(20.));
+            let close_response = ui
+                .interact(close_rect.intersect(port), id.with("close"), Sense::click())
+                .on_hover_text(if tab.pinned {
+                    "Unpin (Ctrl+K Shift+Enter)"
+                } else {
+                    "Close (Ctrl+W)"
+                });
+            if active {
+                let fill = Rect::from_min_max(tr.min + Vec2::splat(1.), tr.max - Vec2::X);
+                painter.rect_filled(fill, top, EDITOR_BG());
+            } else if response.hovered() || close_response.hovered() {
+                painter.rect_filled(tr.shrink(1.), top, HOVER());
+            }
+            let icon_pos = Pos2::new(tr.left() + 17., center_y);
+            if tab.welcome {
+                if let Some(texture) = &self.logo_texture {
+                    painter.image(
+                        texture.id(),
+                        Rect::from_center_size(icon_pos, Vec2::splat(16.)),
+                        Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.)),
+                        Color32::WHITE,
+                    );
+                }
+            } else {
+                let (icon, color, face) = if tab.settings_ui {
+                    (icons::SETTINGS_GEAR, FG_DIM(), font(16.))
+                } else if tab.keybindings_ui {
+                    (icons::KEYBOARD, FG_DIM(), font(16.))
+                } else {
+                    let (icon, color) = file_icon(&tab.title);
+                    (icon, color, seti_font(18.))
+                };
+                painter.text(
+                    icon_pos,
+                    Align2::CENTER_CENTER,
+                    icon.to_string(),
+                    face,
+                    color,
+                );
+            }
+            let mut right = close_rect.left() - 2.;
+            if !slot.badge.is_empty() && tr.width() > 100. {
+                let pos = Pos2::new(right - 4., center_y - 1.);
+                painter.text(pos, Align2::RIGHT_CENTER, &slot.badge, font(11.), fg);
+                right -= text_width(&p, &slot.badge, font(11.)) + 10.;
+            }
+            let title = Rect::from_min_max(
+                tr.min + Vec2::new(29., -1.),
+                Pos2::new(right, tr.bottom() - 1.),
+            );
+            styled_label(
+                &painter,
+                title,
+                &tab.title,
+                font(13.),
+                fg,
+                tab.replaceable(),
+            );
+            if tab.dirty() && !close_response.hovered() {
+                painter.circle_filled(close_rect.center(), 4., fg);
+            } else if tab.pinned || active || response.hovered() || close_response.hovered() {
+                if close_response.hovered() {
+                    painter.rect_filled(close_rect, 4, ACTIVE());
+                }
+                let glyph = if tab.pinned {
+                    if close_response.hovered() {
+                        icons::UNPIN
+                    } else {
+                        icons::PINNED
+                    }
+                } else {
+                    icons::CLOSE
+                };
+                painter.text(
+                    close_rect.center(),
+                    Align2::CENTER_CENTER,
+                    glyph.to_string(),
+                    font(14.),
+                    if active { FG_BRIGHT() } else { FG() },
+                );
+            }
+            if close_response.clicked() {
+                if tab.pinned {
+                    toggle_pin = Some(index)
+                } else {
+                    close = Some(index)
+                }
+            }
+            if response.middle_clicked() || close_response.middle_clicked() {
+                close = Some(index)
+            }
+            if response.clicked() || response.double_clicked() {
+                activate = Some((index, response.double_clicked()));
+            }
+            if response.secondary_clicked() || close_response.secondary_clicked() {
+                menu = ui
+                    .input(|i| i.pointer.interact_pos())
+                    .map(|pos| (index, pos));
+            }
+            if (response.dragged() || response.drag_stopped()) && slots.len() > 1 {
+                if let Some(pos) = ui.input(|i| i.pointer.latest_pos()) {
+                    let local = pos.x - offset;
+                    let target = slots
+                        .iter()
+                        .filter(|s| s.index != index && s.rect.center().x < local)
+                        .count();
+                    let pins = self.tabs.iter().take_while(|t| t.pinned).count();
+                    let target = if tab.pinned {
+                        target.min(pins.saturating_sub(1))
+                    } else {
+                        target.max(pins)
+                    };
+                    let at = if target <= index {
+                        slots[target].rect.left()
+                    } else {
+                        slots[target].rect.right()
+                    };
+                    drag_marker = Some(at + offset);
+                    if response.drag_stopped() {
+                        reorder = Some((index, target));
+                    } else if x > port.width() {
+                        if pos.x < port.left() + 18. {
+                            state.offset -= 8.;
+                            ui.ctx().request_repaint();
+                        } else if pos.x > port.right() - 18. {
+                            state.offset += 8.;
+                            ui.ctx().request_repaint();
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(mark) = drag_marker {
+            vline(&painter, port, mark, ACCENT());
+        }
+        if x > port.width() && ui.rect_contains_pointer(port) {
+            let ratio = port.width() / x;
+            painter.rect_filled(
+                Rect::from_min_size(
+                    Pos2::new(port.left() + state.offset * ratio, port.bottom() - 3.),
+                    Vec2::new(ratio * port.width(), 3.),
+                ),
+                0,
+                mix(BG(), FG(), 0.45),
+            );
+        }
+        ui.data_mut(|d| d.insert_temp(strip_id, state));
+        if let Some((index, keep)) = activate {
+            if keep {
+                self.tabs[index].preview = false;
+            }
+            self.select_tab(index);
+        }
+        if let Some((from, to)) = reorder {
+            self.move_tab(from, to);
+        }
+        if let Some(index) = toggle_pin {
+            self.pin_tab(index);
+        }
+        if let Some((index, pos)) = menu {
+            self.tab_menu = Some((index, pos));
+        }
+        if let Some(index) = close {
+            self.close_tab(index);
+        }
+        if self.tabs.is_empty() {
+            return 0.;
+        }
+        for (i, (glyph, tooltip)) in [
+            (icons::ELLIPSIS, "More Actions…"),
+            (icons::SPLIT_HORIZONTAL, "Split Editor (Ctrl+\\)"),
+            (icons::PREVIEW, "Open Preview (Ctrl+Shift+V)"),
+            (icons::OPEN_PREVIEW, "Open Preview to the Side (Ctrl+K V)"),
+        ]
+        .into_iter()
+        .take(actions)
+        .enumerate()
+        {
+            let r = Rect::from_center_size(
+                Pos2::new(bar.right() - 16. - i as f32 * 26., bar.center().y),
+                Vec2::splat(23.),
+            );
+            let response = ui
+                .interact(r, ui.scope_id().with(("editor-action", i)), Sense::click())
+                .on_hover_text(tooltip);
+            Self::paint_hover(ui, &response, r, 4, 0x18);
+            p.text(
+                r.center(),
+                Align2::CENTER_CENTER,
+                glyph.to_string(),
+                font(16.),
+                if response.hovered() { FG() } else { FG_DIM() },
+            );
+            if response.clicked() {
+                match i {
+                    0 => self.tab_menu = Some((self.active_tab, r.left_bottom())),
+                    1 => self.split_active_editor(),
+                    2 => self.toggle_markdown_preview(false),
+                    _ => self.toggle_markdown_preview(true),
+                }
+            }
+        }
+        TAB_H
+    }
+
+    pub(super) fn draw_breadcrumbs(&mut self, ui: &mut Ui, area: Rect) {
+        let Some(tab) = self.tabs.get(self.active_tab) else {
+            return;
+        };
+        let p = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
+        let md = Self::syntax_extension_for(tab) == "md";
+        let mut port = area;
+        let mut action = false;
+        if md && area.width() > 285. {
+            port.max.x -= 85.;
+            let button = Rect::from_min_max(Pos2::new(port.right(), area.top()), area.max);
+            let resp = Self::hover_response(ui, button, "markdown-view")
+                .on_hover_text("Switch between text editor and Markdown preview");
+            Self::paint_hover(ui, &resp, button, 3, 0x16);
+            p.text(
+                button.right_center() - Vec2::new(18., 1.),
+                Align2::RIGHT_CENTER,
+                if self.markdown_full() {
+                    "Preview"
+                } else {
+                    "Text Editor"
+                },
+                font(11.),
+                FG_DIM(),
+            );
+            p.text(
+                button.right_center() - Vec2::new(11., 0.),
+                Align2::CENTER_CENTER,
+                icons::CHEVRON_DOWN.to_string(),
+                font(12.),
+                FG_DIM(),
+            );
+            action = resp.clicked();
+        }
+        let painter = p.with_clip_rect(port.intersect(ui.clip_rect()));
+        let mut folders = Vec::new();
+        if self.str_setting("breadcrumbs.filePath", "on") == "on" {
+            if let Some(parent) = tab
+                .path
+                .as_deref()
+                .and_then(Path::parent)
+                .and_then(|d| d.strip_prefix(&self.workspace).ok())
+            {
+                let mut prefix = PathBuf::new();
+                for part in parent {
+                    prefix.push(part);
+                    let name = part.to_string_lossy();
+                    let width = text_width(&p, &name, font(13.)) + 16.;
+                    folders.push((name.into_owned(), prefix.clone(), width));
+                }
+            }
+        }
+        let file_w = text_width(&p, &tab.title, font(13.)).ceil() + 21.;
+        let mut x = port.left() + 17.;
+        let mut quick = None;
+        let mut total = folders.iter().map(|item| item.2).sum::<f32>();
+        for (index, (name, path, w)) in folders.iter().enumerate() {
+            let show = x + total + file_w + 12. <= port.right();
+            total -= w;
+            if !show {
+                continue;
+            }
+            let hit = Rect::from_min_size(Pos2::new(x, area.top()), Vec2::new(*w, area.height()));
+            let resp = ui.interact(
+                hit,
+                ui.scope_id().with(("crumb-folder", index)),
+                Sense::click(),
+            );
+            Self::paint_hover(ui, &resp, hit, 3, 0x12);
+            painter.text(
+                hit.left_center() - Vec2::Y,
+                Align2::LEFT_CENTER,
+                name,
+                font(13.),
+                FG_DIM(),
+            );
+            painter.text(
+                hit.right_center() - Vec2::new(8., 0.),
+                Align2::CENTER_CENTER,
+                icons::CHEVRON_RIGHT.to_string(),
+                font(11.),
+                FG_DIM(),
+            );
+            if resp.clicked() {
+                quick = Some(format!("{}/", path.display()));
+            }
+            x += w;
+        }
+        let fh = Rect::from_min_size(Pos2::new(x, area.top()), Vec2::new(file_w, area.height()))
+            .intersect(port);
+        let file = Self::hover_response(ui, fh, "breadcrumb-file");
+        Self::paint_hover(ui, &file, fh, 3, 0x14);
+        let (icon, color) = file_icon(&tab.title);
+        painter.text(
+            fh.left_center() + Vec2::new(9., 0.),
+            Align2::CENTER_CENTER,
+            icon.to_string(),
+            seti_font(18.),
+            color,
+        );
+        label(
+            &painter,
+            Rect::from_min_max(fh.min + Vec2::new(21., -1.), fh.max + Vec2::new(2., -1.)),
+            &tab.title,
+            font(13.),
+            FG_DIM(),
+        );
+        if file.clicked() {
+            self.breadcrumb_file_menu = Some(fh.left_bottom());
+        }
+        x += file_w;
+        if self.str_setting("breadcrumbs.symbolPath", "on") != "off" && x + 28. < port.right() {
+            let mut chain = Vec::new();
+            if let Some(symbols) = tab
+                .path
+                .as_ref()
+                .and_then(|path| self.lsp_symbols.get(path))
+            {
+                for (line, name, _, depth) in symbols {
+                    if *line > tab.cursor_line {
+                        break;
+                    }
+                    chain.truncate(*depth);
+                    chain.push(name.clone());
+                }
+            }
+            if chain.is_empty() {
+                if md {
+                    if let Some(heading) = tab
+                        .content
+                        .lines()
+                        .take(tab.cursor_line + 1)
+                        .filter(|s| s.trim_start().starts_with('#'))
+                        .last()
+                    {
+                        chain.push(heading.trim().to_owned());
+                    }
+                } else if let Some(sym) = fallback_symbol_at(&tab.content, tab.cursor_line) {
+                    chain.push(sym);
+                }
+            }
+            for (index, name) in chain.iter().enumerate() {
+                if x + 28. > port.right() {
+                    break;
+                }
+                let w = (text_width(&p, name, font(13.)) + 36.).min(port.right() - x);
+                let hit =
+                    Rect::from_min_size(Pos2::new(x, area.top()), Vec2::new(w, area.height()));
+                let resp = ui.interact(
+                    hit,
+                    ui.scope_id().with(("crumb-symbol", index)),
+                    Sense::click(),
+                );
+                Self::paint_hover(ui, &resp, hit, 3, 0x12);
+                painter.text(
+                    hit.left_center() + Vec2::new(8., 0.),
+                    Align2::CENTER_CENTER,
+                    icons::CHEVRON_RIGHT.to_string(),
+                    font(12.),
+                    FG_DIM(),
+                );
+                let icon = if md {
+                    icons::SYMBOL_STRING
+                } else {
+                    icons::SYMBOL_METHOD
+                };
+                painter.text(
+                    hit.left_center() + Vec2::new(23., 0.),
+                    Align2::CENTER_CENTER,
+                    icon.to_string(),
+                    font(14.),
+                    if md { FG() } else { SYN_FUNCTION() },
+                );
+                label(
+                    &painter,
+                    Rect::from_min_max(hit.min + Vec2::new(34., -1.), hit.max - Vec2::Y),
+                    name,
+                    font(13.),
+                    FG_DIM(),
+                );
+                if resp.clicked() {
+                    quick = Some("@".into());
+                }
+                x += w;
+            }
+        }
+        if let Some(prefix) = quick {
+            self.show_picker(&prefix);
+        }
+        if action {
+            self.toggle_markdown_preview(false);
+        }
+    }
+
+    pub(super) fn draw_empty_editor(&mut self, ui: &mut Ui, rect: Rect) {
+        if !self.custom_setting("workbench.tips.enabled", true) {
+            return;
+        }
+        let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+        let center = rect.center();
+        let size = (rect.height() - 140.)
+            .min(rect.width() - 60.)
+            .clamp(0., 255.);
+        let hints = rect.width() >= 232. && rect.height() >= 140.;
+        if size >= 72. {
+            let center = center - Vec2::new(0., if hints { 54. } else { 0. });
+            let dark = EDITOR_BG().r() < 130;
+            let logo = if dark {
+                mix(EDITOR_BG(), Color32::BLACK, 0.36)
+            } else {
+                mix(EDITOR_BG(), Color32::BLACK, 0.065)
+            };
+            if self.watermark_texture.is_none() {
+                if let Ok(icon) = image::load_from_memory(include_bytes!("../../assets/code.png")) {
+                    let thumb = icon.thumbnail(360, 360).to_rgba8();
+                    let pixels = thumb
+                        .pixels()
+                        .map(|px| Color32::from_white_alpha(px[3]))
+                        .collect();
+                    self.watermark_texture = Some(ui.ctx().load_texture(
+                        "empty-editor-mark",
+                        egui::ColorImage::new(
+                            [thumb.width() as usize, thumb.height() as usize],
+                            pixels,
+                        ),
+                        egui::TextureOptions::LINEAR,
+                    ));
+                }
+            }
+            if let Some(handle) = &self.watermark_texture {
+                let uv = Rect::from_min_max(Pos2::new(0.0625, 0.064), Pos2::new(0.9375, 0.936));
+                p.image(
+                    handle.id(),
+                    Rect::from_center_size(
+                        center + Vec2::new(3., 0.),
+                        Vec2::new(size * 0.98, size),
+                    ),
+                    uv,
+                    logo,
+                );
+            }
+        }
+        if !hints {
+            return;
+        }
+        let width = rect.width().min(335.) - 31.;
+        let show_keys = width >= 300.;
+        let left = center.x - if show_keys { width / 2. } else { 80. };
+        let y = if size >= 72. {
+            center.y + size / 2. - 16.
+        } else {
+            center.y - 28.
+        };
+        for (i, (glyph, title, keys)) in [
+            (icons::CHAT_SPARKLE, "Open Chat", "Ctrl+Alt+I"),
+            (icons::MENU, "Show All Commands", "Ctrl+Shift+P"),
+            (icons::TERMINAL, "Toggle Terminal", "Ctrl+\u{60}"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let row = Rect::from_min_size(
+                Pos2::new(left, y + i as f32 * 28. - 13.),
+                Vec2::new(width, 26.),
+            );
+            let response = ui
+                .interact(
+                    row.intersect(rect),
+                    ui.scope_id().with(("hint", i)),
+                    Sense::click(),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            let color = if response.hovered() { LINK() } else { FG() };
+            p.text(
+                row.left_center() + Vec2::new(8., 0.),
+                Align2::CENTER_CENTER,
+                glyph.to_string(),
+                font(16.),
+                if response.hovered() { LINK() } else { FG_DIM() },
+            );
+            p.text(
+                row.left_center() + Vec2::new(24., -1.),
+                Align2::LEFT_CENTER,
+                title,
+                font(13.),
+                color,
+            );
+            if show_keys {
+                keycaps(&p, row.right_center(), keys, FG());
+            }
+            if response.clicked() {
+                match i {
+                    0 => self.focus_chat(),
+                    1 => self.show_picker(">"),
+                    _ => self.toggle_terminal_panel(),
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scrolling_reveals_active_tab_without_eating_wheel_input() {
+        let mut strip = Strip::default();
+        strip.arrange(3, 200., 310., 150., 400., 0.);
+        assert_eq!(strip.offset, 160.);
+        strip.arrange(3, 200., 310., 150., 400., 70.);
+        assert_eq!(strip.offset, 90.);
+        strip.arrange(3, 200., 310., 100., 400., 0.);
+        assert_eq!(strip.offset, 200.);
+        strip.arrange(1, 0., 90., 100., 400., 0.);
+        assert_eq!(strip.offset, 0.);
+    }
+
+    #[test]
+    fn moving_a_tab_preserves_every_other_tab_identity() {
+        for from in 0..6 {
+            for to in 0..6 {
+                let mut order = (0..6).collect::<Vec<_>>();
+                order.remove(from);
+                order.insert(to, from);
+                for (idx, old) in order.iter().enumerate() {
+                    assert_eq!(moved_index(*old, from, to), idx);
+                }
+            }
+        }
+    }
+}

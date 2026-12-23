@@ -1,3 +1,13 @@
+mod controls;
+mod documents;
+mod groups;
+mod editor_layout;
+mod tabs;
+mod customize;
+mod titlebar;
+mod session;
+mod layout;
+
 use crate::icons;
 use crate::debug::{self, GdbMiClient};
 use crate::exthost::ExtensionHostManager;
@@ -243,7 +253,7 @@ fn select_editor_font_family(setting: &str) -> Option<String> {
         if family.is_empty() { continue; }
         if matches!(family.to_ascii_lowercase().as_str(), "monospace" | "mono") { return None; }
         if matches!(family.to_ascii_lowercase().as_str(), "system-ui" | "sans-serif" | "droid sans mono") { continue; }
-        if editor_font_family_available(family) { return Some(family.to_string()); }
+        if editor_font_family_available(family) && resolve_editor_font_file(family, false).is_some() { return Some(family.to_string()); }
     }
     None
 }
@@ -255,7 +265,7 @@ fn resolve_editor_font_file(family: &str, bold: bool) -> Option<Vec<u8>> {
         let output = crate::quiet_command("fc-match").arg("-f").arg("%{file}").arg(query).output().ok()?;
         if !output.status.success() { return None; }
         let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        if path.is_empty() { None } else { fs::read(path).ok() }
+        crate::read_font(path)
     }
     #[cfg(windows)]
     {
@@ -265,7 +275,7 @@ fn resolve_editor_font_file(family: &str, bold: bool) -> Option<Vec<u8>> {
             else if normalized.contains("courier") { ("cour.ttf", "courbd.ttf") }
             else if normalized.contains("lucida") { ("lucon.ttf", "lucon.ttf") }
             else { ("consola.ttf", "consolab.ttf") };
-        fs::read(format!(r"C:\Windows\Fonts\{}", if bold { bold_name } else { regular })).ok()
+        crate::read_font(format!(r"C:\Windows\Fonts\{}", if bold { bold_name } else { regular }))
     }
 }
 
@@ -1179,6 +1189,8 @@ fn diff_rows(old_text: &str, new_text: &str) -> Vec<(Option<usize>, Option<usize
 
 #[derive(Clone)]
 struct EditorTab {
+    view_id: u64,
+    restore_position: bool,
     title: String,
     path: Option<PathBuf>,
     content: String,
@@ -1189,10 +1201,13 @@ struct EditorTab {
     read_only: bool,
     pinned: bool,
     preview: bool,
+    markdown_mode: tabs::MarkdownMode,
     language_override: Option<String>,
     crlf: bool,
     encoding: FileEncoding,
     modified_time: Option<std::time::SystemTime>,
+    disk_format: (bool, FileEncoding),
+    disk_fingerprint: Option<u64>,
     cursor_line: usize,
     cursor_col: usize,
     folded_lines: HashSet<usize>,
@@ -1258,6 +1273,8 @@ fn encoding_from_state_name(name: &str) -> Option<FileEncoding> {
 impl EditorTab {
     fn welcome() -> Self {
         Self {
+            view_id: session::new_editor_id(),
+            restore_position: false,
             title: "Welcome".into(),
             path: None,
             content: String::new(),
@@ -1267,11 +1284,14 @@ impl EditorTab {
             keybindings_ui: false,
             read_only: false,
             pinned: false,
-            preview: false,
+            preview: true,
+            markdown_mode: tabs::MarkdownMode::Source,
             language_override: None,
             crlf: false,
             encoding: FileEncoding::Utf8,
             modified_time: None,
+            disk_format: (false, FileEncoding::Utf8),
+            disk_fingerprint: None,
             cursor_line: 0,
             cursor_col: 0,
             folded_lines: HashSet::new(),
@@ -1287,7 +1307,8 @@ impl EditorTab {
         let is_image = matches!(path.extension().and_then(|extension| extension.to_str()).map(str::to_ascii_lowercase).as_deref(), Some("png" | "jpg" | "jpeg" | "gif" | "bmp" | "ico"));
         let image_data = if is_image { image::open(&path).ok().map(|image| image.to_rgba8()) } else { None };
         let raw_bytes = if image_data.is_some() { Vec::new() } else { fs::read(&path).unwrap_or_default() };
-        let is_binary = raw_bytes.iter().take(8192).any(|byte| *byte == 0) && !raw_bytes.starts_with(&[0xff, 0xfe]) && !raw_bytes.starts_with(&[0xfe, 0xff]);
+        let is_utf16 = raw_bytes.starts_with(&[0xff,0xfe]) || raw_bytes.starts_with(&[0xfe,0xff]);
+        let is_binary = !is_utf16 && (raw_bytes.iter().take(8192).any(|byte| *byte == 0) || std::str::from_utf8(&raw_bytes).is_err());
         let (decoded_content, encoding) = if image_data.is_some() {
             (String::new(), FileEncoding::Utf8)
         } else if is_binary {
@@ -1300,6 +1321,8 @@ impl EditorTab {
         let content = raw_content.replace("\r\n", "\n");
         let title = path.file_name().unwrap_or_default().to_string_lossy().to_string();
         Self {
+            view_id: session::new_editor_id(),
+            restore_position: false,
             title,
             path: Some(path.clone()),
             saved: content.clone(),
@@ -1310,10 +1333,13 @@ impl EditorTab {
             read_only: image_data.is_some() || is_binary,
             pinned: false,
             preview: true,
+            markdown_mode: tabs::MarkdownMode::Source,
             language_override: None,
             crlf,
             encoding,
             modified_time: fs::metadata(&path).and_then(|metadata| metadata.modified()).ok(),
+            disk_format: (crlf,encoding),
+            disk_fingerprint: Some(documents::fingerprint(&raw_bytes)),
             cursor_line: 0,
             cursor_col: 0,
             folded_lines: HashSet::new(),
@@ -1327,6 +1353,8 @@ impl EditorTab {
 
     fn untitled(index: usize) -> Self {
         Self {
+            view_id: session::new_editor_id(),
+            restore_position: false,
             title: format!("Untitled-{index}"),
             path: None,
             content: String::new(),
@@ -1337,10 +1365,13 @@ impl EditorTab {
             read_only: false,
             pinned: false,
             preview: false,
+            markdown_mode: tabs::MarkdownMode::Source,
             language_override: None,
             crlf: false,
             encoding: FileEncoding::Utf8,
             modified_time: None,
+            disk_format: (false, FileEncoding::Utf8),
+            disk_fingerprint: None,
             cursor_line: 0,
             cursor_col: 0,
             folded_lines: HashSet::new(),
@@ -1354,6 +1385,8 @@ impl EditorTab {
 
     fn settings() -> Self {
         Self {
+            view_id: session::new_editor_id(),
+            restore_position: false,
             title: "Settings".into(),
             path: None,
             content: String::new(),
@@ -1364,10 +1397,13 @@ impl EditorTab {
             read_only: false,
             pinned: false,
             preview: false,
+            markdown_mode: tabs::MarkdownMode::Source,
             language_override: None,
             crlf: false,
             encoding: FileEncoding::Utf8,
             modified_time: None,
+            disk_format: (false, FileEncoding::Utf8),
+            disk_fingerprint: None,
             cursor_line: 0,
             cursor_col: 0,
             folded_lines: HashSet::new(),
@@ -1381,6 +1417,8 @@ impl EditorTab {
 
     fn keybindings() -> Self {
         Self {
+            view_id: session::new_editor_id(),
+            restore_position: false,
             title: "Keyboard Shortcuts".into(),
             path: None,
             content: String::new(),
@@ -1391,10 +1429,13 @@ impl EditorTab {
             read_only: false,
             pinned: false,
             preview: false,
+            markdown_mode: tabs::MarkdownMode::Source,
             language_override: None,
             crlf: false,
             encoding: FileEncoding::Utf8,
             modified_time: None,
+            disk_format: (false, FileEncoding::Utf8),
+            disk_fingerprint: None,
             cursor_line: 0,
             cursor_col: 0,
             folded_lines: HashSet::new(),
@@ -1407,7 +1448,7 @@ impl EditorTab {
     }
 
     fn dirty(&self) -> bool {
-        !self.welcome && self.content != self.saved
+        !self.welcome && (self.content != self.saved || (self.crlf,self.encoding) != self.disk_format)
     }
 }
 
@@ -1944,9 +1985,14 @@ pub struct VSCodeClone {
     active_tab: usize,
     open_menu: Option<&'static str>,
     menu_selected: usize,
+    menu_anchor: f32,
+    visible_menu_count: usize,
+    layout_picker: Option<customize::LayoutPicker>,
+    chat_focus_request: bool,
     popup_open_frame: u64,
     command_palette: bool,
-    confirm_close: Option<usize>,
+    confirm_close: Option<u64>,
+    close_queue: Vec<u64>,
     editor_context_menu: Option<Pos2>,
     hover_stable_since: Option<((usize, usize), std::time::Instant)>,
     palette_open_time: Option<std::time::Instant>,
@@ -2186,7 +2232,9 @@ pub struct VSCodeClone {
     sidebar_width: f32,
     chat_width: f32,
     panel_height: f32,
-    preview_visible: bool,
+    editor_content_height: f32,
+    right_tab_mru: Vec<usize>,
+    groups_swapped: bool,
     editor_split: bool,
     focused_editor_group: usize,
     right_tabs: Vec<EditorTab>,
@@ -2194,6 +2242,7 @@ pub struct VSCodeClone {
     right_editor_scroll: f32,
     right_editor_scroll_target: Option<f32>,
     logo_texture: Option<egui::TextureHandle>,
+    watermark_texture: Option<egui::TextureHandle>,
     settings_query: String,
     settings_scroll: f32,
     keybinding_query: String,
@@ -2565,7 +2614,7 @@ impl VSCodeClone {
         let (fs_tx, fs_rx) = std::sync::mpsc::channel();
         let mut fs_watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| { let _ = fs_tx.send(event); }).ok();
         if let Some(watcher) = &mut fs_watcher {
-            let _ = watcher.watch(&workspace, notify::RecursiveMode::Recursive);
+            if watcher.watch(&workspace, notify::RecursiveMode::Recursive).is_err() {fs_watcher=None;}
         }
         let mut app = Self {
             workspace,
@@ -2588,9 +2637,14 @@ impl VSCodeClone {
             active_tab: 0,
             open_menu: None,
             menu_selected: 0,
+            menu_anchor: 35.0,
+            visible_menu_count: 6,
+            layout_picker: None,
+            chat_focus_request: false,
             popup_open_frame: 0,
             command_palette: false,
             confirm_close: None,
+            close_queue: Vec::new(),
             editor_context_menu: None,
             hover_stable_since: None,
             palette_open_time: None,
@@ -2832,7 +2886,9 @@ impl VSCodeClone {
             sidebar_width: SIDEBAR_W,
             chat_width: CHAT_W,
             panel_height: 190.0,
-            preview_visible: false,
+            editor_content_height: 0.,
+            right_tab_mru: Vec::new(),
+            groups_swapped: false,
             editor_split: false,
             focused_editor_group: 0,
             right_tabs: Vec::new(),
@@ -2840,6 +2896,7 @@ impl VSCodeClone {
             right_editor_scroll: 0.0,
             right_editor_scroll_target: None,
             logo_texture: None,
+            watermark_texture: None,
             settings_query: String::new(),
             settings_scroll: 0.0,
             keybinding_scroll: 0.0,
@@ -3223,68 +3280,41 @@ impl VSCodeClone {
         if let Some(recent) = value.get("recentFiles").and_then(serde_json::Value::as_array) {
             self.recent_files = recent.iter().filter_map(serde_json::Value::as_str).map(PathBuf::from).filter(|path| path.is_file()).take(20).collect();
         }
-        if let Some(files) = value.get("files").and_then(serde_json::Value::as_array) {
-            let mut opened = false;
-            for file in files {
-                let path_text = file.as_str().map(str::to_string)
-                    .or_else(|| file.get("path").and_then(serde_json::Value::as_str).map(str::to_string));
-                let Some(path_text) = path_text else { continue; };
-                let path = PathBuf::from(path_text);
-                if path.is_file() {
-                    self.open_file(path);
-                    if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-                        tab.cursor_line = file.get("line").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
-                        tab.cursor_col = file.get("col").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
-                        tab.language_override = file.get("language").and_then(serde_json::Value::as_str).map(str::to_string);
-                        tab.crlf = file.get("crlf").and_then(serde_json::Value::as_bool).unwrap_or(tab.crlf);
-                        if let Some(encoding) = file.get("encoding").and_then(serde_json::Value::as_str).and_then(encoding_from_state_name) { tab.encoding = encoding; }
-                        tab.folded_lines = file.get("foldedLines").and_then(serde_json::Value::as_array).into_iter().flatten().filter_map(serde_json::Value::as_u64).map(|line| line as usize).collect();
-                        tab.folded_lines = file.get("foldedLines").and_then(serde_json::Value::as_array).into_iter().flatten().filter_map(serde_json::Value::as_u64).map(|line| line as usize).collect();
-                        if let Some(content) = file.get("unsavedContent").and_then(serde_json::Value::as_str) {
-                            tab.content = content.replace("\r\n", "\n");
-                            tab.saved = fs::read_to_string(tab.path.as_ref().unwrap()).unwrap_or_default().replace("\r\n", "\n");
-                        }
-                    }
-                    opened = true;
-                }
-            }
-            if opened {
-                self.tabs.retain(|tab| !tab.welcome);
-                let active = value.get("activeFile").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
-                let welcome_visible = value.get("welcomeVisible").and_then(serde_json::Value::as_bool).unwrap_or(false);
-                if welcome_visible { self.tabs.insert(0, EditorTab::welcome()); }
-                self.active_tab = (active + usize::from(welcome_visible)).min(self.tabs.len().saturating_sub(1));
-            }
+        if let Some((tabs,active)) = session::load_group(&value, false) {
+            self.tabs = tabs;
+            self.active_tab = active;
         }
+        if let Some(paths) = value.get("expanded").and_then(serde_json::Value::as_array) {
+            self.expanded = paths.iter().filter_map(serde_json::Value::as_str).map(PathBuf::from)
+                .filter(|p| p.starts_with(&self.workspace) && p.is_dir()).collect();
+        }
+        self.info_visible = value.get("infoVisible").and_then(serde_json::Value::as_bool).unwrap_or(true);
+        self.recent_commands = value.get("recentCommands").and_then(serde_json::Value::as_array)
+            .into_iter().flatten().filter_map(serde_json::Value::as_str).take(6).map(String::from).collect();
+        self.editor_split_horizontal = value.get("editorSplitHorizontal").and_then(serde_json::Value::as_bool).unwrap_or(false);
+        self.editor_split_ratio = value.get("editorSplitRatio").and_then(serde_json::Value::as_f64).unwrap_or(0.5).clamp(0.15, 0.85) as f32;
+        self.centered_layout = value.get("centeredLayout").and_then(serde_json::Value::as_bool).unwrap_or(false);
         self.editor_split = value.get("editorSplit").and_then(serde_json::Value::as_bool).unwrap_or(false);
         self.focused_editor_group = value.get("focusedEditorGroup").and_then(serde_json::Value::as_u64).unwrap_or(0).min(1) as usize;
         if self.editor_split {
-            if let Some(files) = value.get("rightFiles").and_then(serde_json::Value::as_array) {
-                self.right_tabs.clear();
-                for file in files {
-                    let Some(path_text) = file.get("path").and_then(serde_json::Value::as_str) else { continue; };
-                    let path = PathBuf::from(path_text);
-                    if !path.is_file() { continue; }
-                    let mut tab = EditorTab::file(path);
-                    tab.cursor_line = file.get("line").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
-                    tab.cursor_col = file.get("col").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
-                    tab.language_override = file.get("language").and_then(serde_json::Value::as_str).map(str::to_string);
-                    tab.crlf = file.get("crlf").and_then(serde_json::Value::as_bool).unwrap_or(tab.crlf);
-                    if let Some(encoding) = file.get("encoding").and_then(serde_json::Value::as_str).and_then(encoding_from_state_name) { tab.encoding = encoding; }
-                    if let Some(content) = file.get("unsavedContent").and_then(serde_json::Value::as_str) {
-                        tab.content = content.replace("\r\n", "\n");
-                        tab.saved = fs::read_to_string(tab.path.as_ref().unwrap()).unwrap_or_default().replace("\r\n", "\n");
-                    }
-                    self.right_tabs.push(tab);
-                }
-                self.right_active_tab = value.get("rightActiveFile").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
-                self.right_active_tab = self.right_active_tab.min(self.right_tabs.len().saturating_sub(1));
+            if let Some((tabs,active)) = session::load_group(&value, true) {
+                self.right_tabs = tabs;
+                self.right_active_tab = active;
             }
-            if self.right_tabs.is_empty() && !self.tabs.is_empty() {
-                self.right_tabs = self.tabs.clone();
-                self.right_active_tab = self.active_tab;
+            if self.right_tabs.is_empty() {
+                self.editor_split = false;
+                self.focused_editor_group = 0;
             }
+        } else {
+            self.focused_editor_group = 0;
         }
+        self.untitled_count = self.tabs.iter().chain(&self.right_tabs)
+            .filter_map(|t| t.title.strip_prefix("Untitled-")?.parse::<usize>().ok()).max().unwrap_or(0);
+        let current = if self.focused_editor_group == 1 { self.right_tabs.get(self.right_active_tab) } else { self.tabs.get(self.active_tab) };
+        self.editor_cursor_restore = current.is_some();
+        self.editor_focus_request = current.is_some_and(|t| !t.welcome && !t.settings_ui && !t.keybindings_ui);
+        let active_path = current.and_then(|t| t.path.clone());
+        if let Some(path) = active_path { self.activate_language_extensions(&path); }
         if let Some(items) = value.get("functionBreakpoints").and_then(serde_json::Value::as_array) {
             self.function_breakpoints = items.iter().filter_map(serde_json::Value::as_str).map(str::to_string).filter(|name| !name.is_empty()).collect();
         }
@@ -3317,16 +3347,8 @@ impl VSCodeClone {
     fn save_workspace_state(&mut self) {
         let Some(file) = self.state_file() else { return; };
         if let Some(parent) = file.parent() { let _ = fs::create_dir_all(parent); }
-        let files: Vec<serde_json::Value> = self.tabs.iter().filter_map(|tab| tab.path.as_ref().map(|path| serde_json::json!({
-            "path": path.to_string_lossy(),
-            "line": tab.cursor_line,
-            "col": tab.cursor_col,
-            "language": tab.language_override,
-            "crlf": tab.crlf,
-            "encoding": encoding_state_name(tab.encoding),
-            "foldedLines": tab.folded_lines.iter().copied().collect::<Vec<_>>(),
-            "unsavedContent": tab.dirty().then_some(tab.content.as_str()),
-        }))).collect();
+        let (files,active_file) = session::save_group(&self.tabs,self.active_tab);
+        let (right_files,right_active) = session::save_group(&self.right_tabs,self.right_active_tab);
         let activity = match self.activity {
             Activity::Explorer => "explorer",
             Activity::Search => "search",
@@ -3345,21 +3367,11 @@ impl VSCodeClone {
         let breakpoint_conditions = self.breakpoint_conditions.iter().flat_map(|(path, conditions)| {
             conditions.iter().map(|(line, condition)| serde_json::json!({"path": path.to_string_lossy(), "line": line, "condition": condition})).collect::<Vec<_>>()
         }).collect::<Vec<_>>();
-        let active_file = self.tabs.get(self.active_tab)
-            .and_then(|tab| tab.path.as_ref())
-            .and_then(|active| files.iter().position(|file| file.get("path").and_then(serde_json::Value::as_str) == Some(active.to_string_lossy().as_ref())))
-            .unwrap_or(0);
-        let right_files: Vec<serde_json::Value> = self.right_tabs.iter().filter_map(|tab| tab.path.as_ref().map(|path| serde_json::json!({
-            "path": path.to_string_lossy(),
-            "line": tab.cursor_line,
-            "col": tab.cursor_col,
-            "language": tab.language_override,
-            "crlf": tab.crlf,
-            "encoding": encoding_state_name(tab.encoding),
-            "unsavedContent": tab.dirty().then_some(tab.content.as_str()),
-        }))).collect();
         let value = serde_json::json!({
-            "version": 1,
+            "version": 2,
+            "recentCommands": self.recent_commands,
+            "expanded": self.expanded,
+            "infoVisible": self.info_visible,
             "sidebarVisible": self.sidebar_visible,
             "chatVisible": self.chat_visible,
             "panelVisible": self.panel_visible,
@@ -3371,8 +3383,11 @@ impl VSCodeClone {
             "recentFiles": self.recent_files.iter().map(|path| path.to_string_lossy()).collect::<Vec<_>>(),
             "activeFile": active_file,
             "editorSplit": self.editor_split,
+            "editorSplitHorizontal": self.editor_split_horizontal,
+            "editorSplitRatio": self.editor_split_ratio,
+            "centeredLayout": self.centered_layout,
             "rightFiles": right_files,
-            "rightActiveFile": self.right_active_tab,
+            "rightActiveFile": right_active,
             "focusedEditorGroup": self.focused_editor_group,
             "welcomeVisible": self.tabs.iter().any(|tab| tab.welcome),
             "workspaceTrusted": self.workspace_trusted,
@@ -3385,36 +3400,9 @@ impl VSCodeClone {
         if let Ok(text) = serde_json::to_string_pretty(&value) { let _ = fs::write(file, text); }
     }
 
-    fn sync_split_editor_documents(&mut self) {
-        if !self.editor_split { return; }
-        for left_index in 0..self.tabs.len() {
-            for right_index in 0..self.right_tabs.len() {
-                let same_document = self.tabs[left_index].path.is_some()
-                    && self.tabs[left_index].path == self.right_tabs[right_index].path;
-                if !same_document { continue; }
-                let (content, saved) = if self.focused_editor_group == 1 {
-                    (self.right_tabs[right_index].content.clone(), self.right_tabs[right_index].saved.clone())
-                } else {
-                    (self.tabs[left_index].content.clone(), self.tabs[left_index].saved.clone())
-                };
-                self.tabs[left_index].content = content.clone();
-                self.tabs[left_index].saved = saved.clone();
-                self.right_tabs[right_index].content = content;
-                self.right_tabs[right_index].saved = saved;
-            }
-        }
-        if self.scroll_locked {
-            if self.focused_editor_group == 1 {
-                self.editor_scroll = self.right_editor_scroll;
-                self.editor_scroll_target = self.right_editor_scroll_target;
-            } else {
-                self.right_editor_scroll = self.editor_scroll;
-                self.right_editor_scroll_target = self.editor_scroll_target;
-            }
-        }
-    }
-
     fn swap_editor_groups(&mut self) {
+        self.groups_swapped = !self.groups_swapped;
+        std::mem::swap(&mut self.tab_mru, &mut self.right_tab_mru);
         std::mem::swap(&mut self.tabs, &mut self.right_tabs);
         std::mem::swap(&mut self.active_tab, &mut self.right_active_tab);
         std::mem::swap(&mut self.editor_scroll, &mut self.right_editor_scroll);
@@ -3424,27 +3412,19 @@ impl VSCodeClone {
     fn record_tab_mru(&mut self) {
         self.tab_mru.retain(|index| *index != self.active_tab);
         self.tab_mru.insert(0, self.active_tab);
-        self.tab_mru.truncate(30);
+
     }
 
     fn ctrl_tab_advance(&mut self, backward: bool) {
         if self.tabs.len() < 2 { return; }
         if !self.ctrl_tab_switcher {
             self.ctrl_tab_switcher = true;
-            if self.tab_mru.iter().filter(|index| **index < self.tabs.len()).count() < 2 {
-                self.tab_mru = (0..self.tabs.len()).collect();
-                if let Some(position) = self.tab_mru.iter().position(|index| *index == self.active_tab) {
-                    self.tab_mru.remove(position);
-                    self.tab_mru.insert(0, self.active_tab);
-                }
-            } else {
-                self.tab_mru.retain(|index| *index < self.tabs.len());
-                if let Some(position) = self.tab_mru.iter().position(|index| *index == self.active_tab) {
-                    self.tab_mru.remove(position);
-                    self.tab_mru.insert(0, self.active_tab);
-                }
+            self.tab_mru.retain(|index| *index < self.tabs.len());
+            self.record_tab_mru();
+            for index in 0..self.tabs.len() {
+                if !self.tab_mru.contains(&index) { self.tab_mru.push(index); }
             }
-            self.ctrl_tab_selected = 1.min(self.tab_mru.len().saturating_sub(1));
+            self.ctrl_tab_selected = if backward { self.tab_mru.len()-1 } else { 1 };
         } else {
             let len = self.tab_mru.len().min(self.tabs.len());
             if len == 0 { return; }
@@ -3453,20 +3433,6 @@ impl VSCodeClone {
             } else {
                 (self.ctrl_tab_selected + 1) % len
             };
-        }
-    }
-
-    fn toggle_editor_split(&mut self) {
-        self.editor_split = !self.editor_split;
-        if self.editor_split {
-            if self.right_tabs.is_empty() {
-                self.right_tabs = self.tabs.clone();
-                self.right_active_tab = self.active_tab;
-                self.right_editor_scroll = self.editor_scroll;
-                self.right_editor_scroll_target = self.editor_scroll_target;
-            }
-        } else {
-            self.focused_editor_group = 0;
         }
     }
 
@@ -3794,6 +3760,11 @@ impl VSCodeClone {
     }
 
     fn open_file(&mut self, path: PathBuf) {
+        self.open_editor(path, false);
+    }
+
+    fn open_editor(&mut self, path: PathBuf, preview: bool) {
+        let preview = preview && self.custom_setting("workbench.editor.enablePreview", true);
         self.activate_language_extensions(&path);
         self.record_navigation();
         self.recent_files.retain(|recent| *recent != path);
@@ -3801,14 +3772,21 @@ impl VSCodeClone {
         self.recent_files.truncate(20);
         self.editor_focus_request = true;
         self.editor_cursor_restore = true;
-        if let Some(index) = self.tabs.iter().position(|t| t.path.as_ref() == Some(&path)) {
+        if let Some(index) = self.tabs.iter().position(|t| t.path.as_ref() == Some(&path) && t.diff_original.is_none()) {
             self.active_tab = index;
+            if !preview { self.tabs[index].preview = false; }
+            self.record_tab_mru();
             return;
         }
-        let new_tab = EditorTab::file(path);
-        let replace_at = if self.custom_setting("workbench.editor.enablePreview", true) {
-            self.tabs.iter().position(|t| t.preview && !t.pinned && t.content == t.saved)
-        } else { None };
+        let mut new_tab = if let Some(other)=self.right_tabs.iter().find(|other|other.path.as_ref()==Some(&path) && other.diff_original.is_none()) {
+            let mut copy=other.clone();
+            copy.view_id=session::new_editor_id();
+            copy.restore_position=true;
+            copy.pinned=false;
+            copy
+        } else { EditorTab::file(path) };
+        new_tab.preview = preview;
+        let replace_at = self.tabs.iter().position(|t| t.replaceable() && (preview || t.welcome));
         if let Some(index) = replace_at {
             self.tabs[index] = new_tab;
             self.active_tab = index;
@@ -3816,6 +3794,7 @@ impl VSCodeClone {
             self.tabs.push(new_tab);
             self.active_tab = self.tabs.len() - 1;
         }
+        self.record_tab_mru();
         if self.custom_setting("editor.detectIndentation", true) {
             let (size, spaces) = detect_indentation(&self.tabs[self.active_tab].content, self.tab_size);
             self.tab_size = size;
@@ -4313,13 +4292,8 @@ impl VSCodeClone {
         if from >= self.tabs.len() || to >= self.tabs.len() || from == to { return; }
         let tab = self.tabs.remove(from);
         self.tabs.insert(to, tab);
-        if self.active_tab == from {
-            self.active_tab = to;
-        } else if from < self.active_tab && to >= self.active_tab {
-            self.active_tab -= 1;
-        } else if from > self.active_tab && to <= self.active_tab {
-            self.active_tab += 1;
-        }
+        self.active_tab = tabs::moved_index(self.active_tab, from, to);
+        for index in &mut self.tab_mru { *index = tabs::moved_index(*index, from, to); }
     }
 
     fn set_breakpoint_state(&mut self, path: PathBuf, line: usize) {
@@ -4354,62 +4328,18 @@ impl VSCodeClone {
 
     fn close_tab(&mut self, index: usize) {
         if index < self.tabs.len() {
-            let dirty = !self.tabs[index].welcome && self.tabs[index].content != self.tabs[index].saved;
+            let dirty = self.tabs[index].dirty() && !self.right_tabs.iter().any(|other|self.tabs[index].same_document(other));
             if dirty {
-                self.confirm_close = Some(index);
+                self.confirm_close = Some(self.tabs[index].view_id);
                 return;
             }
             self.remove_tab(index);
         }
     }
 
-    fn close_other_tabs(&mut self) {
-        let active = self.active_tab;
-        let active_key = self.tabs.get(active).map(|tab| (tab.path.clone(), tab.title.clone()));
-        for index in (0..self.tabs.len()).rev() {
-            if index != active && !self.tabs[index].pinned && (self.tabs[index].welcome || self.tabs[index].content == self.tabs[index].saved) {
-                self.tabs.remove(index);
-            }
-        }
-        if self.tabs.is_empty() { self.active_tab = 0; }
-        else if let Some((path, title)) = active_key {
-            self.active_tab = self.tabs.iter().position(|tab| tab.path == path && tab.title == title).unwrap_or(0);
-        }
-        if let Some(dirty) = self.tabs.iter().position(|tab| !tab.welcome && !tab.settings_ui && !tab.keybindings_ui && tab.content != tab.saved) {
-            self.confirm_close = Some(dirty);
-        }
-    }
-
-    fn close_all_editors(&mut self) {
-        self.tabs.retain(|tab| tab.pinned || (!tab.welcome && tab.content != tab.saved));
-        self.right_tabs.retain(|tab| tab.pinned || (!tab.welcome && tab.content != tab.saved));
-        if self.right_tabs.is_empty() || self.tabs.is_empty() {
-            if self.tabs.is_empty() && !self.right_tabs.is_empty() {
-                std::mem::swap(&mut self.tabs, &mut self.right_tabs);
-                self.active_tab = self.right_active_tab;
-            }
-            self.right_tabs.clear();
-            self.editor_split = false;
-        }
-        if self.tabs.is_empty() { self.active_tab = 0; }
-        else { self.active_tab = self.active_tab.min(self.tabs.len() - 1); }
-        if let Some(dirty) = self.tabs.iter().position(|tab| !tab.welcome && !tab.settings_ui && !tab.keybindings_ui && tab.content != tab.saved) {
-            self.confirm_close = Some(dirty);
-        }
-    }
-
-    fn close_tabs_to_right(&mut self) {
-        let active = self.active_tab;
-        for index in (active + 1..self.tabs.len()).rev() {
-            if !self.tabs[index].pinned && (self.tabs[index].welcome || self.tabs[index].content == self.tabs[index].saved) {
-                self.tabs.remove(index);
-            }
-        }
-    }
-
     fn remove_tab(&mut self, index: usize) {
         if index < self.tabs.len() {
-            if let Some(path) = self.tabs[index].path.clone() {
+            if let Some(path) = self.tabs[index].path.clone().filter(|p| !self.right_tabs.iter().any(|t|t.path.as_ref()==Some(p))) {
                 let language = path_lsp_language(&path);
                 if language.is_some() && language == self.lsp_language.as_deref() {
                     if let Some(lsp) = &mut self.lsp { lsp.did_close(&path); }
@@ -4422,19 +4352,18 @@ impl VSCodeClone {
                 self.lsp_folding_ranges.remove(&path);
                 self.lsp_document_highlights.remove(&path);
                 self.closed_files.push(path);
-                self.closed_files.truncate(30);
+                if self.closed_files.len() > 30 { self.closed_files.remove(0); }
             }
             self.tabs.remove(index);
-            if self.tabs.is_empty() {
-                self.active_tab = 0;
-            } else if self.active_tab >= self.tabs.len() {
-                self.active_tab = self.tabs.len() - 1;
-            } else if index < self.active_tab {
-                self.active_tab -= 1;
-            }
+            self.tab_mru.retain(|i| *i != index);
+            for i in &mut self.tab_mru { if *i>index { *i-=1; } }
+            if self.tabs.is_empty() {self.active_tab = 0;}
+            else if self.active_tab == index {
+                let next=self.tab_mru.first().copied().unwrap_or(index).min(self.tabs.len()-1);
+                self.select_tab(next);
+            } else if index < self.active_tab {self.active_tab -= 1;}
         }
     }
-
 
     fn active_line_range(content: &str, line: usize) -> Option<(usize, usize, String)> {
         let mut start = 0;
@@ -4845,83 +4774,8 @@ impl VSCodeClone {
     }
 
 
-    fn save_all(&mut self) {
-        let mut saved_documents = Vec::new();
-        for tab in &mut self.tabs {
-            if !tab.welcome && tab.content != tab.saved {
-                if let Some(path) = &tab.path {
-                    if fs::write(path, encode_file_text(&tab.content, tab.crlf, tab.encoding)).is_ok() {
-                        tab.saved = tab.content.clone();
-                        saved_documents.push((path.clone(), tab.content.clone(), path_lsp_language(path).unwrap_or("plaintext")));
-                    }
-                }
-            }
-        }
-        for (path, text, language) in saved_documents {
-            self.extension_host.broadcast(&serde_json::json!({"type":"documentSaved","file":path.to_string_lossy(),"text":text,"language":language}));
-        }
-        self.status_save_flash = 1.0;
-    }
-
     fn custom_setting(&self, id: &str, default: bool) -> bool {
         *self.custom_settings.get(id).unwrap_or(&default)
-    }
-
-    fn save_active(&mut self) {
-        if let Some(tab) = self.tabs.get(self.active_tab) {
-            if let Some(path) = tab.path.clone() {
-                Self::record_local_history_snapshot(&path, &tab.content);
-            }
-        }
-        let settings_file = Self::settings_file();
-        let mut settings_changed = false;
-        if self.format_on_save { self.format_active_document(); }
-        if self.insert_spaces {
-            let spaces = " ".repeat(self.tab_size);
-            if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-                if tab.content.contains('\t') {
-                    tab.content = tab.content.replace('\t', &spaces);
-                    tab.saved = tab.saved.replace('\t', &spaces);
-                }
-            }
-        }
-        self.git_status_dirty = true;
-        let trim_trailing = self.custom_setting("files.trimTrailingWhitespace", false);
-        let insert_final = self.custom_setting("files.insertFinalNewline", true);
-        let trim_final = self.custom_setting("files.trimFinalNewlines", false);
-        let default_crlf = self.str_setting("files.eol", "LF") == "CRLF";
-        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-            if tab.path.is_none() && !tab.welcome {
-                let path = self.workspace.join(format!("{}.txt", tab.title));
-                tab.path = Some(path);
-                tab.crlf = default_crlf;
-                tab.title = tab.path.as_ref().unwrap().file_name().unwrap_or_default().to_string_lossy().to_string();
-            }
-            if trim_trailing {
-                tab.content = tab.content.lines().map(str::trim_end).collect::<Vec<_>>().join("\n");
-                if tab.saved.ends_with('\n') || tab.content.ends_with('\n') { tab.content.push('\n'); }
-            }
-            if trim_final {
-                while tab.content.ends_with("\n\n") { tab.content.pop(); }
-            }
-            if insert_final && !tab.content.is_empty() && !tab.content.ends_with('\n') {
-                tab.content.push('\n');
-            }
-            if let Some(path) = tab.path.clone() {
-                if fs::write(&path, encode_file_text(&tab.content, tab.crlf, tab.encoding)).is_ok() {
-                    tab.saved = tab.content.clone();
-                    tab.modified_time = fs::metadata(&path).and_then(|metadata| metadata.modified()).ok();
-                    self.status_save_flash = 1.0;
-                    settings_changed = settings_file.as_ref().is_some_and(|settings| settings == &path);
-                    let language = path_lsp_language(&path).unwrap_or("plaintext");
-                    let text = tab.content.clone();
-                    let file = path.to_string_lossy().to_string();
-                    self.extension_host.broadcast(&serde_json::json!({"type":"documentSaved","file":file,"text":text,"language":language}));
-                    self.refresh_files();
-                }
-            }
-        }
-        if settings_changed { self.load_user_settings(); }
     }
 
     fn workspace_tree_signature(&self) -> u64 {
@@ -4945,29 +4799,19 @@ impl VSCodeClone {
     fn watch_workspace_files(&mut self) {
         let mut tree_changed = false;
         let mut changed_paths = Vec::new();
-        for tab in &mut self.tabs {
-            let Some(path) = tab.path.clone() else { continue; };
-            let Ok(metadata) = fs::metadata(&path) else { continue; };
-            let Ok(modified) = metadata.modified() else { continue; };
-            if tab.modified_time == Some(modified) { continue; }
-            let clean = tab.content == tab.saved;
-            if clean {
-                if let Ok(raw_content) = fs::read_to_string(&path) {
-                    tab.crlf = raw_content.contains("\r\n");
-                    let content = raw_content.replace("\r\n", "\n");
-                    tab.content = content.clone();
-                    tab.saved = content;
-                    tab.extra_cursors.clear();
-                    tab.extra_selections.clear();
-                }
+        for tab in self.tabs.iter_mut().chain(&mut self.right_tabs) {
+            let Some(path)=tab.path.clone() else {continue};
+            let Ok(modified)=fs::metadata(&path).and_then(|m|m.modified()) else {continue};
+            if tab.refresh_if_clean(modified) {
+                changed_paths.push(path);
+                tree_changed = true;
             }
-            tab.modified_time = Some(modified);
-            changed_paths.push(path.clone());
-            tree_changed = true;
         }
-        let signature = self.workspace_tree_signature();
-        if self.workspace_tree_signature.is_some_and(|old| old != signature) { tree_changed = true; }
-        self.workspace_tree_signature = Some(signature);
+        if self.fs_watcher.is_none() {
+            let signature = self.workspace_tree_signature();
+            if self.workspace_tree_signature.is_some_and(|old| old != signature) {tree_changed = true;}
+            self.workspace_tree_signature = Some(signature);
+        }
         for path in changed_paths {
             self.extension_host.broadcast(&serde_json::json!({"type":"fileSystemEvent","kind":"change","file":path.to_string_lossy()}));
         }
@@ -4975,6 +4819,25 @@ impl VSCodeClone {
     }
 
     fn handle_keys(&mut self, ctx: &egui::Context) {
+        if self.ctrl_k_at.is_some_and(|at| at.elapsed() >= std::time::Duration::from_secs(2)) {
+            self.ctrl_k_at = None;
+        }
+        if self.ctrl_k_at.is_some() {
+            let shifted = ctx.input(|i| i.modifiers.shift);
+            let modifiers = if shifted { egui::Modifiers::SHIFT } else { egui::Modifiers::NONE };
+            if ctx.input_mut(|i|i.consume_key(modifiers, Key::Enter)) {
+                if shifted { self.pin_tab(self.active_tab); }
+                else if let Some(tab) = self.tabs.get_mut(self.active_tab) { tab.preview=false; }
+                self.ctrl_k_at=None;
+                return;
+            }
+            if ctx.input_mut(|i|i.consume_key(egui::Modifiers::NONE, Key::V)) {
+                ctx.input_mut(|i|i.events.retain(|e|!matches!(e,egui::Event::Text(t) if t.eq_ignore_ascii_case("v"))));
+                self.toggle_markdown_preview(true);
+                self.ctrl_k_at=None;
+                return;
+            }
+        }
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
         for file in dropped {
             let path = file.path().to_path_buf();
@@ -5272,10 +5135,6 @@ impl VSCodeClone {
                         continue;
                     }
                     if modifiers.ctrl && *key == Key::K && !modifiers.shift { chord_k = true; self.ctrl_k_at = Some(std::time::Instant::now()); }
-                    if *key == Key::Enter && self.ctrl_k_at.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2)) {
-                        if let Some(tab) = self.tabs.get_mut(self.active_tab) { tab.pinned = !tab.pinned; }
-                        self.ctrl_k_at = None;
-                    }
                     if *key == Key::S && self.ctrl_k_at.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2)) {
                         if modifiers.ctrl { keybindings = true; } else { save_all = true; }
                     } else if modifiers.ctrl && modifiers.shift && *key == Key::S {
@@ -5349,8 +5208,10 @@ impl VSCodeClone {
                     if *key == Key::Escape && !modifiers.ctrl && !modifiers.alt && !modifiers.shift { clear_cursors = true; }
                     if modifiers.ctrl && !modifiers.shift && *key == Key::U { undo_cursor = true; }
                     if modifiers.ctrl && !modifiers.shift && *key == Key::P { palette = true; }
-                    if modifiers.ctrl && modifiers.alt && *key == Key::I { self.chat_visible = !self.chat_visible; }
-                    if modifiers.ctrl && *key == Key::B { sidebar = true; }
+                    if modifiers.ctrl && modifiers.alt && *key == Key::I { self.focus_chat(); }
+                    if modifiers.ctrl && !modifiers.shift && *key == Key::B {
+                        if modifiers.alt { self.chat_visible = !self.chat_visible; } else { sidebar = true; }
+                    }
                     if modifiers.ctrl && *key == Key::J { panel = true; }
                     if modifiers.ctrl && modifiers.shift && *key == Key::Backslash { self.jump_bracket_pending = true; }
                     if modifiers.ctrl && modifiers.shift && *key == Key::Space {
@@ -5504,8 +5365,10 @@ impl VSCodeClone {
                 "workbench.action.closeAllEditors" => self.close_all_editors(),
                 "workbench.action.closeOtherEditors" => self.close_other_tabs(),
                 "workbench.action.closeEditorsToTheRight" => self.close_tabs_to_right(),
+                "workbench.action.customizeLayout" => self.toggle_layout_picker(ctx),
                 "workbench.action.toggleSidebarVisibility" => sidebar = true,
                 "workbench.action.togglePanel" => panel = true,
+                "workbench.action.toggleAuxiliaryBar" => self.chat_visible = !self.chat_visible,
                 "workbench.action.splitEditor" => split_editor = true,
                 "workbench.action.terminal.toggleTerminal" => terminal_toggle = true,
                 "workbench.action.terminal.focus" => { self.panel_visible = true; self.bottom_tab = 3; self.terminal_focused = true; }
@@ -5665,7 +5528,7 @@ impl VSCodeClone {
             self.command_selected = 0;
         }
         if markdown_preview {
-            self.preview_visible = !self.preview_visible;
+            self.toggle_markdown_preview(false);
         }
         match debug_action {
             1 if self.debug_active => self.debug_control("next"),
@@ -5730,30 +5593,23 @@ impl VSCodeClone {
         if find { self.activity = Activity::Search; self.sidebar_visible = true; }
         if new_file {
             self.untitled_count += 1;
-            self.tabs.push(EditorTab::untitled(self.untitled_count));
-            self.active_tab = self.tabs.len() - 1;
+            let mut tab=EditorTab::untitled(self.untitled_count);
+            tab.crlf=matches!(self.str_setting("files.eol","auto").as_str(),"CRLF"|"\r\n") || (cfg!(windows) && self.str_setting("files.eol","auto")=="auto");
+            tab.disk_format=(tab.crlf,tab.encoding);
+            self.tabs.push(tab);
+            self.select_tab(self.tabs.len() - 1);
         }
         if explorer { self.activity = Activity::Explorer; self.sidebar_visible = true; }
         if extensions { self.activity = Activity::Extensions; self.sidebar_visible = true; }
         if source_control { self.activity = Activity::SourceControl; self.sidebar_visible = true; }
         if run_view { self.activity = Activity::Run; self.sidebar_visible = true; }
-        if terminal_toggle {
-            self.panel_visible = !self.panel_visible;
-            self.bottom_tab = 3;
-            self.terminal_focused = self.panel_visible;
-            if self.panel_visible { self.terminal_explicitly_closed = false; }
-        }
+        if terminal_toggle { self.toggle_terminal_panel(); }
         if let Some(tab) = bottom_panel_tab { self.panel_visible = true; self.bottom_tab = tab; }
-        if next_tab && !self.tabs.is_empty() { self.active_tab = (self.active_tab + 1) % self.tabs.len(); self.record_tab_mru(); }
-        if previous_tab && !self.tabs.is_empty() { self.active_tab = (self.active_tab + self.tabs.len() - 1) % self.tabs.len(); self.record_tab_mru(); }
+        if next_tab && !self.tabs.is_empty() {self.select_tab((self.active_tab+1)%self.tabs.len());}
+        if previous_tab && !self.tabs.is_empty() {self.select_tab((self.active_tab+self.tabs.len()-1)%self.tabs.len());}
         if self.ctrl_tab_switcher && !ctx.input(|i| i.modifiers.ctrl) {
-            let target = self.ctrl_tab_selected;
             self.ctrl_tab_switcher = false;
-            if target < self.tabs.len() && target != self.active_tab {
-                self.active_tab = target;
-                self.record_tab_mru();
-                self.editor_focus_request = true;
-            }
+            if let Some(&index)=self.tab_mru.get(self.ctrl_tab_selected) {self.select_tab(index);}
         }
         self.tab_mru.retain(|index| *index < self.tabs.len());
         if trim_whitespace { self.trim_trailing_whitespace(); }
@@ -5769,7 +5625,7 @@ impl VSCodeClone {
         if find_direction != 0 && self.find_visible { self.jump_to_find_match(find_direction); }
         if navigate_history != 0 { self.navigate_history(navigate_history); }
         if toggle_word_wrap { self.word_wrap = !self.word_wrap; self.save_user_settings(); }
-        if split_editor { self.toggle_editor_split(); }
+        if split_editor { self.split_active_editor(); }
         if fullscreen {
             let enabled = !ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
             ctx.send_viewport_cmd(ViewportCommand::Fullscreen(enabled));
@@ -5778,13 +5634,17 @@ impl VSCodeClone {
         if settings { self.open_settings(); }
         if go_line { self.command_palette = true; self.command_query = ":".into(); self.command_selected = 0; }
         if let Some(index) = tab_number {
-            if index == 0 { self.focused_editor_group = 0; }
-            if index == 1 && self.editor_split { self.focused_editor_group = 1; }
+            if index == 1 && !self.editor_split {self.split_active_editor();}
+            if index == 0 || (index == 1 && self.editor_split) {
+                self.focused_editor_group = index;
+                self.editor_focus_request = true;
+                self.terminal_focused = false;
+            }
         }
     }
 
     fn hover_response(ui: &mut Ui, rect: Rect, salt: &str) -> Response {
-        ui.interact(rect, ui.id().with(salt), Sense::click())
+        ui.interact(rect, ui.scope_id().with(salt), Sense::click())
     }
 
     fn paint_hover(ui: &Ui, response: &Response, rect: Rect, radius: u8, alpha: u8) {
@@ -5803,9 +5663,13 @@ impl VSCodeClone {
         let tooltip = match salt {
             "nav-0" => "Go Back",
             "nav-1" => "Go Forward",
-            "layout-1" => "Toggle Primary Side Bar",
+            "layout-0" => "Customize Layout...",
+            "reset-layout" => "Restore Defaults",
+            "close-layout" => "Close (Escape)",
+            "title-agent" => "Open Chat (Ctrl+Alt+I)",
+            "layout-1" => "Toggle Primary Side Bar (Ctrl+B)",
             "layout-2" => "Toggle Panel",
-            "layout-3" => "Toggle Chat",
+            "layout-3" => "Toggle Secondary Side Bar (Ctrl+Alt+B)",
             "panel-maximize" => "Maximize Panel",
             "panel-close" => "Close Panel",
             "terminal-new" => "Create New Terminal",
@@ -5839,9 +5703,12 @@ impl VSCodeClone {
         let sec_hover = Color32::from_rgb(0x3e, 0x3f, 0x41);
         let fill = if primary { mix(BUTTON(), BUTTON_HOVER(), t) } else { mix(sec_bg, sec_hover, t) };
         ui.painter().rect_filled(rect, CornerRadius::same(4), fill);
-        let border = if primary { Color32::from_rgba_unmultiplied(255, 255, 255, 26) } else { Color32::from_rgb(0x45, 0x46, 0x48) };
+        let border = if primary { fill } else { INPUT_BORDER() };
         ui.painter().rect_stroke(rect, CornerRadius::same(4), Stroke::new(1.0, border), StrokeKind::Inside);
-        ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, font(11.5), if primary { Color32::WHITE } else { FG() });
+        let face = match salt { "sign-in" => font(12.0), "chat-card-sign" => font(11.0), "welcome-sign" => bold(13.0), _ => font(11.5) };
+        let color = if primary { Color32::WHITE } else { FG() };
+        let painter = ui.painter().with_clip_rect(rect);
+        painter.text(rect.center()-Vec2::Y, Align2::CENTER_CENTER, label, face, color);
         response.clicked()
     }
 
@@ -5861,25 +5728,25 @@ impl VSCodeClone {
         let status_y = if status_visible { rect.bottom() - STATUS_H } else { rect.bottom() };
         let content = Rect::from_min_max(Pos2::new(rect.left(), y), Pos2::new(rect.right(), status_y));
         self.draw_workbench(ui, content);
+        if self.editor_split && self.groups_swapped as usize!=self.focused_editor_group { self.swap_editor_groups(); }
         if status_visible { self.draw_statusbar(ui, Rect::from_min_max(Pos2::new(rect.left(), status_y), rect.max)); }
         self.draw_debug_toolbar(ui, content);
         self.draw_menu_overlay(ui, rect);
         self.draw_command_palette(ui, rect);
         self.draw_ctrl_tab_switcher(ui, rect);
         self.draw_editor_context_menu(ui, rect);
-        self.draw_confirm_close(ui, rect);
         self.draw_confirm_replace_all(ui, rect);
         self.draw_confirm_discard(ui, rect);
         self.draw_confirm_git_sync(ui, rect);
         self.draw_breakpoint_condition_dialog(ui, rect);
-        ui.ctx().animate_bool(ui.id().with("rename-dialog"), self.renaming_path.is_some());
-        ui.ctx().animate_bool(ui.id().with("folder-dialog"), self.folder_dialog_open);
-        ui.ctx().animate_bool(ui.id().with("about-dialog"), self.about_open);
-        ui.ctx().animate_bool(ui.id().with("trust-dialog"), self.trust_dialog_open);
-        ui.ctx().animate_bool(ui.id().with("keybinding-edit-dialog"), self.keybinding_edit.is_some());
-        ui.ctx().animate_bool(ui.id().with("replace-all-dialog"), self.confirm_replace_all);
-        ui.ctx().animate_bool(ui.id().with("git-sync-dialog"), self.confirm_git_sync);
-        ui.ctx().animate_bool(ui.id().with("breakpoint-condition-dialog"), self.breakpoint_condition_edit.is_some());
+        ui.ctx().animate_bool(ui.scope_id().with("rename-dialog"), self.renaming_path.is_some());
+        ui.ctx().animate_bool(ui.scope_id().with("folder-dialog"), self.folder_dialog_open);
+        ui.ctx().animate_bool(ui.scope_id().with("about-dialog"), self.about_open);
+        ui.ctx().animate_bool(ui.scope_id().with("trust-dialog"), self.trust_dialog_open);
+        ui.ctx().animate_bool(ui.scope_id().with("keybinding-edit-dialog"), self.keybinding_edit.is_some());
+        ui.ctx().animate_bool(ui.scope_id().with("replace-all-dialog"), self.confirm_replace_all);
+        ui.ctx().animate_bool(ui.scope_id().with("git-sync-dialog"), self.confirm_git_sync);
+        ui.ctx().animate_bool(ui.scope_id().with("breakpoint-condition-dialog"), self.breakpoint_condition_edit.is_some());
         self.draw_rename_dialog(ui, rect);
         self.draw_symbol_rename(ui, rect);
         self.draw_code_actions(ui, rect);
@@ -5904,6 +5771,7 @@ impl VSCodeClone {
         self.draw_keybinding_edit_modal(ui, rect);
         self.draw_about_dialog(ui, rect);
         self.draw_trust_dialog(ui, rect);
+        self.draw_confirm_close(ui, rect);
         self.draw_language_menu(ui, rect);
         self.draw_encoding_menu(ui, rect);
         self.draw_eol_menu(ui, rect);
@@ -5912,6 +5780,7 @@ impl VSCodeClone {
         self.draw_extension_ui_requests(ui, rect);
         self.draw_notifications(ui, rect);
         self.draw_notification_center(ui, rect);
+        self.draw_layout_picker(ui, rect);
     }
 
     fn draw_extension_ui_requests(&mut self, ui: &mut Ui, root: Rect) {
@@ -5993,194 +5862,6 @@ impl VSCodeClone {
         if let Some(command) = command { self.debug_control(command); }
     }
 
-    fn draw_titlebar(&mut self, ui: &mut Ui, rect: Rect) {
-        let p = ui.painter().clone();
-        let focused = ui.input(|i| i.viewport().focused).unwrap_or(true);
-        p.rect_filled(rect, CornerRadius::ZERO, if focused { BG() } else { EDITOR_BG() });
-
-        let drag = ui.interact(rect, ui.id().with("title-drag"), Sense::click_and_drag());
-        if drag.drag_started() {
-            ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
-        }
-        if drag.double_clicked() {
-            ui.ctx().send_viewport_cmd(ViewportCommand::Maximized(!ui.input(|i| i.viewport().maximized.unwrap_or(false))));
-        }
-
-        let icon_rect = Rect::from_center_size(Pos2::new(rect.left() + 18.0, rect.center().y), Vec2::splat(17.0));
-        if self.logo_texture.is_none() {
-            if let Ok(image) = image::load_from_memory(CODE_ICON_PNG) {
-                let rgba = image.to_rgba8();
-                let size = [rgba.width() as usize, rgba.height() as usize];
-                self.logo_texture = Some(ui.ctx().load_texture(
-                    "vscode-logo",
-                    egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()),
-                    egui::TextureOptions::LINEAR,
-                ));
-            }
-        }
-        if let Some(texture) = &self.logo_texture {
-            p.image(
-                texture.id(),
-                icon_rect,
-                Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0)),
-                Color32::WHITE,
-            );
-        }
-
-        let menu_vis = self.str_setting("window.menuBarVisibility", "classic");
-        if menu_vis == "compact" {
-            let item = Rect::from_center_size(Pos2::new(rect.left() + 44.0, rect.center().y), Vec2::new(28.0, rect.height()));
-            let response = Self::hover_response(ui, item, "menu-compact");
-            let open = self.open_menu.is_some();
-            if response.hovered() || open { p.rect_filled(item.shrink2(Vec2::new(2.0, 5.0)), CornerRadius::same(4), HOVER()); }
-            p.text(item.center(), Align2::CENTER_CENTER, "...", font(12.0), if open { FG() } else { FG_DIM() });
-            if response.clicked() { self.open_menu = if open { None } else { Some("File") }; self.menu_selected = 0; }
-        } else if menu_vis != "hidden" {
-            let menus = ["File", "Edit", "Selection", "View", "Go", "Run", "..."];
-            let menu_centers = [54.0, 94.0, 152.0, 213.0, 253.0, 291.0, 331.0];
-            for (menu_index, name) in menus.iter().enumerate() {
-                let width = match *name { "Selection" => 58.0, "File" | "Edit" | "View" => 38.0, "Go" | "Run" => 34.0, _ => 26.0 };
-                let item = Rect::from_center_size(Pos2::new(rect.left() + menu_centers[menu_index], rect.center().y), Vec2::new(width, rect.height()));
-                let response = Self::hover_response(ui, item, &format!("menu-{name}"));
-                let open = self.open_menu == Some(name);
-                if response.hovered() || open {
-                    p.rect_filled(item.shrink2(Vec2::new(2.0, 5.0)), CornerRadius::same(4), HOVER());
-                }
-                p.text(Pos2::new(item.center().x, item.center().y - 1.5), Align2::CENTER_CENTER, name, font(11.5), if open { FG() } else { FG_DIM() });
-                if response.clicked() {
-                    self.open_menu = if open { None } else { Some(name) };
-                    self.menu_selected = 0;
-                    if self.open_menu.is_some() { self.mark_popup_open(ui.ctx()); }
-                }
-            }
-        }
-
-        // VS Code's command center is a wide, left-aligned breadcrumb field.
-        // At 1440px its outer border is exactly x472..1019, y6..29.
-        let center_left = rect.left() + 472.0;
-        let center_right = (rect.right() - 420.0).max(center_left + 260.0);
-        let center_rect = Rect::from_min_max(
-            Pos2::new(center_left, rect.top() + 6.0),
-            Pos2::new(center_right, rect.top() + 30.0),
-        );
-        p.rect_filled(center_rect, CornerRadius::same(5), BG());
-        p.rect_stroke(center_rect, CornerRadius::same(5), Stroke::new(1.0, Color32::from_rgb(0x2e, 0x30, 0x31)), StrokeKind::Inside);
-        let cc = ui.interact(center_rect, ui.id().with("command-center"), Sense::click());
-        if cc.clicked() {
-            self.command_palette = true;
-            self.command_selected = 0;
-        }
-        let mut title_x = center_rect.left() + 12.0;
-        for ch in self.workspace_name.chars() {
-            p.text(Pos2::new(title_x, center_rect.center().y - 1.5), Align2::LEFT_CENTER, ch.to_string(), font(11.5), FG_DIM());
-            title_x += ui.fonts_mut(|f| f.glyph_width(&font(11.5), ch)) + 0.82;
-        }
-        p.line_segment(
-            [center_rect.right_center() + Vec2::new(-57.0, -7.0), center_rect.right_center() + Vec2::new(-57.0, 7.0)],
-            Stroke::new(1.0, Color32::from_rgb(0x2e, 0x30, 0x31)),
-        );
-        p.text(center_rect.right_center() + Vec2::new(-36.0, 0.0), Align2::CENTER_CENTER, icons::CHAT_SPARKLE.to_string(), font(14.0), FG_DIM());
-        p.text(center_rect.right_center() + Vec2::new(-14.0, 0.0), Align2::CENTER_CENTER, icons::CHEVRON_DOWN.to_string(), font(10.0), FG_DIM());
-        for (i, icon) in [icons::ARROW_LEFT, icons::ARROW_RIGHT].iter().enumerate() {
-            let center = Pos2::new(center_rect.left() - 46.0 + i as f32 * 22.0, rect.center().y);
-            let r = Rect::from_center_size(center, Vec2::splat(20.0));
-            if Self::draw_icon_button(ui, r, *icon, &format!("nav-{i}"), false) {
-                self.navigate_history(if i == 0 { -1 } else { 1 });
-            }
-        }
-
-        let controls_w = 32.0 * 3.0;
-        let right = rect.right() - controls_w;
-        // Sign-in button and the small agent/code action before it.
-        let sign_rect = Rect::from_min_size(Pos2::new(rect.left() + 1052.0, rect.top() + 7.0), Vec2::new(59.0, 22.0));
-        let sign_label = if !self.copilot_config.github_user.is_empty() {
-            format!("@{}", self.copilot_config.github_user.chars().take(7).collect::<String>())
-        } else if self.copilot_config.is_configured() {
-            "Copilot".into()
-        } else {
-            "Sign In".into()
-        };
-        if Self::text_button(ui, sign_rect, &sign_label, "sign-in", true) {
-            if self.copilot_config.is_configured() {
-                self.chat_visible = true;
-                self.copilot_settings_open = !self.copilot_settings_open;
-            } else {
-                self.start_copilot_sign_in(ui.ctx());
-            }
-        }
-        p.text(Pos2::new(sign_rect.left() - 18.0, rect.center().y), Align2::CENTER_CENTER, icons::VSCODE.to_string(), font(14.0), FG_DIM());
-
-        let layout_icons = [icons::LAYOUT, icons::LAYOUT_SIDEBAR_LEFT, icons::LAYOUT_PANEL, icons::LAYOUT_SIDEBAR_RIGHT];
-        for (i, icon) in layout_icons.iter().enumerate() {
-            let center_x = rect.left() + 1251.0 + i as f32 * 26.0;
-            let r = Rect::from_center_size(Pos2::new(center_x, rect.center().y), Vec2::splat(24.0));
-            if Self::draw_icon_button(ui, r, *icon, &format!("layout-{i}"), false) {
-                match i {
-                    1 => self.sidebar_visible = !self.sidebar_visible,
-                    2 => self.panel_visible = !self.panel_visible,
-                    3 => self.chat_visible = !self.chat_visible,
-                    _ => {}
-                }
-            }
-        }
-
-        let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
-        let maximize_icon = if maximized { icons::CHROME_RESTORE } else { icons::CHROME_MAXIMIZE };
-        for (i, (icon, action)) in [(icons::CHROME_MINIMIZE, 0), (maximize_icon, 1), (icons::CHROME_CLOSE, 2)].iter().enumerate() {
-            let r = Rect::from_min_size(Pos2::new(right + i as f32 * 32.0, rect.top()), Vec2::new(32.0, rect.height() - 1.0));
-            let response = Self::hover_response(ui, r, &format!("window-{i}"));
-            if response.hovered() {
-                p.rect_filled(r, CornerRadius::ZERO, if *action == 2 { Color32::from_rgb(0xe8, 0x11, 0x23) } else { HOVER() });
-            }
-            let col = if response.hovered() && *action == 2 { Color32::WHITE } else { FG_DIM() };
-            let c = r.center();
-            match action {
-                0 => { p.line_segment([c + Vec2::new(-5.0, 0.0), c + Vec2::new(5.0, 0.0)], Stroke::new(1.0, col)); }
-                1 => {
-                    if maximized { p.text(c + Vec2::new(0.0, 0.5), Align2::CENTER_CENTER, maximize_icon.to_string(), font(11.0), col); }
-                    else { p.rect_stroke(Rect::from_center_size(c, Vec2::splat(9.0)), CornerRadius::ZERO, Stroke::new(1.0, col), StrokeKind::Inside); }
-                }
-                _ => {
-                    p.line_segment([c + Vec2::new(-4.5, -4.5), c + Vec2::new(4.5, 4.5)], Stroke::new(1.0, col));
-                    p.line_segment([c + Vec2::new(-4.5, 4.5), c + Vec2::new(4.5, -4.5)], Stroke::new(1.0, col));
-                }
-            }
-            let _ = icon;
-            if response.clicked() {
-                match action {
-                    0 => ui.ctx().send_viewport_cmd(ViewportCommand::Minimized(true)),
-                    1 => ui.ctx().send_viewport_cmd(ViewportCommand::Maximized(!ui.input(|i| i.viewport().maximized.unwrap_or(false)))),
-                    _ => ui.ctx().send_viewport_cmd(ViewportCommand::Close),
-                }
-            }
-        }
-    }
-
-    fn draw_info_bar(&mut self, ui: &mut Ui, rect: Rect) {
-        let p = ui.painter().clone();
-        p.rect_filled(rect, CornerRadius::ZERO, Color32::from_rgb(0x36, 0x37, 0x38));
-        p.text(rect.left_center() + Vec2::new(17.0, 0.0), Align2::CENTER_CENTER, icons::CIRCLE_SLASH.to_string(), font(13.0), ACCENT());
-        p.text(rect.left_center() + Vec2::new(32.0, -1.5), Align2::LEFT_CENTER, "Restricted Mode is intended for safe code browsing. Trust this folder to enable all features.", font(12.0), FG());
-        let manage_rect = Rect::from_min_size(Pos2::new(rect.left() + 586.0, rect.top() + 4.0), Vec2::new(58.0, rect.height() - 8.0));
-        let manage_response = Self::hover_response(ui, manage_rect, "trust-manage");
-        Self::paint_hover(ui, &manage_response, manage_rect, 2, 0x10);
-        if manage_response.clicked() { self.trust_dialog_open = true; }
-        let learn_rect = Rect::from_min_size(Pos2::new(rect.left() + 652.0, rect.top() + 4.0), Vec2::new(78.0, rect.height() - 8.0));
-        let learn_response = Self::hover_response(ui, learn_rect, "trust-learn-more");
-        Self::paint_hover(ui, &learn_response, learn_rect, 2, 0x10);
-        if learn_response.clicked() {
-            let _ = crate::quiet_command("xdg-open").arg("https://code.visualstudio.com/docs/editor/workspace-trust").spawn();
-        }
-        p.text(rect.left_center() + Vec2::new(591.0, -1.5), Align2::LEFT_CENTER, "Manage", font(12.0), FG_BRIGHT());
-        p.text(rect.left_center() + Vec2::new(657.0, -1.5), Align2::LEFT_CENTER, "Learn More", font(12.0), FG_BRIGHT());
-        p.line_segment([Pos2::new(rect.left() + 591.0, rect.top() + 18.0), Pos2::new(rect.left() + 638.0, rect.top() + 18.0)], Stroke::new(1.0, FG_BRIGHT()));
-        p.line_segment([Pos2::new(rect.left() + 657.0, rect.top() + 18.0), Pos2::new(rect.left() + 723.0, rect.top() + 18.0)], Stroke::new(1.0, FG_BRIGHT()));
-        let close_rect = Rect::from_center_size(rect.right_center() + Vec2::new(-20.0, 0.0), Vec2::splat(24.0));
-        if Self::draw_icon_button(ui, close_rect, icons::CLOSE, "close-info", false) {
-            self.info_visible = false;
-        }
-    }
-
     fn toggle_zen_mode(&mut self) {
         self.zen_mode = !self.zen_mode;
         if self.custom_setting("zenMode.fullScreen", true) { self.zen_fullscreen_request = true; }
@@ -6190,90 +5871,7 @@ impl VSCodeClone {
         self.centered_layout = !self.centered_layout;
     }
 
-    fn draw_workbench(&mut self, ui: &mut Ui, rect: Rect) {
-        let mut x = rect.left();
-        let gap = FLOATING_PANEL_MARGIN;
-        let surface_bottom = rect.bottom() - gap;
-        let show_activity_bar = !self.zen_mode && self.str_setting("workbench.activityBar.location", "default") != "hidden";
-        if show_activity_bar {
-            let activity_rect = Rect::from_min_size(rect.min, Vec2::new(ACTIVITY_W, surface_bottom - rect.top()));
-            self.draw_activity_bar(ui, activity_rect);
-            x += ACTIVITY_W;
-        }
-
-        let sidebar_right = self.str_setting("workbench.sideBar.location", "left") == "right";
-        let sidebar_t = ui.ctx().animate_bool(ui.id().with("sidebar-visible"), self.sidebar_visible && !self.zen_mode);
-        let sidebar_w = self.sidebar_width * sidebar_t;
-        let chat_t = ui.ctx().animate_bool(ui.id().with("chat-visible"), self.chat_visible && !self.zen_mode);
-        let chat_w = self.chat_width * chat_t;
-        if sidebar_w > 0.5 && !sidebar_right {
-            let side_rect = Rect::from_min_size(Pos2::new(x, rect.top()), Vec2::new(self.sidebar_width, surface_bottom - rect.top()));
-            if sidebar_t > 0.92 {
-                self.draw_sidebar(ui, side_rect);
-            } else {
-                ui.painter().rect_filled(Rect::from_min_size(side_rect.min, Vec2::new(sidebar_w, side_rect.height())), CornerRadius::ZERO, BG());
-            }
-            x += sidebar_w + gap;
-        }
-        if sidebar_w > 0.5 && sidebar_right {
-            let side_x = rect.right() - chat_w - sidebar_w;
-            let side_rect = Rect::from_min_size(Pos2::new(side_x, rect.top()), Vec2::new(self.sidebar_width, surface_bottom - rect.top()));
-            if sidebar_t > 0.92 {
-                self.draw_sidebar(ui, side_rect);
-            } else {
-                ui.painter().rect_filled(Rect::from_min_size(side_rect.min, Vec2::new(sidebar_w, side_rect.height())), CornerRadius::ZERO, BG());
-            }
-        }
-        if chat_w > 0.5 {
-            let visual_width = (chat_w - 2.0 * gap).max(0.0);
-            let chat_rect = Rect::from_min_max(
-                Pos2::new(rect.right() - chat_w + gap, rect.top()),
-                Pos2::new(rect.right() - gap, surface_bottom),
-            );
-            if chat_t > 0.92 {
-                self.draw_chat(ui, chat_rect);
-            } else {
-                ui.painter().rect_filled(Rect::from_min_size(chat_rect.min, Vec2::new(visual_width, chat_rect.height())), CornerRadius::ZERO, BG());
-            }
-        }
-
-        if sidebar_w > 4.0 && !sidebar_right {
-            let sash = Rect::from_min_size(Pos2::new(x - 2.0, rect.top()), Vec2::new(5.0, rect.height()));
-            let response = ui.interact(sash, ui.id().with("sidebar-sash"), Sense::drag());
-            if response.hovered() || response.dragged() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
-            }
-            if response.dragged() {
-                self.sidebar_width = (self.sidebar_width + response.drag_delta().x).clamp(210.0, 480.0);
-            }
-        }
-        if chat_w > 4.0 {
-            let sash = Rect::from_min_size(Pos2::new(rect.right() - chat_w - 2.0, rect.top()), Vec2::new(5.0, rect.height()));
-            let response = ui.interact(sash, ui.id().with("chat-sash"), Sense::drag());
-            if response.hovered() || response.dragged() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
-            }
-            if response.dragged() {
-                self.chat_width = (self.chat_width - response.drag_delta().x).clamp(240.0, 520.0);
-            }
-        }
-
-        let editor_right = rect.right() - chat_w - if sidebar_right && sidebar_w > 0.5 { sidebar_w + gap } else { 0.0 };
-        let panel_t = ui.ctx().animate_bool(ui.id().with("panel-visible"), self.panel_visible && !self.zen_mode);
-        let bottom_panel_h = self.panel_height * panel_t;
-        let panel_top = surface_bottom - bottom_panel_h;
-        if bottom_panel_h > 4.0 {
-            let sash = Rect::from_min_size(Pos2::new(x, panel_top - gap - 2.0), Vec2::new(editor_right - x, 5.0 + gap));
-            let response = ui.interact(sash, ui.id().with("panel-sash"), Sense::drag());
-            if response.hovered() || response.dragged() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
-            }
-            if response.dragged() {
-                self.panel_height = (self.panel_height - response.drag_delta().y).clamp(110.0, 420.0);
-            }
-        }
-        let editor_bottom = if bottom_panel_h > 0.5 { panel_top - gap } else { surface_bottom };
-        let mut editor_rect = Rect::from_min_max(Pos2::new(x, rect.top()), Pos2::new(editor_right, editor_bottom));
+    fn draw_editor_groups(&mut self, ui: &mut Ui, mut editor_rect: Rect) {
         if (self.centered_layout || (self.zen_mode && self.custom_setting("zenMode.centerLayout", true))) && editor_rect.width() > 1010.0 {
             let content_width = 980.0;
             let left = editor_rect.center().x - content_width * 0.5;
@@ -6296,44 +5894,38 @@ impl VSCodeClone {
                 let sash = Rect::from_min_max(Pos2::new(split_x - 3.0, editor_rect.top()), Pos2::new(split_x + 3.0, editor_rect.bottom()));
                 (left, right, sash, Pos2::new(split_x, editor_rect.top()), Pos2::new(split_x, editor_rect.bottom()))
             };
-            let sash_resp = ui.interact(sash_rect, ui.scope_id().with("editor-split-sash"), Sense::drag());
+            let sash_resp = ui.interact(sash_rect, ui.scope_id().with("editor-split-sash"), Sense::click_and_drag());
+            if sash_resp.double_clicked() {self.editor_split_ratio=0.5;}
             if sash_resp.hovered() || sash_resp.dragged() {
                 ui.ctx().set_cursor_icon(if self.editor_split_horizontal { egui::CursorIcon::ResizeVertical } else { egui::CursorIcon::ResizeHorizontal });
             }
             if sash_resp.dragged() {
-                let delta = sash_resp.drag_delta();
-                if self.editor_split_horizontal && editor_rect.height() > 1.0 {
-                    self.editor_split_ratio = (ratio + delta.y / editor_rect.height()).clamp(0.15, 0.85);
-                } else if !self.editor_split_horizontal && editor_rect.width() > 1.0 {
-                    self.editor_split_ratio = (ratio + delta.x / editor_rect.width()).clamp(0.15, 0.85);
+                if let Some(pos)=sash_resp.interact_pointer_pos(){
+                    self.editor_split_ratio=if self.editor_split_horizontal {
+                        ((pos.y-editor_rect.top())/editor_rect.height().max(1.)).clamp(0.15,0.85)
+                    } else {
+                        ((pos.x-editor_rect.left())/editor_rect.width().max(1.)).clamp(0.15,0.85)
+                    };
                 }
             }
-            let focus_right = self.focused_editor_group == 1;
+            let focus_right = self.groups_swapped;
             if focus_right {
                 self.swap_editor_groups();
-                ui.push_id("editor-left", |ui| self.draw_editor_group(ui, first_rect, 0));
+                self.draw_group_clipped(ui, first_rect, 0);
                 self.swap_editor_groups();
             } else {
-                ui.push_id("editor-left", |ui| self.draw_editor_group(ui, first_rect, 0));
+                self.draw_group_clipped(ui, first_rect, 0);
             }
             ui.painter().line_segment([sep_a, sep_b], Stroke::new(1.0, if sash_resp.hovered() || sash_resp.dragged() { ACCENT() } else { BORDER() }));
             if focus_right {
-                ui.push_id("editor-right", |ui| self.draw_editor_group(ui, second_rect, 1));
+                self.draw_group_clipped(ui, second_rect, 1);
             } else {
                 self.swap_editor_groups();
-                ui.push_id("editor-right", |ui| self.draw_editor_group(ui, second_rect, 1));
+                self.draw_group_clipped(ui, second_rect, 1);
                 self.swap_editor_groups();
             }
         } else {
-            self.draw_editor_group(ui, editor_rect, self.focused_editor_group);
-        }
-        if bottom_panel_h > 0.5 {
-            let panel_rect = Rect::from_min_max(Pos2::new(x, panel_top), Pos2::new(editor_right, surface_bottom));
-            if panel_t > 0.92 {
-                self.draw_bottom_panel(ui, panel_rect);
-            } else {
-                ui.painter().rect_filled(panel_rect, CornerRadius::ZERO, BG());
-            }
+            self.draw_group_clipped(ui, editor_rect, self.focused_editor_group);
         }
     }
 
@@ -6350,16 +5942,18 @@ impl VSCodeClone {
             (icons::BEAKER, Activity::Testing, "Testing"),
         ];
         for (i, (icon, activity, tooltip)) in items.iter().enumerate() {
-            let r = Rect::from_min_size(Pos2::new(rect.left() + 6.0, rect.top() + 4.0 + i as f32 * 44.0), Vec2::splat(36.0));
+            if *activity == Activity::Testing && self.test_items.is_empty() && self.activity!=Activity::Testing && !self.custom_setting("testing.alwaysShowTestExplorer",false) { continue; }
+            let r = Rect::from_min_size(Pos2::new(rect.left() + 8.0, rect.top() + 4.0 + i as f32 * 44.0), Vec2::splat(36.0));
+            if r.bottom() > rect.bottom()-84. {break;}
             let active = self.activity == *activity && self.sidebar_visible;
             let response = Self::hover_response(ui, r, &format!("activity-{i}")).on_hover_text(*tooltip);
             let t = ui.ctx().animate_bool(response.id.with("activity-active"), active);
             if t > 0.01 {
-                p.rect_filled(r.shrink(2.0).translate(Vec2::new(2.0, 0.0)), CornerRadius::same(7), mix(BG(), ACTIVE(), t));
+                p.rect_filled(r.shrink(2.0), CornerRadius::same(5), mix(BG(), ACTIVE(), t));
                 p.rect_filled(Rect::from_min_size(Pos2::new(rect.left() + 4.0, r.top() + 1.0), Vec2::new(1.0, r.height() - 2.0)), CornerRadius::ZERO, mix(BG(), HOVER(), t));
             }
             Self::paint_hover(ui, &response, r.shrink(2.0), 7, 0x10);
-            p.text(r.center() + Vec2::new(2.0, 1.5), Align2::CENTER_CENTER, icon.to_string(), font(24.0), if active { FG_BRIGHT() } else { FG_DIM() });
+            p.text(r.center() + Vec2::new(0.0, 0.5), Align2::CENTER_CENTER, icon.to_string(), font(24.0), if active { FG_BRIGHT() } else { FG_DIM() });
             if *activity == Activity::SourceControl {
                 let change_count = self.git_status().lines().count();
                 if change_count > 0 {
@@ -6379,7 +5973,7 @@ impl VSCodeClone {
         }
         for (i, icon) in [icons::ACCOUNT, icons::SETTINGS_GEAR].iter().enumerate() {
             let top = rect.bottom() - 84.0 + i as f32 * 44.0;
-            let r = Rect::from_min_size(Pos2::new(rect.left() + 6.0, top), Vec2::splat(36.0));
+            let r = Rect::from_min_size(Pos2::new(rect.left() + 8.0, top+1.), Vec2::splat(36.0));
             if Self::draw_icon_button_sized(ui, r, *icon, &format!("activity-bottom-{i}"), false, 24.0) {
                 if i == 0 { self.accounts_menu_open = !self.accounts_menu_open; self.remote_menu_open = false; self.mark_popup_open(ui.ctx()); }
                 if i == 1 { self.open_menu = Some("gear"); self.accounts_menu_open = false; self.mark_popup_open(ui.ctx()); }
@@ -6389,7 +5983,9 @@ impl VSCodeClone {
 
     fn draw_sidebar(&mut self, ui: &mut Ui, rect: Rect) {
         let p = ui.painter().clone();
-        let radius = CornerRadius { nw: 0, ne: FLOATING_PANEL_RADIUS, sw: 0, se: FLOATING_PANEL_RADIUS };
+        let radius = if self.str_setting("workbench.sideBar.location", "left") == "right" {
+            CornerRadius { nw: FLOATING_PANEL_RADIUS, ne: 0, sw: FLOATING_PANEL_RADIUS, se: 0 }
+        } else { CornerRadius { nw: 0, ne: FLOATING_PANEL_RADIUS, sw: 0, se: FLOATING_PANEL_RADIUS } };
         p.rect_filled(rect, radius, BG());
         p.rect_stroke(rect, radius, Stroke::new(1.0, BORDER()), StrokeKind::Inside);
         match self.activity {
@@ -7754,7 +7350,7 @@ impl VSCodeClone {
                 if row.is_dir {
                     if self.expanded.contains(&row.path) { self.expanded.remove(&row.path); } else { self.expanded.insert(row.path.clone()); }
                 } else {
-                    self.open_file(row.path.clone());
+                    self.open_editor(row.path.clone(), !response.double_clicked());
                 }
             }
             if response.secondary_clicked() {
@@ -7836,7 +7432,7 @@ impl VSCodeClone {
         if let Some((path, action)) = menu_action {
             match action {
                 "open" if path.is_file() => self.open_file(path),
-                "open-side" => { self.open_file(path); self.editor_split = true; }
+                "open-side" => self.open_to_side(path),
                 "open-containing" => { if let Some(parent) = path.parent() { let _ = crate::quiet_command("xdg-open").arg(parent).spawn(); } }
                 "open-terminal" => {
                     self.panel_visible = true; self.bottom_tab = 3;
@@ -8946,6 +8542,14 @@ impl VSCodeClone {
         p.text(Pos2::new(rect.left() + 16.0, rect.top() + 56.0), Align2::LEFT_CENTER, body, font(13.0), FG_DIM());
     }
 
+    fn draw_group_clipped(&mut self,ui:&mut Ui,rect:Rect,group:usize) {
+        if rect.width()<16. || rect.height()<16. { return; }
+        ui.push_id(("editor-group",group),|ui| {
+            ui.set_clip_rect(ui.clip_rect().intersect(rect));
+            self.draw_editor_group(ui,rect,group);
+        });
+    }
+
     fn draw_editor_group(&mut self, ui: &mut Ui, rect: Rect, group: usize) {
         if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
             if ui.input(|i| i.pointer.any_click()) && rect.contains(pos) {
@@ -8955,224 +8559,19 @@ impl VSCodeClone {
         }
         let p = ui.painter().clone();
         let card_radius = CornerRadius::same(FLOATING_PANEL_RADIUS);
-        p.rect_filled(rect, card_radius, EDITOR_BG());
-        p.rect_filled(Rect::from_min_max(rect.min, Pos2::new(rect.left() + 4.0, rect.bottom())), CornerRadius::ZERO, Color32::from_rgb(0x19, 0x1a, 0x1b));
-        p.rect_stroke(rect, card_radius, Stroke::new(1.0, BORDER()), StrokeKind::Inside);
-        let show_tabs_mode = self.str_setting("workbench.editor.showTabs", "multiple");
-        let zen_tabs_hidden = (self.zen_mode && self.custom_setting("zenMode.hideTabs", true)) || show_tabs_mode == "none";
-        let eff_tab_h = if zen_tabs_hidden { 0.0 } else { TAB_H };
-        let tabs_rect = Rect::from_min_size(rect.min + Vec2::new(4.0, 1.0), Vec2::new(rect.width() - 4.0, eff_tab_h - 1.0));
-        if !zen_tabs_hidden {
-        p.rect_filled(tabs_rect, CornerRadius::ZERO, PANEL_ALT());
-        hline(&p, rect, tabs_rect.bottom() + 0.5, BORDER());
-        vline(&p, rect, rect.left() + 4.5, BORDER());
-        }
-
-        let mut x = rect.left() + 4.0;
-        let mut close_clicked = None;
-        let mut activate = None;
-        let mut reorder = None;
-        let mut tab_menu_clicked = None;
-        for index in 0..if zen_tabs_hidden { 0 } else { self.tabs.len() } {
-            if show_tabs_mode == "single" && index != self.active_tab { continue; }
-            let tab_path = self.tabs[index].path.clone();
-            let (tab_git_letter, tab_git_color) = tab_path.as_ref().and_then(|path| {
-                let relative = path.strip_prefix(&self.workspace).unwrap_or(path).to_string_lossy().to_string();
-                self.git_status().lines().find_map(|line| {
-                    let path_text = line.get(3..).unwrap_or("").trim();
-                    if path_text != relative { return None; }
-                    let x_status = line.chars().next().unwrap_or(' ');
-                    let y_status = line.chars().nth(1).unwrap_or(' ');
-                    if x_status == '?' || y_status == '?' { Some(('U', Color32::from_rgb(0x73, 0xc9, 0x91))) }
-                    else if x_status == 'A' { Some(('A', Color32::from_rgb(0x73, 0xc9, 0x91))) }
-                    else if x_status == 'D' || y_status == 'D' { Some(('D', Color32::from_rgb(0xf4, 0x87, 0x71))) }
-                    else { Some(('M', Color32::from_rgb(0xe2, 0xc0, 0x8d))) }
-                })
-            }).map(|(ch, c)| (Some(ch), Some(c))).unwrap_or((None, None));
-            let (tab_problem_count, tab_problem_color) = tab_path.as_ref().map(|path| {
-                let mut count = 0usize;
-                let mut has_error = false;
-                let mut has_warn = false;
-                for source in [&self.lsp_diagnostics, &self.extension_diagnostics] {
-                    if let Some(diagnostics) = source.get(path.as_path()) {
-                        for (_, _, _, _, _, severity) in diagnostics {
-                            if *severity <= 2 { count += 1; }
-                            if *severity == 1 { has_error = true; }
-                            else if *severity == 2 { has_warn = true; }
-                        }
-                    }
-                }
-                let color = if has_error { Some(Color32::from_rgb(0xf4, 0x87, 0x71)) } else if has_warn { Some(Color32::from_rgb(0xe2, 0xc0, 0x8d)) } else { None };
-                (count, color)
-            }).unwrap_or((0, None));
-            let badge_text = match (tab_problem_count > 0, tab_git_letter) {
-                (true, Some(g)) => format!("{}, {}", tab_problem_count.min(99), g),
-                (true, None) => format!("{}", tab_problem_count.min(99)),
-                (false, Some(g)) => g.to_string(),
-                (false, None) => String::new(),
-            };
-            let badge_extra = if badge_text.is_empty() { 0.0 } else { badge_text.len() as f32 * 6.5 + 10.0 };
-            let width = (self.tabs[index].title.len() as f32 * 7.5 + 72.0 + badge_extra).clamp(118.0, 224.0);
-            let tr = Rect::from_min_size(Pos2::new(x, rect.top() + 1.0), Vec2::new(width, TAB_H - 1.0));
-            let active = index == self.active_tab;
-            if active {
-                let radius = CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 };
-                let active_rect = Rect::from_min_max(Pos2::new(tr.left(), tr.top()), Pos2::new(tr.right(), tr.bottom() - 1.0));
-                p.rect_filled(active_rect, radius, EDITOR_BG());
-                p.rect_stroke(active_rect, radius, Stroke::new(1.0, BORDER()), StrokeKind::Inside);
-                // Active editor tabs merge into the editor: no bottom border across the interior.
-                p.rect_filled(Rect::from_min_max(Pos2::new(active_rect.left() + 2.0, active_rect.bottom() - 2.0), Pos2::new(active_rect.right() - 2.0, active_rect.bottom())), CornerRadius::ZERO, EDITOR_BG());
-            }
-            let tooltip = self.tabs[index].path.as_ref().map(|path| path.to_string_lossy().to_string()).unwrap_or_else(|| self.tabs[index].title.clone());
-            let response = ui.interact(tr, ui.id().with(format!("tab-{index}")), Sense::click_and_drag()).on_hover_text(tooltip);
-            if !active {
-                Self::paint_hover(ui, &response, tr, 0, 0x10);
-            }
-            let (icon, icon_color, icon_font) = if self.tabs[index].welcome { (icons::VSCODE, FG_DIM(), font(14.0)) } else { let (i, c) = file_icon(&self.tabs[index].title); (i, c, seti_font(18.0)) };
-            p.text(Pos2::new(tr.left() + 16.0, tr.center().y), Align2::CENTER_CENTER, icon.to_string(), icon_font, icon_color);
-            let title_font = if self.tabs[index].welcome { font(11.5) } else if self.tabs[index].preview { italic(13.5) } else { font(13.0) };
-            let tab_fg = tab_problem_color.or(tab_git_color).unwrap_or(if active { FG_BRIGHT() } else { FG_DIM() });
-            p.text(Pos2::new(tr.left() + 30.0, tr.center().y - 0.5), Align2::LEFT_CENTER, self.tabs[index].title.clone(), title_font.clone(), tab_fg);
-            if !badge_text.is_empty() {
-                let title_w = ui.fonts_mut(|f| f.layout_no_wrap(self.tabs[index].title.clone(), title_font, tab_fg).size().x);
-                let badge_x = (tr.left() + 36.0 + title_w).min(tr.right() - 32.0);
-                p.text(Pos2::new(badge_x, tr.center().y), Align2::LEFT_CENTER, badge_text, font(10.5), tab_fg);
-            }
-            if self.tabs[index].pinned {
-                p.text(Pos2::new(tr.right() - 34.0, tr.center().y), Align2::CENTER_CENTER, icons::PINNED.to_string(), font(10.0), FG_DIM());
-            }
-            let xr = Rect::from_center_size(Pos2::new(tr.right() - 17.0, tr.center().y), Vec2::splat(20.0));
-            let close_response = Self::hover_response(ui, xr, &format!("close-tab-{index}"));
-            if self.tabs[index].dirty() && !close_response.hovered() {
-                p.circle_filled(Pos2::new(tr.right() - 17.0, tr.center().y), 4.0, FG_DIM());
-            } else if active || response.hovered() || close_response.hovered() {
-                Self::paint_hover(ui, &close_response, xr, 3, 0x18);
-                p.text(xr.center(), Align2::CENTER_CENTER, icons::CLOSE.to_string(), font(12.0), FG_DIM());
-                if close_response.clicked() { close_clicked = Some(index); }
-            }
-            if response.clicked() { activate = Some(index); }
-            if response.middle_clicked() { close_clicked = Some(index); }
-            if response.secondary_clicked() {
-                if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) { tab_menu_clicked = Some((index, pos)); }
-            }
-            if response.middle_clicked() { close_clicked = Some(index); }
-            if response.drag_stopped() {
-                let steps = (response.drag_delta().x / width).round() as isize;
-                let target = (index as isize + steps).clamp(0, self.tabs.len() as isize - 1) as usize;
-                reorder = Some((index, target));
-            }
-            x += width;
-        }
-        if let Some(index) = activate { self.active_tab = index; self.record_tab_mru(); }
-        if let Some((from, to)) = reorder { self.move_tab(from, to); }
-        if let Some(index) = close_clicked { self.close_tab(index); }
-        if let Some(menu) = tab_menu_clicked { self.tab_menu = Some(menu); self.active_tab = menu.0; }
-
-        // Markdown editor title actions: preview-to-side, preview, split editor, overflow.
-        for (i, center_x) in if zen_tabs_hidden { [].as_slice() } else { [-104.0, -78.0, -52.0, -26.0].as_slice() }.iter().enumerate() {
-            let r = Rect::from_center_size(Pos2::new(rect.right() + center_x, rect.top() + 16.0), Vec2::new(24.0, 24.0));
-            let response = Self::hover_response(ui, r, &format!("editor-tool-{i}"));
-            Self::paint_hover(ui, &response, r, 4, 0x18);
-            if response.clicked() {
-                if i <= 1 { self.preview_visible = !self.preview_visible; }
-                if i == 2 { self.toggle_editor_split(); }
-            }
-            match i {
-                0 => { p.text(r.center() + Vec2::new(0.0, 1.0), Align2::CENTER_CENTER, icons::OPEN_PREVIEW.to_string(), font(14.5), FG()); }
-                1 => {
-                    let c = r.center();
-                    let outer = Rect::from_center_size(c, Vec2::new(14.0, 14.0));
-                    let outer = outer.translate(Vec2::new(0.0, 0.5));
-                    p.rect_stroke(outer, CornerRadius::same(2), Stroke::new(1.0, FG()), StrokeKind::Inside);
-                    let top = Rect::from_min_size(outer.left_top() + Vec2::new(3.5, 3.5), Vec2::new(8.0, 3.5));
-                    p.rect_stroke(top, CornerRadius::ZERO, Stroke::new(1.0, FG()), StrokeKind::Inside);
-                    let small = Rect::from_min_size(outer.left_top() + Vec2::new(8.0, 8.0), Vec2::new(3.5, 3.5));
-                    p.rect_stroke(small, CornerRadius::ZERO, Stroke::new(1.0, FG_DIM()), StrokeKind::Inside);
-                    p.line_segment([outer.left_top() + Vec2::new(3.5, 9.0), outer.left_top() + Vec2::new(7.2, 9.0)], Stroke::new(1.0, FG()));
-                    p.line_segment([outer.left_top() + Vec2::new(3.5, 11.0), outer.left_top() + Vec2::new(7.2, 11.0)], Stroke::new(1.0, FG_DIM()));
-                }
-                2 => { p.text(r.center() + Vec2::new(0.0, 1.0), Align2::CENTER_CENTER, icons::SPLIT_HORIZONTAL.to_string(), font(14.5), FG()); }
-                _ => { p.text(r.center() + Vec2::new(0.0, 2.0), Align2::CENTER_CENTER, icons::ELLIPSIS.to_string(), font(15.0), FG()); }
-            }
-        }
-
-        let breadcrumbs_on = self.custom_setting("breadcrumbs.enabled", true);
-        let eff_crumb_h = if breadcrumbs_on { CRUMB_H } else { 0.0 };
-        let crumb_rect = Rect::from_min_size(Pos2::new(rect.left() + 1.0, rect.top() + eff_tab_h + 1.0), Vec2::new(rect.width() - 1.0, (eff_crumb_h - 1.0).max(0.0)));
-        if breadcrumbs_on { p.rect_filled(crumb_rect, CornerRadius::ZERO, EDITOR_BG()); }
-        let settings_tab = self.tabs.get(self.active_tab).map(|t| t.settings_ui).unwrap_or(false);
-        let keybindings_tab = self.tabs.get(self.active_tab).map(|t| t.keybindings_ui).unwrap_or(false);
-        if breadcrumbs_on { if let Some(tab) = self.tabs.get(self.active_tab) {
-            if !tab.welcome && !tab.settings_ui && !tab.keybindings_ui {
-                let (icon, icon_color) = file_icon(&tab.title);
-                p.text(crumb_rect.left_center() + Vec2::new(28.0, 0.0), Align2::CENTER_CENTER, icon.to_string(), seti_font(16.0), icon_color);
-                let title_x = 44.0;
-                p.text(crumb_rect.left_center() + Vec2::new(title_x, 0.0), Align2::LEFT_CENTER, tab.title.clone(), font(12.5), FG_DIM());
-                let title_w = ui.fonts_mut(|f| f.layout_no_wrap(tab.title.clone(), font(12.5), FG_DIM()).size().x);
-                let chev_x = title_x + title_w + 9.0;
-                p.text(crumb_rect.left_center() + Vec2::new(chev_x, 0.0), Align2::CENTER_CENTER, icons::CHEVRON_RIGHT.to_string(), font(10.0), FG_DIM());
-                let crumb_parts: Vec<String> = tab.path.as_ref().and_then(|path| self.lsp_symbols.get(path)).map(|symbols| {
-                    let mut chain: Vec<String> = Vec::new();
-                    for (line, name, _kind, depth) in symbols.iter() {
-                        if *line > tab.cursor_line { break; }
-                        while chain.len() > *depth { chain.pop(); }
-                        if chain.len() == *depth { chain.push(name.clone()); }
-                    }
-                    chain
-                }).unwrap_or_default();
-                let file_hit = Rect::from_min_size(Pos2::new(crumb_rect.left() + 24.0, crumb_rect.top() + 4.0), Vec2::new(title_w + 28.0, crumb_rect.height() - 8.0));
-                let file_response = Self::hover_response(ui, file_hit, "breadcrumb-file");
-                Self::paint_hover(ui, &file_response, file_hit, 3, 0x10);
-                if file_response.clicked() { self.breadcrumb_file_menu = Some(file_hit.left_bottom() + Vec2::new(0.0, 4.0)); }
-                if !crumb_parts.is_empty() {
-                    let parts: Vec<&str> = crumb_parts.iter().map(|s| s.as_str()).collect();
-                    let start_x = chev_x + 14.0;
-                    let mut sym_x = start_x;
-                    for (part_index, part) in parts.iter().enumerate() {
-                        p.text(crumb_rect.left_center() + Vec2::new(sym_x, 0.0), Align2::LEFT_CENTER, *part, font(12.0), FG_DIM());
-                        let part_w = ui.fonts_mut(|f| f.layout_no_wrap((*part).to_string(), font(12.0), FG_DIM()).size().x);
-                        sym_x += part_w;
-                        if part_index + 1 < parts.len() {
-                            p.text(crumb_rect.left_center() + Vec2::new(sym_x + 7.0, 0.0), Align2::CENTER_CENTER, icons::CHEVRON_RIGHT.to_string(), font(9.0), FG_DIM());
-                            sym_x += 16.0;
-                        }
-                    }
-                    let symbol_hit = Rect::from_min_size(Pos2::new(crumb_rect.left() + start_x - 4.0, crumb_rect.top() + 3.0), Vec2::new((sym_x - start_x + 8.0).max(28.0), crumb_rect.height() - 6.0));
-                    let symbol_response = Self::hover_response(ui, symbol_hit, "breadcrumb-symbol");
-                    Self::paint_hover(ui, &symbol_response, symbol_hit, 3, 0x10);
-                    if symbol_response.clicked() {
-                        self.command_palette = true;
-                        self.command_query = "@".into();
-                        self.command_selected = 0;
-                    }
-                } else {
-                    let symbol_text = if Self::syntax_extension_for(tab) == "md" {
-                        format!("# {}", first_heading(&tab.content))
-                    } else {
-                        tab.path.as_ref()
-                            .and_then(|path| self.lsp_symbols.get(path))
-                            .and_then(|symbols| symbols.iter().filter(|(line, _, _, _)| *line <= tab.cursor_line).last().map(|(_, name, _, _)| name.clone()))
-                            .or_else(|| fallback_symbol_at(&tab.content, tab.cursor_line))
-                            .unwrap_or_default()
-                    };
-                    if !symbol_text.is_empty() {
-                        p.text(crumb_rect.left_center() + Vec2::new(chev_x + 14.0, 0.0), Align2::LEFT_CENTER, symbol_text.clone(), font(12.0), FG_DIM());
-                        let symbol_w = ui.fonts_mut(|f| f.layout_no_wrap(symbol_text, font(12.0), FG_DIM()).size().x);
-                        let symbol_hit = Rect::from_min_size(Pos2::new(crumb_rect.left() + chev_x + 10.0, crumb_rect.top() + 3.0), Vec2::new(symbol_w + 10.0, crumb_rect.height() - 6.0));
-                        let symbol_response = Self::hover_response(ui, symbol_hit, "breadcrumb-symbol");
-                        Self::paint_hover(ui, &symbol_response, symbol_hit, 3, 0x10);
-                        if symbol_response.clicked() {
-                            self.command_palette = true;
-                            self.command_query = "@".into();
-                            self.command_selected = 0;
-                        }
-                    }
-                }
-            }
-        } }
-
-        let body_top = if settings_tab || keybindings_tab || !breadcrumbs_on { crumb_rect.top() } else { crumb_rect.bottom() };
-        let editor_body = Rect::from_min_max(Pos2::new(rect.left() + 5.0, body_top), Pos2::new(rect.right(), rect.bottom()));
+        p.rect_filled(rect,card_radius,EDITOR_BG());
+        let tab_h = self.draw_tabs(ui,rect);
+        let tab=self.tabs.get(self.active_tab);
+        let settings_tab = tab.is_some_and(|t| t.settings_ui);
+        let keybindings_tab = tab.is_some_and(|t| t.keybindings_ui);
+        let breadcrumbs = tab.is_some_and(|t|!t.welcome && !t.settings_ui && !t.keybindings_ui && t.path.is_some())
+            && self.custom_setting("breadcrumbs.enabled",true);
+        let crumb_rect = Rect::from_min_size(Pos2::new(rect.left()+1.,rect.top()+tab_h),
+            Vec2::new(rect.width()-2.,if breadcrumbs{CRUMB_H}else{0.}));
+        if breadcrumbs {self.draw_breadcrumbs(ui,crumb_rect);}
+        let editor_body=Rect::from_min_max(Pos2::new(rect.left()+1.,crumb_rect.bottom().max(rect.top()+1.)),rect.max-Vec2::splat(1.));
+        if !editor_body.is_positive(){return;}
+        let mut source_rect=None;
         if self.active_extension_detail.is_some() {
             self.draw_extension_detail_editor(ui, editor_body);
         } else if self.tabs.get(self.active_tab).is_some_and(|tab| tab.webview_html.is_some()) {
@@ -9184,32 +8583,7 @@ impl VSCodeClone {
         } else if self.tabs.get(self.active_tab).is_some_and(|tab| tab.image.is_some()) {
             self.draw_image_viewer(ui, editor_body);
         } else if self.tabs.is_empty() {
-            let center = editor_body.center();
-            p.text(center + Vec2::new(0.0, -32.0), Align2::CENTER_CENTER, icons::VSCODE.to_string(), font(58.0), Color32::from_white_alpha(10));
-            let hints = [
-                ("Open Chat", "Ctrl + Alt + I"),
-                ("Show All Commands", "Ctrl + Shift + P"),
-                ("Go to File", "Ctrl + P"),
-                ("Start Debugging", "F5"),
-                ("Open Terminal", "Ctrl + `"),
-            ];
-            for (index, (label, keys)) in hints.iter().enumerate() {
-                let hy = center.y + 20.0 + index as f32 * 21.0;
-                let hint_rect = Rect::from_min_size(Pos2::new(center.x - 116.0, hy - 9.0), Vec2::new(280.0, 18.0));
-                let response = Self::hover_response(ui, hint_rect, &format!("watermark-hint-{index}"));
-                let hovered = response.hovered();
-                p.text(Pos2::new(center.x - 112.0, hy), Align2::LEFT_CENTER, *label, font(11.5), Color32::from_white_alpha(if hovered { 110 } else { 70 }));
-                p.text(Pos2::new(center.x + 40.0, hy), Align2::LEFT_CENTER, *keys, font(11.5), Color32::from_white_alpha(48));
-                if response.clicked() {
-                    match index {
-                        0 => self.chat_visible = true,
-                        1 => { self.command_palette = true; self.command_query = ">".into(); self.command_selected = 0; }
-                        2 => { self.command_palette = true; self.command_query.clear(); self.command_selected = 0; }
-                        3 => self.start_debugging(),
-                        _ => { self.panel_visible = true; self.bottom_tab = 3; }
-                    }
-                }
-            }
+            self.draw_empty_editor(ui,editor_body);
         } else if self.tabs.get(self.active_tab).map(|t| t.welcome).unwrap_or(false) {
             self.draw_welcome(ui, editor_body);
         } else if settings_tab {
@@ -9217,184 +8591,30 @@ impl VSCodeClone {
         } else if keybindings_tab {
             self.draw_keybindings_editor(ui, editor_body);
         } else {
-            if self.preview_visible && self.tabs.get(self.active_tab).is_some_and(|tab| Self::syntax_extension_for(tab) == "md") {
+            let mode=self.tabs.get(self.active_tab).map(|t|t.markdown_mode).unwrap_or_default();
+            if mode==tabs::MarkdownMode::Preview || (mode==tabs::MarkdownMode::Side && editor_body.width()<240.) {
+                self.draw_markdown_preview(ui,editor_body);
+            } else if mode==tabs::MarkdownMode::Side {
                 let half = editor_body.width() * 0.5;
                 let left = Rect::from_min_max(editor_body.min, Pos2::new(editor_body.left() + half, editor_body.bottom()));
                 let right = Rect::from_min_max(Pos2::new(editor_body.left() + half, editor_body.top()), editor_body.max);
+                source_rect=Some(left);
                 self.draw_code_editor(ui, left);
                 vline(&p, editor_body, right.left(), BORDER());
                 self.draw_markdown_preview(ui, right);
             } else if self.tabs.get(self.active_tab).is_some_and(|tab| Self::syntax_extension_for(tab) == "diff" && editor_body.width() > 430.0 && self.custom_setting("diffEditor.renderSideBySide", true)) {
                 self.draw_side_by_side_diff(ui, editor_body);
             } else {
-                self.draw_code_editor(ui, editor_body);
+                source_rect=Some(editor_body);
+                self.draw_code_editor(ui,editor_body);
             }
         }
-        // Minimap, its viewport edge, the narrow scrollbar, and the outer workbench lane.
-        let minimap_side = self.str_setting("editor.minimap.side", "right");
-        let scrollbar_left = rect.right() - 25.0;
-        let lane_left = rect.right() - 11.0;
-        let minimap = if minimap_side == "left" {
-            Rect::from_min_max(Pos2::new(rect.left() + 5.0, body_top), Pos2::new(rect.left() + 87.0, rect.bottom()))
-        } else {
-            Rect::from_min_max(Pos2::new(rect.right() - 107.0, body_top), Pos2::new(scrollbar_left, rect.bottom()))
-        };
-        let show_editor_chrome = self.tabs.get(self.active_tab).map(|t| !t.welcome && !t.settings_ui && !t.keybindings_ui && t.diff_original.is_none() && t.image.is_none() && self.minimap_enabled).unwrap_or(false);
-        if show_editor_chrome {
-            p.rect_filled(minimap, CornerRadius::ZERO, EDITOR_BG());
+        if let Some(body)=source_rect {
+            self.draw_editor_chrome(ui,body);
+            if self.find_visible && group==self.focused_editor_group { self.draw_find_widget(ui,crumb_rect,body); }
         }
-        if show_editor_chrome {
-            if let Some(tab) = self.tabs.get(self.active_tab).filter(|t| !t.welcome) {
-            let mini_x = minimap.left() + 8.0;
-            let line_count = editor_line_count(&tab.content);
-            let total_mini_h = line_count as f32 * 2.0;
-            let viewport_mini_y = (self.editor_scroll / editor_line_height()) * 2.0;
-            let viewport_h = (rect.height() / editor_line_height()) * 2.0;
-            let mini_offset = if total_mini_h <= minimap.height() { 0.0 } else {
-                (viewport_mini_y + viewport_h * 0.5 - minimap.height() * 0.5).clamp(0.0, total_mini_h - minimap.height())
-            };
-            let first_mini_line = (mini_offset / 2.0).floor().max(0.0) as usize;
-            let visible_mini_lines = (minimap.height() / 2.0).ceil() as usize + 2;
-            let mini_ext = tab.path.as_ref().and_then(|path| path.extension().and_then(|ext| ext.to_str()).map(|ext| ext.to_string())).unwrap_or_default();
-            let find_q_lower = if self.find_visible && !self.find_query.is_empty() { Some(self.find_query.to_lowercase()) } else { None };
-            let saved_lines: Vec<&str> = tab.saved.lines().collect();
-            let mp = ui.painter().with_clip_rect(minimap.intersect(ui.clip_rect()));
-            for (offset, line) in tab.content.lines().skip(first_mini_line).take(visible_mini_lines).enumerate() {
-                let line_index = first_mini_line + offset;
-                let y = minimap.top() + line_index as f32 * 2.0 - mini_offset;
-                let trimmed = line.trim();
-                // Section headers (// MARK: / // #region / // region)
-                if let Some(hdr) = trimmed.strip_prefix("// MARK:")
-                    .or_else(|| trimmed.strip_prefix("// #region"))
-                    .or_else(|| trimmed.strip_prefix("// region "))
-                    .or_else(|| trimmed.strip_prefix("# MARK:"))
-                {
-                    let label = hdr.trim().trim_start_matches('-').trim();
-                    if !label.is_empty() {
-                        mp.rect_filled(Rect::from_min_size(Pos2::new(minimap.left(), y - 1.0), Vec2::new(minimap.width(), 11.0)), CornerRadius::ZERO, Color32::from_rgba_unmultiplied(0x18, 0x19, 0x1a, 210));
-                        mp.text(Pos2::new(minimap.left() + 6.0, y + 4.5), Align2::LEFT_CENTER, label.chars().take(14).collect::<String>(), bold(8.5), FG());
-                    }
-                }
-                // Modified/added line marker on minimap left gutter
-                if saved_lines.get(line_index).copied() != Some(line) {
-                    let gcol = if line_index >= saved_lines.len() { Color32::from_rgb(0x58, 0x7c, 0x0c) } else { Color32::from_rgb(0x0c, 0x7d, 0x9d) };
-                    mp.rect_filled(Rect::from_min_size(Pos2::new(minimap.left() + 1.0, y), Vec2::new(2.0, 2.0)), CornerRadius::ZERO, gcol);
-                }
-                // Search match highlight on minimap
-                if let Some(q) = &find_q_lower {
-                    if line.to_lowercase().contains(q) {
-                        mp.rect_filled(Rect::from_min_size(Pos2::new(minimap.left() + 4.0, y), Vec2::new(minimap.width() - 8.0, 2.0)), CornerRadius::ZERO, Color32::from_rgba_unmultiplied(0xd1, 0x86, 0x16, 175));
-                    }
-                }
-                let mini_job = highlight_job(line, &mini_ext);
-                for (column, (byte_index, ch)) in line.char_indices().take(80).enumerate() {
-                    if !ch.is_whitespace() {
-                        let syntax_color = mini_job.sections.iter()
-                            .find(|section| byte_index >= section.byte_range.start.0 && byte_index < section.byte_range.end.0)
-                            .map(|section| section.format.color);
-                        let base = syntax_color.filter(|color| *color != Color32::TRANSPARENT).unwrap_or(Color32::from_rgb(0x58, 0x5a, 0x5c));
-                        let color = Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), 150);
-                        mp.rect_filled(Rect::from_min_size(Pos2::new(mini_x + column as f32, y), Vec2::new(1.0, 2.0)), CornerRadius::ZERO, color);
-                    }
-                }
-            }
-            // Active cursor line indicator on minimap
-            let cur_y = minimap.top() + tab.cursor_line as f32 * 2.0 - mini_offset;
-            if cur_y >= minimap.top() && cur_y <= minimap.bottom() {
-                mp.rect_filled(Rect::from_min_size(Pos2::new(minimap.left(), cur_y), Vec2::new(minimap.width(), 2.0)), CornerRadius::ZERO, Color32::from_rgba_unmultiplied(0x26, 0x4f, 0x78, 180));
-            }
-            let viewport_y = minimap.top() + viewport_mini_y - mini_offset;
-            let viewport_rect = Rect::from_min_size(Pos2::new(minimap.left(), viewport_y), Vec2::new(minimap.width(), viewport_h));
-            let mini_resp = ui.interact(minimap, ui.scope_id().with("minimap-hover"), Sense::click_and_drag());
-            if mini_resp.hovered() || mini_resp.dragged() {
-                mp.rect_filled(viewport_rect, CornerRadius::ZERO, Color32::from_white_alpha(12));
-                mp.rect_stroke(viewport_rect, CornerRadius::ZERO, Stroke::new(1.0, Color32::from_white_alpha(18)), StrokeKind::Inside);
-            }
-            if mini_resp.clicked() || mini_resp.dragged() {
-                if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
-                    let target_line = ((pos.y - minimap.top() + mini_offset) / 2.0).max(0.0);
-                    let max_ed_scroll = (line_count as f32 * editor_line_height() - rect.height() + 40.0).max(0.0);
-                    self.editor_scroll = (target_line * editor_line_height() - rect.height() * 0.4).clamp(0.0, max_ed_scroll);
-                }
-            }
-            if let Some(path) = tab.path.as_ref() {
-                for diagnostics in [&self.lsp_diagnostics, &self.task_diagnostics, &self.extension_diagnostics].into_iter().filter_map(|source| source.get(path)) {
-                    for (line, _, _, _, _, severity) in diagnostics {
-                        let y = minimap.top() + *line as f32 * 2.0 - mini_offset;
-                        if y > minimap.top() && y < minimap.bottom() {
-                            let color = if *severity == 1 { Color32::from_rgb(0xe5, 0x14, 0x28) } else { Color32::from_rgb(0xe5, 0xba, 0x7d) };
-                            mp.rect_filled(Rect::from_min_size(Pos2::new(minimap.right() - 5.0, y), Vec2::new(4.0, 2.0)), CornerRadius::ZERO, color);
-                        }
-                    }
-                }
-            }
-            }
-        }
-        if show_editor_chrome {
-            let scroll_rect = Rect::from_min_max(Pos2::new(scrollbar_left, crumb_rect.bottom()), Pos2::new(lane_left, rect.bottom()));
-            p.rect_filled(scroll_rect, CornerRadius::ZERO, Color32::from_rgb(0x1e, 0x1e, 0x20));
-            let line_count = self.tabs.get(self.active_tab).map(|t| {
-                let logical = editor_line_count(&t.content);
-                if self.custom_setting("editor.folding", true) {
-                    let lines: Vec<&str> = t.content.lines().collect();
-                    logical.saturating_sub(folded_hidden_lines(&lines, &t.folded_lines).len()).max(1)
-                } else { logical }
-            }).unwrap_or(1);
-            let content_h = line_count as f32 * editor_line_height();
-            let visible_h = rect.height().max(1.0);
-            let thumb_h = (scroll_rect.height() * visible_h / content_h.max(visible_h)).max(18.0).min(scroll_rect.height());
-            let max_scroll = (content_h - visible_h).max(0.0);
-            let thumb_y = scroll_rect.top() + if max_scroll > 0.0 { (scroll_rect.height() - thumb_h) * (self.editor_scroll / max_scroll).clamp(0.0, 1.0) } else { 0.0 };
-            if max_scroll > 0.0 {
-                p.rect_filled(Rect::from_min_size(Pos2::new(scroll_rect.left() + 1.0, thumb_y), Vec2::new(scroll_rect.width() - 2.0, thumb_h)), CornerRadius::same(2), Color32::from_rgb(0x58, 0x5a, 0x5c));
-            } else {
-                p.line_segment([Pos2::new(scroll_rect.left() + 1.0, scroll_rect.top() + 1.0), Pos2::new(scroll_rect.right() - 1.0, scroll_rect.top() + 1.0)], Stroke::new(1.0, Color32::from_rgb(0x88, 0x8a, 0x8c)));
-            }
-            let response = Self::hover_response(ui, minimap, "minimap-scroll");
-            if (response.clicked() || response.dragged()) && max_scroll > 0.0 {
-                if let Some(pos) = response.interact_pointer_pos() {
-                    self.editor_scroll_target = Some(((pos.y - minimap.top()) / minimap.height() * max_scroll).clamp(0.0, max_scroll));
-                }
-            }
-        }
-        let lane = Rect::from_min_max(Pos2::new(lane_left, rect.top()), Pos2::new(rect.right(), rect.bottom()));
-        p.rect_filled(lane, CornerRadius::ZERO, BG());
-        vline(&p, rect, lane.left(), BORDER());
-        if show_editor_chrome {
-            let ruler_x = lane.right() - 7.0;
-            let ruler_line_total = self.tabs.get(self.active_tab).map(|tab| editor_line_count(&tab.content)).unwrap_or(1).max(1) as f32;
-            let ruler_y = |line: usize| crumb_rect.bottom() + (line as f32 / ruler_line_total) * (rect.bottom() - crumb_rect.bottom());
-            if self.find_visible && !self.find_query.is_empty() {
-                for (line, _, _) in self.find_matches_detailed() {
-                    p.rect_filled(Rect::from_min_size(Pos2::new(ruler_x, ruler_y(line)), Vec2::new(5.0, 2.0)), CornerRadius::ZERO, Color32::from_rgba_unmultiplied(0xff, 0xcc, 0x66, 170));
-                }
-            }
-            if let Some(path) = self.tabs.get(self.active_tab).and_then(|tab| tab.path.clone()) {
-                for diagnostics in [&self.lsp_diagnostics, &self.extension_diagnostics].into_iter().filter_map(|source| source.get(&path)) {
-                    for (line, _, _, _, _, severity) in diagnostics {
-                        let color = if *severity == 1 { Color32::from_rgb(0xe5, 0x14, 0x28) } else { Color32::from_rgb(0xe5, 0xba, 0x7d) };
-                        p.rect_filled(Rect::from_min_size(Pos2::new(ruler_x, ruler_y(*line)), Vec2::new(5.0, 2.5)), CornerRadius::ZERO, color);
-                    }
-                }
-                if let Some(relative) = path.strip_prefix(&self.workspace).ok().map(|p| p.to_path_buf()) {
-                    if let Some(diff) = self.git_diff_cache.get(&relative) {
-                        for (line, kind) in diff {
-                            let color = match *kind {
-                                'a' => Color32::from_rgb(0x58, 0x73, 0x41),
-                                'm' => Color32::from_rgb(0x1b, 0x81, 0xa8),
-                                _ => Color32::from_rgb(0x9c, 0x6a, 0x30),
-                            };
-                            p.rect_filled(Rect::from_min_size(Pos2::new(ruler_x, ruler_y(*line)), Vec2::new(5.0, 2.0)), CornerRadius::ZERO, color);
-                        }
-                    }
-                }
-            }
-        }
-        if self.find_visible {
-            self.draw_find_widget(ui, crumb_rect, rect);
-        }
+        p.rect_stroke(rect, card_radius, Stroke::new(1.0, BORDER()), StrokeKind::Inside);
     }
-
 
     fn draw_webview_tab(&mut self, ui: &mut Ui, rect: Rect) {
         let Some((ext_id, view_type, html)) = self.tabs.get(self.active_tab).and_then(|t| t.webview_html.clone()) else { return; };
@@ -9517,7 +8737,7 @@ impl VSCodeClone {
 
     fn draw_keybinding_edit_modal(&mut self, ui: &mut Ui, root: Rect) {
         let Some((command, label, previous_key)) = self.keybinding_edit.clone() else { return; };
-        let t = ui.ctx().animate_bool(ui.id().with("keybinding-edit-dialog"), true);
+        let t = ui.ctx().animate_bool(ui.scope_id().with("keybinding-edit-dialog"), true);
         let rect = Rect::from_center_size(root.center() + Vec2::new(0.0, (1.0 - t) * 8.0), Vec2::new(430.0, 178.0) * (0.96 + 0.04 * t));
         let p = ui.painter().clone();
         p.rect_filled(root, CornerRadius::ZERO, Color32::from_black_alpha((60.0 * t) as u8));
@@ -10530,12 +9750,12 @@ impl VSCodeClone {
         }
         p.set_clip_rect(rect.intersect(ui.clip_rect()));
         p.rect_filled(rect, CornerRadius::ZERO, EDITOR_BG());
-        let minimap_left_side = self.minimap_enabled && self.str_setting("editor.minimap.side", "right") == "left";
-        let gutter_w = if minimap_left_side { 75.0 + 84.0 } else { 75.0 };
-        let text_left = rect.left() + gutter_w - 5.0;
-        let right_chrome = if self.minimap_enabled && !minimap_left_side { 107.0 } else { 14.0 };
-        let text_right = (rect.right() - right_chrome).max(text_left + 40.0);
-        let text_rect = Rect::from_min_max(Pos2::new(text_left, rect.top()), Pos2::new(text_right, rect.bottom()));
+        let chrome=self.editor_layout(rect);
+        let text_rect=chrome.text;
+        let gutter_w=text_rect.left()-rect.left();
+        let text_left=text_rect.left();
+        let text_right=text_rect.right();
+        let focused_group=self.groups_swapped as usize==self.focused_editor_group;
         if ui.input(|i| i.modifiers.alt && !i.modifiers.ctrl && i.pointer.primary_clicked()) {
             if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
                 if text_rect.contains(pos) {
@@ -10568,10 +9788,10 @@ impl VSCodeClone {
             let hl_mode = self.str_setting("editor.renderLineHighlight", "line");
             let y = rect.top() + cursor_visual_line as f32 * editor_line_height() - self.editor_scroll;
             if hl_mode == "line" || hl_mode == "all" {
-                p.rect_filled(Rect::from_min_size(Pos2::new(text_left + 5.0, y), Vec2::new(rect.right() - text_left - 5.0, editor_line_height())), CornerRadius::ZERO, LINE_HIGHLIGHT());
+                p.rect_filled(Rect::from_min_size(Pos2::new(text_left, y), Vec2::new(text_right - text_left, editor_line_height())), CornerRadius::ZERO, LINE_HIGHLIGHT());
             }
             if hl_mode == "gutter" || hl_mode == "all" {
-                p.rect_filled(Rect::from_min_size(Pos2::new(rect.left(), y), Vec2::new((text_left + 5.0 - rect.left()).max(0.0), editor_line_height())), CornerRadius::ZERO, LINE_HIGHLIGHT());
+                p.rect_filled(Rect::from_min_size(Pos2::new(rect.left(), y), Vec2::new((text_left - rect.left()).max(0.0), editor_line_height())), CornerRadius::ZERO, LINE_HIGHLIGHT());
             }
         }
         // Inline Git Merge Conflict decorations & Accept Current / Incoming / Both actions
@@ -10604,7 +9824,7 @@ impl VSCodeClone {
                         else if line_i == sep { Color32::from_rgba_unmultiplied(128, 128, 128, 40) }
                         else if line_i < end { Color32::from_rgba_unmultiplied(64, 166, 255, 34) }
                         else { Color32::from_rgba_unmultiplied(64, 166, 255, 88) };
-                    p.rect_filled(Rect::from_min_size(Pos2::new(text_left + 5.0, y), Vec2::new(rect.right() - text_left - 5.0, lh_mc)), CornerRadius::ZERO, bg);
+                    p.rect_filled(Rect::from_min_size(Pos2::new(text_left, y), Vec2::new(text_right - text_left, lh_mc)), CornerRadius::ZERO, bg);
                 }
                 let action_y = rect.top() + start as f32 * lh_mc - self.editor_scroll;
                 if action_y + lh_mc >= rect.top() && action_y <= rect.bottom() {
@@ -10824,7 +10044,7 @@ impl VSCodeClone {
                 }
             }
             let gutter_hit = Rect::from_min_size(Pos2::new(rect.left(), y - editor_line_height() * 0.5), Vec2::new(24.0, editor_line_height()));
-            let gutter_response = ui.interact(gutter_hit, ui.id().with(("breakpoint", line)), Sense::click());
+            let gutter_response = ui.interact(gutter_hit, ui.scope_id().with(("breakpoint", line)), Sense::click());
             if gutter_response.clicked() && active_file.is_some() { toggle_breakpoint = Some(line + 1); }
             if gutter_response.secondary_clicked() {
                 if let Some(path) = active_file.clone() {
@@ -10835,7 +10055,7 @@ impl VSCodeClone {
                 }
             }
             let number_hit = Rect::from_min_size(Pos2::new(rect.left() + 24.0, y - editor_line_height() * 0.5), Vec2::new(28.0, editor_line_height()));
-            if ui.interact(number_hit, ui.id().with(("line-number", line)), Sense::click()).clicked() { line_number_select = Some(line); }
+            if ui.interact(number_hit, ui.scope_id().with(("line-number", line)), Sense::click()).clicked() { line_number_select = Some(line); }
             if active_file.as_ref().and_then(|path| self.breakpoints.get(path)).is_some_and(|lines| lines.contains(&(line + 1))) {
                 let disabled = active_file.as_ref().and_then(|path| self.disabled_breakpoints.get(path)).is_some_and(|lines| lines.contains(&(line + 1)));
                 let center = Pos2::new(rect.left() + 10.5, y);
@@ -10858,7 +10078,7 @@ impl VSCodeClone {
             }
             if line == cursor_line && !self.lsp_code_actions.is_empty() {
                 let bulb_rect = Rect::from_center_size(Pos2::new(rect.left() + 54.0, y), Vec2::splat(17.0));
-                let bulb_response = ui.interact(bulb_rect, ui.id().with("code-action-lightbulb"), Sense::click());
+                let bulb_response = ui.interact(bulb_rect, ui.scope_id().with("code-action-lightbulb"), Sense::click());
                 p.text(bulb_rect.center(), Align2::CENTER_CENTER, icons::LIGHTBULB.to_string(), font(11.5), Color32::from_rgb(0xe5, 0xba, 0x7d));
                 if bulb_response.clicked() { self.code_action_open = true; }
             }
@@ -10915,7 +10135,7 @@ impl VSCodeClone {
                 } else {
                     line + 1
                 };
-                p.text(Pos2::new(rect.left() + 44.0, y + 1.0), Align2::RIGHT_CENTER, display_num.to_string(), mono(12.0), if active { EDITOR_FG() } else { Color32::from_rgb(0x85, 0x88, 0x89) });
+                p.text(Pos2::new(chrome.gutter.right() - 26.0, y - 1.0), Align2::RIGHT_CENTER, display_num.to_string(), editor_mono(), if active { EDITOR_FG() } else { Color32::from_rgb(0x85, 0x88, 0x89) });
             }
             if active {
                 let cursor_style = self.str_setting("editor.cursorStyle", "line");
@@ -10948,7 +10168,7 @@ impl VSCodeClone {
                     let folded = overlay_folds.contains(&line);
                     let row_hovered = ui.input(|input| input.pointer.hover_pos()).is_some_and(|pos| pos.y >= y - editor_line_height() * 0.5 && pos.y < y + editor_line_height() * 0.5 && pos.x >= rect.left() && pos.x < text_left);
                     let fold_rect = Rect::from_center_size(Pos2::new(rect.left() + 57.0, y), Vec2::new(13.0, editor_line_height()));
-                    let fold_response = ui.interact(fold_rect, ui.id().with(("fold-line", line)), Sense::click());
+                    let fold_response = ui.interact(fold_rect, ui.scope_id().with(("fold-line", line)), Sense::click());
                     if fold_response.clicked() { toggle_fold_line = Some((line, folded)); }
                     if folded || row_hovered {
                         p.text(fold_rect.center() + Vec2::new(0.0, -0.5), Align2::CENTER_CENTER, if folded { icons::CHEVRON_RIGHT } else { icons::CHEVRON_DOWN }.to_string(), font(9.0), FG_DIM());
@@ -10988,7 +10208,7 @@ impl VSCodeClone {
                         let swatch = Rect::from_center_size(Pos2::new(x, y), Vec2::new(10.0, 10.0));
                         p.rect_filled(swatch, CornerRadius::same(2), color);
                         p.rect_stroke(swatch, CornerRadius::same(2), Stroke::new(0.7, BORDER()), StrokeKind::Inside);
-                        let swatch_response = ui.interact(swatch, ui.id().with(("color-swatch", line, column)), Sense::click());
+                        let swatch_response = ui.interact(swatch, ui.scope_id().with(("color-swatch", line, column)), Sense::click());
                         if swatch_response.clicked() { color_picker_click = Some((line, column, color, swatch.center())); }
                     }
                 }
@@ -11128,7 +10348,7 @@ impl VSCodeClone {
                 }
             }
             for (pos, symbol_line) in sticky_lines.iter().enumerate() {
-                let sticky_rect = Rect::from_min_size(Pos2::new(text_left, rect.top() + pos as f32 * editor_line_height()), Vec2::new(rect.width() - gutter_w - 112.0, editor_line_height()));
+                let sticky_rect = Rect::from_min_size(Pos2::new(text_left, rect.top() + pos as f32 * editor_line_height()), Vec2::new(text_rect.width(), editor_line_height()));
                 p.rect_filled(sticky_rect, CornerRadius::ZERO, EDITOR_BG());
                 if pos + 1 == sticky_lines.len() {
                     p.line_segment([sticky_rect.left_bottom(), sticky_rect.right_bottom()], Stroke::new(1.0, BORDER()));
@@ -11136,7 +10356,7 @@ impl VSCodeClone {
                 if let Some(text) = editor_lines.get(*symbol_line) {
                     p.text(sticky_rect.left_center() + Vec2::new(0.0, 0.5), Align2::LEFT_CENTER, text.chars().take(118).collect::<String>(), editor_mono(), EDITOR_FG());
                 }
-                let hit = ui.interact(sticky_rect, ui.id().with(("sticky-scroll", pos)), Sense::click());
+                let hit = ui.interact(sticky_rect, ui.scope_id().with(("sticky-scroll", pos)), Sense::click());
                 if hit.clicked() {
                     self.editor_scroll_target = visual_line_index(*symbol_line, &hidden_editor_lines).map(|visual| visual as f32 * editor_line_height());
                 }
@@ -11390,16 +10610,17 @@ impl VSCodeClone {
                 ui.set_clip_rect(text_rect.intersect(ui.clip_rect()));
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
                 let mut scroll_area = egui::ScrollArea::vertical()
-                    .id_salt("editor-text-scroll")
+                    .id_salt(("editor-text-scroll", tab.view_id))
                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                     .auto_shrink([false, false]);
                 if let Some(offset) = scroll_target { scroll_area = scroll_area.vertical_scroll_offset(offset); }
                 let content_before_edit = tab.content.clone();
-                let restore_cursor_position = if self.editor_cursor_restore { Some((tab.cursor_line, tab.cursor_col)) } else { None };
+                let restore_cursor_position = if tab.restore_position || (focused_group && self.editor_cursor_restore) { Some((tab.cursor_line, tab.cursor_col)) } else { None };
                 let primary_before_edit = self.previous_primary_cursor;
                 let scroll_output = scroll_area.show(ui, |ui| {
                         egui::TextEdit::multiline(&mut tab.content)
-                            .interactive(!tab.read_only && !self.command_palette && !(self.terminal_focused && self.panel_visible && self.bottom_tab == 3))
+                            .id(ui.scope_id().with(("editor-input",tab.view_id)))
+                            .interactive(!tab.read_only && !self.command_palette && self.confirm_close.is_none() && self.layout_picker.is_none() && !(self.terminal_focused && self.panel_visible && self.bottom_tab == 3))
                             .frame(Frame::NONE)
                             .margin(Margin::ZERO)
                             .font(editor_mono())
@@ -11410,6 +10631,7 @@ impl VSCodeClone {
                             .show(ui)
                     });
                 self.editor_scroll = scroll_output.state.clamped_offset().y;
+                self.editor_content_height = scroll_output.content_size.y;
                 let mut output = scroll_output.inner;
                 if output.response.changed() { self.last_edit_at = Some(std::time::Instant::now()); tab.preview = false; }
                 if output.response.clicked() && ui.input(|i| i.modifiers.ctrl) && clicked_editor_link.is_none() { self.pending_go_definition = true; }
@@ -11616,7 +10838,8 @@ impl VSCodeClone {
                     tab.cursor_line = restore_line;
                     tab.cursor_col = restore_col;
                     self.previous_primary_cursor = cursor_index;
-                    self.editor_cursor_restore = false;
+                    tab.restore_position=false;
+                    if focused_group {self.editor_cursor_restore = false;}
                 }
                 if !tab.extra_cursors.is_empty() || !tab.extra_selections.is_empty() {
                     let char_w = ui.fonts_mut(|f| f.glyph_width(&editor_mono(), 'm'));
@@ -12051,11 +11274,11 @@ impl VSCodeClone {
                     state.store(ui.ctx(), output.response.id);
                     self.select_all_pending = false;
                 }
-                if self.editor_focus_request {
+                if focused_group && self.editor_focus_request {
                     output.response.request_focus();
                     self.editor_focus_request = false;
                 }
-                self.editor_focused = output.response.has_focus();
+                if focused_group { self.editor_focused = output.response.has_focus(); }
                 if self.auto_close_backtrack > 0 || self.overtype_forward > 0 {
                     if let Some(cursor) = output.cursor_range {
                         let index = if self.overtype_forward > 0 { cursor.primary.index.0 + self.overtype_forward } else { cursor.primary.index.0.saturating_sub(self.auto_close_backtrack) };
@@ -13551,7 +12774,7 @@ impl VSCodeClone {
     }
 
     fn handle_terminal_input(&mut self, ui: &mut Ui, body: Rect) {
-        let response = ui.interact(body, ui.id().with("terminal-input-area"), Sense::click_and_drag());
+        let response = ui.interact(body, ui.scope_id().with("terminal-input-area"), Sense::click_and_drag());
         let grid_pos = |pos: Pos2| {
             let col = ((pos.x - body.left() - 12.0) / ui.fonts_mut(|f| f.glyph_width(&editor_mono(), 'm'))).floor().max(0.0) as usize;
             let row = ((pos.y - body.top() - 5.0) / 17.0).floor().max(0.0) as usize;
@@ -13971,7 +13194,7 @@ impl VSCodeClone {
         }
         if self.bottom_tab == 3 {
             let new_terminal = Rect::from_center_size(Pos2::new(rect.right() - 164.0, rect.top() + 19.0), Vec2::splat(24.0));
-            let new_response = ui.interact(new_terminal, ui.id().with("terminal-new-hit"), Sense::click());
+            let new_response = ui.interact(new_terminal, ui.scope_id().with("terminal-new-hit"), Sense::click());
             if Self::draw_icon_button(ui, new_terminal, icons::ADD, "terminal-new", false) { self.create_terminal(); }
             if new_response.secondary_clicked() { self.terminal_profile_menu_open = !self.terminal_profile_menu_open; }
             let profile_button = Rect::from_center_size(Pos2::new(rect.right() - 136.0, rect.top() + 19.0), Vec2::splat(24.0));
@@ -14028,7 +13251,7 @@ impl VSCodeClone {
                 let half = terminal_body.width() * 0.5;
                 let active_rect = Rect::from_min_max(terminal_body.min, Pos2::new(terminal_body.left() + half, terminal_body.bottom()));
                 let other_rect = Rect::from_min_max(Pos2::new(active_rect.right() + 1.0, terminal_body.top()), terminal_body.max);
-                let hit = ui.interact(other_rect, ui.id().with(("terminal-split-focus", other)), Sense::click());
+                let hit = ui.interact(other_rect, ui.scope_id().with(("terminal-split-focus", other)), Sense::click());
                 if hit.clicked() { self.switch_terminal(other); }
                 (active_rect, Some(other_rect))
             } else { (terminal_body, None) };
@@ -14925,6 +14148,7 @@ impl VSCodeClone {
         let mut submit_prompt: Option<String> = None;
         ui.scope_builder(UiBuilder::new().max_rect(chat_edit).layout(Layout::left_to_right(Align::Center)), |ui| {
             let response = ui.add(egui::TextEdit::singleline(&mut self.chat_input).frame(Frame::NONE).margin(Margin::ZERO).font(font(11.0)).text_color(FG()).hint_text("Chat with Copilot").desired_width(chat_edit.width()));
+            if self.chat_focus_request { response.request_focus(); self.chat_focus_request = false; }
             if response.lost_focus() && enter_pressed && !self.chat_input.trim().is_empty() {
                 submit_prompt = Some(self.chat_input.trim().to_string());
                 self.chat_input.clear();
@@ -15136,7 +14360,10 @@ impl VSCodeClone {
 
     fn draw_menu_overlay(&mut self, ui: &mut Ui, root: Rect) {
         let Some(menu) = self.open_menu else { return; };
+        let overflow: Vec<_> = titlebar::MENUS.iter().skip(self.visible_menu_count).map(|&name| (name, "")).collect();
         let menus: &[(&str, &str)] = match menu {
+            "..." => &overflow,
+            "Help" => &[("Welcome", ""), ("Keyboard Shortcuts", "Ctrl+K Ctrl+S"), ("-", ""), ("About", "")],
             "File" => &[("New Text File", "Ctrl+N"), ("New File...", ""), ("New Window", "Ctrl+Shift+N"), ("New Window with Profile", ">"), ("Open File...", "Ctrl+O"), ("Open Folder...", "Ctrl+K Ctrl+O"), ("Open Workspace from File...", ""), ("Open Recent", ">"), ("-", ""), ("Add Folder to Workspace...", ""), ("Save Workspace As...", ""), ("Duplicate Workspace", ""), ("-", ""), ("Save", "Ctrl+S"), ("Save As...", "Ctrl+Shift+S"), ("Save All", ""), ("-", ""), ("Share", ">"), ("Auto Save", ""), ("Preferences", ">"), ("-", ""), ("Revert File", ""), ("Close Editor", "Ctrl+W"), ("Close Folder", "Ctrl+K F"), ("Close Window", "Alt+F4"), ("-", ""), ("Exit", "Ctrl+Q")],
             "Edit" => &[("Undo", "Ctrl+Z"), ("Redo", "Ctrl+Y"), ("-", ""), ("Cut", "Ctrl+X"), ("Copy", "Ctrl+C"), ("Paste", "Ctrl+V"), ("-", ""), ("Find", "Ctrl+F"), ("Replace", "Ctrl+H"), ("-", ""), ("Find in Files", "Ctrl+Shift+F"), ("Replace in Files", "Ctrl+Shift+H"), ("-", ""), ("Toggle Line Comment", "Ctrl+/"), ("Toggle Block Comment", "Ctrl+Shift+A"), ("Emmet: Expand Abbreviation", "Tab")],
             "Selection" => &[("Select All", "Ctrl+A"), ("Expand Selection", "Shift+Alt+RightArrow"), ("Shrink Selection", "Shift+Alt+LeftArrow"), ("-", ""), ("Copy Line Up", "Ctrl+Shift+Alt+UpArrow"), ("Copy Line Down", "Ctrl+Shift+Alt+DownArrow"), ("Move Line Up", "Alt+UpArrow"), ("Move Line Down", "Alt+DownArrow"), ("Duplicate Selection", ""), ("-", ""), ("Add Cursor Above", "Shift+Alt+UpArrow"), ("Add Cursor Below", "Shift+Alt+DownArrow"), ("Add Cursors to Line Ends", "Shift+Alt+I"), ("Add Next Occurrence", "Ctrl+D"), ("Add Previous Occurrence", ""), ("Select All Occurrences", "Ctrl+Shift+L"), ("-", ""), ("Switch to Ctrl+Click for Multi-Cursor", ""), ("Column Selection Mode", "")],
@@ -15144,23 +14371,12 @@ impl VSCodeClone {
             "Go" => &[("Back", "Alt+LeftArrow"), ("Forward", "Alt+RightArrow"), ("Last Edit Location", "Ctrl+K Ctrl+Q"), ("-", ""), ("Switch Editor", ">"), ("Switch Group", ">"), ("-", ""), ("Go to File...", "Ctrl+P"), ("Go to Symbol in Workspace...", "Ctrl+T"), ("-", ""), ("Go to Symbol in Editor...", "Ctrl+Shift+O"), ("Go to Definition", "F12"), ("Go to Declaration", ""), ("Go to Type Definition", ""), ("Go to Implementations", ""), ("Go to References", "Shift+F12"), ("-", ""), ("Go to Line/Column...", "Ctrl+G"), ("Go to Bracket", "Ctrl+Shift+\\"), ("-", ""), ("Next Problem", "F8"), ("Previous Problem", "Shift+F8"), ("-", ""), ("Next Change", ""), ("Previous Change", "")],
             "Run" => &[("Start Debugging", "F5"), ("Run Without Debugging", "Ctrl+F5"), ("Stop Debugging", "Shift+F5"), ("Restart Debugging", "Ctrl+Shift+F5"), ("-", ""), ("Open Configurations", ""), ("Add Configuration...", ""), ("-", ""), ("Step Over", "F10"), ("Step Into", "F11"), ("Step Out", "Shift+F11"), ("Continue", "F5"), ("-", ""), ("Toggle Breakpoint", "F9"), ("New Breakpoint", ">"), ("-", ""), ("Enable All Breakpoints", ""), ("Disable All Breakpoints", ""), ("Remove All Breakpoints", ""), ("-", ""), ("Install Additional Debuggers...", "")],
             "gear" => &[("Profiles", ">"), ("Settings", "Ctrl+,"), ("Extensions", "Ctrl+Shift+X"), ("Keyboard Shortcuts", "Ctrl+K Ctrl+S"), ("-", ""), ("Settings Sync is On", ""), ("Check for Updates...", "")],
-            "..." => &[("New Terminal", "Ctrl+Shift+`"), ("Run Build Task...", "Ctrl+Shift+B"), ("Welcome", ""), ("Keyboard Shortcuts", "Ctrl+K Ctrl+S"), ("About", "")],
+            "Terminal" => &[("New Terminal", "Ctrl+Shift+`"), ("Run Build Task...", "Ctrl+Shift+B"), ("Toggle Panel", "Ctrl+J")],
             _ => &[("Command Palette...", "Ctrl+Shift+P"), ("Settings", ""), ("About", "")],
         };
         let x = if menu == "gear" {
-            root.left() + 6.0
-        } else {
-            let center = match menu {
-                "File" => 54.0,
-                "Edit" => 94.0,
-                "Selection" => 152.0,
-                "View" => 213.0,
-                "Go" => 253.0,
-                "Run" => 291.0,
-                _ => 331.0,
-            };
-            root.left() + center - 20.0
-        };
+            if self.str_setting("workbench.sideBar.location", "left") == "right" { root.right()-258.0 } else { root.left()+6.0 }
+        } else { self.menu_anchor };
         let y = if menu == "gear" { root.bottom() - 172.0 } else { root.top() + TITLE_H };
         let width = 250.0;
         let height = menus.iter().map(|(label, _)| if *label == "-" { 11.0 } else { 23.0 }).sum::<f32>() + 12.0;
@@ -15208,7 +14424,7 @@ impl VSCodeClone {
                 p.text(rr.right_center() + Vec2::new(-12.0, 0.0), Align2::RIGHT_CENTER, icons::CHEVRON_RIGHT.to_string(), font(10.0), FG_DIM());
                 let sub_item_count: usize = match *label {
                     "Open Recent" => 2 + self.recent_files.len().min(8),
-                    "Preferences" => 8, "Appearance" => 11, "Editor Layout" => 7,
+                    "Preferences" => 8, "Appearance" => 13, "Editor Layout" => 7,
                     "Switch Editor" | "Switch Group" | "Share" | "New Window with Profile" => 1,
                     "New Breakpoint" => 4, _ => 0,
                 };
@@ -15233,7 +14449,7 @@ impl VSCodeClone {
                     out
                 }
                 "Preferences" => ["Settings", "Keyboard Shortcuts", "User Snippets", "-", "Color Theme", "File Icon Theme", "-", "Settings Sync"].iter().map(|s| s.to_string()).collect(),
-                "Appearance" => ["Toggle Full Screen", "Toggle Zen Mode", "-", "Toggle Menu Bar", "Toggle Primary Side Bar", "Toggle Panel", "Toggle Status Bar", "-", "Zoom In", "Zoom Out", "Reset Zoom"].iter().map(|s| s.to_string()).collect(),
+                "Appearance" => ["Customize Layout...", "Toggle Full Screen", "Toggle Zen Mode", "-", "Toggle Menu Bar", "Toggle Primary Side Bar", "Toggle Secondary Side Bar", "Toggle Panel", "Toggle Status Bar", "-", "Zoom In", "Zoom Out", "Reset Zoom"].iter().map(|s| s.to_string()).collect(),
                 "Editor Layout" => ["Split Editor Right", "Split Editor Down", "-", "Single Editor", "Two Columns", "-", "Close Editor Group"].iter().map(|s| s.to_string()).collect(),
                 "Switch Editor" | "Switch Group" => vec!["Editor Group 1".to_string()],
                 "New Breakpoint" => ["Line Breakpoint", "Conditional Breakpoint", "Logpoint", "Function Breakpoint"].iter().map(|s| s.to_string()).collect(),
@@ -15264,6 +14480,12 @@ impl VSCodeClone {
             }
         }
         if let Some(action) = clicked_action {
+            if menu == "..." {
+                self.open_menu = titlebar::MENUS.iter().copied().find(|item| *item == action);
+                self.menu_selected = 0;
+                self.mark_popup_open(ui.ctx());
+                return;
+            }
             match action.as_str() {
                 "Save" => self.save_active(),
                 "Save All" => self.save_all(),
@@ -15372,7 +14594,7 @@ impl VSCodeClone {
                 }
                 "Word Wrap" => { self.word_wrap = !self.word_wrap; self.save_user_settings(); }
                 "Minimap" => { self.minimap_enabled = !self.minimap_enabled; self.save_user_settings(); }
-                "Split Editor" => self.toggle_editor_split(),
+                "Split Editor" => self.split_active_editor(),
                 "Zoom In" => { self.zoom_level = (self.zoom_level + 1).clamp(-4, 8); self.save_user_settings(); }
                 "Zoom Out" => { self.zoom_level = (self.zoom_level - 1).clamp(-4, 8); self.save_user_settings(); }
                 "Reset Zoom" => { self.zoom_level = 0; self.save_user_settings(); }
@@ -15429,17 +14651,19 @@ impl VSCodeClone {
                 "Color Theme" => { self.command_palette = true; self.command_query = ">Preferences: Color Theme".into(); self.command_selected = 0; self.theme_picker = true; }
                 "User Snippets" | "File Icon Theme" | "Settings Sync" | "Copy Link" | "Default" | "Editor Group 1" => { }
                 "Toggle Zen Mode" => self.zen_mode = !self.zen_mode,
-                "Toggle Menu Bar" => { }
+                "Toggle Menu Bar" => self.apply_layout_action(customize::LayoutAction::Menu, ui.ctx()),
+                "Customize Layout..." => self.toggle_layout_picker(ui.ctx()),
+                "Toggle Secondary Side Bar" => self.chat_visible = !self.chat_visible,
                 "Toggle Primary Side Bar" => self.sidebar_visible = !self.sidebar_visible,
-                "Toggle Status Bar" => { }
+                "Toggle Status Bar" => self.apply_layout_action(customize::LayoutAction::Status, ui.ctx()),
                 "Zoom In" => { self.zoom_level += 1; }
                 "Zoom Out" => { self.zoom_level -= 1; }
                 "Reset Zoom" => { self.zoom_level = 0; }
-                "Split Editor Right" => { self.editor_split = true; self.editor_split_horizontal = false; }
-                "Split Editor Down" => { self.editor_split = true; self.editor_split_horizontal = true; }
+                "Split Editor Right" => { self.editor_split_horizontal = false; self.split_active_editor(); }
+                "Split Editor Down" => { self.editor_split_horizontal = true; self.split_active_editor(); }
                 "Single Editor" => self.editor_split = false,
-                "Two Columns" => self.editor_split = true,
-                "Close Editor Group" => self.editor_split = false,
+                "Two Columns" => {self.editor_split_horizontal = false; if !self.editor_split { self.split_active_editor(); }}
+                "Close Editor Group" => self.close_editor_group(),
                 "Reopen Closed Editor" => { if let Some(path) = self.closed_files.pop().filter(|path| path.is_file()) { self.open_file(path); } }
                 "Line Breakpoint" => self.toggle_breakpoint(),
                 "Conditional Breakpoint" | "Logpoint" | "Function Breakpoint" => self.toggle_breakpoint(),
@@ -15781,7 +15005,7 @@ impl VSCodeClone {
             ("Open Containing Folder", "open-containing", "Ctrl+Alt+R", true),
             ("Reveal in Explorer View", "reveal", "", true),
             ("", "sep", "", false),
-            ("Keep Open", "keep-open", "Ctrl+K Enter", false),
+            ("Keep Open", "keep-open", "Ctrl+K Enter", self.tabs.get(tab_index).is_some_and(EditorTab::replaceable)),
             (if pinned { "Unpin" } else { "Pin" }, "pin", "Ctrl+K Shift+Enter", true),
             ("", "sep", "", false),
             ("Split Right", "split-right", "Ctrl+\\", true),
@@ -15819,7 +15043,7 @@ impl VSCodeClone {
         if let Some(action) = action {
             match action {
                 "close" => self.close_tab(tab_index),
-                "pin" => { if let Some(tab) = self.tabs.get_mut(tab_index) { tab.pinned = !tab.pinned; } }
+                "pin" => self.pin_tab(tab_index),
                 "close-others" => { self.active_tab = tab_index.min(self.tabs.len().saturating_sub(1)); self.close_other_tabs(); }
                 "close-right" => { self.active_tab = tab_index.min(self.tabs.len().saturating_sub(1)); self.close_tabs_to_right(); }
                 "close-all" => self.close_all_editors(),
@@ -15839,7 +15063,7 @@ impl VSCodeClone {
                     let mut index = self.tabs.len();
                     while index > 0 {
                         index -= 1;
-                        if !dirty.contains(&index) { self.close_tab(index); }
+                        if !dirty.contains(&index) && !self.tabs[index].pinned { self.close_tab(index); }
                     }
                 }
                 "open-containing" => {
@@ -15854,8 +15078,12 @@ impl VSCodeClone {
                         }
                     }
                 }
-                "split-right" | "split-move" => self.toggle_editor_split(),
-                "keep-open" => {}
+                "split-right" | "split-move" => {
+                    self.select_tab(tab_index);
+                    self.split_active_editor();
+                    if action=="split-move" { self.remove_tab(tab_index); }
+                },
+                "keep-open" => { if let Some(tab) = self.tabs.get_mut(tab_index) { tab.preview = false; } }
                 "reopen-with" | "add-to-chat" | "move-new-window" | "copy-new-window" => {}
                 "reveal" => {
                     if let Some(path) = self.tabs.get(tab_index).and_then(|tab| tab.path.clone()) {
@@ -15961,7 +15189,7 @@ impl VSCodeClone {
 
     fn draw_breakpoint_condition_dialog(&mut self, ui: &mut Ui, root: Rect) {
         let Some((path, line)) = self.breakpoint_condition_edit.clone() else { return; };
-        let t = ui.ctx().animate_bool(ui.id().with("breakpoint-condition-dialog"), true);
+        let t = ui.ctx().animate_bool(ui.scope_id().with("breakpoint-condition-dialog"), true);
         let width = 420.0 * (0.94 + 0.06 * t);
         let height = 145.0 * (0.94 + 0.06 * t);
         let dialog = Rect::from_center_size(root.center(), Vec2::new(width, height));
@@ -16007,7 +15235,7 @@ impl VSCodeClone {
 
     fn draw_rename_dialog(&mut self, ui: &mut Ui, root: Rect) {
         let Some(path) = self.renaming_path.clone() else { return; };
-        let t = ui.ctx().animate_bool(ui.id().with("rename-dialog"), true);
+        let t = ui.ctx().animate_bool(ui.scope_id().with("rename-dialog"), true);
         let rect = Rect::from_center_size(root.center() + Vec2::new(0.0, (1.0 - t) * 8.0), Vec2::new(360.0, 112.0) * (0.96 + 0.04 * t));
         let p = ui.painter().clone();
         p.rect_filled(root, CornerRadius::ZERO, Color32::from_black_alpha((50.0 * t) as u8));
@@ -16038,22 +15266,6 @@ impl VSCodeClone {
             self.renaming_path = None;
         }
         if escape_pressed { self.renaming_path = None; }
-    }
-
-    fn open_save_as_picker(&mut self) {
-        let start = self.workspace.clone();
-        let file_name = self.tabs.get(self.active_tab).map(|tab| tab.title.clone()).unwrap_or_else(|| "untitled".into());
-        if let Some(path) = rfd::FileDialog::new().set_directory(&start).set_file_name(&file_name).save_file() {
-            if let Some(tab) = self.tabs.get_mut(self.active_tab).filter(|tab| !tab.welcome && !tab.settings_ui && !tab.keybindings_ui) {
-                if fs::write(&path, encode_file_text(&tab.content, tab.crlf, tab.encoding)).is_ok() {
-                    tab.saved = tab.content.clone();
-                    tab.title = path.file_name().unwrap_or_default().to_string_lossy().to_string();
-                    tab.modified_time = fs::metadata(&path).and_then(|metadata| metadata.modified()).ok();
-                    tab.path = Some(path);
-                    self.refresh_files();
-                }
-            }
-        }
     }
 
     fn open_file_picker(&mut self) {
@@ -16182,6 +15394,11 @@ impl VSCodeClone {
         }
         if let Some((encoding, reopen)) = chosen {
             if let Some(tab) = self.tabs.get_mut(self.active_tab).filter(|tab| !tab.welcome && !tab.settings_ui && !tab.keybindings_ui) {
+                if reopen && tab.dirty() {
+                    self.encoding_menu_open=false;
+                    self.notify("Save or revert changes before reopening with another encoding.");
+                    return;
+                }
                 if reopen {
                     if let Some(path) = tab.path.clone() {
                         if let Ok(bytes) = fs::read(&path) {
@@ -16190,11 +15407,14 @@ impl VSCodeClone {
                             let normalized = decoded.replace("\r\n", "\n");
                             tab.content = normalized.clone();
                             tab.saved = normalized;
+                            tab.disk_format=(tab.crlf,encoding);
+                            tab.disk_fingerprint=Some(documents::fingerprint(&bytes));
                         }
                     }
                 }
                 tab.encoding = encoding;
             }
+            if !reopen {self.save_active();}
             self.encoding_menu_open = false;
         }
         if ui.input(|i| i.key_pressed(Key::Escape)) { self.encoding_menu_open = false; }
@@ -16548,7 +15768,7 @@ impl VSCodeClone {
     }
 
     fn draw_about_dialog(&mut self, ui: &mut Ui, root: Rect) {
-        let t = ui.ctx().animate_bool(ui.id().with("about-dialog"), self.about_open);
+        let t = ui.ctx().animate_bool(ui.scope_id().with("about-dialog"), self.about_open);
         if t <= 0.01 { return; }
         let rect = Rect::from_center_size(root.center() + Vec2::new(0.0, (1.0 - t) * 8.0), Vec2::new(410.0, 250.0) * (0.96 + 0.04 * t));
         let p = ui.painter().clone();
@@ -16579,7 +15799,7 @@ impl VSCodeClone {
     }
 
     fn draw_trust_dialog(&mut self, ui: &mut Ui, root: Rect) {
-        let t = ui.ctx().animate_bool(ui.id().with("trust-dialog"), self.trust_dialog_open);
+        let t = ui.ctx().animate_bool(ui.scope_id().with("trust-dialog"), self.trust_dialog_open);
         if t <= 0.01 { return; }
         let rect = Rect::from_center_size(root.center() + Vec2::new(0.0, (1.0 - t) * 9.0), Vec2::new(510.0, 205.0) * (0.965 + 0.035 * t));
         let p = ui.painter().clone();
@@ -16605,7 +15825,7 @@ impl VSCodeClone {
     }
 
     fn draw_folder_dialog(&mut self, ui: &mut Ui, root: Rect) {
-        let t = ui.ctx().animate_bool(ui.id().with("folder-dialog"), self.folder_dialog_open);
+        let t = ui.ctx().animate_bool(ui.scope_id().with("folder-dialog"), self.folder_dialog_open);
         if t <= 0.01 { return; }
         let rect = Rect::from_center_size(root.center() + Vec2::new(0.0, (1.0 - t) * 8.0), Vec2::new(500.0, 132.0) * (0.96 + 0.04 * t));
         let p = ui.painter().clone();
@@ -16632,7 +15852,7 @@ impl VSCodeClone {
     }
 
     fn draw_confirm_replace_all(&mut self, ui: &mut Ui, root: Rect) {
-        let t = ui.ctx().animate_bool(ui.id().with("replace-all-dialog"), self.confirm_replace_all);
+        let t = ui.ctx().animate_bool(ui.scope_id().with("replace-all-dialog"), self.confirm_replace_all);
         if t <= 0.01 { return; }
         let rect = Rect::from_center_size(root.center() + Vec2::new(0.0, (1.0 - t) * 8.0), Vec2::new(430.0, 142.0) * (0.965 + 0.035 * t));
         let p = ui.painter().clone();
@@ -16743,35 +15963,6 @@ impl VSCodeClone {
         }
     }
 
-    fn draw_confirm_close(&mut self, ui: &mut Ui, root: Rect) {
-        let Some(index) = self.confirm_close else { return; };
-        let Some(tab) = self.tabs.get(index) else { self.confirm_close = None; return; };
-        let title = tab.title.clone();
-        let rect = Rect::from_center_size(root.center(), Vec2::new(430.0, 145.0));
-        let p = ui.painter().clone();
-        p.rect_filled(root, CornerRadius::ZERO, Color32::from_black_alpha(60));
-        p.rect_filled(rect, CornerRadius::same(5), PANEL_ALT());
-        p.rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
-        p.text(rect.left_top() + Vec2::new(20.0, 26.0), Align2::LEFT_CENTER, format!("Do you want to save the changes you made to {title}?"), bold(12.5), FG());
-        p.text(rect.left_top() + Vec2::new(20.0, 49.0), Align2::LEFT_CENTER, "Your changes will be lost if you don't save them.", font(11.5), FG_DIM());
-        let save_rect = Rect::from_min_size(Pos2::new(rect.right() - 96.0, rect.bottom() - 42.0), Vec2::new(80.0, 28.0));
-        let discard_rect = Rect::from_min_size(Pos2::new(rect.right() - 196.0, rect.bottom() - 42.0), Vec2::new(90.0, 28.0));
-        let cancel_rect = Rect::from_min_size(Pos2::new(rect.right() - 276.0, rect.bottom() - 42.0), Vec2::new(70.0, 28.0));
-        if Self::text_button(ui, save_rect, "Save", "confirm-save", true) || ui.input(|i| i.key_pressed(Key::Enter)) {
-            self.active_tab = index;
-            self.save_active();
-            self.remove_tab(index);
-            self.confirm_close = None;
-        }
-        if Self::text_button(ui, discard_rect, "Don't Save", "confirm-discard", false) {
-            self.remove_tab(index);
-            self.confirm_close = None;
-        }
-        if Self::text_button(ui, cancel_rect, "Cancel", "confirm-cancel", false) || ui.input(|i| i.key_pressed(Key::Escape)) {
-            self.confirm_close = None;
-        }
-    }
-
     fn start_git_sync(&mut self) {
         let workspace = self.workspace.clone();
         std::thread::spawn(move || {
@@ -16782,7 +15973,7 @@ impl VSCodeClone {
     }
 
     fn draw_confirm_git_sync(&mut self, ui: &mut Ui, root: Rect) {
-        let t = ui.ctx().animate_bool(ui.id().with("git-sync-dialog"), self.confirm_git_sync);
+        let t = ui.ctx().animate_bool(ui.scope_id().with("git-sync-dialog"), self.confirm_git_sync);
         if t <= 0.01 { return; }
         let rect = Rect::from_center_size(root.center() + Vec2::new(0.0, (1.0 - t) * 8.0), Vec2::new(430.0, 145.0) * (0.965 + 0.035 * t));
         let p = ui.painter().clone();
@@ -18633,7 +17824,7 @@ impl VSCodeClone {
                 if index == self.command_selected {
                     p.rect_filled(row, CornerRadius::same(3), ACTIVE());
                 }
-                let response = ui.interact(row, ui.id().with(("theme-row", index)), egui::Sense::click());
+                let response = ui.interact(row, ui.scope_id().with(("theme-row", index)), egui::Sense::click());
                 if response.hovered() { p.rect_filled(row, CornerRadius::same(3), HOVER()); }
                 p.text(row.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, *name, font(11.5), if crate::theme::current_theme_name("") == *name { FG_BRIGHT() } else { FG() });
                 if response.clicked() {
@@ -18686,6 +17877,7 @@ impl VSCodeClone {
                 ("View: Close Other Editors", "close-others"),
                 ("View: Close Editors to the Right", "close-right"),
                 ("File: Revert File", "revert"),
+                ("View: Customize Layout...", "customize-layout"),
                 ("View: Toggle Primary Side Bar", "sidebar"),
                 ("View: Toggle Panel", "panel"),
                 ("View: Toggle Chat", "chat"),
@@ -19171,10 +18363,6 @@ impl VSCodeClone {
             if let Some((_, action)) = filtered.get(self.command_selected) { run = Some((*action).to_string()); }
         }
         if let Some(action) = run {
-            if open_to_side {
-                if !self.editor_split { self.toggle_editor_split(); }
-                self.focused_editor_group = 1;
-            }
             if command_mode && !action.starts_with("file:") && !action.starts_with("symbol:") && !action.starts_with("workspace:") && action != "noop" {
                 self.recent_commands.retain(|a| a != &action);
                 self.recent_commands.insert(0, action.clone());
@@ -19195,7 +18383,8 @@ impl VSCodeClone {
             } else if let Some(path) = action.strip_prefix("workspace:") {
                 self.pending_workspace = Some(PathBuf::from(path));
             } else if let Some(path) = action.strip_prefix("file:") {
-                self.open_file(PathBuf::from(path));
+                if open_to_side {self.open_to_side(PathBuf::from(path));}
+                else {self.open_file(PathBuf::from(path));}
             } else if let Some(command) = action.strip_prefix("extension-command:") {
                 if !self.extension_host.execute_command(command) { self.notify(format!("Extension command unavailable: {command}")); }
             } else {
@@ -19209,10 +18398,11 @@ impl VSCodeClone {
                 "copy-line-up" => self.copy_active_line(-1),
                 "move-line-down" => self.move_active_line(1),
                 "move-line-up" => self.move_active_line(-1),
-                "split-editor" => self.toggle_editor_split(),
+                "split-editor" => self.split_active_editor(),
                 "new" => { self.creating_file = true; self.sidebar_visible = true; self.activity = Activity::Explorer; }
                 "open-file" => self.open_file_picker(),
                 "open-folder" => self.open_folder_picker(),
+                "customize-layout" => self.toggle_layout_picker(ui.ctx()),
                 "sidebar" => self.sidebar_visible = !self.sidebar_visible,
                 "panel" => self.panel_visible = !self.panel_visible,
                 "chat" => self.chat_visible = !self.chat_visible,
@@ -19309,17 +18499,17 @@ impl VSCodeClone {
                     self.notify(if self.scroll_locked { "Locked Scrolling Across Editors: Enabled" } else { "Locked Scrolling Across Editors: Disabled" });
                 }
                 "split-editor-down" => {
-                    self.editor_split = true;
+                    self.split_active_editor();
                     self.editor_split_horizontal = true;
                     self.notify("Split Editor Down");
                 }
                 "split-editor-right" => {
-                    self.editor_split = true;
+                    self.split_active_editor();
                     self.editor_split_horizontal = false;
                     self.notify("Split Editor Right");
                 }
                 "toggle-editor-layout" => {
-                    self.editor_split = true;
+                    if !self.editor_split {self.split_active_editor();}
                     self.editor_split_horizontal = !self.editor_split_horizontal;
                     self.notify(if self.editor_split_horizontal { "Editor Group Layout: Horizontal (Top/Bottom)" } else { "Editor Group Layout: Vertical (Side-by-Side)" });
                 }
@@ -19446,7 +18636,7 @@ impl VSCodeClone {
                 "git-unstage-all" => { let _ = crate::quiet_command("git").arg("reset").current_dir(&self.workspace).output(); self.git_status_dirty = true; }
                 "git-stash" => { let _ = crate::quiet_command("git").args(["stash", "push", "-u"]).current_dir(&self.workspace).output(); self.git_status_dirty = true; self.notify("Stashed changes"); }
                 "git-pop-stash" => { let _ = crate::quiet_command("git").args(["stash", "pop"]).current_dir(&self.workspace).output(); self.git_status_dirty = true; self.notify("Popped stash"); }
-                "markdown-preview" => self.preview_visible = !self.preview_visible,
+                "markdown-preview" => self.toggle_markdown_preview(false),
                 "find" => { self.find_visible = true; self.find_needs_focus = true; }
                 "welcome" => {
                     if let Some(index) = self.tabs.iter().position(|tab| tab.welcome) {
@@ -19716,6 +18906,10 @@ fn first_heading(text: &str) -> String {
 }
 
 impl eframe::App for VSCodeClone {
+    fn on_exit(&mut self) {
+        self.save_workspace_state();
+    }
+
     fn ui(&mut self, root_ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         if std::env::var_os("RUST_CODE_FONT_METRICS").is_some() && self.frame_counter == 2 {
             root_ui.ctx().fonts_mut(|f| {
@@ -19748,14 +18942,11 @@ impl eframe::App for VSCodeClone {
             };
             root_ui.ctx().send_viewport_cmd(ViewportCommand::Title(title));
         }
-        let dropped_paths: Vec<PathBuf> = root_ui.ctx().input(|input| input.raw.dropped_files.iter().map(|file| file.path().to_path_buf()).collect());
-        for path in dropped_paths {
-            if path.is_file() { self.open_file(path); }
-        }
         let mut filesystem_changed = false;
         let mut changed_paths: Vec<PathBuf> = Vec::new();
         while let Ok(event) = self.fs_watch_rx.try_recv() {
             if let Ok(event) = event {
+                if matches!(event.kind,notify::EventKind::Access(_)) {continue;}
                 for path in &event.paths {
                     let relative = path.strip_prefix(&self.workspace).unwrap_or(path);
                     if !relative.components().any(|component| matches!(component.as_os_str().to_str(), Some(".git" | "target" | "node_modules"))) {
@@ -19767,18 +18958,15 @@ impl eframe::App for VSCodeClone {
         }
         for path in changed_paths {
             for tab in self.tabs.iter_mut().chain(self.right_tabs.iter_mut()) {
-                if tab.path.as_ref() == Some(&path) && tab.content == tab.saved {
-                    if let Ok(disk) = fs::read_to_string(&path) {
-                        if disk != tab.content {
-                            tab.content = disk.clone();
-                            tab.saved = disk;
-                        }
+                if tab.path.as_ref()==Some(&path) {
+                    if let Ok(modified)=fs::metadata(&path).and_then(|metadata| metadata.modified()) {
+                        tab.refresh_if_clean(modified);
                     }
                 }
             }
         }
         if filesystem_changed { self.refresh_files(); self.git_status_dirty = true; }
-        if self.custom_setting("git.autofetch", true) && self.last_git_fetch.map_or(true, |time| time.elapsed() > std::time::Duration::from_secs(300)) {
+        if self.workspace_trusted && self.custom_setting("git.autofetch", false) && self.last_git_fetch.map_or(true, |time| time.elapsed() > std::time::Duration::from_secs(300)) {
             self.last_git_fetch = Some(std::time::Instant::now());
             let workspace = self.workspace.clone();
             std::thread::spawn(move || {
@@ -19795,15 +18983,16 @@ impl eframe::App for VSCodeClone {
             self.editor_fonts_installed_for = Some(self.editor_font_family.clone());
         }
         if let Some(path) = self.pending_workspace.take() {
+            self.save_workspace_state();
             *self = VSCodeClone::new(path);
-        }
-        for file in ctx.input(|i| i.raw.dropped_files.clone()) {
-            let path = file.path();
-            if path.is_file() { self.open_file(path.to_path_buf()); }
         }
         let focus_right = self.editor_split && self.focused_editor_group == 1;
         if focus_right { self.swap_editor_groups(); }
-        self.handle_keys(ctx);
+        if self.layout_picker.is_some() {
+            self.layout_keys(ctx);
+        } else {
+            if self.confirm_close.is_none() {self.handle_keys(ctx);}
+        }
         self.poll_terminal();
         self.poll_lsp();
         self.poll_debug();
@@ -20244,21 +19433,12 @@ impl eframe::App for VSCodeClone {
         let window_focus_lost = self.window_focused_before && !window_focused;
         let delayed_save = self.auto_save_mode == "afterDelay" && self.last_edit_at.is_some_and(|at| at.elapsed() >= std::time::Duration::from_millis(self.auto_save_delay));
         let focus_save = (self.auto_save_mode == "onFocusChange" && focus_lost) || (self.auto_save_mode == "onWindowChange" && window_focus_lost);
-        if delayed_save || focus_save {
-            for tab in &mut self.tabs {
-                if tab.dirty() {
-                    if let Some(path) = &tab.path {
-                        if fs::write(path, encode_file_text(&tab.content, tab.crlf, tab.encoding)).is_ok() { tab.saved = tab.content.clone(); }
-                    }
-                }
-            }
-            if self.tabs.iter().all(|tab| !tab.dirty()) { self.last_edit_at = None; }
-        }
+        if delayed_save || focus_save {self.save_dirty(true);}
         if self.palette_open_before && !self.command_palette && self.active_tab < self.tabs.len() { self.editor_focus_request = true; }
         self.palette_open_before = self.command_palette;
         self.editor_focused_before = self.editor_focused;
         self.window_focused_before = window_focused;
-        if focus_right { self.swap_editor_groups(); }
+        if self.groups_swapped { self.swap_editor_groups(); }
         self.sync_split_editor_documents();
         self.sync_extension_editor_state();
         if self.last_file_watch.elapsed() > std::time::Duration::from_millis(1500) {

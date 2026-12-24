@@ -7,6 +7,7 @@ use std::collections::VecDeque;
 mod edit;
 mod index;
 mod input;
+mod lines;
 #[cfg(test)]
 mod tests;
 mod view;

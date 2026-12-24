@@ -110,14 +110,11 @@ pub(super) struct Edit {
     bytes: Range<usize>,
     replacement: String,
     // Character selection relative to the start of the change.
-    selection: (usize, usize),
+    pub(super) selection: (usize, usize),
     pair: Option<Pair>,
 }
 
 impl Edit {
-    pub(super) fn set_caret(&mut self, n: usize) {
-        self.selection = (n, n);
-    }
     pub(super) fn plain(bytes: Range<usize>, replacement: String) -> Self {
         let col = replacement.chars().count();
         Self {

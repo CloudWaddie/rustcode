@@ -7,7 +7,7 @@ pub(super) enum Input {
     Cut,
     Enter,
     Delete { forward: bool, word: bool },
-    Tab(bool),
+    Tab,
 }
 
 pub(super) fn clipboard(doc: &Index<'_>, spans: &[Span], empty_line: bool) -> Option<String> {
@@ -41,8 +41,30 @@ pub(super) fn clipboard(doc: &Index<'_>, spans: &[Span], empty_line: bool) -> Op
     )
 }
 
+fn paste_line(doc: &Index<'_>, at: usize, text: &str) -> Edit {
+    let start = doc.start(doc.line(at));
+    let mut insertion = Edit::plain(doc.bytes((start, start)), text.to_owned());
+    let next = text.chars().count() + at - start;
+    insertion.selection = (next, next);
+    insertion
+}
+
+fn cut_line(doc: &Index<'_>, at: usize) -> Edit {
+    let line = doc.line(at);
+    let range = if line < doc.last() {
+        (doc.start(line), doc.start(line + 1))
+    } else {
+        (doc.start(line).saturating_sub(1), doc.len)
+    };
+    Edit::plain(doc.bytes(range), String::new())
+}
+
 fn distribute<'a>(text: &'a str, spans: &[Span]) -> Option<Vec<&'a str>> {
-    let lines = text.split('\n').collect::<Vec<_>>();
+    let lines = if text.ends_with('\n') && text.matches('\n').count() == spans.len() {
+        text.split_inclusive('\n').collect::<Vec<_>>()
+    } else {
+        text.split('\n').collect::<Vec<_>>()
+    };
     if spans.len() != lines.len() {
         return None;
     }
@@ -98,19 +120,19 @@ impl VSCodeClone {
                     }
                     .unwrap_or_else(|| Edit::plain(bytes, text.clone()))
                 }
+                Input::Paste(text)
+                    if spans.len() == 1
+                        && a == b
+                        && self.line_clipboard.as_ref() == Some(text)
+                        && empty_line =>
+                {
+                    paste_line(&doc, a, text)
+                }
                 Input::Paste(text) => {
                     let insert = pieces.as_ref().map_or(text.as_str(), |parts| parts[i]);
                     Edit::plain(bytes, insert.into())
                 }
-                Input::Cut if whole_lines => {
-                    let line = doc.line(a);
-                    let range = if line < doc.last() {
-                        (doc.start(line), doc.start(line + 1))
-                    } else {
-                        (doc.start(line).saturating_sub(1), doc.len)
-                    };
-                    Edit::plain(doc.bytes(range), String::new())
-                }
+                Input::Cut if whole_lines => cut_line(&doc, a),
                 Input::Cut => Edit::plain(bytes, String::new()),
                 Input::Enter => {
                     plan(Action::Enter).unwrap_or_else(|| Edit::plain(bytes, "\n".into()))
@@ -132,27 +154,9 @@ impl VSCodeClone {
                         Edit::plain(doc.bytes(span), String::new())
                     })
                 }
-                Input::Tab(false) => {
+                Input::Tab => {
                     let col = doc.visual_column(a, tab_width);
                     Edit::plain(bytes, indentation::tab_string(tab_width, spaces, col))
-                }
-                Input::Tab(true) => {
-                    let line = doc.line(a);
-                    let start = doc.start(line);
-                    let spaces = doc
-                        .row(line)
-                        .chars()
-                        .take(tab_width)
-                        .take_while(|c| *c == ' ')
-                        .count();
-                    let chars = if doc.row(line).starts_with('\t') {
-                        1
-                    } else {
-                        spaces
-                    };
-                    let mut edit = Edit::plain(doc.bytes((start, start + chars)), String::new());
-                    edit.set_caret(a.saturating_sub(start + chars));
-                    edit
                 }
             };
             edits.push(edit);
@@ -169,7 +173,6 @@ impl VSCodeClone {
         self.lsp_signature_text = None;
         self.ghost_text = None;
         self.snippet_tabstops.clear();
-        self.clipboard_line_mode = false;
         self.suggest.close();
     }
 }
@@ -182,6 +185,26 @@ mod tests {
         let cursors = [(8, 8), (2, 2), (5, 5)];
         assert_eq!(distribute("1\n2\n3", &cursors), Some(vec!["3", "1", "2"]));
         assert_eq!(distribute("1\n2", &cursors), None);
+    }
+    #[test]
+    fn empty_selection_cut_and_paste_preserve_line_endings_and_scalar_column() {
+        let mut text = "λx\n🙂文".to_owned();
+        let mut pairs = typing::Pairs::default();
+        let doc = Index::new(&text);
+        assert!(clipboard(&doc, &[(5, 5)], false).is_none());
+        let copied = clipboard(&doc, &[(5, 5)], true).unwrap();
+        let cut = cut_line(&doc, 5);
+        assert_eq!(
+            typing::apply_many(&mut text, vec![cut], &mut pairs),
+            [(2, 2)]
+        );
+        assert_eq!(text, "λx");
+        let paste = paste_line(&Index::new(&text), 1, &copied);
+        assert_eq!(
+            typing::apply_many(&mut text, vec![paste], &mut pairs),
+            [(4, 4)]
+        );
+        assert_eq!(text, "🙂文\nλx");
     }
     #[test]
     fn line_copy_deduplicates_same_line_carets() {

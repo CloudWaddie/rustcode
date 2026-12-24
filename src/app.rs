@@ -1899,7 +1899,7 @@ pub struct VSCodeClone {
     select_all_pending: bool,
     smart_home_pending: bool,
     smart_home_target: usize,
-    clipboard_line_mode: bool,
+    line_clipboard: Option<String>,
     select_line_pending: bool,
     select_line_target: Option<usize>,
     expand_selection_pending: bool,
@@ -2408,7 +2408,7 @@ impl VSCodeClone {
             select_all_pending: false,
             smart_home_pending: false,
             smart_home_target: 0,
-            clipboard_line_mode: false,
+            line_clipboard: None,
             select_line_pending: false,
             select_line_target: None,
             expand_selection_pending: false,
@@ -3668,42 +3668,11 @@ impl VSCodeClone {
         }
     }
 
-    fn editor_copy_selection(&mut self, cut: bool) {
-        if let Some(text)=self.copy_selections(cut) {
-            if let Ok(mut clipboard)=arboard::Clipboard::new(){let _=clipboard.set_text(text);}
-            return;
-        }
-        if self.editor_selection_len == 0 { return; }
-        let Some(tab) = self.tabs.get_mut(self.active_tab) else { return; };
-        let byte_at = |chars: usize| tab.content.char_indices().nth(chars).map(|(index, _)| index).unwrap_or(tab.content.len());
-        let (start, end) = (byte_at(self.editor_selection_start), byte_at(self.editor_selection_end));
-        if start >= end || end > tab.content.len() { return; }
-        let selected = tab.content[start..end].to_string();
-        if let Ok(mut clipboard) = arboard::Clipboard::new() { let _ = clipboard.set_text(selected); }
-        self.clipboard_line_mode = false;
-        if cut {
-            tab.content.replace_range(start..end, "");
-            tab.cursor_line = tab.content[..start].matches('\n').count();
-            tab.cursor_col = tab.content[..start].rsplit('\n').next().map(|text| text.chars().count()).unwrap_or(0);
-        }
-    }
-
     fn editor_paste(&mut self) {
-        let Ok(mut clipboard) = arboard::Clipboard::new() else { return; };
-        let Ok(text) = clipboard.get_text() else { return; };
-        if self.tabs.get(self.active_tab).is_some_and(|t|t.multi.active()){self.paste_selections(text);return;}
-        let Some(tab) = self.tabs.get_mut(self.active_tab) else { return; };
-        if tab.read_only { return; }
-        let byte_at = |chars: usize| tab.content.char_indices().nth(chars).map(|(index, _)| index).unwrap_or(tab.content.len());
-        let (mut start, mut end) = if self.editor_selection_len > 0 { (byte_at(self.editor_selection_start), byte_at(self.editor_selection_end)) } else {
-            let cursor = byte_index_at(&tab.content, tab.cursor_line, tab.cursor_col);
-            (cursor, cursor)
-        };
-        if start > end { std::mem::swap(&mut start, &mut end); }
-        tab.content.replace_range(start..end, &text);
-        let cursor = start + text.len();
-        tab.cursor_line = tab.content[..cursor].matches('\n').count();
-        tab.cursor_col = tab.content[..cursor].rsplit('\n').next().map(|text| text.chars().count()).unwrap_or(0);
+        if let Ok(mut clipboard) = arboard::Clipboard::new()
+            && let Ok(text) = clipboard.get_text() {
+            self.paste_selections(text);
+        }
     }
 
     fn fold_all_regions(&mut self) {
@@ -3792,75 +3761,6 @@ impl VSCodeClone {
         (start < end && end <= tab.content.len()).then(|| tab.content[start..end].to_string())
     }
 
-    fn copy_active_line_to_clipboard(&mut self, cut: bool) {
-        let Some(tab) = self.tabs.get_mut(self.active_tab) else { return; };
-        if tab.welcome || tab.settings_ui || tab.keybindings_ui || tab.read_only { return; }
-        let Some((start, end, _)) = Self::active_line_range(&tab.content, tab.cursor_line) else { return; };
-        if start >= end || end > tab.content.len() { return; }
-        let text = tab.content[start..end].to_string();
-        if let Ok(mut clipboard) = arboard::Clipboard::new() { let _ = clipboard.set_text(text); }
-        self.clipboard_line_mode = true;
-        if cut {
-            tab.content.replace_range(start..end, "");
-            tab.cursor_line = tab.cursor_line.min(tab.content.lines().count().saturating_sub(1));
-            tab.cursor_col = 0;
-        }
-    }
-
-    fn insert_line_relative(&mut self, below: bool) {
-        let Some(tab) = self.tabs.get_mut(self.active_tab) else { return; };
-        if tab.welcome || tab.settings_ui || tab.keybindings_ui || tab.read_only { return; }
-        let Some((start, end, line)) = Self::active_line_range(&tab.content, tab.cursor_line) else { return; };
-        let indent: String = line.chars().take_while(|ch| matches!(ch,' '|'\t')).collect();
-        if below {
-            let insert_at = end.saturating_sub(usize::from(end > start && tab.content.as_bytes().get(end.saturating_sub(1)) == Some(&b'\n')));
-            tab.content.insert_str(insert_at, &format!("\n{indent}"));
-            tab.cursor_line += 1;
-        } else {
-            tab.content.insert_str(start, &format!("{indent}\n"));
-        }
-        tab.cursor_col = indent.chars().count();
-    }
-
-    fn delete_active_line(&mut self) {
-        let Some(tab) = self.tabs.get_mut(self.active_tab) else { return; };
-        if tab.welcome { return; }
-        if let Some((start, end, _)) = Self::active_line_range(&tab.content, tab.cursor_line) {
-            tab.content.replace_range(start..end, "");
-            let max = tab.content.lines().count().saturating_sub(1);
-            tab.cursor_line = tab.cursor_line.min(max);
-            tab.cursor_col = 0;
-        }
-    }
-
-    fn copy_active_line(&mut self, direction: i32) {
-        let Some(tab) = self.tabs.get(self.active_tab) else { return; };
-        let line_index = tab.cursor_line;
-        let Some((_, _, line)) = Self::active_line_range(&tab.content, line_index) else { return; };
-        let insertion = line + "\n";
-        let Some(tab) = self.tabs.get_mut(self.active_tab) else { return; };
-        if tab.welcome { return; }
-        if let Some((start, end, _)) = Self::active_line_range(&tab.content, line_index) {
-            let at = if direction > 0 { end } else { start };
-            tab.content.insert_str(at, &insertion);
-            if direction < 0 { tab.cursor_line += 1; }
-        }
-    }
-
-    fn move_active_line(&mut self, direction: i32) {
-        let Some(tab) = self.tabs.get_mut(self.active_tab) else { return; };
-        if tab.welcome { return; }
-        let mut lines: Vec<String> = tab.content.split_inclusive('\n').map(str::to_string).collect();
-        if lines.is_empty() { return; }
-        let line = tab.cursor_line.min(lines.len() - 1);
-        let target = line as i32 + direction;
-        if target < 0 || target as usize >= lines.len() { return; }
-        lines.swap(line, target as usize);
-        tab.content = lines.concat();
-        tab.cursor_line = target as usize;
-    }
-
-
     fn custom_setting(&self, id: &str, default: bool) -> bool {
         self.language_setting(id).and_then(serde_json::Value::as_bool).or_else(||self.custom_settings.get(id).copied()).unwrap_or(default)
     }
@@ -3932,38 +3832,19 @@ impl VSCodeClone {
                 if let egui::Event::Key { key: Key::Tab, pressed: true, repeat: false, modifiers, .. } = event {
                     if modifiers.ctrl || modifiers.alt || modifiers.command { continue; }
                     let Some(tab)=self.tabs.get(self.active_tab).filter(|t|t.editable()) else {break;};
-                    if modifiers.shift || self.editor_selection_len > 0 {
+                    let (first,last)=(self.editor_selection_start,self.editor_selection_end);
+                    let multiline=first!=last && line_col_at_char(&tab.content,first).0!=line_col_at_char(&tab.content,last).0;
+                    if modifiers.shift || multiline {
                         self.indent_selection_lines(!modifiers.shift);
                         ctx.input_mut(|input| {input.events.remove(event_index);});
                     } else {
-                        let line=tab.content.split('\n').nth(tab.cursor_line).unwrap_or("");
-                        let column=indentation::column(line,tab.cursor_col,tab_size);
+                        let (line,col)=if first!=last {line_col_at_char(&tab.content,first)}else{(tab.cursor_line,tab.cursor_col)};
+                        let line=tab.content.split('\n').nth(line).unwrap_or("");
+                        let column=indentation::column(line,col,tab_size);
                         let text=indentation::tab_string(tab_size,insert_spaces,column);
                         ctx.input_mut(|input|input.events[event_index]=egui::Event::Text(text));
                     }
                     break;
-                }
-            }
-        }
-        if self.editor_focused && !self.command_palette && self.clipboard_line_mode {
-            let events = ctx.input(|i| i.events.clone());
-            for (event_index, event) in events.iter().enumerate() {
-                if let egui::Event::Paste(text) = event {
-                    if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-                        if !tab.read_only && !tab.welcome && !tab.settings_ui && !tab.keybindings_ui {
-                            if let Some((start, _, _)) = Self::active_line_range(&tab.content, tab.cursor_line) {
-                                let mut insert = text.clone();
-                                if !insert.ends_with('\n') { insert.push('\n'); }
-                                tab.content.insert_str(start, &insert);
-                                tab.cursor_col = 0;
-                                self.clipboard_line_mode = false;
-                                ctx.input_mut(|input| {
-                                    if input.events.get(event_index).is_some() { input.events[event_index] = egui::Event::Paste(String::new()); }
-                                });
-                                break;
-                            }
-                        }
-                    }
                 }
             }
         }
@@ -4051,7 +3932,6 @@ impl VSCodeClone {
         let mut block_comment = false;
         let mut insert_line_below = false;
         let mut insert_line_above = false;
-        let mut copy_empty_selection: Option<bool> = None;
         let mut reopen_closed = false;
         let mut trim_whitespace = false;
         let mut markdown_preview = false;
@@ -4098,8 +3978,6 @@ impl VSCodeClone {
                         }
                     }
                     else if modifiers.ctrl && !modifiers.shift && *key == Key::Backslash { split_editor = true; }
-                    if modifiers.ctrl && !modifiers.shift && *key == Key::C && self.editor_focused && !self.terminal_focused && self.editor_selection_len == 0 { copy_empty_selection = Some(false); }
-                    if modifiers.ctrl && !modifiers.shift && *key == Key::X && self.editor_focused && !self.terminal_focused && self.editor_selection_len == 0 { copy_empty_selection = Some(true); }
                     if (modifiers.command && *key == Key::Q && !modifiers.alt && !modifiers.shift) || (modifiers.ctrl && modifiers.shift && *key == Key::W) {
                         ctx.send_viewport_cmd(ViewportCommand::Close);
                     }
@@ -4280,8 +4158,8 @@ impl VSCodeClone {
                 "editor.action.jumpToBracket" => jump_bracket = true,
                 "editor.action.triggerSuggest" => { self.suggest.trigger(); }
                 "editor.action.selectAll" => self.select_all_pending = true,
-                "editor.action.clipboardCopyAction" => self.editor_copy_selection(false),
-                "editor.action.clipboardCutAction" => self.editor_copy_selection(true),
+                "editor.action.clipboardCopyAction" => self.copy_editor_text(ctx,false),
+                "editor.action.clipboardCutAction" => self.copy_editor_text(ctx,true),
                 "editor.action.clipboardPasteAction" => self.editor_paste(),
                 "undo" | "redo" => self.step_history(command=="redo"),
                 "editor.action.showHover" => keyboard_hover=true,
@@ -4379,7 +4257,7 @@ impl VSCodeClone {
                 },
             }
         }
-        if select_line { self.select_line_pending = true; }
+        if select_line { self.select_current_lines(); }
         if expand_selection { self.expand_selection_pending = true; }
         if shrink_selection { self.shrink_selection_pending = true; }
         if clear_cursors && self.editor_focused {
@@ -4469,7 +4347,6 @@ impl VSCodeClone {
         if delete_line { self.delete_active_line(); }
         if insert_line_below { self.insert_line_relative(true); }
         if insert_line_above { self.insert_line_relative(false); }
-        if let Some(cut) = copy_empty_selection { self.copy_active_line_to_clipboard(cut); }
         if indent_line { self.indent_selection_lines(true); }
         if outdent_line { self.indent_selection_lines(false); }
         if let Some(direction) = copy_line { self.copy_active_line(direction); }
@@ -4489,6 +4366,9 @@ impl VSCodeClone {
             ctx.send_viewport_cmd(ViewportCommand::Fullscreen(enabled));
         }
         if let Some(direction) = move_line { self.move_active_line(direction); }
+        if self.editor_focused && (move_line.is_some() || insert_line_above || insert_line_below || select_line) {
+            ctx.input_mut(|i|i.events.retain(|e|!matches!(e,egui::Event::Key{key:Key::Enter|Key::ArrowUp|Key::ArrowDown|Key::L,pressed:true,..})));
+        }
         if settings { self.open_settings(); }
         if go_line {self.show_picker(":");}
         if let Some(index) = tab_number {
@@ -8301,14 +8181,15 @@ impl VSCodeClone {
                     self.expand_selection_pending = false;
                     self.shrink_selection_pending = false;
                 }
-                if self.select_line_pending {
+                if focused_group && self.select_line_pending {
+                    tab.multi.clear();
                     let line_count = tab.content.lines().count();
                     let target_line = self.select_line_target.take().unwrap_or(tab.cursor_line);
                     if target_line < line_count {
                         tab.cursor_line = target_line;
                         tab.cursor_col = 0;
                         let line_start: usize = tab.content.lines().take(target_line).map(|line| line.chars().count() + 1).sum();
-                        let line_len = tab.content.lines().nth(target_line).map(|line| line.chars().count() + 1).unwrap_or(0);
+                        let line_len = tab.content.split_inclusive('\n').nth(target_line).map(|s|s.chars().count()).unwrap_or(0);
                         let range = egui::text::CCursorRange::two(egui::text::CCursor::new(line_start), egui::text::CCursor::new(line_start + line_len));
                         let mut state = output.state.clone();
                         state.cursor.set_char_range(Some(range));

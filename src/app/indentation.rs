@@ -88,7 +88,7 @@ fn convert(line: &str, size: usize, spaces: bool) -> String {
     out
 }
 
-fn move_indent(line: &str, size: usize, spaces: bool, indent: bool) -> String {
+pub(super) fn move_indent(line: &str, size: usize, spaces: bool, indent: bool) -> String {
     let rest = line.trim_start_matches([' ', '\t']);
     let initial = &line[..line.len() - rest.len()];
     let width = column(initial, usize::MAX, size);
@@ -142,57 +142,6 @@ impl VSCodeClone {
         tab.indent_override = Some((size, to_spaces));
         if tab.dirty() {
             tab.preview = false;
-        }
-    }
-
-    pub(super) fn indent_selection_lines(&mut self, indent: bool) {
-        let (size, spaces) = self.indentation();
-        let Some(tab) = self.tabs.get_mut(self.active_tab).filter(|t| t.editable()) else {
-            return;
-        };
-        let selected = self.editor_selection_len > 0;
-        let line = tab.cursor_line;
-        let (first, last) = if selected {
-            (
-                line_col_at_char(&tab.content, self.editor_selection_start).0,
-                line_col_at_char(&tab.content, self.editor_selection_end.saturating_sub(1)).0,
-            )
-        } else {
-            (line, line)
-        };
-        let mut next = String::with_capacity(tab.content.len() + size);
-        let mut selection = (self.editor_selection_start, self.editor_selection_end);
-        let mut start = 0;
-        for (i, old) in tab.content.split('\n').enumerate() {
-            if i > 0 {
-                next.push('\n');
-            }
-            if !(first..=last).contains(&i) || (first != last && old.is_empty()) {
-                next.push_str(old);
-            } else {
-                let new = move_indent(old, size, spaces, indent);
-                // Only ASCII indentation changes, so byte and character deltas agree.
-                let delta = new.len() as isize - old.len() as isize;
-                if selected && i == first && selection.0 > start {
-                    selection.0 = selection.0.saturating_add_signed(delta).max(start);
-                }
-                selection.1 = selection.1.saturating_add_signed(delta);
-                if i == line {
-                    tab.cursor_col = tab.cursor_col.saturating_add_signed(delta);
-                }
-                next.push_str(&new);
-            }
-            start += old.chars().count() + 1;
-        }
-        if tab.content != next {
-            tab.content = next;
-            tab.preview = false;
-            if selected {
-                tab.selection_request = Some(selection);
-            } else {
-                tab.restore_position = true;
-            }
-            self.last_edit_at = Some(std::time::Instant::now());
         }
     }
 

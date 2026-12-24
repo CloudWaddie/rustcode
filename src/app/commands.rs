@@ -846,7 +846,7 @@ impl VSCodeClone {
                 self.minimap_enabled = !self.minimap_enabled;
                 self.save_user_settings();
             }
-            "select-line" => self.select_line_pending = true,
+            "select-line" => self.select_current_lines(),
             "next-occurrence" => self.pick_occurrence(multicursor::Pick::Next),
             "previous-occurrence" => self.pick_occurrence(multicursor::Pick::Previous),
             "skip-occurrence" => self.pick_occurrence(multicursor::Pick::Skip),

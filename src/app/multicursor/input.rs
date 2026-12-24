@@ -16,6 +16,15 @@ fn navigate(
         m.ctrl
     };
     let control = m.ctrl || m.command;
+    let head = if m.shift {
+        head
+    } else if key == Key::ArrowUp {
+        anchor.min(head)
+    } else if key == Key::ArrowDown {
+        anchor.max(head)
+    } else {
+        head
+    };
     let next = match key {
         Key::ArrowLeft | Key::ArrowRight => {
             let right = key == Key::ArrowRight;
@@ -56,7 +65,16 @@ impl VSCodeClone {
             std::mem::take(&mut tab.multi.goals)
         } else {
             all.iter()
-                .map(|span| doc.visual_column(span.1, tab_width))
+                .map(|&(anchor, head)| {
+                    let at = if m.shift {
+                        head
+                    } else if key == Key::ArrowUp {
+                        anchor.min(head)
+                    } else {
+                        anchor.max(head)
+                    };
+                    doc.visual_column(at, tab_width)
+                })
                 .collect()
         };
         let next = all
@@ -71,22 +89,26 @@ impl VSCodeClone {
         }
         tab.set_spans(next, false);
     }
-    pub(in crate::app) fn copy_selections(&mut self, cut: bool) -> Option<String> {
-        let tab = self.tabs.get(self.active_tab)?;
-        if !tab.multi.active() {
-            return None;
+    pub(in crate::app) fn copy_editor_text(&mut self, ctx: &egui::Context, cut: bool) {
+        let Some(tab) = self.tabs.get(self.active_tab) else {
+            return;
         };
         let spans = tab.selections(self.editor_selection_start, self.editor_selection_end);
-        let text = edit::clipboard(
+        let Some(text) = edit::clipboard(
             &Index::new(&tab.content),
             &spans,
             self.custom_setting("editor.emptySelectionClipboard", true),
-        )?;
-        if cut {
+        ) else {
+            return;
+        };
+        // Only a line copied from an empty selection gets paste-above
+        // behavior. An ordinary external clipboard ending in LF stays literal.
+        self.line_clipboard = (spans.len() == 1 && spans[0].0 == spans[0].1).then(|| text.clone());
+        ctx.copy_text(text);
+        if cut && tab.editable() {
             self.edit_selections(Input::Cut);
         }
-        self.clipboard_line_mode = false;
-        Some(text)
+        self.editor_focus_request = true;
     }
 
     pub(in crate::app) fn paste_selections(&mut self, text: String) {
@@ -108,6 +130,25 @@ impl VSCodeClone {
             let ctrl = m.ctrl || m.command;
             if ctrl && !m.alt {
                 match *key {
+                    Key::C | Key::X if !m.shift => {
+                        self.copy_editor_text(ctx, *key == Key::X);
+                        return true;
+                    }
+                    Key::ArrowUp | Key::ArrowDown if cfg!(target_os = "linux") && m.shift => {
+                        self.add_cursor_direction(if *key == Key::ArrowUp { -1 } else { 1 });
+                        return true;
+                    }
+                    Key::ArrowUp | Key::ArrowDown if !m.shift && !cfg!(target_os = "macos") => {
+                        let offset = &mut self.tabs[self.active_tab].viewport.offset.y;
+                        *offset = (*offset
+                            + if *key == Key::ArrowUp {
+                                -editor_line_height()
+                            } else {
+                                editor_line_height()
+                            })
+                        .max(0.);
+                        return true;
+                    }
                     Key::D if !m.shift => {
                         self.pick_occurrence(Pick::Next);
                         return true;
@@ -168,10 +209,11 @@ impl VSCodeClone {
                     forward: *key == Key::Delete,
                     word: ctrl,
                 }),
-                Key::Tab if !m.alt && !ctrl => self.edit_selections(Input::Tab(m.shift)),
-                Key::C | Key::X if ctrl && !m.alt && !m.shift => {
-                    if let Some(text) = self.copy_selections(*key == Key::X) {
-                        ctx.copy_text(text);
+                Key::Tab if !m.alt && !ctrl => {
+                    if m.shift {
+                        self.indent_selection_lines(false);
+                    } else {
+                        self.edit_selections(Input::Tab);
                     }
                 }
                 Key::V if ctrl && !m.alt && !m.shift => {
@@ -185,15 +227,14 @@ impl VSCodeClone {
             }
             return true;
         }
-        if !active {
-            return false;
-        }
         match e {
             egui::Event::Copy | egui::Event::Cut => {
-                if let Some(text) = self.copy_selections(matches!(e, egui::Event::Cut)) {
-                    ctx.copy_text(text);
-                }
+                self.copy_editor_text(ctx, matches!(e, egui::Event::Cut))
             }
+            egui::Event::Paste(t) if self.line_clipboard.as_ref() == Some(t) => {
+                self.paste_selections(t.clone())
+            }
+            _ if !active => return false,
             egui::Event::Text(t) if !t.is_empty() => self.edit_selections(Input::Type(t.clone())),
             egui::Event::Paste(t) => self.paste_selections(t.clone()),
             _ => return false,
@@ -206,13 +247,20 @@ impl VSCodeClone {
             || self.command_palette
             || self.terminal_focused
             || self.inline_chat_open
-            || self.suggest.visible()
         {
             return;
         }
         let mut events = ctx.input_mut(|i| std::mem::take(&mut i.events));
         let mut handled = false;
         events.retain(|e| {
+            if self.suggest.visible()
+                && !matches!(
+                    e,
+                    egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_)
+                )
+            {
+                return true;
+            }
             if self.multi_event(ctx, e) {
                 handled = true;
                 false

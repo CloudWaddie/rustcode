@@ -438,8 +438,8 @@ impl VSCodeClone {
             "commands" => self.show_picker(">"),
             "occurrences" => self.pick_occurrence(multicursor::Pick::All),
             "refactor" | "source" => self.request_code_actions(),
-            "cut" => self.editor_copy_selection(true),
-            "copy" => self.editor_copy_selection(false),
+            "cut" => self.copy_editor_text(ui.ctx(), true),
+            "copy" => self.copy_editor_text(ui.ctx(), false),
             "paste" => self.editor_paste(),
             "inline" => {
                 self.inline_chat_open = true;

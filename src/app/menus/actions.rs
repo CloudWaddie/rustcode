@@ -108,9 +108,9 @@ impl VSCodeClone {
             "duplicate-selection" => self.duplicate_selection_or_line(),
             "next-occurrence" | "previous-occurrence" | "select-occurrences" => {
                 self.pick_occurrence(match id {
-                    "next-occurrence"=>multicursor::Pick::Next,
-                    "previous-occurrence"=>multicursor::Pick::Previous,
-                    _=>multicursor::Pick::All
+                    "next-occurrence" => multicursor::Pick::Next,
+                    "previous-occurrence" => multicursor::Pick::Previous,
+                    _ => multicursor::Pick::All,
                 });
                 self.editor_focus_request = true;
             }
@@ -136,7 +136,7 @@ impl VSCodeClone {
                     "output" => 1,
                     _ => 2,
                 };
-                self.focus_panel(ui.ctx(),tab);
+                self.focus_panel(ui.ctx(), tab);
             }
             "menu-bar" => self.apply_layout_action(customize::LayoutAction::Menu, ui.ctx()),
             "move-sidebar" => {
@@ -347,53 +347,6 @@ impl VSCodeClone {
         } else {
             self.notify("No changes in this file.");
         }
-    }
-    fn copy_editor_text(&mut self, ctx: &egui::Context, cut: bool) {
-        let Some(tab) = self.tabs.get_mut(self.active_tab) else {
-            return;
-        };
-        let line_mode = self.editor_selection_len == 0;
-        let mut start;
-        let end;
-        let mut value;
-        if line_mode {
-            start = byte_index_at(&tab.content, tab.cursor_line, 0);
-            end = tab.content[start..]
-                .find('\n')
-                .map(|i| start + i + 1)
-                .unwrap_or(tab.content.len());
-            value = tab.content[start..end].to_owned();
-            if !value.ends_with('\n') {
-                value.push('\n');
-                if start != 0 {
-                    start -= 1;
-                }
-            }
-        } else {
-            let byte = |i| {
-                tab.content
-                    .char_indices()
-                    .nth(i)
-                    .map(|(at, _)| at)
-                    .unwrap_or(tab.content.len())
-            };
-            start = byte(self.editor_selection_start);
-            end = byte(self.editor_selection_end);
-            if start >= end {
-                return;
-            }
-            value = tab.content[start..end].to_string();
-        }
-        ctx.copy_text(value);
-        self.clipboard_line_mode = line_mode;
-        if cut && tab.editable() {
-            let n = tab.content[..start].chars().count();
-            tab.content.replace_range(start..end, "");
-            tab.selection_request = Some((n, n));
-            tab.finish_edit();
-            tab.preview = false;
-        }
-        self.editor_focus_request = true;
     }
     fn open_tasks_config(&mut self, default_build: bool) {
         let dir = self.workspace.join(".vscode");

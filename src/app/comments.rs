@@ -3,7 +3,7 @@
 //! the post-command selection is correct even for non-ASCII source text.
 use super::*;
 
-fn block_markers(ext: &str) -> Option<(&'static str, &'static str)> {
+pub(super) fn block_markers(ext: &str) -> Option<(&'static str, &'static str)> {
     match ext {
         "html" | "htm" | "xml" | "svg" | "md" | "markdown" | "vue" | "svelte" => {
             Some(("<!--", "-->"))
@@ -28,13 +28,14 @@ fn line_marker(ext: &str) -> Option<&'static str> {
     }
 }
 
-fn line_edit(
+pub(super) fn line_edit(
     source: &str,
     range: (usize, usize),
     ext: &str,
     mode: Option<bool>,
     spaces: bool,
     ignore_empty: bool,
+    tab_size: usize,
 ) -> Option<(String, (usize, usize))> {
     let (start, end) = range;
     let first = line_col_at_char(source, start).0;
@@ -51,8 +52,9 @@ fn line_edit(
     let column = selected
         .iter()
         .filter(|s| eligible(s))
-        .map(|s| indent(s))
+        .map(|s| indentation::column(&s[..indent(s)], usize::MAX, tab_size))
         .min()?;
+    let column = column - column % tab_size;
     let wrapped = |line: &str| {
         line.trim()
             .strip_prefix(open)
@@ -69,7 +71,24 @@ fn line_edit(
         }
         let len = line.chars().count();
         if (first..=last).contains(&i) && eligible(line) && (add || wrapped(line)) {
-            let col = if add { column } else { indent(line) };
+            let col = if add {
+                let mut width = 0;
+                line.chars()
+                    .take_while(|ch| {
+                        if width >= column {
+                            return false;
+                        }
+                        width += if *ch == '\t' {
+                            tab_size - width % tab_size
+                        } else {
+                            1
+                        };
+                        true
+                    })
+                    .count()
+            } else {
+                indent(line)
+            };
             let (head, text) = line.split_at(col);
             let before = out.len();
             out.push_str(head);
@@ -165,6 +184,19 @@ impl VSCodeClone {
         self.comment(true, None);
     }
     fn comment(&mut self, block: bool, mode: Option<bool>) {
+        if self
+            .tabs
+            .get(self.active_tab)
+            .is_some_and(|tab| tab.multi.active())
+        {
+            if block {
+                self.block_selections();
+            } else {
+                self.comment_selections(mode);
+            }
+            return;
+        }
+        let (tab_size, _) = self.indentation();
         let spaces = self.custom_setting("editor.comments.insertSpace", true);
         let ignore = self.custom_setting("editor.comments.ignoreEmptyLines", true);
         let Some(tab) = self.tabs.get_mut(self.active_tab).filter(|t| t.editable()) else {
@@ -180,7 +212,7 @@ impl VSCodeClone {
         let edit = if block {
             block_edit(&tab.content, range, &ext, spaces)
         } else {
-            line_edit(&tab.content, range, &ext, mode, spaces, ignore)
+            line_edit(&tab.content, range, &ext, mode, spaces, ignore, tab_size)
         };
         if let Some((new, selection)) = edit {
             tab.content = new;
@@ -197,26 +229,41 @@ mod tests {
     #[test]
     fn multiline_comment_uses_common_indent() {
         let text = "  é\n    x\n\nnext";
-        let (new, sel) = line_edit(text, (0, 11), "rs", None, true, true).unwrap();
+        let (new, sel) = line_edit(text, (0, 11), "rs", None, true, true, 2).unwrap();
         assert_eq!(new, "  // é\n  //   x\n\nnext");
         assert_eq!(
-            line_edit(&new, sel, "rs", None, true, true).unwrap(),
+            line_edit(&new, sel, "rs", None, true, true, 2).unwrap(),
             (text.to_owned(), (0, 11))
+        );
+    }
+    #[test]
+    fn comment_alignment_respects_visual_tab_stops() {
+        assert_eq!(
+            line_edit("  a", (2, 3), "rs", None, true, true, 4)
+                .unwrap()
+                .0,
+            "//   a"
+        );
+        assert_eq!(
+            line_edit("\ta\n    b", (0, 8), "rs", None, true, true, 4)
+                .unwrap()
+                .0,
+            "\t// a\n    // b"
         );
     }
     #[test]
     fn explicit_comment_and_uncomment_are_distinct() {
         let source = "// a\n b\n";
-        let add = line_edit(source, (0, 8), "rs", Some(true), true, true).unwrap();
+        let add = line_edit(source, (0, 8), "rs", Some(true), true, true, 2).unwrap();
         assert_eq!(add.0, "// // a\n//  b\n");
         assert_eq!(
-            line_edit(source, (0, 8), "rs", Some(false), true, true)
+            line_edit(source, (0, 8), "rs", Some(false), true, true, 2)
                 .unwrap()
                 .0,
             "a\n b\n"
         );
         assert_eq!(
-            line_edit("", (0, 0), "rs", None, true, true).unwrap(),
+            line_edit("", (0, 0), "rs", None, true, true, 2).unwrap(),
             ("// ".into(), (3, 3))
         );
     }

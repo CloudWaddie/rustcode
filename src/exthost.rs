@@ -964,6 +964,8 @@ impl ExtensionHostManager {
     }
 
     pub fn start(&mut self, info: &ExtensionInfo) -> bool {
+        // The workbench only sets the workspace after the user trusts it.
+        if self.workspace.is_none() { return false; }
         if self.hosts.contains_key(&info.id) { return true; }
         let script = self.root.join("_extension_host.js");
         if fs::write(&script, HOST_SCRIPT).is_err() { return false; }

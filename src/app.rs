@@ -1,5 +1,6 @@
 mod chat;
 mod welcome;
+mod preferences;
 mod controls;
 mod documents;
 mod groups;
@@ -2063,6 +2064,7 @@ pub struct VSCodeClone {
     extension_tree_collapsed_views: HashSet<(String, String)>,
     extension_diagnostics: HashMap<PathBuf, Vec<(usize, usize, usize, usize, String, u64)>>,
     extension_status_items: HashMap<String, (String, String, bool, String)>,
+    preferences: preferences::Preferences,
     custom_settings: HashMap<String, bool>,
     editor_font_size: f32,
     editor_line_height: f32,
@@ -2614,9 +2616,6 @@ impl VSCodeClone {
         let terminal_cwd = workspace.clone();
         let mut expanded = HashSet::new();
         expanded.insert(workspace.clone());
-        let (lsp_tx, lsp_rx) = std::sync::mpsc::channel();
-        let lsp_workspace = workspace.clone();
-        std::thread::spawn(move || { let _ = lsp_tx.send(LspClient::spawn(&lsp_workspace)); });
         let (fs_tx, fs_rx) = std::sync::mpsc::channel();
         let mut fs_watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| { let _ = fs_tx.send(event); }).ok();
         if let Some(watcher) = &mut fs_watcher {
@@ -2636,7 +2635,7 @@ impl VSCodeClone {
             chat_visible: true,
             panel_visible: false,
             info_visible: true,
-            workspace_trusted: true,
+            workspace_trusted: false,
             trust_dialog_open: false,
             task_picker_open: false,
             tabs: vec![EditorTab::welcome()],
@@ -2716,6 +2715,7 @@ impl VSCodeClone {
             extension_status_items: HashMap::new(),
             theme_picker: false,
             theme_before_picker: String::new(),
+            preferences: preferences::Preferences::default(),
             custom_settings: HashMap::new(),
             editor_font_size: 14.0,
             editor_line_height: 19.0,
@@ -2932,8 +2932,8 @@ impl VSCodeClone {
             lsp_suspended_messages: HashMap::new(),
             lsp_pending_messages: Vec::new(),
             lsp_failed_languages: HashSet::new(),
-            lsp_startup: Some(lsp_rx),
-            lsp_startup_language: Some("rust".into()),
+            lsp_startup: None,
+            lsp_startup_language: None,
             lsp_versions: HashMap::new(),
             lsp_completion_request: None,
             lsp_last_completion: None,
@@ -3086,37 +3086,26 @@ impl VSCodeClone {
             lsp_selection_ranges: Vec::new(),
             lsp_selection_apply: None,
         };
+        // Trust belongs to the workspace state. Read it before loading any
+        // workspace options, starting extensions or launching a language server.
+        app.load_workspace_state();
         app.load_user_settings();
+        if app.string_settings.contains_key("files.exclude") || app.string_settings.contains_key("explorer.sortOrder"){
+            app.refresh_files();
+        }
         let ext_dir = config_dir().map(|d| d.join("extensions"));
         crate::textmate::load_workspace_grammars(&app.workspace, ext_dir.as_deref());
-        if app.tabs.len() == 1 && app.tabs[0].welcome {
-            match app.str_setting("workbench.startupEditor", "welcomePage").as_str() {
-                "none" => { app.tabs.clear(); app.active_tab = 0; }
-                "readme" => {
-                    let readme = app.workspace.join("README.md");
-                    if readme.is_file() {
-                        app.tabs.clear();
-                        app.open_file(readme);
-                    }
-                }
-                _ => {}
-            }
-        }
-        if app.extension_installed.get("rust-lang.rust-analyzer") == Some(&false) {
-            app.lsp_startup = None;
-        }
-        app.extension_host.set_workspace(app.workspace.clone());
-        let startup_extensions = app.extension_host.infos.clone();
-        for info in startup_extensions {
-            let enabled = app.extension_installed.get(&info.id).copied().unwrap_or(true);
-            if enabled && (info.activation_events.is_empty() || info.activation_events.iter().any(|event| event == "*" || event == "onStartupFinished")) {
-                app.extension_host.start(&info);
-            }
-        }
         app.remember_workspace();
-        app.save_user_settings();
-        app.load_workspace_state();
-        if app.str_setting("workbench.startupEditor","welcomePage") != "welcomePage" {
+        app.activate_workspace_services();
+        let startup = app.str_setting("workbench.startupEditor","welcomePage");
+        if startup=="readme" && (app.tabs.is_empty() || app.tabs.iter().all(|t|t.welcome && !t.pinned)) {
+            if let Some(readme) = ["README.md","README","readme.md","README.txt"].into_iter()
+                .map(|name|app.workspace.join(name)).find(|path|path.is_file()) {
+                app.tabs.clear();
+                app.open_file(readme);
+            }
+        }
+        if startup != "welcomePage" {
             for (tabs, active) in [(&mut app.tabs,&mut app.active_tab),(&mut app.right_tabs,&mut app.right_active_tab)] {
                 let current=tabs.get(*active).map(|t|t.view_id);
                 tabs.retain(|tab| !tab.welcome || tab.pinned);
@@ -3127,15 +3116,21 @@ impl VSCodeClone {
         app
     }
 
-    fn settings_file() -> Option<PathBuf> {
-        config_dir().map(|path| path.join("settings.json"))
+    fn activate_workspace_services(&mut self) {
+        if !self.workspace_trusted {return;}
+        self.extension_host.set_workspace(self.workspace.clone());
+        for info in self.extension_host.infos.clone() {
+            let enabled = self.extension_installed.get(&info.id).copied().unwrap_or(true);
+            if enabled && (info.activation_events.is_empty() || info.activation_events.iter().any(|event| event == "*" || event == "onStartupFinished")) {
+                self.extension_host.start(&info);
+            }
+        }
+        let active=if self.focused_editor_group==1 {self.right_tabs.get(self.right_active_tab)}else{self.tabs.get(self.active_tab)};
+        if let Some(path)=active.and_then(|tab|tab.path.clone()) { self.activate_language_extensions(&path); }
     }
 
-    fn remember_workspace(&mut self) {
-        let workspace = self.workspace.clone();
-        self.recent_workspaces.retain(|path| path != &workspace);
-        self.recent_workspaces.insert(0, workspace);
-        self.recent_workspaces.truncate(8);
+    fn settings_file() -> Option<PathBuf> {
+        config_dir().map(|path| path.join("settings.json"))
     }
 
     fn str_setting(&self, id: &str, default: &str) -> String {
@@ -3144,115 +3139,6 @@ impl VSCodeClone {
 
     fn num_setting(&self, id: &str, default: f32) -> f32 {
         self.string_settings.get(id).and_then(|s| s.trim().parse::<f32>().ok()).unwrap_or(default)
-    }
-
-    fn load_settings_value(&mut self, value: &serde_json::Value) {
-        if let Some(obj) = value.as_object() {
-            for (k, v) in obj {
-                if let Some(b) = v.as_bool() {
-                    self.custom_settings.insert(k.clone(), b);
-                } else if let Some(s) = v.as_str() {
-                    self.string_settings.insert(k.clone(), s.to_string());
-                } else if let Some(n) = v.as_f64() {
-                    self.string_settings.insert(k.clone(), format!("{n}"));
-                }
-            }
-        }
-        if let Some(theme) = value.get("workbench.colorTheme").and_then(serde_json::Value::as_str) {
-            crate::theme::apply_theme(theme);
-        }
-        self.minimap_enabled = value.get("editor.minimap.enabled").and_then(serde_json::Value::as_bool).unwrap_or(self.minimap_enabled);
-        self.inlay_hints_enabled = value.get("editor.inlayHints.enabled").and_then(serde_json::Value::as_bool).unwrap_or(self.inlay_hints_enabled);
-        self.line_numbers_enabled = value.get("editor.lineNumbers").and_then(serde_json::Value::as_str).map(|value| value != "off").unwrap_or(self.line_numbers_enabled);
-        self.auto_save_mode = value.get("files.autoSave").and_then(serde_json::Value::as_str).unwrap_or(if self.auto_save { "afterDelay" } else { "off" }).to_string();
-        self.auto_save = self.auto_save_mode != "off";
-        self.auto_save_delay = value.get("files.autoSaveDelay").and_then(serde_json::Value::as_u64).unwrap_or(self.auto_save_delay);
-        self.format_on_save = value.get("editor.formatOnSave").and_then(serde_json::Value::as_bool).unwrap_or(self.format_on_save);
-        self.tab_size = value.get("editor.tabSize").and_then(serde_json::Value::as_u64).unwrap_or(self.tab_size as u64).clamp(1, 16) as usize;
-        self.insert_spaces = value.get("editor.insertSpaces").and_then(serde_json::Value::as_bool).unwrap_or(self.insert_spaces);
-        self.render_whitespace = value.get("editor.renderWhitespace").and_then(serde_json::Value::as_str).map(|value| value != "none").unwrap_or(self.render_whitespace);
-        self.word_wrap = value.get("editor.wordWrap").and_then(serde_json::Value::as_str).map(|value| value != "off").unwrap_or(self.word_wrap);
-        self.zoom_level = value.get("window.zoomLevel").and_then(serde_json::Value::as_i64).unwrap_or(self.zoom_level as i64) as i32;
-        self.editor_font_size = value.get("editor.fontSize").and_then(serde_json::Value::as_f64).map(|size| size as f32).unwrap_or(self.editor_font_size).clamp(6.0, 72.0);
-        self.editor_line_height = value.get("editor.lineHeight").and_then(serde_json::Value::as_f64).map(|height| if height == 0.0 { 19.0 } else { height as f32 }).unwrap_or(self.editor_line_height).clamp(8.0, 120.0);
-        self.editor_font_family = value.get("editor.fontFamily").and_then(serde_json::Value::as_str).unwrap_or(&self.editor_font_family).to_string();
-        set_editor_font_family(select_editor_font_family(&self.editor_font_family));
-        self.editor_font_weight = value.get("editor.fontWeight").map(|weight| weight.as_str().map(str::to_string).or_else(|| weight.as_u64().map(|number| number.to_string())).unwrap_or_else(|| self.editor_font_weight.clone())).unwrap_or_else(|| self.editor_font_weight.clone());
-        set_editor_font_weight(parse_editor_font_weight(&self.editor_font_weight));
-        set_editor_typography(self.editor_font_size, self.editor_line_height);
-        if let Some(recent) = value.get("workbench.recentWorkspaces").and_then(serde_json::Value::as_array) {
-            self.recent_workspaces = recent.iter().filter_map(serde_json::Value::as_str).map(PathBuf::from).collect();
-        }
-        if let Some(installed) = value.get("extensions.installed").and_then(serde_json::Value::as_object) {
-            for (id, enabled) in installed {
-                if let Some(enabled) = enabled.as_bool() { self.extension_installed.insert(id.clone(), enabled); }
-            }
-        }
-        if let Some(custom) = value.get("rustCode.customSettings").and_then(serde_json::Value::as_object) {
-            for (id, enabled) in custom {
-                if let Some(enabled) = enabled.as_bool() { self.custom_settings.insert(id.clone(), enabled); }
-            }
-        }
-    }
-
-    fn load_user_settings(&mut self) {
-        if let Some(file) = Self::settings_file() {
-            if let Ok(text) = fs::read_to_string(file) {
-                if let Ok(value) = serde_json::from_str::<serde_json::Value>(&strip_jsonc(&text)) {
-                    self.load_settings_value(&value);
-                }
-            }
-        }
-        let ws_settings = self.workspace.join(".vscode").join("settings.json");
-        if let Ok(text) = fs::read_to_string(ws_settings) {
-            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&strip_jsonc(&text)) {
-                self.load_settings_value(&value);
-            }
-        }
-    }
-
-    fn save_user_settings(&self) {
-        let target = if self.settings_scope_workspace {
-            Some(self.workspace.join(".vscode").join("settings.json"))
-        } else {
-            Self::settings_file()
-        };
-        let Some(file) = target else { return; };
-        if let Some(parent) = file.parent() { let _ = fs::create_dir_all(parent); }
-        let mut root = serde_json::Map::new();
-        for (k, v) in &self.custom_settings {
-            root.insert(k.clone(), serde_json::json!(v));
-        }
-        for (k, v) in &self.string_settings {
-            root.insert(k.clone(), serde_json::json!(v));
-        }
-        root.insert("editor.minimap.enabled".into(), serde_json::json!(self.minimap_enabled));
-        root.insert("editor.inlayHints.enabled".into(), serde_json::json!(self.inlay_hints_enabled));
-        let ln_mode = self.str_setting("editor.lineNumbers", if self.line_numbers_enabled { "on" } else { "off" });
-        root.insert("editor.lineNumbers".into(), serde_json::json!(ln_mode));
-        root.insert("files.autoSave".into(), serde_json::json!(self.auto_save_mode));
-        root.insert("files.autoSaveDelay".into(), serde_json::json!(self.auto_save_delay));
-        root.insert("editor.formatOnSave".into(), serde_json::json!(self.format_on_save));
-        root.insert("editor.tabSize".into(), serde_json::json!(self.tab_size));
-        root.insert("editor.insertSpaces".into(), serde_json::json!(self.insert_spaces));
-        root.insert("editor.renderWhitespace".into(), serde_json::json!(if self.render_whitespace { "all" } else { "none" }));
-        root.insert("editor.wordWrap".into(), serde_json::json!(if self.word_wrap { "on" } else { "off" }));
-        root.insert("editor.fontSize".into(), serde_json::json!(self.editor_font_size));
-        root.insert("editor.lineHeight".into(), serde_json::json!(self.editor_line_height));
-        root.insert("editor.fontFamily".into(), serde_json::json!(self.editor_font_family));
-        root.insert("editor.fontWeight".into(), serde_json::json!(self.editor_font_weight));
-        root.insert("workbench.colorTheme".into(), serde_json::json!(crate::theme::current_theme_name("2026 Dark")));
-        root.insert("window.zoomLevel".into(), serde_json::json!(self.zoom_level));
-        root.insert("extensions.installed".into(), serde_json::json!(self.extension_installed));
-        root.insert("rustCode.customSettings".into(), serde_json::json!(self.custom_settings));
-        root.insert("workbench.recentWorkspaces".into(), serde_json::json!(self.recent_workspaces.iter().map(|path| path.to_string_lossy()).collect::<Vec<_>>()));
-        if let Ok(text) = serde_json::to_string_pretty(&serde_json::Value::Object(root)) { let _ = fs::write(file, text); }
-    }
-
-    fn open_user_settings_json(&mut self) {
-        let Some(file) = Self::settings_file() else { return; };
-        if !file.exists() { self.save_user_settings(); }
-        self.open_file(file);
     }
 
     fn open_user_keybindings_json(&mut self) {
@@ -3264,6 +3150,9 @@ impl VSCodeClone {
 
     fn state_file(&self) -> Option<PathBuf> {
         use std::hash::{Hash, Hasher};
+        #[cfg(windows)]
+        let state_home = std::env::var_os("LOCALAPPDATA").or_else(||std::env::var_os("APPDATA")).map(PathBuf::from)?;
+        #[cfg(not(windows))]
         let state_home = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state")))?;
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -3328,8 +3217,6 @@ impl VSCodeClone {
         let current = if self.focused_editor_group == 1 { self.right_tabs.get(self.right_active_tab) } else { self.tabs.get(self.active_tab) };
         self.editor_cursor_restore = current.is_some();
         self.editor_focus_request = current.is_some_and(|t| !t.welcome && !t.settings_ui && !t.keybindings_ui);
-        let active_path = current.and_then(|t| t.path.clone());
-        if let Some(path) = active_path { self.activate_language_extensions(&path); }
         if let Some(items) = value.get("functionBreakpoints").and_then(serde_json::Value::as_array) {
             self.function_breakpoints = items.iter().filter_map(serde_json::Value::as_str).map(str::to_string).filter(|name| !name.is_empty()).collect();
         }
@@ -3636,9 +3523,10 @@ impl VSCodeClone {
         }));
     }
 
-    fn activate_extension_tree_view(&mut self, info: &crate::exthost::ExtensionInfo, view_id: &str) {
-        let activation = true; // Contributed views implicitly activate their extension in VS Code.
-        if activation { self.extension_host.start(info); }
+    fn activate_extension_tree_view(&mut self, info: &crate::exthost::ExtensionInfo, _view_id: &str) {
+        if self.workspace_trusted && self.extension_installed.get(&info.id)!=Some(&false) {
+            self.extension_host.start(info);
+        }
     }
 
     fn request_extension_rename(&mut self, path: &Path, line: usize, character: usize, new_name: &str) -> bool {
@@ -3750,6 +3638,7 @@ impl VSCodeClone {
     }
 
     fn activate_language_extensions(&mut self, path: &Path) {
+        if !self.workspace_trusted {return;}
         let lower = path.file_name().map(|name| name.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
         let mut languages = Vec::new();
         if lower.ends_with(".rs") { languages.push("rust"); }
@@ -6796,18 +6685,22 @@ impl VSCodeClone {
     }
 
     fn run_discovered_tests(&mut self, single_name: Option<String>) {
-        let mut cmd_str = if self.workspace.join("Cargo.toml").exists() {
-            match &single_name {
-                Some(n) => format!("cargo test {n} -- --nocapture"),
-                None => "cargo test".into(),
-            }
+        if !self.workspace_trusted {self.trust_dialog_open=true;return;}
+        let mut command = if self.workspace.join("Cargo.toml").exists() {
+            let mut cmd=crate::quiet_command("cargo");
+            cmd.arg("test");
+            if let Some(name)=single_name.as_ref() { cmd.arg(name).args(["--","--nocapture"]); }
+            cmd
         } else if self.workspace.join("package.json").exists() {
-            "npm test".into()
+            let mut cmd=crate::quiet_command(if cfg!(windows){"npm.cmd"}else{"npm"});
+            cmd.arg("test");
+            cmd
         } else {
-            "pytest".into()
+            let mut cmd=crate::quiet_command("pytest");
+            if let Some(name)=single_name.as_ref() {cmd.arg("-k").arg(name);}
+            cmd
         };
-        if cmd_str.is_empty() { cmd_str = "cargo test".into(); }
-        let out = std::process::Command::new("sh").arg("-lc").arg(&cmd_str).current_dir(&self.workspace).output();
+        let out = command.current_dir(&self.workspace).output();
         match out {
             Ok(o) => {
                 let combined = format!("{}\n{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
@@ -8056,7 +7949,7 @@ impl VSCodeClone {
         if query_text.chars().count() >= 2 && !self.extension_results.is_empty() {
             items = self.extension_results.iter().map(|extension| (extension.clone(), extension.1 == "rust-lang.rust-analyzer")).collect();
         } else if query_text.is_empty() {
-            if self.extension_results.is_empty() && self.extension_search_rx.is_none() && self.extension_search_query != "@popular" {
+            if self.activity == Activity::Extensions && self.sidebar_visible && self.extension_results.is_empty() && self.extension_search_rx.is_none() && self.extension_search_query != "@popular" {
                 let (tx, rx) = std::sync::mpsc::channel();
                 std::thread::spawn(move || { let _ = tx.send(marketplace_search("")); });
                 self.extension_search_rx = Some(rx);
@@ -8240,11 +8133,8 @@ impl VSCodeClone {
                         self.notify(format!("{} installed", name));
                         self.save_user_settings();
                     }
-                    if id == "rust-lang.rust-analyzer" && !installed && self.lsp.is_none() && self.lsp_startup.is_none() {
-                        let (tx, rx) = std::sync::mpsc::channel();
-                        let workspace = self.workspace.clone();
-                        std::thread::spawn(move || { let _ = tx.send(LspClient::spawn(&workspace)); });
-                        self.lsp_startup = Some(rx);
+                    if id == "rust-lang.rust-analyzer" && !installed {
+                        self.lsp_failed_languages.remove("rust");
                     }
                 }
                 let clicked_details = response.clicked() && !clicked_action && ui.input(|input| input.pointer.interact_pos()).is_none_or(|pos| !action_rect.contains(pos));
@@ -9078,7 +8968,7 @@ impl VSCodeClone {
                             if id == "files.exclude" { self.refresh_files(); }
                         }
                     }
-                    self.save_user_settings();
+                    self.save_selected_settings();
                 }
             } else if is_num {
                 let input_rect = Rect::from_min_size(Pos2::new(row.left(), ctrl_top), Vec2::new(120.0, 23.0));
@@ -9106,7 +8996,7 @@ impl VSCodeClone {
                         "window.zoomLevel" => if let Ok(n) = value.trim().parse::<i32>() { self.zoom_level = n.clamp(-4, 8); }
                         _ => { self.string_settings.insert(id.to_string(), value); }
                     }
-                    self.save_user_settings();
+                    self.save_selected_settings();
                 }
             } else if id == "workbench.colorTheme" {
                 let theme_rect = Rect::from_min_size(Pos2::new(row.left(), ctrl_top), Vec2::new(240.0, 23.0));
@@ -9152,7 +9042,7 @@ impl VSCodeClone {
                             self.auto_save_mode = mode.to_string();
                             self.auto_save = self.auto_save_mode != "off";
                             self.settings_auto_save_menu_open = false;
-                            self.save_user_settings();
+                            self.save_selected_settings();
                         }
                     }
                 }
@@ -9187,7 +9077,7 @@ impl VSCodeClone {
                             if id == "editor.lineNumbers" { self.line_numbers_enabled = *opt != "off"; }
                             if id == "explorer.sortOrder" { self.refresh_files(); }
                             self.settings_open_dropdown = None;
-                            self.save_user_settings();
+                            self.save_selected_settings();
                         }
                     }
                 }
@@ -9219,7 +9109,7 @@ impl VSCodeClone {
                             if id == "chat.agent.enabled" { self.chat_visible = enabled; }
                         }
                     }
-                    self.save_user_settings();
+                    self.save_selected_settings();
                 }
             }
             y += row_h + 4.0;
@@ -11442,6 +11332,7 @@ impl VSCodeClone {
     fn ensure_active_lsp_language(&mut self) {
         let Some(path) = self.tabs.get(self.active_tab).and_then(|tab| tab.path.clone()) else { return; };
         let Some(language) = path_lsp_language(&path) else { return; };
+        if !self.workspace_trusted || (language=="rust" && self.extension_installed.get("rust-lang.rust-analyzer")==Some(&false)) {return;}
         if self.lsp_failed_languages.contains(language) { return; }
         if self.lsp_language.as_deref() == Some(language) || self.lsp_startup_language.as_deref() == Some(language) { return; }
         if let Some(client) = self.lsp.take() {
@@ -14860,6 +14751,8 @@ impl VSCodeClone {
         let cancel = Rect::from_min_size(Pos2::new(rect.right() - 91.0, rect.bottom() - 47.0), Vec2::new(70.0, 29.0));
         if Self::text_button(ui, trust, "Trust", "trust-workspace", true) {
             self.workspace_trusted = true;
+            self.load_user_settings();
+            self.activate_workspace_services();
             self.info_visible = false;
             self.trust_dialog_open = false;
             self.notify("Workspace trusted");
@@ -15112,6 +15005,7 @@ impl VSCodeClone {
             }
             return;
         }
+        if !self.workspace_trusted {self.trust_dialog_open=true;return;}
         let formatter: Option<(&str, Vec<&str>)> = match extension.as_str() {
             "rs" => Some(("rustfmt", vec!["--emit", "stdout"])),
             "py" => Some(("black", vec!["-q", "-"])),
@@ -16007,6 +15901,7 @@ impl VSCodeClone {
     }
 
     fn open_mcp_servers_view(&mut self) {
+        if !self.workspace_trusted {self.trust_dialog_open=true;return;}
         let (started, failed) = self.mcp_manager.start_all(&self.workspace);
         let tools = self.mcp_manager.all_tools();
         let mut out = format!("# Model Context Protocol (MCP) Servers\n\nRunning: **{started}** | Failed: **{failed}** | Discovered Tools: **{}**\n\nInvoke any tool in Copilot Chat with `/mcp <server> <tool> {{\"arg\": \"val\"}}`.\n\n", tools.len());
@@ -17999,7 +17894,7 @@ impl eframe::App for VSCodeClone {
         if self.layout_picker.is_some() {
             self.layout_keys(ctx);
         } else {
-            if self.confirm_close.is_none() && self.tab_menu.is_none() && !self.chat_keys(ctx) && !self.explorer_keys(ctx) {self.handle_keys(ctx);}
+            if !self.trust_dialog_open && self.confirm_close.is_none() && self.tab_menu.is_none() && !self.chat_keys(ctx) && !self.explorer_keys(ctx) {self.handle_keys(ctx);}
         }
         self.poll_terminal();
         self.poll_lsp();

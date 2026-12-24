@@ -1,0 +1,589 @@
+//! Settings scopes. Treat JSONC on disk as the source of truth. A UI edit
+//! patches just the affected properties, including when another window has
+//! updated an unrelated setting in the meantime.
+use super::*;
+use jsonc_parser::{
+    ParseOptions,
+    cst::{CstInputValue, CstRootNode},
+};
+use serde_json::{Map, Value, json};
+use std::io;
+
+type Settings = Map<String, Value>;
+
+#[derive(Default)]
+pub(super) struct Preferences {
+    defaults: Settings,
+    user: Settings,
+    workspace: Settings,
+    previous: Settings,
+}
+
+fn parse_document(raw: &str) -> Result<CstRootNode, String> {
+    CstRootNode::parse(raw.trim_start_matches('\u{feff}'), &ParseOptions::default())
+        .map_err(|e| e.to_string())
+}
+
+fn read(file: &Path) -> Result<String, String> {
+    match fs::read_to_string(file) {
+        Ok(data) => Ok(data),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok("{\n}\n".to_owned()),
+        Err(err) => Err(err.to_string()),
+    }
+}
+fn read_map(file: &Path) -> Result<Settings, String> {
+    let raw = read(file)?;
+    let doc = parse_document(&raw)?;
+    match doc.to_serde_value() {
+        Some(Value::Object(map)) => Ok(map),
+        None if doc.value().is_none() => Ok(Settings::new()),
+        _ => Err("Settings must be a JSON object.".into()),
+    }
+}
+
+fn as_input(value: &Value) -> CstInputValue {
+    use CstInputValue as V;
+    match value {
+        Value::Null => V::Null,
+        Value::Bool(v) => V::Bool(*v),
+        Value::Number(v) => V::Number(v.to_string()),
+        Value::String(v) => V::String(v.clone()),
+        Value::Array(v) => V::Array(v.iter().map(as_input).collect()),
+        Value::Object(v) => V::Object(v.iter().map(|(k, v)| (k.clone(), as_input(v))).collect()),
+    }
+}
+
+fn patch_document(raw: &str, edits: &Settings, removed: &[&str]) -> Result<String, String> {
+    let doc = parse_document(raw)?;
+    let obj = doc
+        .object_value_or_create()
+        .ok_or("Settings must be a JSON object.")?;
+    for name in removed {
+        if let Some(prop) = obj.get(name) {
+            prop.remove();
+        }
+    }
+    for (name, value) in edits {
+        if let Some(prop) = obj.get(name) {
+            if prop.value().and_then(|v| v.to_serde_value()).as_ref() != Some(value) {
+                prop.set_value(as_input(value));
+            }
+        } else {
+            obj.append(name, as_input(value));
+        }
+    }
+    let mut new = doc.to_string();
+    if raw.starts_with('\u{feff}') {
+        new.insert(0, '\u{feff}');
+    }
+    let parsed = parse_document(&new)?
+        .to_serde_value()
+        .ok_or("Empty settings document.")?;
+    if edits.iter().any(|(k, v)| parsed.get(k) != Some(v))
+        || removed.iter().any(|k| parsed.get(*k).is_some())
+    {
+        return Err("Check for duplicate setting names before saving.".into());
+    }
+    Ok(new)
+}
+
+// Settings that select credentials, executable tools, extensions, trust or
+// application state cannot be selected by an untrusted folder.
+fn allowed_folder_key(key: &str, trusted: bool) -> bool {
+    if matches!(
+        key,
+        "workbench.recentWorkspaces" | "extensions.installed" | "rustCode.customSettings"
+    ) || ["security.", "update.", "telemetry.", "sync."]
+        .iter()
+        .any(|p| key.starts_with(p))
+    {
+        return false;
+    }
+    trusted
+        || [
+            "editor.",
+            "workbench.",
+            "explorer.",
+            "files.",
+            "search.",
+            "breadcrumbs.",
+            "window.",
+            "markdown.",
+            "diffEditor.",
+        ]
+        .iter()
+        .any(|prefix| key.starts_with(prefix))
+            && !matches!(
+                key,
+                "files.autoSave"
+                    | "files.autoSaveDelay"
+                    | "editor.formatOnSave"
+                    | "editor.defaultFormatter"
+            )
+}
+
+fn changes(previous: &Settings, current: &Settings) -> Settings {
+    current
+        .iter()
+        .filter(|(name, value)| previous.get(*name) != Some(*value))
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect()
+}
+
+impl VSCodeClone {
+    fn workspace_preferences(&self) -> PathBuf {
+        self.workspace.join(".vscode/settings.json")
+    }
+
+    pub(super) fn remember_workspace(&mut self) {
+        let file = self
+            .state_file()
+            .and_then(|p| p.parent().map(|p| p.join("recentWorkspaces.json")));
+        if let Some(list) = file
+            .as_ref()
+            .and_then(|file| fs::read(file).ok())
+            .and_then(|data| serde_json::from_slice::<Vec<PathBuf>>(&data).ok())
+        {
+            self.recent_workspaces = list;
+        }
+        self.recent_workspaces
+            .retain(|path| *path != self.workspace);
+        self.recent_workspaces.insert(0, self.workspace.clone());
+        self.recent_workspaces.truncate(12);
+        if let (Some(file), Ok(bytes)) = (file, serde_json::to_vec_pretty(&self.recent_workspaces))
+        {
+            let _ = crate::storage::write_private(&file, &bytes);
+        }
+    }
+
+    pub(super) fn load_user_settings(&mut self) {
+        if self.preferences.defaults.is_empty() {
+            let mut defaults = self.snapshot_settings();
+            defaults.insert("workbench.colorTheme".into(), json!("2026 Dark"));
+            self.preferences.defaults = defaults;
+        }
+        for (workspace, file) in [
+            (false, Self::settings_file()),
+            (true, Some(self.workspace_preferences())),
+        ] {
+            let Some(file) = file else { continue };
+            match read_map(&file) {
+                Ok(map) if workspace => self.preferences.workspace = map,
+                Ok(map) => self.preferences.user = map,
+                Err(err) => self.notify(format!("Could not read {}. {err}", file.display())),
+            }
+        }
+        self.apply_preferences();
+    }
+
+    fn apply_preferences(&mut self) {
+        let mut merged = self.preferences.defaults.clone();
+        if let Some(legacy) = self
+            .preferences
+            .user
+            .get("rustCode.customSettings")
+            .and_then(Value::as_object)
+        {
+            merged.extend(legacy.clone());
+        }
+        merged.extend(self.preferences.user.clone());
+        merged.extend(
+            self.preferences
+                .workspace
+                .iter()
+                .filter(|(k, _)| allowed_folder_key(k, self.workspace_trusted))
+                .map(|(k, v)| (k.clone(), v.clone())),
+        );
+        self.custom_settings.clear();
+        self.string_settings.clear();
+        self.extension_installed.clear();
+        self.load_settings_value(&Value::Object(merged));
+        self.preferences.previous = self.snapshot_settings();
+    }
+
+    pub(super) fn save_user_settings(&mut self) {
+        self.save_preferences(false);
+    }
+
+    pub(super) fn save_selected_settings(&mut self) {
+        self.save_preferences(self.settings_scope_workspace);
+    }
+
+    fn save_preferences(&mut self, workspace: bool) {
+        let current = self.snapshot_settings();
+        let edits = changes(&self.preferences.previous, &current);
+        if edits.is_empty() {
+            return;
+        }
+        if let Err(err) = self.patch_preferences(workspace, &edits, &[]) {
+            self.notify(format!("Could not update settings. {err}"));
+            self.apply_preferences();
+        } else {
+            self.preferences.previous = current;
+        }
+    }
+
+    fn patch_preferences(
+        &mut self,
+        workspace: bool,
+        edits: &Settings,
+        removed: &[&str],
+    ) -> Result<(), String> {
+        let file = if workspace {
+            self.workspace_preferences()
+        } else {
+            Self::settings_file().ok_or("No user settings directory.")?
+        };
+        if self
+            .tabs
+            .iter()
+            .chain(&self.right_tabs)
+            .any(|tab| tab.path.as_ref() == Some(&file) && tab.dirty())
+        {
+            return Err(format!(
+                "Save your pending edits to {} first.",
+                file.display()
+            ));
+        }
+        if workspace
+            && file.exists()
+            && !self.workspace_trusted
+            && !file
+                .canonicalize()
+                .is_ok_and(|f| f.starts_with(&self.workspace))
+        {
+            return Err("The workspace settings link points outside this folder.".into());
+        }
+        if workspace && !self.workspace_trusted && file.parent().is_some_and(Path::is_symlink) {
+            return Err("The workspace settings directory is a symbolic link.".into());
+        }
+        let old = read(&file)?;
+        let new = patch_document(&old, edits, removed)?;
+        if old != new {
+            crate::storage::write_private(&file, new.as_bytes()).map_err(|e| e.to_string())?;
+            if let Ok(modified) = fs::metadata(&file).and_then(|m| m.modified()) {
+                for tab in self
+                    .tabs
+                    .iter_mut()
+                    .chain(&mut self.right_tabs)
+                    .filter(|t| t.path.as_ref() == Some(&file))
+                {
+                    tab.refresh_if_clean(modified);
+                }
+            }
+        }
+        let map = read_map(&file)?;
+        if workspace {
+            self.preferences.workspace = map;
+        } else {
+            self.preferences.user = map;
+        }
+        Ok(())
+    }
+
+    pub(super) fn open_settings_json(&mut self, workspace: bool) {
+        let file = if workspace {
+            self.workspace_preferences()
+        } else {
+            let Some(file) = Self::settings_file() else {
+                return;
+            };
+            file
+        };
+        if !file.exists() {
+            if workspace && !self.workspace_trusted && file.parent().is_some_and(Path::is_symlink) {
+                self.notify("The workspace settings directory is a symbolic link.");
+                return;
+            }
+            if let Err(e) = crate::storage::write_private(&file, b"{\n}\n") {
+                self.notify(format!("Cannot create settings file. {e}"));
+                return;
+            }
+        }
+        self.open_file(file);
+    }
+
+    pub(super) fn open_user_settings_json(&mut self) {
+        self.open_settings_json(false);
+    }
+
+    fn load_settings_value(&mut self, value: &serde_json::Value) {
+        if let Some(obj) = value.as_object() {
+            for (k, v) in obj {
+                if let Some(b) = v.as_bool() {
+                    self.custom_settings.insert(k.clone(), b);
+                } else if let Some(s) = v.as_str() {
+                    self.string_settings.insert(k.clone(), s.to_string());
+                } else if let Some(n) = v.as_f64() {
+                    self.string_settings.insert(k.clone(), format!("{n}"));
+                }
+            }
+        }
+        if let Some(theme) = value
+            .get("workbench.colorTheme")
+            .and_then(serde_json::Value::as_str)
+        {
+            crate::theme::apply_theme(theme);
+        }
+        self.minimap_enabled = value
+            .get("editor.minimap.enabled")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(self.minimap_enabled);
+        self.inlay_hints_enabled = value
+            .get("editor.inlayHints.enabled")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(self.inlay_hints_enabled);
+        self.line_numbers_enabled = value
+            .get("editor.lineNumbers")
+            .and_then(serde_json::Value::as_str)
+            .map(|value| value != "off")
+            .unwrap_or(self.line_numbers_enabled);
+        self.auto_save_mode = value
+            .get("files.autoSave")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or(if self.auto_save { "afterDelay" } else { "off" })
+            .to_string();
+        self.auto_save = self.auto_save_mode != "off";
+        self.auto_save_delay = value
+            .get("files.autoSaveDelay")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(self.auto_save_delay);
+        self.format_on_save = value
+            .get("editor.formatOnSave")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(self.format_on_save);
+        self.tab_size = value
+            .get("editor.tabSize")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(self.tab_size as u64)
+            .clamp(1, 16) as usize;
+        self.insert_spaces = value
+            .get("editor.insertSpaces")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(self.insert_spaces);
+        self.render_whitespace = value
+            .get("editor.renderWhitespace")
+            .and_then(serde_json::Value::as_str)
+            .map(|value| value != "none")
+            .unwrap_or(self.render_whitespace);
+        self.word_wrap = value
+            .get("editor.wordWrap")
+            .and_then(serde_json::Value::as_str)
+            .map(|value| value != "off")
+            .unwrap_or(self.word_wrap);
+        self.zoom_level = value
+            .get("window.zoomLevel")
+            .and_then(serde_json::Value::as_i64)
+            .unwrap_or(self.zoom_level as i64)
+            .clamp(-5, 8) as i32;
+        self.editor_font_size = value
+            .get("editor.fontSize")
+            .and_then(serde_json::Value::as_f64)
+            .map(|size| size as f32)
+            .unwrap_or(self.editor_font_size)
+            .clamp(6.0, 72.0);
+        self.editor_line_height = value
+            .get("editor.lineHeight")
+            .and_then(serde_json::Value::as_f64)
+            .map(|height| if height == 0.0 { 19.0 } else { height as f32 })
+            .unwrap_or(self.editor_line_height)
+            .clamp(8.0, 120.0);
+        self.editor_font_family = value
+            .get("editor.fontFamily")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or(&self.editor_font_family)
+            .to_string();
+        set_editor_font_family(select_editor_font_family(&self.editor_font_family));
+        self.editor_font_weight = value
+            .get("editor.fontWeight")
+            .map(|weight| {
+                weight
+                    .as_str()
+                    .map(str::to_string)
+                    .or_else(|| weight.as_u64().map(|number| number.to_string()))
+                    .unwrap_or_else(|| self.editor_font_weight.clone())
+            })
+            .unwrap_or_else(|| self.editor_font_weight.clone());
+        set_editor_font_weight(parse_editor_font_weight(&self.editor_font_weight));
+        set_editor_typography(self.editor_font_size, self.editor_line_height);
+        if self.recent_workspaces.is_empty()
+            && let Some(recent) = value
+                .get("workbench.recentWorkspaces")
+                .and_then(serde_json::Value::as_array)
+        {
+            self.recent_workspaces = recent
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .map(PathBuf::from)
+                .collect();
+        }
+        if let Some(installed) = value
+            .get("extensions.installed")
+            .and_then(serde_json::Value::as_object)
+        {
+            for (id, enabled) in installed {
+                if let Some(enabled) = enabled.as_bool() {
+                    self.extension_installed.insert(id.clone(), enabled);
+                }
+            }
+        }
+    }
+
+    fn snapshot_settings(&self) -> Settings {
+        let mut root = serde_json::Map::new();
+        for (k, v) in &self.custom_settings {
+            root.insert(k.clone(), serde_json::json!(v));
+        }
+        for (k, v) in &self.string_settings {
+            let value = match k.as_str() {
+                "editor.wordWrapColumn"
+                | "terminal.integrated.fontSize"
+                | "terminal.integrated.scrollback"
+                | "editor.cursorWidth" => v
+                    .parse::<u64>()
+                    .map(|n| json!(n))
+                    .unwrap_or_else(|_| json!(v)),
+                _ => json!(v),
+            };
+            root.insert(k.clone(), value);
+        }
+        root.insert(
+            "editor.minimap.enabled".into(),
+            serde_json::json!(self.minimap_enabled),
+        );
+        root.insert(
+            "editor.inlayHints.enabled".into(),
+            serde_json::json!(self.inlay_hints_enabled),
+        );
+        let ln_mode = self.str_setting(
+            "editor.lineNumbers",
+            if self.line_numbers_enabled {
+                "on"
+            } else {
+                "off"
+            },
+        );
+        root.insert("editor.lineNumbers".into(), serde_json::json!(ln_mode));
+        root.insert(
+            "files.autoSave".into(),
+            serde_json::json!(self.auto_save_mode),
+        );
+        root.insert(
+            "files.autoSaveDelay".into(),
+            serde_json::json!(self.auto_save_delay),
+        );
+        root.insert(
+            "editor.formatOnSave".into(),
+            serde_json::json!(self.format_on_save),
+        );
+        root.insert("editor.tabSize".into(), serde_json::json!(self.tab_size));
+        root.insert(
+            "editor.insertSpaces".into(),
+            serde_json::json!(self.insert_spaces),
+        );
+        root.insert(
+            "editor.renderWhitespace".into(),
+            serde_json::json!(if self.render_whitespace {
+                "all"
+            } else {
+                "none"
+            }),
+        );
+        root.insert(
+            "editor.wordWrap".into(),
+            serde_json::json!(if self.word_wrap { "on" } else { "off" }),
+        );
+        root.insert(
+            "editor.fontSize".into(),
+            serde_json::json!(self.editor_font_size),
+        );
+        root.insert(
+            "editor.lineHeight".into(),
+            serde_json::json!(self.editor_line_height),
+        );
+        root.insert(
+            "editor.fontFamily".into(),
+            serde_json::json!(self.editor_font_family),
+        );
+        root.insert(
+            "editor.fontWeight".into(),
+            serde_json::json!(self.editor_font_weight),
+        );
+        root.insert(
+            "workbench.colorTheme".into(),
+            serde_json::json!(crate::theme::current_theme_name("2026 Dark")),
+        );
+        root.insert(
+            "window.zoomLevel".into(),
+            serde_json::json!(self.zoom_level),
+        );
+        root.insert(
+            "extensions.installed".into(),
+            serde_json::json!(self.extension_installed),
+        );
+        root
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn preserves_comments_trailing_commas_unknown_objects_bom_and_urls() {
+        let raw = "\u{feff}{\r\n  // keep this\r\n  \"custom\": {\"url\": \"https://example.com/a\",},\r\n  \"editor.tabSize\": 4, /* keep too */\r\n}\r\n";
+        let edits = Settings::from_iter([("editor.tabSize".into(), json!(2))]);
+        let out = patch_document(raw, &edits, &[]).unwrap();
+        assert_eq!(out, raw.replace(": 4,", ": 2,"));
+    }
+    #[test]
+    fn new_keys_keep_their_types_and_neighbors() {
+        let edits = Settings::from_iter([
+            ("test".into(), json!([false,"a",1,{"key":"value"}])),
+            ("fontSize".into(), json!(16)),
+        ]);
+        let out = patch_document("{\"other\":true}", &edits, &[]).unwrap();
+        let parsed = parse_document(&out).unwrap().to_serde_value().unwrap();
+        assert_eq!(parsed["test"], edits["test"]);
+        assert_eq!(parsed["other"], true);
+        assert_eq!(parsed["fontSize"], 16);
+        let out = patch_document(&out, &Settings::new(), &["fontSize"]).unwrap();
+        assert!(!out.contains("fontSize"));
+    }
+    #[test]
+    fn invalid_settings_are_not_replaced() {
+        for raw in ["[1]", "null", "\"x\"", "{\"bad\":"] {
+            assert!(patch_document(raw, &Settings::new(), &[]).is_err());
+        }
+    }
+    #[test]
+    fn toggling_welcome_leaves_workspace_values_out_of_user_settings() {
+        let before = Settings::from_iter([
+            ("editor.tabSize".into(), json!(8)),
+            ("workbench.colorTheme".into(), json!("2026 Dark")),
+        ]);
+        let mut after = before.clone();
+        after.insert("workbench.startupEditor".into(), json!("none"));
+        let edits = changes(&before, &after);
+        assert_eq!(edits.len(), 1);
+        let user = patch_document("{\"editor.tabSize\":2}", &edits, &[]).unwrap();
+        let parsed = parse_document(&user).unwrap().to_serde_value().unwrap();
+        assert_eq!(parsed["editor.tabSize"], 2);
+        assert_eq!(parsed["workbench.startupEditor"], "none");
+        assert!(parsed.get("workbench.colorTheme").is_none());
+    }
+    #[test]
+    fn restricted_settings_cannot_enable_executable_integrations() {
+        for key in [
+            "extensions.installed",
+            "editor.formatOnSave",
+            "files.autoSave",
+            "git.autofetch",
+            "terminal.integrated.defaultProfile.linux",
+            "security.workspace.trust.enabled",
+        ] {
+            assert!(!allowed_folder_key(key, false));
+        }
+        assert!(allowed_folder_key("editor.tabSize", false));
+        assert!(allowed_folder_key("editor.formatOnSave", true));
+        assert!(!allowed_folder_key("extensions.installed", true));
+    }
+}

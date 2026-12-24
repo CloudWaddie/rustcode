@@ -34,6 +34,7 @@ mod settings;
 mod keybindings;
 mod status;
 mod panel;
+mod terminal;
 mod layout;
 
 use crate::icons;
@@ -51,7 +52,6 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use regex::RegexBuilder;
-use portable_pty::PtySystem;
 use notify::Watcher;
 
 const CODE_ICON_PNG: &[u8] = include_bytes!("../assets/code-32.png");
@@ -386,19 +386,6 @@ fn available_terminal_profiles() -> Vec<String> {
         }
         profiles
     }
-}
-
-struct StoredTerminal {
-    child: Option<Box<dyn portable_pty::Child + Send + Sync>>,
-    master: Option<Box<dyn portable_pty::MasterPty + Send>>,
-    stdin: Option<Box<dyn std::io::Write + Send>>,
-    rx: Option<std::sync::mpsc::Receiver<Vec<u8>>>,
-    parser: std::sync::Arc<std::sync::Mutex<vt100::Parser>>,
-    cwd: PathBuf,
-    size: (u16, u16),
-    scrollback: usize,
-    shell: String,
-    commands: Vec<(u16, i32, String)>,
 }
 
 fn seti_theme() -> &'static serde_json::Value {
@@ -813,175 +800,6 @@ fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     Color32::from_rgb(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()))
 }
 
-
-fn terminal_color(color: vt100::Color, default: Color32) -> Color32 {
-    match color {
-        vt100::Color::Default => default,
-        vt100::Color::Rgb(r, g, b) => Color32::from_rgb(r, g, b),
-        vt100::Color::Idx(index) => {
-            const ANSI: [(u8, u8, u8); 16] = [
-                (12, 12, 12), (197, 15, 31), (19, 161, 14), (193, 156, 0),
-                (0, 55, 218), (136, 23, 152), (58, 150, 221), (204, 204, 204),
-                (118, 118, 118), (231, 72, 86), (22, 198, 12), (234, 198, 0),
-                (59, 120, 255), (180, 0, 158), (17, 168, 205), (255, 255, 255),
-            ];
-            let (r, g, b) = if index < 16 {
-                ANSI[index as usize]
-            } else if index < 232 {
-                let n = index - 16;
-                let scale = |v: u8| if v == 0 { 0 } else { 55 + v * 40 };
-                (scale(n / 36), scale((n / 6) % 6), scale(n % 6))
-            } else {
-                let v = 8 + (index - 232) * 10;
-                (v, v, v)
-            };
-            Color32::from_rgb(r, g, b)
-        }
-    }
-}
-
-fn terminal_mouse_sequence(mode: vt100::MouseProtocolMode, encoding: vt100::MouseProtocolEncoding, button: u8, row: usize, col: usize, release: bool) -> Vec<u8> {
-    if mode == vt100::MouseProtocolMode::None { return Vec::new(); }
-    let row = (row + 1).min(223);
-    let col = (col + 1).min(223);
-    match encoding {
-        vt100::MouseProtocolEncoding::Sgr => {
-            let suffix = if release { 'm' } else { 'M' };
-            format!("\x1b[<{};{};{}{}", button, col, row, suffix).into_bytes()
-        }
-        _ => vec![0x1b, b'[', b'M', 32 + if release { 3 } else { button }, 32 + col as u8, 32 + row as u8],
-    }
-}
-
-fn terminal_line_text(screen: &vt100::Screen, row: u16, cols: u16) -> String {
-    let mut out = String::new();
-    for col in 0..cols {
-        if let Some(cell) = screen.cell(row, col) {
-            if cell.is_wide_continuation() { continue; }
-            let contents = cell.contents();
-            if contents.is_empty() { out.push(' '); } else { out.push_str(&contents); }
-        }
-    }
-    out
-}
-
-fn terminal_find_count(screen: &vt100::Screen, rows: u16, cols: u16, query: &str) -> usize {
-    if query.is_empty() { return 0; }
-    let needle = query.to_lowercase();
-    (0..rows).map(|row| terminal_line_text(screen, row, cols).to_lowercase().match_indices(&needle).count()).sum()
-}
-
-fn paint_terminal_surface(p: &egui::Painter, char_w: f32, font_size: f32, cursor_style: &str, parser: &std::sync::Arc<std::sync::Mutex<vt100::Parser>>, rect: Rect, focused: bool, blinking: bool, selection: Option<((usize, usize), (usize, usize))>, find: Option<(&str, usize)>, commands: &[(u16, i32, String)]) {
-    let row_h = (font_size * 1.32).clamp(13.0, 34.0);
-    let term_font = mono(font_size.clamp(9.0, 28.0));
-    let rows = ((rect.height() - 9.0) / row_h).floor().max(1.0) as u16;
-    let cols = ((rect.width() - 24.0) / char_w).floor().max(1.0) as u16;
-    let origin = rect.left_top() + Vec2::new(12.0, 5.0);
-    if let Ok(parser) = parser.lock() {
-        let screen = parser.screen();
-        let mut find_ordinal = 0usize;
-        for row in 0..rows {
-            let find_spans: Vec<(usize, usize, bool)> = find.and_then(|(query, active_match)| {
-                if query.is_empty() { return None; }
-                let line = terminal_line_text(screen, row, cols);
-                let haystack = line.to_lowercase();
-                let needle = query.to_lowercase();
-                let mut spans = Vec::new();
-                for (byte_index, _) in haystack.match_indices(&needle) {
-                    let start = line[..byte_index].chars().count();
-                    let end = start + query.chars().count();
-                    let active = find_ordinal == active_match;
-                    find_ordinal += 1;
-                    spans.push((start, end, active));
-                }
-                Some(spans)
-            }).unwrap_or_default();
-            for col in 0..cols {
-                let Some(cell) = screen.cell(row, col) else { continue; };
-                if cell.is_wide_continuation() { continue; }
-                let cell_rect = Rect::from_min_size(origin + Vec2::new(col as f32 * char_w, row as f32 * row_h), Vec2::new(char_w * if cell.is_wide() { 2.0 } else { 1.0 }, row_h));
-                let default_fg = FG_DIM();
-                let default_bg = BG();
-                let fgcolor = if cell.bold() {
-                    match cell.fgcolor() {
-                        vt100::Color::Idx(index) if index < 8 => vt100::Color::Idx(index + 8),
-                        other => other,
-                    }
-                } else { cell.fgcolor() };
-                let mut fg = terminal_color(fgcolor, default_fg);
-                let mut bg = terminal_color(cell.bgcolor(), default_bg);
-                if cell.inverse() { std::mem::swap(&mut fg, &mut bg); }
-                if bg != default_bg { p.rect_filled(cell_rect, CornerRadius::ZERO, bg); }
-                if let Some(((start_row, start_col), (end_row, end_col))) = selection {
-                    let row = row as usize;
-                    let col = col as usize;
-                    let selected = (row > start_row || (row == start_row && col >= start_col)) && (row < end_row || (row == end_row && col <= end_col));
-                    if selected { p.rect_filled(cell_rect, CornerRadius::ZERO, Color32::from_rgba_unmultiplied(0x39, 0x94, 0xbc, 72)); }
-                }
-                if let Some((_, _, active)) = find_spans.iter().find(|(start, end, _)| col as usize >= *start && (col as usize) < *end) {
-                    p.rect_filled(cell_rect, CornerRadius::ZERO, if *active { Color32::from_rgba_unmultiplied(0xd7, 0xba, 0x55, 105) } else { Color32::from_rgba_unmultiplied(0x8a, 0x76, 0x28, 72) });
-                }
-                let contents = cell.contents();
-                if !contents.trim().is_empty() {
-                    p.text(cell_rect.left_top() + Vec2::new(0.0, 1.0), Align2::LEFT_TOP, contents, term_font.clone(), fg);
-                    if cell.underline() {
-                        p.line_segment([cell_rect.left_bottom() + Vec2::new(0.0, -2.0), cell_rect.right_bottom() + Vec2::new(0.0, -2.0)], Stroke::new(1.0, fg));
-                    }
-                }
-            }
-        }
-        for row in 0..rows {
-            let line = terminal_line_text(screen, row, cols);
-            // Terminal Shell Integration command decoration dot in left gutter
-            let trimmed = line.trim_start();
-            let is_prompt = trimmed.contains("$ ") || trimmed.contains("❯ ") || trimmed.contains("➜ ") || (trimmed.starts_with("ubuntu@") && trimmed.contains('$'));
-            if is_prompt {
-                let next_line = if row + 1 < rows { terminal_line_text(screen, row + 1, cols).to_lowercase() } else { String::new() };
-                let dot_color = if next_line.contains("error") || next_line.contains("not found") || next_line.contains("failed") || next_line.contains("denied") {
-                    Color32::from_rgb(0xf4, 0x87, 0x71)
-                } else if row + 1 < rows && !next_line.trim().is_empty() {
-                    Color32::from_rgb(0x4e, 0xc9, 0xb0)
-                } else {
-                    Color32::from_rgb(0x7a, 0x7e, 0x85)
-                };
-                p.circle_filled(Pos2::new(origin.x - 7.0, origin.y + row as f32 * row_h + row_h * 0.5), 2.5, dot_color);
-            }
-            for (start, end, _) in url_spans(&line) {
-                let x = origin.x + start as f32 * char_w;
-                let y = origin.y + row as f32 * row_h + row_h - 3.0;
-                p.line_segment([Pos2::new(x, y), Pos2::new(x + (end - start) as f32 * char_w, y)], Stroke::new(1.0, LINK()));
-            }
-        }
-        for (command_row, code, _) in commands {
-            if *command_row < rows {
-                let center = Pos2::new(rect.left() + 5.5, origin.y + *command_row as f32 * row_h + row_h / 2.0);
-                let color = if *code == i32::MIN { Color32::from_rgb(0x39, 0x94, 0xbc) } else if *code == 0 { FG_DIM() } else { Color32::from_rgb(0xe5, 0x14, 0x28) };
-                p.circle_stroke(center, 2.6, Stroke::new(1.2, color));
-                if *code != i32::MIN && *code != 0 { p.circle_filled(center, 1.6, color); }
-            }
-        }
-        if !screen.hide_cursor() {
-            let (cursor_row, cursor_col) = screen.cursor_position();
-            if cursor_row < rows && cursor_col < cols {
-                let phase = p.ctx().input(|input| input.time) % 1.1;
-                let visible = !blinking || phase < 0.65;
-                if visible {
-                    let cursor_rect = match cursor_style {
-                        "line" => Rect::from_min_size(origin + Vec2::new(cursor_col as f32 * char_w, cursor_row as f32 * row_h + 1.0), Vec2::new(2.0, row_h - 2.0)),
-                        "underline" => Rect::from_min_size(origin + Vec2::new(cursor_col as f32 * char_w, (cursor_row as f32 + 1.0) * row_h - 3.0), Vec2::new(char_w, 2.0)),
-                        _ => Rect::from_min_size(origin + Vec2::new(cursor_col as f32 * char_w, cursor_row as f32 * row_h + 1.0), Vec2::new(char_w, row_h - 2.0)),
-                    };
-                    if focused {
-                        p.rect_filled(cursor_rect, CornerRadius::ZERO, Color32::from_white_alpha(if cursor_style == "block" { 72 } else { 200 }));
-                    } else {
-                        p.rect_stroke(cursor_rect, CornerRadius::ZERO, Stroke::new(1.0, FG_DIM()), StrokeKind::Inside);
-                    }
-                }
-                if blinking { p.ctx().request_repaint_after(std::time::Duration::from_millis(550)); }
-            }
-        }
-    }
-}
 
 fn hline(p: &egui::Painter, rect: Rect, y: f32, color: Color32) {
     p.line_segment(
@@ -1882,18 +1700,7 @@ pub struct VSCodeClone {
     blame: status::Blame,
     chat_input: String,
     chat_messages: Vec<(String, String)>,
-    terminal_cwd: PathBuf,
-    terminal_commands: Vec<(u16, i32, String)>,
-    terminal_prompt_row: u16,
-    terminal_command_col: u16,
-    terminal_recent: Vec<String>,
-    terminal_recent_open: bool,
-    terminal_recent_selected: usize,
-    terminal_child: Option<Box<dyn portable_pty::Child + Send + Sync>>,
-    terminal_master: Option<Box<dyn portable_pty::MasterPty + Send>>,
-    terminal_stdin: Option<Box<dyn std::io::Write + Send>>,
-    terminal_rx: Option<std::sync::mpsc::Receiver<Vec<u8>>>,
-    terminal_parser: std::sync::Arc<std::sync::Mutex<vt100::Parser>>,
+    terminals: terminal::Deck,
     terminal_focused: bool,
     debug_active: bool,
     debug_client: Option<GdbMiClient>,
@@ -1925,21 +1732,7 @@ pub struct VSCodeClone {
     watch_input_open: bool,
     watch_input: String,
     run_section_expanded: HashMap<String, bool>,
-    terminal_size: (u16, u16),
-    terminal_scrollback: usize,
-    terminal_selection: Option<((usize, usize), (usize, usize))>,
-    terminal_menu: Option<Pos2>,
-    terminal_find_visible: bool,
-    terminal_find_query: String,
-    terminal_find_focus: bool,
-    terminal_find_match: usize,
-    terminal_mouse_left_down: bool,
-    terminal_mouse_right_down: bool,
-    terminal_mouse_last_cell: Option<(usize, usize)>,
-    terminal_sessions: Vec<Option<StoredTerminal>>,
-    terminal_shell: String,
     terminal_explicitly_closed: bool,
-    terminal_split: bool,
     active_terminal: usize,
     status_save_flash: f32,
     last_edit_at: Option<std::time::Instant>,
@@ -2079,7 +1872,6 @@ pub struct VSCodeClone {
     port_input: String,
     ports_scanned: bool,
     merge_editor_open: bool,
-    terminal_profile_menu: bool,
     screencast_mode: bool,
     screencast_last_key: String,
     screencast_until: f64,
@@ -2254,7 +2046,6 @@ impl VSCodeClone {
         let workspace=scope.main_path();
         let workspace_name=scope.name();
         let tree=scope.read_tree(&[".git","node_modules","target"],"default");
-        let terminal_cwd=trust::terminal_directory(&scope);
         let mut expanded=HashSet::from([workspace.clone()]);
         expanded.extend(scope.folders.iter().map(|f|f.path.clone()));
         let (fs_tx, fs_rx) = std::sync::mpsc::channel();
@@ -2422,18 +2213,7 @@ impl VSCodeClone {
             blame: status::Blame::default(),
             chat_input: String::new(),
             chat_messages: Vec::new(),
-            terminal_cwd,
-            terminal_commands: Vec::new(),
-            terminal_prompt_row: 0,
-            terminal_command_col: 0,
-            terminal_recent: Vec::new(),
-            terminal_recent_open: false,
-            terminal_recent_selected: 0,
-            terminal_child: None,
-            terminal_master: None,
-            terminal_stdin: None,
-            terminal_rx: None,
-            terminal_parser: std::sync::Arc::new(std::sync::Mutex::new(vt100::Parser::new(24, 100, 1000))),
+            terminals: terminal::Deck::default(),
             terminal_focused: false,
             debug_active: false,
             debug_client: None,
@@ -2465,21 +2245,7 @@ impl VSCodeClone {
             watch_input_open: false,
             watch_input: String::new(),
             run_section_expanded: HashMap::new(),
-            terminal_size: (24, 100),
-            terminal_scrollback: 0,
-            terminal_selection: None,
-            terminal_menu: None,
-            terminal_find_visible: false,
-            terminal_find_query: String::new(),
-            terminal_find_focus: false,
-            terminal_find_match: 0,
-            terminal_mouse_left_down: false,
-            terminal_mouse_right_down: false,
-            terminal_mouse_last_cell: None,
-            terminal_sessions: Vec::new(),
-            terminal_shell: default_terminal_shell(),
             terminal_explicitly_closed: false,
-            terminal_split: false,
             active_terminal: 0,
             status_save_flash: 0.0,
             last_edit_at: None,
@@ -2621,7 +2387,6 @@ impl VSCodeClone {
             port_input: String::new(),
             ports_scanned: false,
             merge_editor_open: false,
-            terminal_profile_menu: false,
             screencast_mode: false,
             screencast_last_key: String::new(),
             screencast_until: 0.0,
@@ -4218,6 +3983,7 @@ impl VSCodeClone {
 
     fn handle_keys(&mut self, ctx: &egui::Context) {
         let custom_commands=self.resolve_bindings(ctx);
+        if self.panel_visible && self.bottom_tab==3 && self.terminal_focused { self.terminal_keys(ctx); }
         self.suggest_keys(ctx);
         let (tab_size,insert_spaces)=self.indentation();
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
@@ -4445,7 +4211,6 @@ impl VSCodeClone {
                     if modifiers.alt && modifiers.shift && *key == Key::ArrowLeft { shrink_selection = true; }
                     if modifiers.alt && !modifiers.ctrl && !modifiers.shift && *key == Key::ArrowDown { move_line = Some(1); }
                     if modifiers.alt && !modifiers.ctrl && !modifiers.shift && *key == Key::ArrowUp { move_line = Some(-1); }
-                    if modifiers.ctrl && modifiers.shift && *key == Key::Num5 && self.terminal_focused { self.split_terminal(); }
                     if modifiers.ctrl && modifiers.shift && *key == Key::Backtick { self.create_terminal(); self.panel_visible = true; self.bottom_tab = 3; }
                     else if modifiers.ctrl && *key == Key::Backtick { terminal_toggle = true; }
                     if modifiers.ctrl && modifiers.shift && (*key == Key::Tab || *key == Key::PageUp) && !self.terminal_focused {
@@ -4472,8 +4237,7 @@ impl VSCodeClone {
                     }
                     if modifiers.ctrl && !modifiers.shift && *key == Key::F {
                         if self.terminal_focused && self.panel_visible && self.bottom_tab == 3 {
-                            self.terminal_find_visible = true;
-                            self.terminal_find_focus = true;
+                            self.begin_terminal_find(ctx);
                         } else {
                             self.begin_find(false);
                         }
@@ -4551,14 +4315,14 @@ impl VSCodeClone {
                 "workbench.action.toggleAuxiliaryBar" => self.chat_visible = !self.chat_visible,
                 "workbench.action.splitEditor" => split_editor = true,
                 "workbench.action.terminal.toggleTerminal" => terminal_toggle = true,
-                "workbench.action.terminal.focus" => { self.panel_visible = true; self.bottom_tab = 3; self.terminal_focused = true; }
-                "workbench.action.focusPanel" => self.panel_visible = true,
+                "workbench.action.terminal.focus" => self.focus_panel(ctx,3),
+                "workbench.action.focusPanel" => self.focus_panel(ctx,self.bottom_tab),
                 "workbench.action.terminal.new" => { self.create_terminal(); self.panel_visible = true; self.bottom_tab = 3; }
-                "workbench.action.terminal.clear" => { if let Ok(mut parser) = self.terminal_parser.lock() { parser.process(b"\x1b[2J\x1b[H"); } self.terminal_write_bytes(b"\x0c"); }
+                "workbench.action.terminal.clear" => self.clear_terminal(),
                 "workbench.action.terminal.restart" => self.restart_terminal(),
                 "workbench.action.terminal.kill" => self.kill_active_terminal(),
-                "workbench.action.terminal.focusNext" => { let count = self.terminal_sessions.len().max(self.active_terminal + 1); if count > 1 { self.switch_terminal((self.active_terminal + 1) % count); } }
-                "workbench.action.terminal.focusPrevious" => { let count = self.terminal_sessions.len().max(self.active_terminal + 1); if count > 1 { self.switch_terminal((self.active_terminal + count - 1) % count); } }
+                "workbench.action.terminal.focusNext" => { let count = self.terminals.count(); if count > 1 { self.switch_terminal((self.active_terminal + 1) % count); } }
+                "workbench.action.terminal.focusPrevious" => { let count = self.terminals.count(); if count > 1 { self.switch_terminal((self.active_terminal + count - 1) % count); } }
                 "workbench.action.terminal.split" => self.split_terminal(),
                 "workbench.action.toggleStatusbarVisibility" => { let enabled = !self.custom_setting("workbench.statusBar.visible", true); self.custom_settings.insert("workbench.statusBar.visible".into(), enabled); self.save_user_settings(); }
                 "workbench.action.zoomIn" => { self.zoom_level = (self.zoom_level + 1).min(8); self.save_user_settings(); }
@@ -4768,7 +4532,7 @@ impl VSCodeClone {
         if extensions { self.activity = Activity::Extensions; self.sidebar_visible = true; }
         if source_control { self.activity = Activity::SourceControl; self.sidebar_visible = true; }
         if run_view { self.activity = Activity::Run; self.sidebar_visible = true; }
-        if terminal_toggle { self.toggle_terminal_panel(); }
+        if terminal_toggle { self.toggle_terminal_panel(ctx); }
         if let Some(tab) = bottom_panel_tab { self.toggle_panel_tab(ctx,tab); }
         if next_tab && !self.tabs.is_empty() {self.select_tab((self.active_tab+1)%self.tabs.len());}
         if previous_tab && !self.tabs.is_empty() {self.select_tab((self.active_tab+self.tabs.len()-1)%self.tabs.len());}
@@ -4930,7 +4694,7 @@ impl VSCodeClone {
         self.draw_inline_chat(ui, rect);
         self.draw_profile_picker(ui, rect);
         self.draw_merge_editor(ui, rect);
-        self.draw_terminal_profile_menu(ui, rect);
+        self.draw_terminal_menu(ui, rect);
         self.draw_screencast_overlay(ui, rect);
         self.draw_comment_thread_widget(ui, rect);
         self.draw_color_picker(ui, rect);
@@ -5367,8 +5131,10 @@ impl VSCodeClone {
         self.task_diagnostics.clear();
         self.panel_visible = true;
         self.bottom_tab = 3;
+        // Keep task input separate from a user's in-progress shell command.
+        self.create_terminal();
         self.terminal_write_line(&command);
-        self.last_task_command=Some((self.active_terminal,command));
+        self.last_task_command = Some((self.active_terminal,command));
     }
 
     fn task_command(&self, wanted_group: &str) -> Option<String> {
@@ -5387,7 +5153,7 @@ impl VSCodeClone {
         };
         let task = tasks.iter().find(|task| {
             matches_group(task) && task.get("group").and_then(|group| group.get("isDefault")).and_then(serde_json::Value::as_bool).unwrap_or(false)
-        }).or_else(|| tasks.iter().find(|task| matches_group(task))).or_else(|| tasks.first())?;
+        }).or_else(|| tasks.iter().find(|task| matches_group(task)))?;
         let command = task.get("command").and_then(serde_json::Value::as_str)?;
         let mut parts = vec![self.substitute_variables(command)];
         if let Some(args) = task.get("args").and_then(serde_json::Value::as_array) {
@@ -5414,7 +5180,7 @@ impl VSCodeClone {
             .or_else(|| self.workspace.join("Cargo.toml").exists().then(|| "cargo test".to_string()))
             .or_else(|| self.package_script("test"))
             .unwrap_or_else(|| "echo No test task configured".to_string());
-        self.terminal_write_line(&command);
+        self.run_task_command(command);
     }
 
     fn run_build_task(&mut self) {
@@ -5428,7 +5194,7 @@ impl VSCodeClone {
             .or_else(|| self.workspace.join("Cargo.toml").exists().then(|| "cargo build".to_string()))
             .or_else(|| self.package_script("build"))
             .unwrap_or_else(|| "echo No build task configured".to_string());
-        self.terminal_write_line(&command);
+        self.run_task_command(command);
     }
 
     fn run_without_debugging(&mut self) {
@@ -5445,7 +5211,7 @@ impl VSCodeClone {
         } else {
             "echo Nothing to run".to_string()
         };
-        self.terminal_write_line(&command);
+        self.run_task_command(command);
     }
 
     fn start_dap_debugging(&mut self, launch: Option<LaunchConfiguration>, program_path: PathBuf, args: Vec<String>, cwd: PathBuf) {
@@ -9381,1097 +9147,6 @@ impl VSCodeClone {
         }
     }
 
-    fn capture_terminal(&mut self) -> StoredTerminal {
-        StoredTerminal {
-            child: self.terminal_child.take(),
-            master: self.terminal_master.take(),
-            stdin: self.terminal_stdin.take(),
-            rx: self.terminal_rx.take(),
-            parser: self.terminal_parser.clone(),
-            cwd: self.terminal_cwd.clone(),
-            size: self.terminal_size,
-            scrollback: self.terminal_scrollback,
-            commands: std::mem::take(&mut self.terminal_commands),
-            shell: self.terminal_shell.clone(),
-        }
-    }
-
-    fn clear_active_terminal_state(&mut self) {
-        self.terminal_child = None;
-        self.terminal_master = None;
-        self.terminal_stdin = None;
-        self.terminal_rx = None;
-        let (rows, cols) = self.terminal_size;
-        let scrollback = self.num_setting("terminal.integrated.scrollback", 1000.0).clamp(100.0, 50_000.0) as usize;
-        self.terminal_parser = std::sync::Arc::new(std::sync::Mutex::new(vt100::Parser::new(rows.max(1), cols.max(1), scrollback)));
-        self.terminal_scrollback = 0;
-        self.terminal_cwd = trust::terminal_directory(&self.scope);
-        self.terminal_shell = default_terminal_shell();
-    }
-
-    fn store_active_terminal(&mut self) {
-        if self.terminal_sessions.len() <= self.active_terminal {
-            self.terminal_sessions.resize_with(self.active_terminal + 1, || None);
-        }
-        if self.terminal_child.is_some() || self.terminal_stdin.is_some() || self.terminal_rx.is_some() {
-            self.terminal_sessions[self.active_terminal] = Some(self.capture_terminal());
-        } else {
-            self.terminal_sessions[self.active_terminal] = None;
-        }
-    }
-
-    fn restore_terminal(&mut self, mut stored: StoredTerminal) {
-        self.terminal_commands = std::mem::take(&mut stored.commands);
-        self.terminal_child = stored.child;
-        self.terminal_master = stored.master;
-        self.terminal_stdin = stored.stdin;
-        self.terminal_rx = stored.rx;
-        self.terminal_parser = stored.parser;
-        self.terminal_cwd = stored.cwd;
-        self.terminal_size = stored.size;
-        self.terminal_scrollback = stored.scrollback;
-        if let Ok(mut parser) = self.terminal_parser.lock() { parser.set_scrollback(self.terminal_scrollback); }
-        self.terminal_shell = stored.shell;
-    }
-
-    fn create_terminal(&mut self) {
-        let shell = default_terminal_shell();
-        self.create_terminal_with_shell(shell);
-    }
-
-    fn create_terminal_with_shell(&mut self, shell: String) {
-        self.create_terminal_at(shell,trust::terminal_directory(&self.scope));
-    }
-
-    fn create_terminal_at(&mut self, shell: String, cwd:PathBuf) {
-        self.terminal_explicitly_closed = false;
-        if !self.terminal_permitted(){
-            self.terminal_cwd=cwd;
-            self.terminal_shell=shell;
-            return;
-        }
-        self.terminal_focused = true;
-        if self.terminal_child.is_some(){self.store_active_terminal();}
-        self.clear_active_terminal_state();
-        self.terminal_shell = shell;
-        self.terminal_cwd = cwd;
-        self.active_terminal = self.terminal_sessions.len();
-        self.terminal_sessions.push(None);
-        self.ensure_terminal();
-    }
-
-    fn switch_terminal(&mut self, index: usize) {
-        if index == self.active_terminal || index >= self.terminal_sessions.len().max(self.active_terminal + 1) { return; }
-        self.store_active_terminal();
-        self.clear_active_terminal_state();
-        self.active_terminal = index;
-        if let Some(stored) = self.terminal_sessions.get_mut(index).and_then(Option::take) {
-            self.restore_terminal(stored);
-        }
-        self.terminal_focused = true;
-        self.ensure_terminal();
-    }
-
-    fn kill_terminal_at(&mut self, index: usize) {
-        if index == self.active_terminal {
-            self.kill_active_terminal();
-            return;
-        }
-        if index >= self.terminal_sessions.len() { return; }
-        if let Some(mut stored) = self.terminal_sessions.get_mut(index).and_then(Option::take) {
-            if let Some(child) = &mut stored.child { let _ = child.kill(); }
-        }
-        self.terminal_sessions.remove(index);
-        if self.active_terminal > index { self.active_terminal -= 1; }
-    }
-
-    fn kill_active_terminal(&mut self) {
-        if let Some(child) = &mut self.terminal_child { let _ = child.kill(); }
-        self.clear_active_terminal_state();
-        if self.active_terminal < self.terminal_sessions.len() {
-            self.terminal_sessions.remove(self.active_terminal);
-        }
-        if self.terminal_sessions.is_empty() {
-            self.active_terminal = 0;
-            self.terminal_explicitly_closed = true;
-            return;
-        }
-        self.active_terminal = self.active_terminal.min(self.terminal_sessions.len() - 1);
-        if let Some(stored) = self.terminal_sessions.get_mut(self.active_terminal).and_then(Option::take) {
-            self.restore_terminal(stored);
-        }
-        self.ensure_terminal();
-    }
-
-    fn ensure_terminal(&mut self) {
-        if self.terminal_explicitly_closed || !self.terminal_permitted() { return; }
-        if let Some(child) = &mut self.terminal_child {
-            if matches!(child.try_wait(), Ok(Some(_))) {
-                self.terminal_child = None;
-                self.terminal_master = None;
-                self.terminal_stdin = None;
-                self.terminal_rx = None;
-            }
-        }
-        if self.terminal_child.is_some() { return; }
-        let (rows, cols) = self.terminal_size;
-        let pty_system = portable_pty::native_pty_system();
-        let pair = match pty_system.openpty(portable_pty::PtySize { rows, cols, pixel_width: 0, pixel_height: 0 }) {
-            Ok(pair) => pair,
-            Err(error) => {
-                if let Ok(mut parser) = self.terminal_parser.lock() {
-                    parser.process(format!("failed to open terminal: {error}\r\n").as_bytes());
-                }
-                return;
-            }
-        };
-        let shell = self.terminal_shell.clone();
-        let shell_name = shell.rsplit('/').next().unwrap_or("").to_string();
-        let mut command = portable_pty::CommandBuilder::new(&shell);
-        #[cfg(not(windows))]
-        if shell_name == "bash" {
-            let dir = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/state")).join("rust-code");
-            let _ = std::fs::create_dir_all(&dir);
-            let script = dir.join("shell-integration.sh");
-            let _ = std::fs::write(&script, "# rust-code shell integration (VS Code-style OSC 633)\n[ -f /etc/bash.bashrc ] && . /etc/bash.bashrc\n[ -f \"$HOME/.bashrc\" ] && . \"$HOME/.bashrc\"\n__rcc_si_prompt() {\n    local status=$?\n    printf '\\033]633;D;%s\\007' \"$status\"\n    printf '\\033]633;P;Cwd=%s\\007' \"$PWD\"\n    printf '\\033]633;A\\007'\n}\nPROMPT_COMMAND=__rcc_si_prompt\nPS0='\\033]633;C\\007'\nPS1=\"${PS1}\\[\\033]633;B\\007\\]\"\n");
-            command.arg("--init-file");
-            command.arg(&script);
-        }
-        command.cwd(&self.terminal_cwd);
-        command.env("TERM", "xterm-256color");
-        command.env("COLORTERM", "truecolor");
-        #[cfg(not(windows))]
-        command.env("PROMPT_COMMAND", "printf '\\033]1337;CurrentDir=%s\\007' \"$PWD\"");
-        let child = match pair.slave.spawn_command(command) {
-            Ok(child) => child,
-            Err(error) => {
-                if let Ok(mut parser) = self.terminal_parser.lock() {
-                    parser.process(format!("failed to start terminal: {error}\r\n").as_bytes());
-                }
-                return;
-            }
-        };
-        let reader = match pair.master.try_clone_reader() {
-            Ok(reader) => reader,
-            Err(error) => {
-                if let Ok(mut parser) = self.terminal_parser.lock() {
-                    parser.process(format!("failed to read terminal: {error}\r\n").as_bytes());
-                }
-                return;
-            }
-        };
-        let writer = match pair.master.take_writer() {
-            Ok(writer) => writer,
-            Err(error) => {
-                if let Ok(mut parser) = self.terminal_parser.lock() {
-                    parser.process(format!("failed to write terminal: {error}\r\n").as_bytes());
-                }
-                return;
-            }
-        };
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let mut reader = reader;
-            let mut buffer = [0u8; 8192];
-            loop {
-                match std::io::Read::read(&mut reader, &mut buffer) {
-                    Ok(0) => break,
-                    Ok(read) => {
-                        if tx.send(buffer[..read].to_vec()).is_err() { break; }
-                    }
-                    Err(_) => break,
-                }
-            }
-        });
-        self.terminal_stdin = Some(writer);
-        self.terminal_master = Some(pair.master);
-        self.terminal_child = Some(child);
-        self.terminal_rx = Some(rx);
-        if self.terminal_sessions.len()<=self.active_terminal{
-            self.terminal_sessions.resize_with(self.active_terminal+1,||None);
-        }
-    }
-
-    fn scan_terminal_task_problems(&mut self) {
-        let (rows, cols) = self.terminal_size;
-        let Ok(parser) = self.terminal_parser.lock() else { return; };
-        let screen = parser.screen();
-        let lines: Vec<String> = (0..rows).map(|row| terminal_line_text(screen, row, cols).trim_end().to_string()).collect();
-        drop(parser);
-        for (row, line) in lines.iter().enumerate() {
-            let trimmed = line.trim_start();
-            let Some(location) = trimmed.strip_prefix("--> ") else { continue; };
-            let mut parts = location.rsplitn(3, ':');
-            let (Some(column), Some(line_number), Some(file)) = (parts.next(), parts.next(), parts.next()) else { continue; };
-            let (Ok(line_number), Ok(column)) = (line_number.trim().parse::<usize>(), column.trim().parse::<usize>()) else { continue; };
-            let mut message = None;
-            let mut severity = 1;
-            for previous in lines.iter().take(row).rev().take(3) {
-                let previous = previous.trim_start();
-                if previous.starts_with("error") {
-                    severity = 1;
-                    message = Some(previous.to_string());
-                    break;
-                }
-                if previous.starts_with("warning") {
-                    severity = 2;
-                    message = Some(previous.to_string());
-                    break;
-                }
-            }
-            let Some(message) = message else { continue; };
-            let file_path = PathBuf::from(file.trim());
-            let path = if file_path.is_absolute() { file_path } else { self.workspace.join(file_path) };
-            let line_index = line_number.saturating_sub(1);
-            let col_index = column.saturating_sub(1);
-            let diagnostic = (line_index, col_index, line_index, col_index + 1, format!("task: {message}"), severity);
-            let entries = self.task_diagnostics.entry(path).or_default();
-            if !entries.contains(&diagnostic) { entries.push(diagnostic); }
-        }
-        for line in &lines {
-            let trimmed = line.trim_start();
-            let mut parts = trimmed.splitn(5, ':');
-            let (Some(file), Some(line_number), Some(column), Some(kind), Some(message)) = (parts.next(), parts.next(), parts.next(), parts.next(), parts.next()) else { continue; };
-            let kind = kind.trim();
-            let severity = if kind.starts_with("error") || kind == "fatal error" { 1 } else if kind.starts_with("warning") { 2 } else { continue; };
-            let (Ok(line_number), Ok(column)) = (line_number.trim().parse::<usize>(), column.trim().parse::<usize>()) else { continue; };
-            if file.trim().is_empty() { continue; }
-            let file_path = PathBuf::from(file.trim());
-            let path = if file_path.is_absolute() { file_path } else { self.workspace.join(file_path) };
-            let line_index = line_number.saturating_sub(1);
-            let col_index = column.saturating_sub(1);
-            let diagnostic = (line_index, col_index, line_index, col_index + 1, format!("task: {kind}:{}", message.trim()), severity);
-            let entries = self.task_diagnostics.entry(path).or_default();
-            if !entries.contains(&diagnostic) { entries.push(diagnostic); }
-        }
-    }
-
-    fn poll_terminal(&mut self) {
-        if self.bottom_tab == 3 && self.panel_visible { self.ensure_terminal(); }
-        for stored in self.terminal_sessions.iter_mut().flatten() {
-            let mut output = Vec::new();
-            if let Some(rx) = &stored.rx {
-                while let Ok(chunk) = rx.try_recv() { output.extend_from_slice(&chunk); }
-            }
-            if !output.is_empty() {
-                if let Ok(mut parser) = stored.parser.lock() { parser.process(&output); }
-            }
-        }
-        if let Some(rx) = &self.terminal_rx {
-            let mut output = Vec::new();
-            while let Ok(chunk) = rx.try_recv() { output.extend_from_slice(&chunk); }
-            if !output.is_empty() {
-                let marker = b"\x1b]1337;CurrentDir=";
-                let mut scan = 0usize;
-                while scan + marker.len() < output.len() {
-                    let Some(relative) = output[scan..].windows(marker.len()).position(|window| window == marker) else { break; };
-                    let start = scan + relative + marker.len();
-                    let end = output[start..].iter().position(|byte| *byte == 7).map(|position| start + position).unwrap_or(output.len());
-                    if let Ok(path) = std::str::from_utf8(&output[start..end]) {
-                        let path = PathBuf::from(path);
-                        if path.is_dir() { self.terminal_cwd = path; }
-                    }
-                    scan = end.saturating_add(1).min(output.len());
-                }
-                let marker633 = b"\x1b]633;";
-                let mut segment: Vec<u8> = Vec::with_capacity(output.len());
-                let mut scan_cursor = 0usize;
-                let mut cwd_update: Option<PathBuf> = None;
-                if let Ok(mut parser) = self.terminal_parser.lock() {
-                    while scan_cursor < output.len() {
-                        if output[scan_cursor..].starts_with(marker633) {
-                            let seq_start = scan_cursor + marker633.len();
-                            if let Some(end) = output[seq_start..].iter().position(|byte| *byte == 7).map(|position| seq_start + position) {
-                                if !segment.is_empty() {
-                                    parser.process(&segment);
-                                    segment.clear();
-                                }
-                                let payload = &output[seq_start..end];
-                                let kind = payload.first().copied().unwrap_or(0);
-                                let (row, _) = parser.screen().cursor_position();
-                                match kind {
-                                    b'A' => {
-                                        self.terminal_prompt_row = row;
-                                        self.terminal_commands.retain(|(r, _, _)| *r <= row + 1);
-                                    }
-                                    b'B' => {
-                                        let (_, col) = parser.screen().cursor_position();
-                                        self.terminal_command_col = col;
-                                    }
-                                    b'C' => {
-                                        let anchor = if self.terminal_prompt_row <= row { self.terminal_prompt_row } else { row };
-                                        let cols = parser.screen().size().1;
-                                        let line = terminal_line_text(parser.screen(), anchor, cols);
-                                        let text: String = line.chars().skip(self.terminal_command_col as usize).collect();
-                                        let text = text.trim().to_string();
-                                        if !text.is_empty() && self.terminal_recent.last() != Some(&text) {
-                                            self.terminal_recent.retain(|entry| entry != &text);
-                                            self.terminal_recent.push(text);
-                                            if self.terminal_recent.len() > 50 { self.terminal_recent.remove(0); }
-                                        }
-                                        let prefix: String = line.chars().take(40).collect();
-                                        self.terminal_commands.push((anchor, i32::MIN, prefix));
-                                        if self.terminal_commands.len() > 200 { self.terminal_commands.remove(0); }
-                                    }
-                                    b'D' => {
-                                        let code = if payload.len() > 2 {
-                                            std::str::from_utf8(&payload[2..]).ok().and_then(|text| text.trim().parse::<i32>().ok()).unwrap_or(0)
-                                        } else { 0 };
-                                        if let Some(last) = self.terminal_commands.last_mut() { last.1 = code; }
-                                    }
-                                    b'P' => {
-                                        if let Some(path) = std::str::from_utf8(payload).ok().and_then(|text| text.strip_prefix("P;Cwd=")) {
-                                            let path = PathBuf::from(path);
-                                            if path.is_dir() { cwd_update = Some(path); }
-                                        }
-                                    }
-                                    _ => {}
-                                }
-                                scan_cursor = end + 1;
-                                continue;
-                            }
-                        }
-                        segment.push(output[scan_cursor]);
-                        scan_cursor += 1;
-                    }
-                    if !segment.is_empty() { parser.process(&segment); }
-                    self.terminal_scrollback = 0;
-                    parser.set_scrollback(0);
-                }
-                if let Some(path) = cwd_update { self.terminal_cwd = path; }
-                self.scan_terminal_task_problems();
-            }
-        }
-    }
-
-    fn resize_terminal(&mut self, rows: u16, cols: u16) {
-        if rows == 0 || cols == 0 || self.terminal_size == (rows, cols) { return; }
-        self.terminal_size = (rows, cols);
-        if let Ok(mut parser) = self.terminal_parser.lock() { parser.set_size(rows, cols); }
-        if let Some(master) = &self.terminal_master {
-            let _ = master.resize(portable_pty::PtySize { rows, cols, pixel_width: 0, pixel_height: 0 });
-        }
-    }
-
-    fn restart_terminal(&mut self) {
-        if let Some(child) = &mut self.terminal_child { let _ = child.kill(); }
-        self.terminal_child = None;
-        self.terminal_master = None;
-        self.terminal_stdin = None;
-        self.terminal_rx = None;
-        let (rows, cols) = self.terminal_size;
-        let scrollback = self.num_setting("terminal.integrated.scrollback", 1000.0).clamp(100.0, 50_000.0) as usize;
-        self.terminal_parser = std::sync::Arc::new(std::sync::Mutex::new(vt100::Parser::new(rows.max(1), cols.max(1), scrollback)));
-        self.terminal_scrollback = 0;
-        self.ensure_terminal();
-    }
-
-    fn terminal_paste_text(&mut self, text: &str) {
-        let bracketed = self.terminal_parser.lock().ok().map(|parser| parser.screen().bracketed_paste()).unwrap_or(false);
-        let mut bytes = Vec::new();
-        if bracketed { bytes.extend_from_slice(b"\x1b[200~"); }
-        bytes.extend_from_slice(text.as_bytes());
-        if bracketed { bytes.extend_from_slice(b"\x1b[201~"); }
-        self.terminal_write_bytes(&bytes);
-    }
-
-    fn terminal_write_bytes(&mut self, bytes: &[u8]) {
-        if !self.terminal_permitted(){return;}
-        self.ensure_terminal();
-        if let Some(stdin) = &mut self.terminal_stdin {
-            use std::io::Write;
-            if stdin.write_all(bytes).is_err() {
-                self.terminal_child = None;
-                self.terminal_master = None;
-                self.terminal_stdin = None;
-                self.terminal_rx = None;
-            } else {
-                let _ = stdin.flush();
-            }
-        }
-    }
-
-    fn terminal_write_line(&mut self, command: &str) {
-        let bytes = format!("{command}\r").into_bytes();
-        self.terminal_write_bytes(&bytes);
-    }
-
-    fn terminal_select_all(&mut self) {
-        let rows = self.terminal_size.0 as usize;
-        let cols = self.terminal_size.1 as usize;
-        if rows > 0 && cols > 0 { self.terminal_selection = Some(((0, 0), (rows - 1, cols - 1))); }
-    }
-
-    fn terminal_selected_text(&self) -> Option<String> {
-        let ((start_row, start_col), (end_row, end_col)) = self.terminal_selection?;
-        let parser = self.terminal_parser.lock().ok()?;
-        let screen = parser.screen();
-        let mut out = String::new();
-        for row in start_row..=end_row {
-            let first_col = if row == start_row { start_col } else { 0 };
-            let last_col = if row == end_row { end_col } else { 200 };
-            let mut line = String::new();
-            for col in first_col..=last_col {
-                if row > u16::MAX as usize || col > u16::MAX as usize { break; }
-                if let Some(cell) = screen.cell(row as u16, col as u16) {
-                    let contents = cell.contents();
-                    if contents.is_empty() { line.push(' '); } else { line.push_str(&contents); }
-                }
-            }
-            out.push_str(line.trim_end());
-            if row != end_row { out.push('\n'); }
-        }
-        Some(out)
-    }
-
-    fn handle_terminal_input(&mut self, ui: &mut Ui, body: Rect) {
-        let response = ui.interact(body, ui.scope_id().with("terminal-input-area"), Sense::click_and_drag());
-        let grid_pos = |pos: Pos2| {
-            let col = ((pos.x - body.left() - 12.0) / ui.fonts_mut(|f| f.glyph_width(&editor_mono(), 'm'))).floor().max(0.0) as usize;
-            let row = ((pos.y - body.top() - 5.0) / 17.0).floor().max(0.0) as usize;
-            (row, col)
-        };
-        if response.clicked() && ui.input(|i| i.modifiers.ctrl || i.modifiers.command) {
-            if let Some(pos) = response.interact_pointer_pos() {
-                let (row, col) = grid_pos(pos);
-                let line_text = self.terminal_parser.lock().ok().map(|p| {
-                    let screen = p.screen();
-                    let (_, cols) = screen.size();
-                    (0..cols).map(|c| screen.cell(row as u16, c).map(|cell| {
-                        let s = cell.contents();
-                        if s.is_empty() { " ".to_string() } else { s }
-                    }).unwrap_or_else(|| " ".into())).collect::<String>()
-                }).unwrap_or_default();
-                let chars: Vec<char> = line_text.chars().collect();
-                if col < chars.len() && !chars[col].is_whitespace() {
-                    let mut s = col;
-                    while s > 0 && !chars[s - 1].is_whitespace() { s -= 1; }
-                    let mut e = col;
-                    while e < chars.len() && !chars[e].is_whitespace() { e += 1; }
-                    let token: String = chars[s..e].iter().collect::<String>()
-                        .trim_matches(|c| matches!(c, '(' | ')' | '[' | ']' | '<' | '>' | '"' | '\'' | ',' | ';')).to_string();
-                    if token.starts_with("http://") || token.starts_with("https://") {
-                        let _ = crate::quiet_command(if cfg!(target_os = "macos") { "open" } else { "xdg-open" }).arg(&token).spawn();
-                        self.notify(format!("Opened link: {token}"));
-                    } else if !token.is_empty() {
-                        let parts: Vec<&str> = token.split(':').collect();
-                        let candidate = PathBuf::from(parts[0]);
-                        let resolved = if candidate.is_file() { Some(candidate) } else {
-                            let ws = self.workspace.join(parts[0]);
-                            if ws.is_file() { Some(ws) } else { None }
-                        };
-                        if let Some(file_path) = resolved {
-                            self.open_file(file_path);
-                            if let Some(line_num) = parts.get(1).and_then(|n| n.parse::<usize>().ok()) {
-                                if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-                                    tab.cursor_line = line_num.saturating_sub(1);
-                                    tab.cursor_col = parts.get(2).and_then(|n| n.parse::<usize>().ok()).unwrap_or(1).saturating_sub(1);
-                                }
-                            }
-                            self.notify(format!("Opened {token}"));
-                        }
-                    }
-                }
-            }
-        }
-        let (mouse_mode, mouse_encoding) = self.terminal_parser.lock().ok().map(|parser| {
-            (parser.screen().mouse_protocol_mode(), parser.screen().mouse_protocol_encoding())
-        }).unwrap_or((vt100::MouseProtocolMode::None, vt100::MouseProtocolEncoding::Default));
-        let mouse_reporting = mouse_mode != vt100::MouseProtocolMode::None && !ui.input(|i| i.modifiers.shift);
-        if mouse_reporting {
-            if let Some(pos) = ui.input(|i| i.pointer.interact_pos()).filter(|pos| body.contains(*pos)) {
-                let (row, col) = grid_pos(pos);
-                let left_down = ui.input(|i| i.pointer.primary_down());
-                let right_down = ui.input(|i| i.pointer.secondary_down());
-                if left_down != self.terminal_mouse_left_down {
-                    let release = !left_down;
-                    if !release || mouse_mode != vt100::MouseProtocolMode::Press {
-                        let bytes = terminal_mouse_sequence(mouse_mode, mouse_encoding, 0, row, col, release);
-                        self.terminal_write_bytes(&bytes);
-                    }
-                    self.terminal_mouse_left_down = left_down;
-                }
-                if right_down != self.terminal_mouse_right_down {
-                    let release = !right_down;
-                    if !release || mouse_mode != vt100::MouseProtocolMode::Press {
-                        let bytes = terminal_mouse_sequence(mouse_mode, mouse_encoding, 2, row, col, release);
-                        self.terminal_write_bytes(&bytes);
-                    }
-                    self.terminal_mouse_right_down = right_down;
-                }
-                let motion_enabled = matches!(mouse_mode, vt100::MouseProtocolMode::AnyMotion) || (matches!(mouse_mode, vt100::MouseProtocolMode::ButtonMotion) && (left_down || right_down));
-                if motion_enabled && self.terminal_mouse_last_cell != Some((row, col)) {
-                    let button = if left_down || right_down { 32 } else { 35 };
-                    let bytes = terminal_mouse_sequence(mouse_mode, mouse_encoding, button, row, col, false);
-                    self.terminal_write_bytes(&bytes);
-                    self.terminal_mouse_last_cell = Some((row, col));
-                }
-                let delta = ui.input(|i| i.smooth_scroll_delta.y);
-                if delta != 0.0 {
-                    let button = if delta > 0.0 { 64 } else { 65 };
-                    let bytes = terminal_mouse_sequence(mouse_mode, mouse_encoding, button, row, col, false);
-                    self.terminal_write_bytes(&bytes);
-                }
-            }
-        }
-        if !mouse_reporting && (response.double_clicked() || response.triple_clicked()) {
-            if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
-                let (row, col) = grid_pos(pos);
-                let cols = ((body.width() - 24.0) / 7.0).floor().max(1.0) as u16;
-                if row <= u16::MAX as usize {
-                    if let Ok(parser) = self.terminal_parser.lock() {
-                        let line = terminal_line_text(parser.screen(), row as u16, cols);
-                        let chars: Vec<char> = line.chars().collect();
-                        if response.triple_clicked() {
-                            self.terminal_selection = Some(((row, 0), (row, chars.len().saturating_sub(1))));
-                        } else if col < chars.len() {
-                            let word_char = |ch: char| ch.is_alphanumeric() || matches!(ch, '_' | '-' | '.' | '/' | '\\');
-                            let mut start = col;
-                            let mut end = col;
-                            while start > 0 && chars.get(start - 1).is_some_and(|ch| word_char(*ch)) { start -= 1; }
-                            while end + 1 < chars.len() && chars.get(end + 1).is_some_and(|ch| word_char(*ch)) { end += 1; }
-                            if chars.get(col).is_some_and(|ch| word_char(*ch)) { self.terminal_selection = Some(((row, start), (row, end))); }
-                        }
-                    }
-                }
-            }
-        }
-        if !mouse_reporting && response.drag_started() {
-            if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
-                let pos = grid_pos(pos);
-                self.terminal_selection = Some((pos, pos));
-            }
-        }
-        if !mouse_reporting && response.dragged() {
-            if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
-                let pos = grid_pos(pos);
-                if let Some((start, _)) = self.terminal_selection { self.terminal_selection = Some((start, pos)); }
-            }
-        }
-        if !mouse_reporting && response.drag_stopped() {
-            if let Some((start, end)) = self.terminal_selection {
-                if start == end { self.terminal_selection = None; }
-                else if (start.0, start.1) > (end.0, end.1) { self.terminal_selection = Some((end, start)); }
-            }
-        }
-        if response.clicked() { self.terminal_focused = true; }
-        if response.secondary_clicked() {
-            self.terminal_focused = true;
-            self.terminal_menu = ui.input(|i| i.pointer.interact_pos());
-        }
-        if response.hovered() && !mouse_reporting {
-            let delta = ui.input(|i| i.smooth_scroll_delta.y);
-            if delta != 0.0 {
-                if let Ok(mut parser) = self.terminal_parser.lock() {
-                    let max = parser.screen().scrollback();
-                    let amount = (delta.abs() / 16.0).ceil().max(1.0) as usize;
-                    if delta > 0.0 { self.terminal_scrollback = (self.terminal_scrollback + amount).min(max); }
-                    else { self.terminal_scrollback = self.terminal_scrollback.saturating_sub(amount); }
-                    parser.set_scrollback(self.terminal_scrollback);
-                }
-            }
-        }
-        if ui.input(|i| i.pointer.any_click()) && !self.popup_opening_this_frame(ui.ctx()) {
-            if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
-                if !body.contains(pos) { self.terminal_focused = false; }
-            }
-        }
-        if !self.terminal_focused || self.terminal_find_visible { return; }
-        if ui.input_mut(|i| i.consume_key(egui::Modifiers { ctrl: true, alt: true, ..Default::default() }, Key::R)) {
-            self.terminal_recent_open = !self.terminal_recent_open;
-            self.terminal_recent_selected = 0;
-            return;
-        }
-        if self.terminal_recent_open {
-            let mut events = ui.input_mut(|i| std::mem::take(&mut i.events));
-            let mut picked = None;
-            let mut close = false;
-            let count = self.terminal_recent.len().min(12);
-            events.retain(|event| {
-                if let egui::Event::Key { key, pressed: true, modifiers, .. } = event {
-                    {
-                        match key {
-                            Key::ArrowDown => { if count > 0 { self.terminal_recent_selected = (self.terminal_recent_selected + 1).min(count - 1); } return false; }
-                            Key::ArrowUp => { self.terminal_recent_selected = self.terminal_recent_selected.saturating_sub(1); return false; }
-                            Key::Enter => {
-                                if count > 0 {
-                                    let index = self.terminal_recent.len() - 1 - self.terminal_recent_selected.min(self.terminal_recent.len().saturating_sub(1));
-                                    picked = self.terminal_recent.get(index).cloned();
-                                }
-                                close = true;
-                                return false;
-                            }
-                            Key::Escape => { close = true; return false; }
-                            _ => {}
-                        }
-                    }
-                    let _ = modifiers;
-                }
-                !matches!(event, egui::Event::Text(_))
-            });
-            ui.input_mut(|i| i.events = events);
-            if let Some(command) = picked { self.terminal_write_bytes(command.as_bytes()); }
-            if close { self.terminal_recent_open = false; }
-            return;
-        }
-        let events = ui.input(|i| i.events.clone());
-        let (bracketed_paste, application_cursor) = self.terminal_parser.lock().ok().map(|parser| (parser.screen().bracketed_paste(), parser.screen().application_cursor())).unwrap_or((false, false));
-        let mut bytes = Vec::new();
-        for event in events {
-            match event {
-                egui::Event::Text(text) => bytes.extend_from_slice(text.as_bytes()),
-                egui::Event::Paste(text) => {
-                    if bracketed_paste { bytes.extend_from_slice(b"[200~"); }
-                    bytes.extend_from_slice(text.as_bytes());
-                    if bracketed_paste { bytes.extend_from_slice(b"[201~"); }
-                }
-                egui::Event::Key { key, pressed: true, modifiers, .. } => {
-                    if modifiers.shift && !modifiers.ctrl && matches!(key, Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown | Key::Home | Key::End) {
-                        if let Ok(parser) = self.terminal_parser.lock() {
-                            let (cursor_row, cursor_col) = parser.screen().cursor_position();
-                            let cursor = (cursor_row as usize, cursor_col as usize);
-                            let (_, mut end) = self.terminal_selection.unwrap_or((cursor, cursor));
-                            match key {
-                                Key::ArrowLeft => end.1 = end.1.saturating_sub(1),
-                                Key::ArrowRight => end.1 += 1,
-                                Key::ArrowUp => end.0 = end.0.saturating_sub(1),
-                                Key::ArrowDown => end.0 += 1,
-                                Key::Home => end.1 = 0,
-                                Key::End => end.1 += 80,
-                                _ => {}
-                            }
-                            let start = self.terminal_selection.map(|(start, _)| start).unwrap_or(cursor);
-                            self.terminal_selection = if (start.0, start.1) <= (end.0, end.1) { Some((start, end)) } else { Some((end, start)) };
-                        }
-                        continue;
-                    }
-                    if modifiers.ctrl {
-                        if !modifiers.shift && key == Key::PageDown {
-                            let count = self.terminal_sessions.len().max(self.active_terminal + 1);
-                            if count > 1 { self.switch_terminal((self.active_terminal + 1) % count); }
-                            continue;
-                        }
-                        if !modifiers.shift && key == Key::PageUp {
-                            let count = self.terminal_sessions.len().max(self.active_terminal + 1);
-                            if count > 1 { self.switch_terminal((self.active_terminal + count - 1) % count); }
-                            continue;
-                        }
-                        match key {
-                            Key::A if modifiers.shift => self.terminal_select_all(),
-                            Key::C => {
-                                let selected = self.terminal_selected_text().filter(|text| !text.is_empty());
-                                if let Some(text) = selected {
-                                    ui.ctx().copy_text(text);
-                                } else if !modifiers.shift {
-                                    bytes.push(3);
-                                }
-                            }
-                            Key::D => bytes.push(4),
-                            Key::L => bytes.extend_from_slice(b"\x0c"),
-                            Key::ArrowLeft => bytes.extend_from_slice(b"\x1b[1;5D"),
-                            Key::ArrowRight => bytes.extend_from_slice(b"\x1b[1;5C"),
-                            Key::ArrowUp => bytes.extend_from_slice(b"\x1b[1;5A"),
-                            Key::ArrowDown => bytes.extend_from_slice(b"\x1b[1;5B"),
-                            Key::Backspace => bytes.push(0x17),
-                            Key::ArrowLeft => bytes.extend_from_slice(b"\x1b[1;5D"),
-                            Key::ArrowRight => bytes.extend_from_slice(b"\x1b[1;5C"),
-                            Key::ArrowUp => bytes.extend_from_slice(b"\x1b[1;5A"),
-                            Key::ArrowDown => bytes.extend_from_slice(b"\x1b[1;5B"),
-                            Key::Delete => bytes.extend_from_slice(b"\x1b[3;5~"),
-                            Key::Insert => {
-                                let copied = self.terminal_selected_text().filter(|text| !text.is_empty()).or_else(|| {
-                                    self.terminal_parser.lock().ok().map(|parser| parser.screen().contents())
-                                });
-                                if let Some(text) = copied { ui.ctx().copy_text(text); }
-                            }
-                            Key::V => {
-                                if let Ok(mut clipboard) = arboard::Clipboard::new() {
-                                    if let Ok(text) = clipboard.get_text() {
-                                        if bracketed_paste { bytes.extend_from_slice(b"[200~"); }
-                                        bytes.extend_from_slice(text.as_bytes());
-                                        if bracketed_paste { bytes.extend_from_slice(b"[201~"); }
-                                    }
-                                }
-                            }
-                            _ => {}
-                        }
-                    } else {
-                        if modifiers.alt {
-                            match key {
-                                Key::ArrowLeft => bytes.extend_from_slice(b"\x1b[1;3D"),
-                                Key::ArrowRight => bytes.extend_from_slice(b"\x1b[1;3C"),
-                                Key::ArrowUp => bytes.extend_from_slice(b"\x1b[1;3A"),
-                                Key::ArrowDown => bytes.extend_from_slice(b"\x1b[1;3B"),
-                                Key::Backspace => bytes.extend_from_slice(b"\x1b\x7f"),
-                                _ => {}
-                            }
-                            if !bytes.is_empty() { continue; }
-                        }
-                        match key {
-                            Key::Enter => bytes.push(b'\r'),
-                            Key::Backspace => bytes.push(0x7f),
-                            Key::Tab => bytes.push(b'\t'),
-                            Key::ArrowUp => bytes.extend_from_slice(if application_cursor { b"\x1bOA".as_slice() } else { b"\x1b[A".as_slice() }),
-                            Key::ArrowDown => bytes.extend_from_slice(if application_cursor { b"\x1bOB".as_slice() } else { b"\x1b[B".as_slice() }),
-                            Key::ArrowRight => bytes.extend_from_slice(if application_cursor { b"\x1bOC".as_slice() } else { b"\x1b[C".as_slice() }),
-                            Key::ArrowLeft => bytes.extend_from_slice(if application_cursor { b"\x1bOD".as_slice() } else { b"\x1b[D".as_slice() }),
-                            Key::Home => bytes.extend_from_slice(if application_cursor { b"\x1bOH".as_slice() } else { b"\x1b[H".as_slice() }),
-                            Key::End => bytes.extend_from_slice(if application_cursor { b"\x1bOF".as_slice() } else { b"\x1b[F".as_slice() }),
-                            Key::Insert if modifiers.shift => {
-                                if let Ok(mut clipboard) = arboard::Clipboard::new() {
-                                    if let Ok(text) = clipboard.get_text() { self.terminal_paste_text(&text); }
-                                }
-                            }
-                            Key::Delete => bytes.extend_from_slice(b"\x1b[3~"),
-                            Key::PageUp => bytes.extend_from_slice(b"\x1b[5~"),
-                            Key::PageDown => bytes.extend_from_slice(b"\x1b[6~"),
-                            Key::Escape => bytes.push(0x1b),
-                            _ => {}
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        if !bytes.is_empty() { self.terminal_write_bytes(&bytes); }
-    }
-
-    fn draw_terminal_menu(&mut self, ui: &mut Ui, body: Rect) {
-        let Some(pos) = self.terminal_menu else { return; };
-        let entries = [("Copy", "copy"), ("Select All", "select-all"), ("Paste", "paste"), ("Find", "find"), ("Clear", "clear"), ("Restart Terminal", "restart"), ("Split Terminal", "split"), ("Kill Terminal", "kill")];
-        let width = 170.0;
-        let height = entries.len() as f32 * 24.0 + 9.0;
-        let menu = Rect::from_min_size(Pos2::new(pos.x.min(body.right() - width - 4.0), pos.y.min(body.bottom() - height - 4.0)), Vec2::new(width, height));
-        let p = ui.painter().clone();
-        p.rect_filled(menu, CornerRadius::same(4), PANEL_ALT());
-        p.rect_stroke(menu, CornerRadius::same(4), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
-        let mut action = None;
-        for (index, (label, id)) in entries.iter().enumerate() {
-            let row = Rect::from_min_size(Pos2::new(menu.left() + 3.0, menu.top() + 4.0 + index as f32 * 24.0), Vec2::new(menu.width() - 6.0, 23.0));
-            let response = Self::hover_response(ui, row, &format!("terminal-menu-{id}"));
-            Self::paint_hover(ui, &response, row, 3, 0x16);
-            p.text(row.left_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER, *label, font(11.0), FG());
-            if response.clicked() { action = Some(*id); }
-        }
-        if let Some(action) = action {
-            match action {
-                "copy" => {
-                    if let Some(text) = self.terminal_selected_text().filter(|text| !text.is_empty()) { ui.ctx().copy_text(text); }
-                }
-                "select-all" => self.terminal_select_all(),
-                "paste" => {
-                    if let Ok(mut clipboard) = arboard::Clipboard::new() {
-                        if let Ok(text) = clipboard.get_text() { self.terminal_paste_text(&text); }
-                    }
-                }
-                "find" => {
-                    self.terminal_find_visible = true;
-                    self.terminal_find_focus = true;
-                }
-                "clear" => {
-                    if let Ok(mut parser) = self.terminal_parser.lock() { parser.process(b"\x1b[2J\x1b[H"); }
-                    self.terminal_write_bytes(b"\x0c");
-                }
-                "restart" => self.restart_terminal(),
-                "split" => {
-                    if self.terminal_sessions.iter().filter(|stored| stored.is_some()).count() == 0 && self.terminal_sessions.len() <= 1 {
-                        self.create_terminal();
-                        self.terminal_split = true;
-                    } else { self.terminal_split = !self.terminal_split; }
-                }
-                "kill" => self.kill_active_terminal(),
-                _ => {}
-            }
-            self.terminal_menu = None;
-        } else if ui.input(|i| i.key_pressed(Key::Escape)) { self.terminal_menu = None; }
-        else if ui.input(|i| i.pointer.any_click()) && !self.popup_opening_this_frame(ui.ctx()) {
-            if let Some(pointer) = ui.input(|i| i.pointer.interact_pos()) {
-                if !menu.contains(pointer) { self.terminal_menu = None; }
-            }
-        }
-    }
-
-    fn draw_terminal_body(&mut self,ui:&mut Ui,body:Rect) {
-        let p=ui.painter().clone();
-            let terminal_count = self.terminal_sessions.len();
-            let terminal_list_width = if terminal_count <= 1 { 34.0 } else { 148.0_f32.min(body.width() * 0.28) };
-            let terminal_body = Rect::from_min_max(body.min, Pos2::new(body.right() - terminal_list_width, body.bottom()));
-            let other_index = if self.terminal_split {
-                (0..self.terminal_sessions.len()).find(|index| *index != self.active_terminal && self.terminal_sessions.get(*index).is_some_and(|stored| stored.is_some()))
-            } else { None };
-            let (active_terminal_body, inactive_terminal_body) = if let Some(other) = other_index {
-                let half = terminal_body.width() * 0.5;
-                let active_rect = Rect::from_min_max(terminal_body.min, Pos2::new(terminal_body.left() + half, terminal_body.bottom()));
-                let other_rect = Rect::from_min_max(Pos2::new(active_rect.right() + 1.0, terminal_body.top()), terminal_body.max);
-                let hit = ui.interact(other_rect, ui.scope_id().with(("terminal-split-focus", other)), Sense::click());
-                if hit.clicked() { self.switch_terminal(other); }
-                (active_rect, Some(other_rect))
-            } else { (terminal_body, None) };
-            let char_w = ui.fonts_mut(|f| f.glyph_width(&editor_mono(), 'm'));
-            let row_h = 17.0;
-            let rows = ((active_terminal_body.height() - 9.0) / row_h).floor().max(1.0) as u16;
-            let cols = ((active_terminal_body.width() - 24.0) / char_w).floor().max(1.0) as u16;
-            self.resize_terminal(rows, cols);
-            self.handle_terminal_input(ui, active_terminal_body);
-            if ui.input(|i| i.pointer.hover_pos().is_some_and(|pos| active_terminal_body.contains(pos))) {
-                let scroll_lines = (ui.input(|i| i.smooth_scroll_delta.y) / 18.0).round() as isize;
-                if scroll_lines != 0 {
-                    if let Ok(mut parser) = self.terminal_parser.lock() {
-                        let current = parser.screen().scrollback();
-                        let next = if scroll_lines > 0 { current + scroll_lines as usize } else { current.saturating_sub((-scroll_lines) as usize) };
-                        parser.set_scrollback(next);
-                    }
-                }
-            }
-            if let Some(other_rect) = inactive_terminal_body {
-                vline(&p, terminal_body, other_rect.left() - 0.5, BORDER());
-                if ui.input(|i| i.pointer.hover_pos().is_some_and(|pos| other_rect.contains(pos))) {
-                    let scroll_lines = (ui.input(|i| i.smooth_scroll_delta.y) / 18.0).round() as isize;
-                    if scroll_lines != 0 {
-                        if let Some(stored) = other_index.and_then(|index| self.terminal_sessions.get_mut(index)).and_then(|stored| stored.as_mut()) {
-                            if let Ok(mut parser) = stored.parser.lock() {
-                                let current = parser.screen().scrollback();
-                                let next = if scroll_lines > 0 { current + scroll_lines as usize } else { current.saturating_sub((-scroll_lines) as usize) };
-                                parser.set_scrollback(next);
-                            }
-                        }
-                    }
-                }
-            }
-            if ui.input(|i| i.modifiers.ctrl && i.pointer.primary_clicked()) {
-                if let Some(pos) = ui.input(|i| i.pointer.interact_pos()).filter(|pos| active_terminal_body.contains(*pos)) {
-                    let row = ((pos.y - active_terminal_body.top() - 5.0) / 17.0).floor().max(0.0) as u16;
-                    let col = ((pos.x - active_terminal_body.left() - 12.0) / 7.0).floor().max(0.0) as usize;
-                    let cols = ((active_terminal_body.width() - 24.0) / 7.0).floor().max(1.0) as u16;
-                    let line_text = self.terminal_parser.lock().ok().map(|parser| terminal_line_text(parser.screen(), row, cols)).unwrap_or_default();
-                    let url = url_spans(&line_text).into_iter().find(|(start, end, _)| col >= *start && col < *end).map(|(_, _, url)| url);
-                    if let Some(url) = url {
-                        #[cfg(windows)]
-                        let _ = crate::quiet_command("cmd").args(["/C", "start", "", &url]).spawn();
-                        #[cfg(target_os = "macos")]
-                        let _ = crate::quiet_command("open").arg(&url).spawn();
-                        #[cfg(all(unix, not(target_os = "macos")))]
-                        let _ = crate::quiet_command("xdg-open").arg(&url).spawn();
-                    } else {
-                        let mut file_target = None;
-                        let chars: Vec<char> = line_text.chars().collect();
-                        if col < chars.len().max(1) {
-                            let mut start = col.min(chars.len().saturating_sub(1));
-                            let mut end = start;
-                            while start > 0 && !chars[start - 1].is_whitespace() { start -= 1; }
-                            while end < chars.len() && !chars[end].is_whitespace() { end += 1; }
-                            let token: String = chars[start..end].iter().collect();
-                            let token = token.trim_matches(|ch| matches!(ch, '"' | '\'' | '(' | ')' | '[' | ']' | ',' | ';'));
-                            let mut parts = token.split(':');
-                            let file_part = parts.next().unwrap_or("");
-                            let line_number = parts.next().and_then(|part| part.parse::<usize>().ok());
-                            if !file_part.is_empty() && (file_part.contains('/') || file_part.contains('.')) {
-                                let path = PathBuf::from(file_part);
-                                let path = if path.is_absolute() { path } else if self.terminal_cwd.join(&path).exists() { self.terminal_cwd.join(&path) } else { self.workspace.join(&path) };
-                                if path.is_file() { file_target = Some((path, line_number)); }
-                            }
-                        }
-                        if let Some((path, line_number)) = file_target {
-                            self.open_file(path);
-                            if let Some(line_number) = line_number {
-                                if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-                                    tab.cursor_line = line_number.saturating_sub(1);
-                                    tab.cursor_col = 0;
-                                }
-                                self.editor_scroll_target = Some((line_number.saturating_sub(1) as f32 * editor_line_height() - 95.0).max(0.0));
-                            }
-                        }
-                    }
-                }
-            }
-            let cursor_blinking = self.custom_setting("terminal.integrated.cursorBlinking", true);
-            {
-                let cols = ((active_terminal_body.width() - 24.0) / 7.0).floor().max(1.0) as u16;
-                let parser = self.terminal_parser.clone();
-                let mut verified = Vec::new();
-                if let Ok(parser) = parser.lock() {
-                    let rows_total = parser.screen().size().0;
-                    for entry in self.terminal_commands.iter_mut() {
-                        if entry.2.trim().is_empty() { continue; }
-                        let needle = entry.2.trim_end().to_string();
-                        let mut found = None;
-                        for delta in 0..=8u16 {
-                            let Some(row) = entry.0.checked_sub(delta) else { break; };
-                            let line = terminal_line_text(parser.screen(), row, cols);
-                            if line.trim_end().starts_with(&needle) { found = Some(row); break; }
-                        }
-                        if let Some(row) = found {
-                            entry.0 = row;
-                            if row < rows_total { verified.push(entry.clone()); }
-                        }
-                    }
-                }
-                self.terminal_commands.retain(|entry| verified.iter().any(|v| v.0 == entry.0 && v.2 == entry.2));
-                let term_font_size = self.num_setting("terminal.integrated.fontSize", 13.0).clamp(9.0, 28.0);
-                let term_cursor_style = self.str_setting("terminal.integrated.cursorStyle", "block");
-                let terminal_char_w = ui.fonts_mut(|f| f.glyph_width(&mono(term_font_size), 'm'));
-                let shell_int = self.custom_setting("terminal.integrated.shellIntegration.enabled", true);
-                let empty_cmds: Vec<(u16, i32, String)> = Vec::new();
-                let cmds_ref = if shell_int { &self.terminal_commands } else { &empty_cmds };
-                paint_terminal_surface(&p, terminal_char_w, term_font_size, &term_cursor_style, &self.terminal_parser, active_terminal_body, self.terminal_focused, cursor_blinking, self.terminal_selection, self.terminal_find_visible.then_some((self.terminal_find_query.as_str(), self.terminal_find_match)), cmds_ref);
-                if let Ok(mut parser) = self.terminal_parser.lock() {
-                    let saved = parser.screen().scrollback();
-                    parser.set_scrollback(usize::MAX / 2);
-                    let total = parser.screen().scrollback();
-                    parser.set_scrollback(saved);
-                    if total > 0 {
-                        let rows = ((active_terminal_body.height() - 9.0) / 17.0).floor().max(1.0) as usize;
-                        let visible_frac = rows as f32 / (rows + total) as f32;
-                        let track_h = active_terminal_body.height() - 4.0;
-                        let thumb_h = (track_h * visible_frac).max(14.0);
-                        let scroll_frac = if total > 0 { 1.0 - saved as f32 / total as f32 } else { 1.0 };
-                        let thumb_y = active_terminal_body.top() + 2.0 + (track_h - thumb_h) * scroll_frac;
-                        let thumb = Rect::from_min_size(Pos2::new(active_terminal_body.right() - 7.0, thumb_y), Vec2::new(5.0, thumb_h));
-                        p.rect_filled(thumb, CornerRadius::same(2), Color32::from_rgba_unmultiplied(168, 169, 170, 100));
-                    }
-                }
-            }
-            if self.terminal_find_visible {
-                let find_rect = Rect::from_min_size(Pos2::new(active_terminal_body.right() - 310.0, active_terminal_body.top() + 4.0), Vec2::new(300.0, 29.0));
-                p.rect_filled(find_rect, CornerRadius::same(4), PANEL_ALT());
-                p.rect_stroke(find_rect, CornerRadius::same(4), Stroke::new(1.0, ACCENT()), StrokeKind::Inside);
-                let input = Rect::from_min_size(Pos2::new(find_rect.left() + 7.0, find_rect.top() + 4.0), Vec2::new(150.0, 21.0));
-                let edit = egui::TextEdit::singleline(&mut self.terminal_find_query)
-                    .frame(Frame::NONE)
-                    .margin(Margin::ZERO)
-                    .font(mono(10.5))
-                    .text_color(FG())
-                    .hint_text("Find")
-                    .desired_width(input.width());
-                let output = ui.scope_builder(UiBuilder::new().max_rect(input).layout(Layout::left_to_right(Align::Center)), |ui| ui.add(edit)).inner;
-                if self.terminal_find_focus {
-                    ui.memory_mut(|memory| memory.request_focus(output.id));
-                    self.terminal_find_focus = false;
-                }
-                let match_count = if let Ok(parser) = self.terminal_parser.lock() {
-                    terminal_find_count(parser.screen(), rows, cols, &self.terminal_find_query)
-                } else { 0 };
-                if match_count == 0 { self.terminal_find_match = 0; }
-                else if self.terminal_find_match >= match_count { self.terminal_find_match %= match_count; }
-                let label = if self.terminal_find_query.is_empty() { String::new() } else if match_count == 0 { "No results".to_string() } else { format!("{} of {}", self.terminal_find_match + 1, match_count) };
-                p.text(Pos2::new(find_rect.left() + 164.0, find_rect.center().y), Align2::LEFT_CENTER, label, font(9.5), FG_DIM());
-                let previous = Rect::from_center_size(Pos2::new(find_rect.right() - 78.0, find_rect.center().y), Vec2::splat(22.0));
-                let next = Rect::from_center_size(Pos2::new(find_rect.right() - 52.0, find_rect.center().y), Vec2::splat(22.0));
-                let close = Rect::from_center_size(Pos2::new(find_rect.right() - 21.0, find_rect.center().y), Vec2::splat(22.0));
-                let mut direction = 0isize;
-                if Self::draw_icon_button(ui, previous, icons::CHEVRON_UP, "terminal-find-previous", false) { direction = -1; }
-                if Self::draw_icon_button(ui, next, icons::CHEVRON_DOWN, "terminal-find-next", false) { direction = 1; }
-                if ui.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::F3)) {
-                    direction = if ui.input(|i| i.modifiers.shift) { -1 } else { 1 };
-                }
-                if direction != 0 && match_count > 0 {
-                    self.terminal_find_match = (self.terminal_find_match + match_count + if direction < 0 { match_count - 1 } else { 1 }) % match_count;
-                }
-                if Self::draw_icon_button(ui, close, icons::CLOSE, "terminal-find-close", false) || ui.input(|i| i.key_pressed(Key::Escape)) {
-                    self.terminal_find_visible = false;
-                }
-                ui.ctx().request_repaint();
-            }
-            self.draw_terminal_menu(ui, terminal_body);
-            if self.terminal_recent_open {
-                let entries: Vec<String> = self.terminal_recent.iter().rev().take(12).cloned().collect();
-                let width = (terminal_body.width() - 200.0).clamp(300.0, 620.0);
-                let row_h2 = 22.0;
-                let height = entries.len().max(1) as f32 * row_h2 + 34.0;
-                let x = terminal_body.left() + (terminal_body.width() - width) / 2.0;
-                let popup = Rect::from_min_size(Pos2::new(x, terminal_body.top() + 2.0), Vec2::new(width, height));
-                p.rect_filled(popup, CornerRadius::same(5), PANEL_ALT());
-                p.rect_stroke(popup, CornerRadius::same(5), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
-                p.text(popup.left_top() + Vec2::new(12.0, 16.0), Align2::LEFT_CENTER, "Select a command to run", font(11.0), FG_DIM());
-                let mut chosen = None;
-                for (index, command) in entries.iter().enumerate() {
-                    let row = Rect::from_min_size(Pos2::new(popup.left() + 4.0, popup.top() + 28.0 + index as f32 * row_h2), Vec2::new(popup.width() - 8.0, row_h2 - 1.0));
-                    let response = Self::hover_response(ui, row, &format!("terminal-recent-{index}"));
-                    if index == self.terminal_recent_selected {
-                        p.rect_filled(row, CornerRadius::same(3), ACTIVE());
-                    } else {
-                        Self::paint_hover(ui, &response, row, 3, 0x12);
-                        if response.hovered() { self.terminal_recent_selected = index; }
-                    }
-                    if response.clicked() { chosen = Some(command.clone()); }
-                    p.text(row.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, command.chars().take(90).collect::<String>(), mono(11.0), FG());
-                }
-                if entries.is_empty() {
-                    p.text(popup.left_top() + Vec2::new(12.0, 42.0), Align2::LEFT_CENTER, "No recently used commands", font(11.0), FG_DIM());
-                }
-                if let Some(command) = chosen {
-                    self.terminal_write_bytes(command.as_bytes());
-                    self.terminal_recent_open = false;
-                }
-                if ui.input(|i| i.pointer.any_click()) && !self.popup_opening_this_frame(ui.ctx()) {
-                    if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
-                        if !popup.contains(pos) { self.terminal_recent_open = false; }
-                    }
-                }
-            }
-            if let (Some(other), Some(other_rect)) = (other_index, inactive_terminal_body) {
-                let term_font_size = self.num_setting("terminal.integrated.fontSize", 13.0).clamp(9.0, 28.0);
-                let term_cursor_style = self.str_setting("terminal.integrated.cursorStyle", "block");
-                if let Some(stored) = self.terminal_sessions.get_mut(other).and_then(|stored| stored.as_mut()) {
-                    let rows = ((other_rect.height() - 9.0) / row_h).floor().max(1.0) as u16;
-                    let cols = ((other_rect.width() - 24.0) / char_w).floor().max(1.0) as u16;
-                    if rows > 0 && cols > 0 && stored.size != (rows, cols) {
-                        stored.size = (rows, cols);
-                        if let Ok(mut parser) = stored.parser.lock() { parser.set_size(rows, cols); }
-                        if let Some(master) = &stored.master {
-                            let _ = master.resize(portable_pty::PtySize { rows, cols, pixel_width: 0, pixel_height: 0 });
-                        }
-                    }
-                    let inactive_char_w = ui.fonts_mut(|f| f.glyph_width(&mono(term_font_size), 'm'));
-                    paint_terminal_surface(&p, inactive_char_w, term_font_size, &term_cursor_style, &stored.parser, other_rect, false, cursor_blinking, None, None, &stored.commands);
-                }
-            }
-            let list = Rect::from_min_max(Pos2::new(body.right() - terminal_list_width, body.top()), body.max);
-            p.rect_filled(list, CornerRadius::ZERO, PANEL_ALT());
-            vline(&p, list, list.left() + 0.5, BORDER());
-            let count = if self.terminal_explicitly_closed { 0 } else { self.terminal_sessions.len().max(self.active_terminal + 1).max(1) };
-            if count == 0 { p.text(list.left_top() + Vec2::new(14.0, 20.0), Align2::LEFT_CENTER, "No terminals", font(10.5), FG_DIM()); }
-            let mut switch_to = None;
-            let mut kill_terminal = None;
-            for index in 0..count {
-                let row = Rect::from_min_size(Pos2::new(list.left() + 4.0, list.top() + 6.0 + index as f32 * 25.0), Vec2::new(list.width() - 8.0, 23.0));
-                let response = Self::hover_response(ui, row, &format!("terminal-session-{index}"));
-                if index == self.active_terminal {
-                    p.rect_filled(row, CornerRadius::same(3), ACTIVE());
-                } else {
-                    Self::paint_hover(ui, &response, row, 3, 0x12);
-                }
-                let shell = if index == self.active_terminal {
-                    self.terminal_shell.clone()
-                } else {
-                    self.terminal_sessions.get(index).and_then(|stored| stored.as_ref()).map(|stored| stored.shell.clone()).unwrap_or_else(default_terminal_shell)
-                };
-                let shell_name = terminal_shell_name(&shell);
-                let title = if index == self.active_terminal {
-                    self.terminal_parser.lock().ok().map(|parser| parser.screen().title().to_string())
-                } else {
-                    self.terminal_sessions.get(index).and_then(|stored| stored.as_ref()).and_then(|stored| stored.parser.lock().ok().map(|parser| parser.screen().title().to_string()))
-                }.unwrap_or_default();
-                let label = if title.trim().is_empty() { shell_name } else { title };
-                let row_fg = if index == self.active_terminal { FG() } else { FG_DIM() };
-                let narrow_list = list.width() < 60.0;
-                if narrow_list {
-                    p.text(row.center(), Align2::CENTER_CENTER, icons::TERMINAL.to_string(), font(11.0), row_fg);
-                } else {
-                    p.text(row.left_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER, icons::TERMINAL.to_string(), font(11.0), row_fg);
-                    p.text(row.left_center() + Vec2::new(28.0, 0.0), Align2::LEFT_CENTER, label.chars().take(24).collect::<String>(), font(11.0), row_fg);
-                }
-                if response.clicked() { switch_to = Some(index); }
-                let kill = Rect::from_center_size(row.right_center() + Vec2::new(-13.0, 0.0), Vec2::splat(18.0));
-                let kill_response = Self::hover_response(ui, kill, &format!("terminal-kill-{index}"));
-                Self::paint_hover(ui, &kill_response, kill, 3, 0x18);
-                if response.hovered() || kill_response.hovered() || index == self.active_terminal { p.text(kill.center(), Align2::CENTER_CENTER, icons::CLOSE.to_string(), font(10.0), FG_DIM()); }
-                if kill_response.clicked() { kill_terminal = Some(index); }
-            }
-            if let Some(index) = kill_terminal { self.kill_terminal_at(index); }
-            else if let Some(index) = switch_to { self.switch_terminal(index); }
-    }
-
     fn scan_listening_ports(&mut self) {
         self.ports_scanned = true;
         self.discovered_ports.clear();
@@ -11990,41 +10665,6 @@ impl VSCodeClone {
         }
     }
 
-    fn draw_terminal_profile_menu(&mut self, ui: &mut Ui, root: Rect) {
-        if !self.terminal_profile_menu { return; }
-        if ui.input(|i| i.key_pressed(Key::Escape)) { self.terminal_profile_menu = false; return; }
-        let profiles = [
-            ("bash", "/bin/bash", "GNU Bash shell"),
-            ("sh", "/bin/sh", "POSIX shell"),
-            ("python3", "python3", "Python 3 Interactive REPL"),
-            ("node", "node", "Node.js Interactive REPL"),
-        ];
-        let w = 360.0;
-        let h = 40.0 + (profiles.len() as f32) * 28.0 + 10.0;
-        let box_r = Rect::from_min_size(Pos2::new(root.center().x - w * 0.5, root.top() + 48.0), Vec2::new(w, h));
-        let p = ui.painter().with_clip_rect(box_r.expand(10.0));
-        p.rect_filled(box_r.translate(Vec2::new(0.0, 4.0)), CornerRadius::same(6), Color32::from_black_alpha(140));
-        p.rect_filled(box_r, CornerRadius::same(6), PANEL_ALT());
-        p.rect_stroke(box_r, CornerRadius::same(6), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
-        p.text(Pos2::new(box_r.left() + 14.0, box_r.top() + 18.0), Align2::LEFT_CENTER, "Select Terminal Profile", bold(12.0), FG());
-        let mut y = box_r.top() + 36.0;
-        for (i, (name, cmd, desc)) in profiles.iter().enumerate() {
-            let row = Rect::from_min_size(Pos2::new(box_r.left() + 8.0, y), Vec2::new(w - 16.0, 26.0));
-            let r = Self::hover_response(ui, row, &format!("term-prof-{i}"));
-            if r.hovered() { p.rect_filled(row, CornerRadius::same(4), HOVER()); }
-            p.text(Pos2::new(row.left() + 10.0, row.center().y), Align2::LEFT_CENTER, *name, bold(11.5), FG());
-            p.text(Pos2::new(row.left() + 90.0, row.center().y), Align2::LEFT_CENTER, *desc, font(11.0), FG_DIM());
-            if r.clicked() {
-                self.terminal_profile_menu = false;
-                self.panel_visible = true;
-                self.bottom_tab = 3;
-                self.terminal_write_bytes(format!("{cmd}\n").as_bytes());
-                self.notify(format!("Launched terminal profile: {name}"));
-            }
-            y += 28.0;
-        }
-    }
-
     fn open_user_snippets_file(&mut self) {
         let Some(dir) = config_dir() else { self.notify("Config directory unavailable"); return; };
         let path=dir.join("snippets/global.code-snippets");
@@ -13266,7 +11906,7 @@ impl eframe::App for VSCodeClone {
         for log in [&mut self.output_log,&mut self.panel.console] {
             if log.len()>5500 { log.drain(..log.len()-5000); }
         }
-        self.poll_terminal();
+        self.poll_terminal(ctx);
         self.poll_lsp();
         self.poll_debug();
         self.poll_dap();

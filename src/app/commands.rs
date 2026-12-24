@@ -359,7 +359,7 @@ impl VSCodeClone {
             "recent" => self.show_recent(),
             "workspace-json" => self.open_settings_json(true),
             "join-groups" => self.editor_split = false,
-            "terminal-toggle" => self.toggle_terminal_panel(),
+            "terminal-toggle" => self.toggle_terminal_panel(ui.ctx()),
             "breadcrumbs" => {
                 let key = "breadcrumbs.enabled";
                 self.custom_settings
@@ -455,7 +455,7 @@ impl VSCodeClone {
             "terminal-next" => {
                 self.panel_visible = true;
                 self.bottom_tab = 3;
-                let count = self.terminal_sessions.len().max(self.active_terminal + 1);
+                let count = self.terminals.count();
                 if count > 1 {
                     self.switch_terminal((self.active_terminal + 1) % count);
                 }
@@ -463,7 +463,7 @@ impl VSCodeClone {
             "terminal-previous" => {
                 self.panel_visible = true;
                 self.bottom_tab = 3;
-                let count = self.terminal_sessions.len().max(self.active_terminal + 1);
+                let count = self.terminals.count();
                 if count > 1 {
                     self.switch_terminal((self.active_terminal + count - 1) % count);
                 }
@@ -510,7 +510,7 @@ impl VSCodeClone {
             "insert-snippet" => self.show_document_picker(picker::DocumentPicker::Snippets),
             "user-snippets" => self.open_user_snippets_file(),
             "terminal-profile" => {
-                self.terminal_profile_menu = true;
+                self.show_terminal_profiles(ui.ctx());
             }
             "screencast-mode" => {
                 self.screencast_mode = !self.screencast_mode;
@@ -707,10 +707,7 @@ impl VSCodeClone {
             "terminal-clear" => {
                 self.panel_visible = true;
                 self.bottom_tab = 3;
-                if let Ok(mut parser) = self.terminal_parser.lock() {
-                    parser.process(b"\x1b[2J\x1b[H");
-                }
-                self.terminal_write_bytes(b"\x0c");
+                self.clear_terminal();
             }
             "terminal-restart" => {
                 self.panel_visible = true;

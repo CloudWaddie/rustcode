@@ -61,6 +61,7 @@ impl VSCodeClone {
         } else {
             Target::Body
         });
+        self.dismiss_terminal_overlays();
         self.terminal_focused = tab == 3;
         if tab == 3 {
             self.terminal_explicitly_closed = false;
@@ -77,6 +78,7 @@ impl VSCodeClone {
         if hide {
             self.panel_visible = false;
         }
+        self.dismiss_terminal_overlays();
         self.terminal_focused = false;
         self.panel.focused = false;
         self.panel.popup = None;
@@ -130,6 +132,9 @@ impl VSCodeClone {
             self.panel.focused = false;
             self.panel.request = None;
             return false;
+        }
+        if self.bottom_tab == 3 && self.terminal_overlay_keys(ctx) {
+            return true;
         }
         if !self.panel.focused || self.bottom_tab == 3 {
             return false;

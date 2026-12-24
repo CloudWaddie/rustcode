@@ -96,8 +96,7 @@ impl VSCodeClone {
             Some(Action::Command(command)) => self.run_command(ui, command),
             Some(Action::Find) => {
                 if self.bottom_tab == 3 {
-                    self.terminal_find_visible = true;
-                    self.terminal_find_focus = true;
+                    self.begin_terminal_find(ui.ctx());
                 } else {
                     self.panel.request = Some(Target::Filter);
                 }
@@ -478,7 +477,7 @@ impl VSCodeClone {
     fn terminal_tools(&mut self, ui: &mut Ui, r: Rect) -> f32 {
         let right = r.right();
         let at = |x: f32| Pos2::new(right - x, r.top() + 17.);
-        let single = self.terminal_sessions.len() <= 1 && r.width() >= 250.;
+        let single = self.terminals.count() <= 1 && r.width() >= 250.;
         if tool_button(
             ui,
             at(78.),
@@ -561,13 +560,13 @@ impl VSCodeClone {
             self.create_terminal();
         }
         if single && r.width() >= 290. {
-            let shell = terminal_shell_name(&self.terminal_shell);
+            let (shell, cwd) = self.terminal_title();
             let p = ui.painter().clone();
             let w = (text_width(&p, &shell, font(11.)) + 27.).min(145.);
             let button = Rect::from_center_size(at(x + 31. + w / 2.), Vec2::new(w, 21.));
             let resp = ui
                 .interact(button, ui.scope_id().with("active-shell"), Sense::click())
-                .on_hover_text(self.terminal_cwd.display().to_string());
+                .on_hover_text(cwd.display().to_string());
             if resp.clicked() {
                 self.focus_panel(ui.ctx(), 3);
             }
@@ -591,17 +590,6 @@ impl VSCodeClone {
             return button.left();
         }
         right - x - 32.
-    }
-    pub(in crate::app) fn split_terminal(&mut self) {
-        self.panel_visible = true;
-        self.bottom_tab = 3;
-        if !self.terminal_permitted() {
-            return;
-        }
-        let cwd = self.terminal_cwd.clone();
-        let shell = self.terminal_shell.clone();
-        self.create_terminal_at(shell, cwd);
-        self.terminal_split = self.terminal_sessions.len() > 1;
     }
 }
 

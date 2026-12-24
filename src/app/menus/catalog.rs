@@ -272,7 +272,7 @@ impl VSCodeClone {
             "Terminal" => vec![
                 cmd("&New Terminal", "terminal", "Ctrl+Shift+\u{60}"),
                 cmd("&Split Terminal", "terminal-split", "Ctrl+Shift+5")
-                    .when(self.terminal_child.is_some()),
+                    .when(self.terminal_running()),
                 cmd(
                     "New Terminal Window",
                     "external-terminal",
@@ -286,11 +286,11 @@ impl VSCodeClone {
                 command("run-selection", "Run Selected Text").when(editable),
                 sep(),
                 command("show-task", "Show Running Tasks...")
-                    .when(self.last_task_command.is_some() && self.terminal_child.is_some()),
+                    .when(self.last_task_command.is_some() && self.terminal_running()),
                 command("restart-task", "Restart Running Task...")
-                    .when(self.last_task_command.is_some() && self.terminal_child.is_some()),
+                    .when(self.last_task_command.is_some() && self.terminal_running()),
                 command("stop-task", "Terminate Task...")
-                    .when(self.last_task_command.is_some() && self.terminal_child.is_some()),
+                    .when(self.last_task_command.is_some() && self.terminal_running()),
                 sep(),
                 command("configure-tasks", "&Configure Tasks...").when(open),
                 command("default-build", "Configure Default Build Task...").when(open),

@@ -249,8 +249,7 @@ impl VSCodeClone {
             self.panel_visible = false;
             self.terminal_focused = false;
             self.terminal_explicitly_closed = true;
-            self.terminal_shell = default_terminal_shell();
-            self.terminal_cwd = terminal_directory(&self.scope);
+            self.terminals = terminal::Deck::default();
             self.editor_focus_request = true;
             if choice == 0 {
                 self.open_trust_editor();
@@ -258,20 +257,11 @@ impl VSCodeClone {
         }
     }
     pub(super) fn stop_terminals(&mut self) {
-        if let Some(child) = &mut self.terminal_child {
-            let _ = child.kill();
-        }
-        for terminal in self.terminal_sessions.iter_mut().flatten() {
-            if let Some(child) = &mut terminal.child {
-                let _ = child.kill();
-            }
-        }
-        self.terminal_sessions.clear();
+        self.terminals = terminal::Deck::default();
+        self.last_task_command = None;
         self.active_terminal = 0;
         self.terminal_explicitly_closed = true;
         self.terminal_focused = false;
-        self.terminal_split = false;
-        self.clear_active_terminal_state();
     }
 }
 

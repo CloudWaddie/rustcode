@@ -134,16 +134,6 @@ impl VSCodeClone {
             .is_some_and(|t| t.markdown_mode == MarkdownMode::Preview)
     }
 
-    pub(super) fn toggle_terminal_panel(&mut self) {
-        self.panel_visible = !(self.panel_visible && self.bottom_tab == 3 && self.terminal_focused);
-        self.bottom_tab = 3;
-        self.terminal_focused = self.panel_visible;
-        self.editor_focus_request = !self.panel_visible;
-        if self.panel_visible {
-            self.terminal_explicitly_closed = false;
-        }
-    }
-
     pub(super) fn select_tab(&mut self, index: usize) {
         let Some(tab) = self.tabs.get(index) else {
             return;
@@ -900,7 +890,7 @@ impl VSCodeClone {
                 match i {
                     0 => self.focus_chat(),
                     1 => self.show_picker(">"),
-                    _ => self.toggle_terminal_panel(),
+                    _ => self.toggle_terminal_panel(ui.ctx()),
                 }
             }
         }

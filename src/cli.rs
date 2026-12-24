@@ -1,5 +1,6 @@
 //! Parse native paths before creating the window, so a file argument is never
 //! scanned as a directory and CLI-only operations also work without a display.
+use crate::extensions::cli::{Action, Commands};
 use serde::{Deserialize, Serialize};
 use std::{
     ffi::{OsStr, OsString},
@@ -20,6 +21,16 @@ Usage: rust-code [options] [files, folders, or a .code-workspace file]
       --user-data-dir DIR         Isolate settings, history and window state
       --extensions-dir DIR        Use a separate extensions directory
       --disable-extensions        Skip extension activation in this session
+      --disable-extension ID      Disable one extension in this session
+      --list-extensions           Print the installed extension IDs
+      --show-versions             Include versions in the extension list
+      --category CATEGORY         Limit the list to a category
+      --install-extension SOURCE  Install a local VSIX or publisher.name[@version]
+      --uninstall-extension ID    Uninstall an extension
+      --locate-extension ID       Print its installation path
+      --update-extensions         Update packages installed from Open VSX
+      --force                     Allow reinstalling or downgrading a package
+      --pre-release               Install a pre-release from Open VSX
   -v, --version                   Print the build version and architecture
   -h, --help                      Print this help
   --                              Treat remaining arguments as paths"#;
@@ -53,6 +64,7 @@ pub struct Options {
     pub data: Option<PathBuf>,
     pub extensions: Option<PathBuf>,
     pub disable_extensions: bool,
+    pub disabled: Vec<String>,
 }
 
 static OPTIONS: OnceLock<Options> = OnceLock::new();
@@ -69,6 +81,7 @@ pub struct Launch {
     pub new_window: bool,
     pub reuse: bool,
     options: Options,
+    pub extension_commands: Commands,
 }
 
 fn absolute(base: &Path, name: impl AsRef<Path>) -> PathBuf {
@@ -176,6 +189,51 @@ fn parse(args: impl IntoIterator<Item = OsString>, cwd: &Path) -> Result<Option<
             "--user-data-dir" => launch.options.data = Some(take()?),
             "--extensions-dir" => launch.options.extensions = Some(take()?),
             "--disable-extensions" => launch.options.disable_extensions = true,
+            "--list-extensions" => launch.extension_commands.list = true,
+            "--show-versions" => launch.extension_commands.show_versions = true,
+            "--pre-release" => launch.extension_commands.pre_release = true,
+            "--force" => launch.extension_commands.force = true,
+            "--update-extensions" => launch.extension_commands.actions.push(Action::Update),
+            "--category"
+            | "--install-extension"
+            | "--uninstall-extension"
+            | "--locate-extension"
+            | "--disable-extension" => {
+                let raw = value
+                    .map(OsString::from)
+                    .or_else(|| args.next())
+                    .filter(|arg| !arg.is_empty() && !arg.to_string_lossy().starts_with("--"))
+                    .ok_or_else(|| format!("{flag} requires an argument"))?;
+                if flag == "--install-extension"
+                    && Path::new(&raw)
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("vsix"))
+                {
+                    launch
+                        .extension_commands
+                        .actions
+                        .push(Action::Local(absolute(cwd, raw)));
+                    continue;
+                }
+                let arg = raw
+                    .into_string()
+                    .map_err(|_| format!("Invalid argument for {flag}."))?;
+                match flag {
+                    "--category" => launch.extension_commands.category = Some(arg),
+                    "--install-extension" => launch
+                        .extension_commands
+                        .actions
+                        .push(Action::Registry(arg)),
+                    "--uninstall-extension" => launch
+                        .extension_commands
+                        .actions
+                        .push(Action::Uninstall(arg)),
+                    "--locate-extension" => {
+                        launch.extension_commands.actions.push(Action::Locate(arg))
+                    }
+                    _ => launch.options.disabled.push(arg.to_ascii_lowercase()),
+                }
+            }
             _ if flag.starts_with('-') => {
                 return Err(format!(
                     "Unknown option {flag}. Run rust-code --help for supported options."
@@ -222,6 +280,18 @@ fn parse(args: impl IntoIterator<Item = OsString>, cwd: &Path) -> Result<Option<
     if req.diff.is_some() && (!req.files.is_empty() || req.has_workspace()) {
         return Err("Use --diff with just the two files to compare.".into());
     }
+    if !launch.extension_commands.empty() && (req.has_workspace() || req.has_editors() || req.wait)
+    {
+        return Err("Run extension management separately from opening editors.".into());
+    }
+    if launch.extension_commands.empty()
+        && (launch.extension_commands.category.is_some()
+            || launch.extension_commands.show_versions
+            || launch.extension_commands.pre_release
+            || launch.extension_commands.force)
+    {
+        return Err("Specify an extension operation with these options.".into());
+    }
     Ok(Some(launch))
 }
 
@@ -246,6 +316,9 @@ pub fn open_window(paths: &[PathBuf]) -> Result<(), String> {
     }
     if let Some(dir) = &options.extensions {
         command.arg("--extensions-dir").arg(dir);
+    }
+    for id in &options.disabled {
+        command.arg("--disable-extension").arg(id);
     }
     if options.disable_extensions {
         command.arg("--disable-extensions");

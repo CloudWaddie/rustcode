@@ -402,9 +402,82 @@ impl VSCodeClone {
         self.string_settings.clear();
         self.extension_installed.clear();
         self.load_settings_value(&Value::Object(merged));
+        self.configure_extension_host();
         self.preferences.previous = self.snapshot_settings();
     }
 
+    pub(super) fn configure_extension_host(&mut self) {
+        self.extension_host.configure(
+            self.extension_installed
+                .iter()
+                .filter(|(_, enabled)| !**enabled)
+                .map(|(id, _)| id.to_ascii_lowercase())
+                .collect(),
+        );
+        let folders: Vec<_> = self
+            .scope
+            .folders
+            .iter()
+            .map(|f| json!({"path":f.path,"name":f.name}))
+            .collect();
+        let mut defaults = self.preferences.defaults.clone();
+        for package in &self.extension_host.catalog {
+            if !self
+                .extension_host
+                .infos
+                .iter()
+                .any(|info| info.id == package.id)
+            {
+                continue;
+            }
+            let settings = &package.manifest["contributes"]["configuration"];
+            let groups = settings
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_else(|| std::slice::from_ref(settings));
+            for group in groups {
+                if let Some(props) = group["properties"].as_object() {
+                    for (key, description) in props {
+                        if let Some(default) = description.get("default") {
+                            defaults
+                                .entry(key.clone())
+                                .or_insert_with(|| default.clone());
+                        }
+                    }
+                }
+            }
+        }
+        self.extension_host.settings(
+            json!({
+                "user": self.preferences.user,
+                "workspace":self.preferences.workspace,
+                "defaults":defaults
+            }),
+            Value::Array(folders),
+        );
+    }
+    pub(super) fn extension_setting_update(&mut self, extension: &str, msg: &Value) {
+        let Some(id) = msg.get("id") else { return };
+        let key = msg["key"].as_str().unwrap_or("");
+        let result = if self.workspace_trusted
+            && self.extension_host.is_running(extension)
+            && !key.is_empty()
+            && allowed_folder_key(key, true)
+        {
+            self.update_setting(
+                msg["workspace"].as_bool().unwrap_or(true),
+                None,
+                key,
+                msg.get("value").cloned(),
+            )
+        } else {
+            Err("The extension may not change that setting.".to_owned())
+        };
+        self.extension_host.send_to(
+            extension,
+            &json!({"type":"configurationResult","id":id,"error":result.err()}),
+        );
+    }
     pub(super) fn setting_value(&self, id: &str) -> Option<&Value> {
         self.language_setting(id)
             .or_else(|| self.preferences.workspace.get(id))
@@ -543,7 +616,9 @@ impl VSCodeClone {
         if matches!(key, "files.exclude" | "explorer.sortOrder") {
             self.refresh_files();
         }
-        if key.starts_with("git."){self.git_status_dirty=true;}
+        if key.starts_with("git.") {
+            self.git_status_dirty = true;
+        }
         if key.starts_with("search.") || key == "files.exclude" {
             self.search.invalidate();
         }

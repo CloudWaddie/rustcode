@@ -7,6 +7,7 @@ mod copilot;
 mod dap;
 mod debug;
 mod exthost;
+mod extensions;
 mod fonts;
 mod icons;
 mod lsp;
@@ -223,6 +224,13 @@ fn main() -> eframe::Result<()> {
             std::process::exit(2);
         }
     };
+    if !launch.extension_commands.empty() {
+        if let Err(err) = launch.extension_commands.run() {
+            eprintln!("rust-code: {err}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     match instance::forward(&launch) {
         Ok(true) => return Ok(()),
         Ok(false) => {}

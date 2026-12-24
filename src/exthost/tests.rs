@@ -56,6 +56,7 @@ exports.activate=context=>{
 };
 "#).unwrap();
     let mut manager = ExtensionHostManager::new(temp.path().to_owned());
+    manager.profile = Some(temp.path().join("profile"));
     let info = manager.infos[0].clone();
     assert!(!manager.start(&info));
     manager.set_workspace(temp.path().into());
@@ -84,4 +85,100 @@ exports.activate=context=>{
     assert_eq!(failure["messages"][0]["line"], 6);
     assert_eq!(receive(&manager, "testEvent")["status"], "end");
     manager.shutdown();
+}
+#[test]
+#[ignore = "runs local Node.js extension hosts"]
+fn extension_state_survives_restarts_and_settings_use_the_editor_bridge() {
+    use serde_json::json;
+    use std::time::Duration;
+    let temp = tempfile::tempdir().unwrap();
+    let profile = temp.path().join("profile");
+    let root = temp.path().join("extensions");
+    let ext = root.join("test.state-1.0.0");
+    fs::create_dir_all(&ext).unwrap();
+    fs::create_dir_all(&profile).unwrap();
+    let original = "// User comment\n{\"sample.color\": \"blue\",}\n";
+    fs::write(profile.join("settings.json"), original).unwrap();
+    fs::write(
+        ext.join("package.json"),
+        r#"{"publisher":"test","name":"state","version":"1.0.0","main":"index.js"}"#,
+    )
+    .unwrap();
+    fs::write(ext.join("index.js"),r#"
+const v=require('vscode');
+exports.activate=async ctx=>{
+  const settings=v.workspace.getConfiguration('sample');
+  if(settings.get('color')!=='blue' || !settings.has('color') || settings.inspect('color').globalValue!=='blue')throw Error('config');
+  const total=ctx.globalState.get('counter',0)+1;
+  const folder=ctx.workspaceState.get('counter',0)+1;
+  await ctx.globalState.update('counter',total);
+  await ctx.workspaceState.update('counter',folder);
+  if(ctx.workspaceState.keys().length !== 1)throw Error('workspace memento');
+  if(await v.authentication.getSession('github',[]))throw Error('unexpected account');
+  await settings.update('result',[total,folder],true);
+};
+"#).unwrap();
+    for (name, expected) in [("a", [1, 1]), ("b", [2, 1]), ("a", [3, 2])] {
+        let mut manager = ExtensionHostManager::new(root.clone());
+        manager.profile = Some(profile.clone());
+        let workspace = temp.path().join(name);
+        fs::create_dir_all(&workspace).unwrap();
+        manager.set_workspace(workspace);
+        manager.settings(json!({"user":{"sample.color":"blue"}}), json!([]));
+        let info = manager.infos[0].clone();
+        assert!(manager.start(&info));
+        let msg = manager
+            .rx
+            .recv_timeout(Duration::from_secs(6))
+            .unwrap()
+            .value;
+        assert_eq!(msg["type"], "configurationUpdate", "{msg}");
+        assert_eq!(msg["key"], "sample.result");
+        assert_eq!(msg["workspace"], false);
+        assert_eq!(msg["value"], json!(expected));
+        manager.send_to(
+            "test.state",
+            &json!({"type":"configurationResult","id":msg["id"]}),
+        );
+        let msg = manager
+            .rx
+            .recv_timeout(Duration::from_secs(6))
+            .unwrap()
+            .value;
+        assert_eq!(msg["type"], "activated", "{msg}");
+        manager.shutdown();
+    }
+    assert_eq!(
+        fs::read_to_string(profile.join("settings.json")).unwrap(),
+        original
+    );
+    assert!(!ext.join("state.json").exists());
+}
+
+#[test]
+fn disabled_and_declarative_extensions_do_not_launch_processes() {
+    let temp = tempfile::tempdir().unwrap();
+    for (id, main) in [("passive", None), ("active", Some("entry.js"))] {
+        let dir = temp.path().join(id);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("entry.js"), "").unwrap();
+        fs::write(
+            dir.join("package.json"),
+            serde_json::json!({
+                "name":id,"publisher":"sample","main":main,
+                "contributes":{"commands":[{"command":id,"title":"Some command"}]}
+            })
+            .to_string(),
+        )
+        .unwrap();
+    }
+    let mut manager = ExtensionHostManager::new(temp.path().to_owned());
+    manager.set_workspace(temp.path().into());
+    let active = manager.infos[0].clone();
+    assert!(active.executable);
+    manager.configure(HashSet::from(["sample.active".to_owned()]));
+    assert!(!manager.start(&active));
+    assert!(!manager.execute_command("active"));
+    assert!(!manager.execute_command("passive"));
+    assert!(!manager.running());
 }

@@ -483,7 +483,7 @@ fn file_icon(name: &str) -> (char, Color32) {
 }
 
 fn extensions_dir()->Option<PathBuf>{
-    crate::cli::config().extensions.clone().or_else(||config_dir().map(|d|d.join("extensions")))
+    crate::extensions::directory()
 }
 
 pub(crate) fn config_dir() -> Option<PathBuf> {
@@ -1974,7 +1974,7 @@ impl VSCodeClone {
             command_selected: 0,
             recent_commands: Vec::new(),
             extensions_query: String::new(),
-            extension_installed: HashMap::from([("rust-lang.rust-analyzer".to_string(), true)]),
+            extension_installed: HashMap::new(),
             extension_results: Vec::new(),
             extension_icon_pending: HashMap::new(),
             extension_icon_bytes: HashMap::new(),
@@ -8493,7 +8493,7 @@ impl eframe::App for VSCodeClone {
                         else if let Some(value) = event.value.get("value") { self.extension_context.insert(key, value.clone()); }
                     }
                 }
-                "configurationChanged" => self.load_user_settings(),
+                "configurationUpdate" => self.extension_setting_update(&event.extension,&event.value),
                 "editActive" => self.apply_extension_edit(&event.extension, &event.value),
                 "workspaceEdit" => {
                     let success=self.apply_extension_workspace_edit(&event.value);
@@ -8503,17 +8503,11 @@ impl eframe::App for VSCodeClone {
                 }
                 "saveActive" => self.save_active(),
                 "openExternal" => {
-                    let uri = event.value.get("uri").and_then(serde_json::Value::as_str).unwrap_or_default();
-                    if !uri.is_empty() {
-                        #[cfg(target_os = "windows")]
-                        let mut command = crate::quiet_command("cmd");
-                        #[cfg(target_os = "windows")]
-                        command.args(["/c", "start", "", uri]);
-                        #[cfg(not(target_os = "windows"))]
-                        let mut command = crate::quiet_command("xdg-open");
-                        #[cfg(not(target_os = "windows"))]
-                        command.arg(uri);
-                        let _ = command.spawn();
+                    if let Some(url)=event.value.get("url").or_else(||event.value.get("uri"))
+                        .and_then(serde_json::Value::as_str)
+                        .and_then(|s|url::Url::parse(s).ok())
+                        .filter(|url| matches!(url.scheme(),"http"|"https"|"mailto")) {
+                        ctx.open_url(egui::OpenUrl::new_tab(url.to_string()));
                     }
                 }
                 "openFile" => {

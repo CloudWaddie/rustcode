@@ -32,7 +32,7 @@ pub(super) struct State {
     pane: Option<Pane>,
     expanded: bool,
     restore_editor: bool,
-    focus: bool,
+    pub(super) focus: bool,
     focus_control: bool,
     pub(super) query: String,
     previous: String,
@@ -118,6 +118,7 @@ impl VSCodeClone {
     }
     fn open_preferences(&mut self, pane: Pane) {
         self.open_menu = None;
+        self.bindings.clear_popups();
         self.settings.focus = true;
         self.settings.dismiss = false;
         self.settings.menu = None;
@@ -156,12 +157,12 @@ impl VSCodeClone {
         self.settings.dismiss = false;
         self.settings.focus = false;
         self.settings.chord = None;
-        self.keybinding_edit = None;
+        self.bindings.clear_popups();
         self.editor_focus_request = self.settings.restore_editor;
     }
 
     pub(super) fn settings_keys(&mut self, ctx: &egui::Context) {
-        if self.keybinding_edit.is_some() {
+        if self.settings.pane == Some(Pane::Keys) && self.shortcut_editor_keys(ctx) {
             return;
         }
         let mods = controls::key_modifiers(ctx);
@@ -194,6 +195,9 @@ impl VSCodeClone {
     }
 
     pub(super) fn draw_with_settings(&mut self, ui: &mut Ui, root: Rect) {
+        for action in std::mem::take(&mut self.bindings.actions) {
+            self.run_command(ui, action);
+        }
         // Some native surfaces (terminal, drag handlers, keyboard navigation)
         // read raw events in addition to egui Responses. While a modal owns
         // the frame those events must reach only that modal.
@@ -206,9 +210,7 @@ impl VSCodeClone {
                 i.modifiers = egui::Modifiers::NONE;
                 original
             });
-            let capture = self.keybinding_edit.take();
             self.draw_root(ui, root);
-            self.keybinding_edit = capture;
             ui.input_mut(|i| *i = input);
         } else {
             self.draw_root(ui, root);
@@ -227,7 +229,7 @@ impl VSCodeClone {
                     .default_size(size),
             );
         let ctx = ui.ctx().clone();
-        let popup_open = self.settings.menu.is_some() || self.keybinding_edit.is_some();
+        let popup_open = self.settings.menu.is_some() || self.bindings.busy();
         let mut dock = false;
         let mut show_json = false;
         let result = modal.show(&ctx, |ui| {
@@ -346,9 +348,6 @@ impl VSCodeClone {
                 Stroke::new(1., mix(BG(), BORDER(), 0.75)),
                 StrokeKind::Inside,
             );
-            if pane == Pane::Keys {
-                self.draw_keybinding_edit_modal(ui, rect);
-            }
         });
         if !result.is_top_modal && self.settings.pane.is_some() {
             // A modal is measured before its first interactive frame.

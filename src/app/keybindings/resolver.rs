@@ -1,0 +1,416 @@
+use super::*;
+
+pub(super) fn stroke(mods: egui::Modifiers, key: Key) -> String {
+    let mut result = String::new();
+    if mods.ctrl {
+        result.push_str("ctrl+");
+    }
+    if mods.shift {
+        result.push_str("shift+");
+    }
+    if mods.alt {
+        result.push_str("alt+");
+    }
+    if mods.mac_cmd {
+        result.push_str("cmd+");
+    }
+    // Key::symbol_or_name uses a typographic minus and arrow glyphs.
+    let token = match key {
+        Key::Quote => "'",
+        Key::Minus => "-",
+        Key::Plus => "plus",
+        Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown => key.name(),
+        _ => key.symbol_or_name(),
+    };
+    result.push_str(&token.to_ascii_lowercase());
+    result
+}
+
+pub(super) fn strokes(events: &[egui::Event]) -> Vec<(usize, String)> {
+    use egui::Event::*;
+    let mut keys = Vec::new();
+    for (index, event) in events.iter().enumerate() {
+        let combo = match event {
+            Key {
+                pressed: true,
+                key,
+                modifiers,
+                ..
+            } if !controls::is_modifier(*key) => stroke(*modifiers, *key),
+            Copy => "ctrl+c".into(),
+            Cut => "ctrl+x".into(),
+            Paste(_) => "ctrl+v".into(),
+            _ => continue,
+        };
+        keys.push((index, combo));
+    }
+    keys
+}
+
+pub(super) fn display(keys: &str) -> String {
+    keys.split_whitespace()
+        .map(|chord| {
+            chord
+                .split('+')
+                .map(|key| match key {
+                    "ctrl" => "Ctrl".to_owned(),
+                    "alt" => "Alt".to_owned(),
+                    "shift" => "Shift".to_owned(),
+                    "cmd" => "Cmd".to_owned(),
+                    "left" | "right" | "up" | "down" => {
+                        format!("{}{}Arrow", key[..1].to_uppercase(), &key[1..])
+                    }
+                    "pageup" => "PageUp".to_owned(),
+                    "pagedown" => "PageDown".to_owned(),
+                    _ if key.len() <= 1 || key.starts_with('f') => key.to_uppercase(),
+                    _ => {
+                        let mut letters = key.chars();
+                        format!(
+                            "{}{}",
+                            letters.next().unwrap().to_uppercase(),
+                            letters.as_str()
+                        )
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("+")
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[derive(Debug, PartialEq)]
+enum Resolve {
+    Native,
+    Consume,
+    Wait,
+    Run(String),
+}
+
+fn decide(
+    combination: &str,
+    user: &[Row],
+    extensions: &[Row],
+    enabled: impl Fn(&str) -> bool,
+    terminal: bool,
+) -> Resolve {
+    let prefix = format!("{combination} ");
+    for r in user
+        .iter()
+        .rev()
+        .filter(|r| !r.id.starts_with('-'))
+        .chain(extensions.iter().filter(|r| !r.removed_by(user)))
+    {
+        if r.key == combination && enabled(&r.when) {
+            return Resolve::Run(r.id.clone());
+        }
+        if r.key.starts_with(&prefix) && enabled(&r.when) {
+            return Resolve::Wait;
+        }
+    }
+    let chord = combination.contains(' ');
+    // On Linux Shift+Alt+A is a reserved shortcut. Do not let its
+    // text event replace an editor selection on X11.
+    let mut disabled = cfg!(target_os = "linux") && combination == "shift+alt+a" && !terminal;
+    for r in system_rows() {
+        if !terminal && r.key.starts_with(&prefix) && !r.removed_by(user) {
+            return Resolve::Wait;
+        }
+        if r.key != combination || !enabled(&r.when) {
+            continue;
+        }
+        if r.removed_by(user) {
+            disabled = true;
+            continue;
+        }
+        // Most single-stroke defaults are handled in the workbench and editor
+        // to preserve focus-sensitive behavior (terminal, snippets and IME).
+        if chord
+            || matches!(
+                r.id.as_str(),
+                "editor.action.addCursorsToLineEnds"
+                    | "editor.action.inlineSuggest.commit"
+                    | "editor.action.inlineSuggest.acceptNextWord"
+                    | "editor.action.changeAll"
+                    | "editor.action.formatDocument"
+                    | "editor.action.peekDefinition"
+                    | "workbench.action.files.copyPathOfActiveFile"
+                    | "copyRelativeFilePath"
+                    | "workbench.action.terminal.split"
+            )
+        {
+            return Resolve::Run(r.id.clone());
+        }
+        return Resolve::Native;
+    }
+    if disabled || chord {
+        Resolve::Consume
+    } else {
+        Resolve::Native
+    }
+}
+
+impl VSCodeClone {
+    fn binding_matches(&self, when: &str) -> bool {
+        if when.is_empty() {
+            return true;
+        }
+        let tab = self.tabs.get(self.active_tab);
+        let mut context = self.extension_context.clone();
+        let ghost =
+            self.ghost_text.is_some() && self.editor_focused && self.snippet_tabstops.is_empty();
+        for (name, value) in [
+            ("inlineSuggestionVisible", ghost),
+            ("cursorBeforeGhostText", ghost),
+            ("suggestWidgetVisible", self.completion_open),
+            ("inDebugMode", self.debug_active),
+            ("editorReadonly", tab.is_none_or(|t| !t.editable())),
+            ("editorHasSelection", self.editor_selection_len > 0),
+            ("isWorkspaceTrusted", self.workspace_trusted),
+            ("isLinux", cfg!(target_os = "linux")),
+            ("isMac", cfg!(target_os = "macos")),
+            ("isWindows", cfg!(windows)),
+        ] {
+            context.insert(name.into(), Value::Bool(value));
+        }
+        if let Some(t) = tab {
+            context.insert(
+                "editorLangId".into(),
+                Value::String(Self::language_for(t).to_lowercase()),
+            );
+        }
+        keybinding_when_matches(
+            when,
+            self.editor_focused,
+            self.terminal_focused,
+            self.command_palette,
+            self.sidebar_visible,
+            self.panel_visible,
+            &context,
+        )
+    }
+
+    pub(in crate::app) fn resolve_bindings(&mut self, ctx: &egui::Context) -> Vec<String> {
+        if self
+            .bindings
+            .prefix
+            .as_ref()
+            .is_some_and(|(_, t)| t.elapsed().as_secs_f32() >= 5.0)
+            || !ctx.input(|i| i.focused)
+        {
+            self.bindings.prefix = None;
+        }
+        let (events, keys) = ctx.input(|i| {
+            let keys = strokes(&i.events);
+            (
+                if keys.is_empty() {
+                    Vec::new()
+                } else {
+                    i.events.clone()
+                },
+                keys,
+            )
+        });
+        if keys.is_empty() {
+            return vec![];
+        }
+        self.bindings.reload();
+        let mut extensions = vec![];
+        for info in &self.extension_host.infos {
+            if !self.workspace_trusted
+                || !self
+                    .extension_installed
+                    .get(&info.id)
+                    .copied()
+                    .unwrap_or(true)
+            {
+                continue;
+            }
+            for (key, id, when) in &info.keybindings {
+                extensions.push(Row {
+                    id: id.clone(),
+                    title: String::new(),
+                    key: normalize(key),
+                    when: when.clone(),
+                    source: Source::Extension(info.id.clone()),
+                    modified: false,
+                });
+            }
+        }
+        let mut actions = vec![];
+        let mut ignored = HashSet::new();
+        for (index, key) in keys {
+            let previous = self.bindings.prefix.take();
+            let chord = if let Some((first, _)) = &previous {
+                format!("{first} {key}")
+            } else {
+                key.clone()
+            };
+            let resolution = decide(
+                &chord,
+                &self.bindings.user,
+                &extensions,
+                |when| self.binding_matches(when),
+                self.terminal_focused,
+            );
+            match resolution {
+                Resolve::Native => continue,
+                Resolve::Wait => {
+                    self.bindings.prefix = Some((chord, Instant::now()));
+                    ctx.request_repaint_after(std::time::Duration::from_secs(5));
+                }
+                Resolve::Run(command) => actions.push(command),
+                Resolve::Consume => {
+                    if previous.is_some() && key != "escape" {
+                        self.notify(format!(
+                            "The key combination ({}) is not a command.",
+                            display(&chord)
+                        ));
+                    }
+                }
+            }
+            ignored.insert(index);
+            // Consume only the text paired with this physical key. A frame
+            // can also contain the first character typed into the next view.
+            if let Some(egui::Event::Text(s)) = events.get(index + 1)
+                && (key
+                    .rsplit('+')
+                    .next()
+                    .is_some_and(|k| k.eq_ignore_ascii_case(s))
+                    || key == "space" && s == " ")
+            {
+                ignored.insert(index + 1);
+            }
+        }
+        if !ignored.is_empty() {
+            ctx.input_mut(|i| {
+                let mut index = 0;
+                i.events.retain(|_| {
+                    index += 1;
+                    !ignored.contains(&(index - 1))
+                });
+            });
+        }
+        actions
+    }
+
+    pub(in crate::app) fn accept_inline(&mut self, word: bool) {
+        let Some((line, col, mut insert)) = self.ghost_text.take() else {
+            return;
+        };
+        let Some(tab) = self
+            .tabs
+            .get_mut(self.active_tab)
+            .filter(|t| t.editable() && t.cursor_line == line && t.cursor_col == col)
+        else {
+            return;
+        };
+        if word {
+            if let Some((end, _)) = insert
+                .char_indices()
+                .skip(1)
+                .find(|(_, c)| !c.is_alphanumeric() && *c != '_')
+            {
+                insert.truncate(end);
+            }
+        }
+        let start = char_index_at_line_col(&tab.content, line, col);
+        tab.content = replace_char_range(&tab.content, start, start, &insert);
+        let after = start + insert.chars().count();
+        (tab.cursor_line, tab.cursor_col) = line_col_at_char(&tab.content, after);
+        tab.selection_request = Some((after, after));
+    }
+}
+
+pub(in crate::app) fn palette_action(command: &str) -> Option<&'static str> {
+    Some(match command {
+        "workbench.action.files.openFile" => "open-file",
+        "workbench.action.files.openFolder" => "open-folder",
+        "workbench.action.openRecent" => "recent",
+        "workbench.action.revertAndCloseActiveEditor" => "revert",
+        "workbench.action.toggleMinimap" => "minimap",
+        "workbench.action.toggleWordWrap" => "word-wrap",
+        "workbench.action.selectTheme" => "select-theme",
+        "workbench.action.editor.changeLanguageMode" => "language-mode",
+        "workbench.action.editor.changeEncoding" => "encoding",
+        "workbench.action.editor.changeEOL" => "eol",
+        "workbench.action.openSettingsJson" => "settings-json",
+        "workbench.action.openGlobalKeybindingsFile" => "keybindings-json",
+        "workbench.action.openDefaultKeybindingsFile" => "default-keybindings-json",
+        "workbench.action.openWalkthrough" => "welcome",
+        "workbench.action.files.copyPathOfActiveFile" => "copy-path",
+        "copyRelativeFilePath" => "relative-path",
+        "workbench.action.splitEditorDown" => "split-editor-down",
+        "workbench.action.tasks.runTask" => "run-task",
+        "workbench.action.chat.open" => "focus-chat",
+        "workbench.action.reloadWindow" => "reload",
+        "editor.action.goToTypeDefinition" => "go-type-definition",
+        "editor.action.addCursorsToLineEnds" => "add-cursors-line-ends",
+        "markdown.showPreview" => "markdown-preview",
+        "markdown.showPreviewToSide" => "md-side",
+        "git.openChange" => "git-open-changes",
+        _ if command.starts_with("rustCode.action.") => {
+            let id = command.strip_prefix("rustCode.action.")?;
+            commands::COMMANDS
+                .iter()
+                .find(|(_, action, _)| *action == id)?
+                .1
+        }
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn all_shortcuts_round_trip() {
+        for r in system_rows() {
+            for k in r.key.split_whitespace() {
+                let (mods, key) =
+                    parse_keybinding_key(k).unwrap_or_else(|| panic!("invalid shortcut {k}"));
+                assert_eq!(stroke(mods, key), k);
+            }
+        }
+    }
+    #[test]
+    fn chord_prefix_and_modifiers() {
+        let control = egui::Event::Key {
+            key: Key::ControlLeft,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        assert!(strokes(&[control]).is_empty());
+        let resolve = |key| decide(key, &[], &[], |_| true, false);
+        assert_eq!(resolve("ctrl+k"), Resolve::Wait);
+        assert_eq!(
+            resolve("ctrl+k ctrl+s"),
+            Resolve::Run("workbench.action.openGlobalKeybindings".into())
+        );
+        assert_eq!(
+            resolve("ctrl+k s"),
+            Resolve::Run("workbench.action.files.saveAll".into())
+        );
+        assert_eq!(resolve("ctrl+k escape"), Resolve::Consume);
+    }
+    #[test]
+    fn keybinding_precedence_and_context() {
+        let user = parse_rules(
+            r#"[
+            {"key":"ctrl+b","command":"-workbench.action.toggleSidebarVisibility"},
+            {"key":"Ctrl+Alt+M","command":"old"},
+            {"key":"ctrl+alt+m","command":"action","when":"enabled"},
+            {"key":"ctrl+q v","command":"other"}
+        ]"#,
+        )
+        .unwrap();
+        let resolve = |key, enabled| decide(key, &user, &[], |w| w != "enabled" || enabled, false);
+        assert_eq!(resolve("ctrl+b", false), Resolve::Consume);
+        assert_eq!(resolve("ctrl+alt+m", false), Resolve::Run("old".into()));
+        assert_eq!(resolve("ctrl+alt+m", true), Resolve::Run("action".into()));
+        assert_eq!(resolve("ctrl+q", true), Resolve::Wait);
+        assert_eq!(resolve("ctrl+q v", true), Resolve::Run("other".into()));
+    }
+}

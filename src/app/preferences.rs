@@ -31,7 +31,7 @@ fn calculated_height(size: f32, height: f32) -> f32 {
     height.round().clamp(8., 120.)
 }
 
-fn parse_document(raw: &str) -> Result<CstRootNode, String> {
+pub(super) fn parse_document(raw: &str) -> Result<CstRootNode, String> {
     CstRootNode::parse(raw.trim_start_matches('\u{feff}'), &ParseOptions::default())
         .map_err(|e| e.to_string())
 }
@@ -53,7 +53,7 @@ fn read_map(file: &Path) -> Result<Settings, String> {
     }
 }
 
-fn as_input(value: &Value) -> CstInputValue {
+pub(super) fn as_input(value: &Value) -> CstInputValue {
     use CstInputValue as V;
     match value {
         Value::Null => V::Null,

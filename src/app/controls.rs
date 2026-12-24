@@ -236,6 +236,7 @@ pub(super) fn context_menu<'a>(
         ui.data(|d| d.get_temp::<ListState>(id)).unwrap_or_default()
     };
     let mut width = match salt {
+        "shortcut-context" => 369.,
         "tab-context" => 348.,
         "editor-context" => 339.,
         "group-actions" => 313.,

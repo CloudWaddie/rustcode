@@ -227,6 +227,12 @@ fn main() -> eframe::Result<()> {
         "Visual Studio Code",
         options,
         Box::new(move |cc| {
+            // The workbench must own these shortcuts, including while
+            // recording a new keybinding or waiting for a second stroke.
+            cc.egui_ctx.options_mut(|options| {
+                options.quit_shortcuts.clear();
+                options.zoom_with_keyboard = false;
+            });
             install_fonts(&cc.egui_ctx);
             Ok(Box::new(VSCodeClone::new(workspace)))
         }),

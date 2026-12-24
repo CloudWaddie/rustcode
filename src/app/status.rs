@@ -537,6 +537,10 @@ impl VSCodeClone {
                 }
             }
         }
+        if let Some(hint) = self.bindings.chord_hint() {
+            controls::label(&p, strip.0.shrink2(Vec2::new(8., 0.)), &hint, font(12.), fg);
+            return;
+        }
         let mut items: Vec<_> = self.extension_status_items.iter().collect();
         items.sort_by_key(|(id, _)| *id);
         for (i, (_, (text, tip, visible, command))) in items.into_iter().enumerate() {

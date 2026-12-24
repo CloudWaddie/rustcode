@@ -1,4 +1,5 @@
 mod chat;
+mod comments;
 mod welcome;
 mod preferences;
 mod controls;
@@ -26,6 +27,7 @@ mod customize;
 mod titlebar;
 mod session;
 mod settings;
+mod keybindings;
 mod status;
 mod layout;
 
@@ -612,7 +614,7 @@ fn parse_keybinding_key(text: &str) -> Option<(egui::Modifiers, Key)> {
             "shift" => modifiers.shift = true,
             "alt" => modifiers.alt = true,
             "cmd" | "command" | "meta" | "super" | "win" => modifiers.command = true,
-            _ => {}
+            _ => return None,
         }
     }
     if modifiers.ctrl && !modifiers.command { modifiers.command = true; }
@@ -636,28 +638,11 @@ fn parse_keybinding_key(text: &str) -> Option<(egui::Modifiers, Key)> {
         "slash" | "/" => Key::Slash, "backslash" | "\\" => Key::Backslash,
         "openbracket" | "[" => Key::OpenBracket, "closebracket" | "]" => Key::CloseBracket,
         "backtick" | "`" => Key::Backtick, "minus" | "-" => Key::Minus,
+        "semicolon" | ";" => Key::Semicolon, "quote" | "'" => Key::Quote,
         "equals" | "=" => Key::Equals, "plus" | "+" => Key::Plus,
-        _ => return None,
+        _ => Key::from_name(&key_name.to_uppercase())?,
     };
     Some((modifiers, key))
-}
-
-fn user_keybinding_rules() -> Vec<(egui::Modifiers, Key, bool, String, String)> {
-    let Some(path) = keybinding_file() else { return Vec::new(); };
-    let Ok(text) = fs::read_to_string(path) else { return Vec::new(); };
-    let Ok(serde_json::Value::Array(entries)) = serde_json::from_str::<serde_json::Value>(&text) else { return Vec::new(); };
-    entries.iter().filter_map(|entry| {
-        let key_text = entry.get("key")?.as_str()?;
-        let command = entry.get("command")?.as_str()?.to_string();
-        let when = entry.get("when").and_then(serde_json::Value::as_str).unwrap_or("").to_string();
-        let mut parts = key_text.split_whitespace();
-        let first = parts.next().unwrap_or(key_text);
-        let second = parts.next();
-        let chord = second.is_some() && first.eq_ignore_ascii_case("ctrl+k");
-        let effective = if chord { second? } else { key_text };
-        let (modifiers, key) = parse_keybinding_key(effective)?;
-        Some((modifiers, key, chord, command, when))
-    }).collect()
 }
 
 fn keybinding_context_value(name: &str, editor: bool, terminal: bool, quick_open: bool, sidebar: bool, panel: bool) -> Option<bool> {
@@ -1971,7 +1956,6 @@ pub struct VSCodeClone {
     launch_configuration_selected: usize,
     last_state_save: std::time::Instant,
     last_file_watch: std::time::Instant,
-    ctrl_k_at: Option<std::time::Instant>,
     tab_mru: Vec<usize>,
     ctrl_tab_switcher: bool,
     ctrl_tab_selected: usize,
@@ -2085,10 +2069,7 @@ pub struct VSCodeClone {
     logo_texture: Option<egui::TextureHandle>,
     watermark_texture: Option<egui::TextureHandle>,
     settings: settings::State,
-    keybinding_query: String,
-    keybinding_scroll: f32,
-    keybinding_edit: Option<(String, String, String)>,
-    keybinding_capture: String,
+    bindings: keybindings::State,
     minimap_enabled: bool,
     inlay_hints_enabled: bool,
     line_numbers_enabled: bool,
@@ -2589,7 +2570,6 @@ impl VSCodeClone {
             launch_configuration_selected: 0,
             last_state_save: std::time::Instant::now(),
             last_file_watch: std::time::Instant::now(),
-            ctrl_k_at: None,
             tab_mru: Vec::new(),
             ctrl_tab_switcher: false,
             ctrl_tab_selected: 0,
@@ -2705,10 +2685,7 @@ impl VSCodeClone {
             logo_texture: None,
             watermark_texture: None,
             settings: Default::default(),
-            keybinding_scroll: 0.0,
-            keybinding_query: String::new(),
-            keybinding_edit: None,
-            keybinding_capture: String::new(),
+            bindings: keybindings::State::default(),
             minimap_enabled: true,
             inlay_hints_enabled: true,
             line_numbers_enabled: true,
@@ -2934,13 +2911,6 @@ impl VSCodeClone {
     fn num_setting(&self, id: &str, default: f32) -> f32 {
         self.language_setting(id).and_then(serde_json::Value::as_f64).map(|n|n as f32)
             .or_else(||self.string_settings.get(id).and_then(|s|s.trim().parse::<f32>().ok())).filter(|n|n.is_finite()).unwrap_or(default)
-    }
-
-    fn open_user_keybindings_json(&mut self) {
-        let Some(file) = keybinding_file() else { return; };
-        if let Some(parent) = file.parent() { let _ = fs::create_dir_all(parent); }
-        if !file.exists() { let _ = fs::write(&file, "[]\n"); }
-        self.open_file(file);
     }
 
     fn state_file(&self) -> Option<PathBuf> {
@@ -4266,74 +4236,6 @@ impl VSCodeClone {
         }
     }
 
-    fn toggle_block_comment(&mut self) {
-        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-            let total = tab.content.chars().count();
-            let mut start = self.editor_selection_start.min(total);
-            let mut end = self.editor_selection_end.min(total);
-            if start == end {
-                let line_start: usize = tab.content.lines().take(tab.cursor_line).map(|line| line.chars().count() + 1).sum();
-                start = line_start;
-                end = line_start + tab.content.lines().nth(tab.cursor_line).map(|line| line.chars().count()).unwrap_or(0);
-            }
-            let byte = |text: &str, chars: usize| text.char_indices().nth(chars).map(|(index, _)| index).unwrap_or(text.len());
-            let (a, b) = (byte(&tab.content, start), byte(&tab.content, end));
-            if a >= b || b > tab.content.len() { return; }
-            let selected = tab.content[a..b].to_string();
-            let trimmed = selected.trim();
-            let extension = Self::syntax_extension_for(tab);
-            let (open, close) = if matches!(extension.as_str(), "md" | "html" | "xml") { ("<!--", "-->") } else { ("/*", "*/") };
-            if trimmed.starts_with(open) && trimmed.ends_with(close) {
-                let inner = trimmed.strip_prefix(open).and_then(|text| text.strip_suffix(close)).unwrap_or(trimmed).trim().to_string();
-                tab.content.replace_range(a..b, &inner);
-            } else {
-                tab.content.replace_range(a..b, &format!("{open} {selected} {close}"));
-            }
-        }
-    }
-
-    fn toggle_active_line_comment(&mut self) {
-        let Some(tab) = self.tabs.get(self.active_tab) else { return; };
-        let extension = Self::syntax_extension_for(tab);
-        let prefix = match extension.as_str() {
-            "py" | "sh" | "toml" | "yaml" | "yml" => "#",
-            _ => "//",
-        };
-        self.replace_active_line(|line| {
-            let indent = line.len() - line.trim_start().len();
-            let body = &line[indent..];
-            if body.trim().is_empty() { return Some(line); }
-            if matches!(extension.as_str(), "html" | "xml" | "svg") {
-                if body.trim_start().starts_with("<!--") && body.trim_end().ends_with("-->") {
-                    let leading = body.len() - body.trim_start().len();
-                    let trailing = body.len() - body.trim_end().len();
-                    let inner = &body[leading + 4..body.len() - trailing - 3];
-                    let inner = inner.strip_prefix(' ').unwrap_or(inner);
-                    let inner = inner.strip_suffix(' ').unwrap_or(inner);
-                    return Some(format!("{}{inner}", &line[..indent]));
-                }
-                return Some(format!("{}<!-- {} -->", &line[..indent], body.trim()));
-            }
-            if extension == "css" {
-                if body.trim_start().starts_with("/*") && body.trim_end().ends_with("*/") {
-                    let leading = body.len() - body.trim_start().len();
-                    let trailing = body.len() - body.trim_end().len();
-                    let inner = &body[leading + 2..body.len() - trailing - 2];
-                    let inner = inner.strip_prefix(' ').unwrap_or(inner);
-                    let inner = inner.strip_suffix(' ').unwrap_or(inner);
-                    return Some(format!("{}{inner}", &line[..indent]));
-                }
-                return Some(format!("{}/* {} */", &line[..indent], body.trim()));
-            }
-            if let Some(rest) = body.strip_prefix(prefix) {
-                let rest = rest.strip_prefix(' ').unwrap_or(rest);
-                Some(format!("{}{rest}", &line[..indent]))
-            } else {
-                Some(format!("{}{prefix} {body}", &line[..indent]))
-            }
-        });
-    }
-
     fn selected_editor_text(&self) -> Option<String> {
         if self.editor_selection_len == 0 { return None; }
         let tab = self.tabs.get(self.active_tab)?;
@@ -4456,35 +4358,7 @@ impl VSCodeClone {
     }
 
     fn handle_keys(&mut self, ctx: &egui::Context) {
-        if self.ctrl_k_at.is_some_and(|at| at.elapsed() >= std::time::Duration::from_secs(2)) {
-            self.ctrl_k_at = None;
-        }
-        if self.ctrl_k_at.is_some() {
-            if ctx.input_mut(|i|i.consume_key(egui::Modifiers::CTRL, Key::T)){
-                self.ctrl_k_at=None;
-                self.show_themes();return;
-            }
-            let shifted = ctx.input(|i| i.modifiers.shift);
-            let modifiers = if shifted { egui::Modifiers::SHIFT } else { egui::Modifiers::NONE };
-            if ctx.input_mut(|i|i.consume_key(modifiers, Key::Enter)) {
-                if shifted { self.pin_tab(self.active_tab); }
-                else if let Some(tab) = self.tabs.get_mut(self.active_tab) { tab.preview=false; }
-                self.ctrl_k_at=None;
-                return;
-            }
-            if ctx.input_mut(|i|i.consume_key(egui::Modifiers::NONE,Key::M)){
-                ctx.input_mut(|i|i.events.retain(|event|!matches!(event,egui::Event::Text(t) if t.eq_ignore_ascii_case("m"))));
-                self.ctrl_k_at=None;
-                self.show_document_picker(picker::DocumentPicker::Language);
-                return;
-            }
-            if ctx.input_mut(|i|i.consume_key(egui::Modifiers::NONE, Key::V)) {
-                ctx.input_mut(|i|i.events.retain(|e|!matches!(e,egui::Event::Text(t) if t.eq_ignore_ascii_case("v"))));
-                self.toggle_markdown_preview(true);
-                self.ctrl_k_at=None;
-                return;
-            }
-        }
+        let custom_commands=self.resolve_bindings(ctx);
         let (tab_size,insert_spaces)=self.indentation();
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
         for file in dropped {
@@ -4579,9 +4453,6 @@ impl VSCodeClone {
         let mut zoom_delta = 0;
         let mut keyboard_hover = false;
         let mut zoom_reset = false;
-        let mut chord_k = false;
-        let mut chord_text=None;
-        let mut chord_clipboard=false;
         let mut palette = false;
         let mut menu_mnemonic: Option<&'static str> = None;
         let mut palette_command_mode = false;
@@ -4647,64 +4518,15 @@ impl VSCodeClone {
         let mut jump_bracket = false;
         let mut fullscreen = false;
         let mut document_symbols = false;
-        let keybinding_rules = user_keybinding_rules();
-        let mut custom_commands = Vec::new();
         let editor_owns_keys=!self.terminal_focused;
         let key_events=ctx.input(|input|input.events.clone());
         {
             for event in &key_events {
                 if let egui::Event::Key { key, pressed: true, modifiers, .. } = event {
-                    if self.keybinding_edit.is_some() { continue; }
-                    if let Some((_, _, _, command, _)) = keybinding_rules.iter().find(|(rule_modifiers, rule_key, chord, _, when)| {
-                        let when_matches = keybinding_when_matches(when, self.editor_focused, self.terminal_focused, self.command_palette, self.sidebar_visible, self.panel_visible, &self.extension_context);
-                        rule_key == key && when_matches && (!chord || self.ctrl_k_at.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2))) && rule_modifiers.ctrl == modifiers.ctrl && rule_modifiers.shift == modifiers.shift && rule_modifiers.alt == modifiers.alt && rule_modifiers.command == modifiers.command
-                    }) {
-                        if !command.starts_with('-') { custom_commands.push(command.clone()); }
-                        self.ctrl_k_at = None;
-                        continue;
-                    }
+                    if controls::is_modifier(*key) {continue;}
                     if self.editor_focused && editor_owns_keys && (modifiers.command || modifiers.ctrl) && !modifiers.alt && matches!(*key, Key::Z | Key::Y) {
                         self.step_history(*key==Key::Y || modifiers.shift);
                         ctx.input_mut(|i| i.events.retain(|e|!matches!(e,egui::Event::Key{key:Key::Z|Key::Y, ..})));
-                        continue;
-                    }
-                    let extension_binding = self.extension_host.infos.iter().filter(|info| self.extension_installed.get(&info.id).copied().unwrap_or(true)).flat_map(|info| info.keybindings.iter()).find_map(|(key_text, command, when)| {
-                        let mut parts = key_text.split_whitespace();
-                        let first = parts.next().unwrap_or(key_text);
-                        let second = parts.next();
-                        let chord = second.is_some() && first.eq_ignore_ascii_case("ctrl+k");
-                        let effective = if chord { second? } else { key_text.as_str() };
-                        let (rule_modifiers, rule_key) = parse_keybinding_key(effective)?;
-                        let when_matches = keybinding_when_matches(when, self.editor_focused, self.terminal_focused, self.command_palette, self.sidebar_visible, self.panel_visible, &self.extension_context);
-                        (rule_key == *key && when_matches && (!chord || self.ctrl_k_at.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2))) && rule_modifiers.ctrl == modifiers.ctrl && rule_modifiers.shift == modifiers.shift && rule_modifiers.alt == modifiers.alt && rule_modifiers.command == modifiers.command).then(|| command.clone())
-                    });
-                    if let Some(command) = extension_binding {
-                        custom_commands.push(command);
-                        self.ctrl_k_at = None;
-                        continue;
-                    }
-                    if modifiers.ctrl && *key == Key::K && !modifiers.shift && editor_owns_keys {
-                        chord_k = true;
-                        self.ctrl_k_at = Some(std::time::Instant::now());
-                        continue;
-                    }
-                    if self.ctrl_k_at.take().is_some() {
-                        chord_k=false;
-                        match (*key,modifiers.ctrl) {
-                            (Key::S,true)=>keybindings=true,
-                            (Key::S,false)=>{save_all=true;chord_text=Some("s");}
-                            (Key::O,true)=>self.open_folder_picker(),
-                            (Key::I,true)=>keyboard_hover=true,
-                            (Key::C|Key::U,true)=>{toggle_comment=true;chord_clipboard=true;}
-                            (Key::Num0,true)=>self.fold_all_regions(),
-                            (Key::J,true)=>self.unfold_all_regions(),
-                            (Key::X,true)=>{trim_whitespace=true;chord_clipboard=true;}
-                            (Key::W,true)=>self.close_all_editors(),
-                            (Key::Z,false)=>{self.toggle_zen_mode();chord_text=Some("z");}
-                            (Key::R,true)=>{self.watch_workspace_files();self.refresh_files();self.notify("Workbench reloaded");}
-                            (Key::Escape,_)=>{}
-                            _=>continue,
-                        }
                         continue;
                     }
                     if modifiers.ctrl && modifiers.shift && *key == Key::S {
@@ -4748,7 +4570,9 @@ impl VSCodeClone {
                     else if modifiers.ctrl && !modifiers.shift && *key == Key::Backslash { split_editor = true; }
                     if modifiers.ctrl && !modifiers.shift && *key == Key::C && self.editor_focused && !self.terminal_focused && self.editor_selection_len == 0 { copy_empty_selection = Some(false); }
                     if modifiers.ctrl && !modifiers.shift && *key == Key::X && self.editor_focused && !self.terminal_focused && self.editor_selection_len == 0 { copy_empty_selection = Some(true); }
-                    if modifiers.ctrl && modifiers.shift && *key == Key::W { ctx.send_viewport_cmd(ViewportCommand::Close); }
+                    if (modifiers.command && *key == Key::Q && !modifiers.alt && !modifiers.shift) || (modifiers.ctrl && modifiers.shift && *key == Key::W) {
+                        ctx.send_viewport_cmd(ViewportCommand::Close);
+                    }
                     else if modifiers.ctrl && *key == Key::W { close = true; }
                     if modifiers.ctrl && modifiers.shift && matches!(*key,Key::F|Key::H){
                         workspace_search=Some(*key==Key::H);
@@ -4781,7 +4605,7 @@ impl VSCodeClone {
                     else if modifiers.ctrl && modifiers.alt && *key == Key::ArrowUp { add_cursor_direction = -1; }
                     else if modifiers.alt && modifiers.shift && *key == Key::ArrowDown { copy_line = Some(1); }
                     else if modifiers.alt && modifiers.shift && *key == Key::ArrowUp { copy_line = Some(-1); }
-                    if modifiers.alt && modifiers.shift && *key == Key::A { block_comment = true; }
+                    if modifiers.shift && *key == Key::A && if cfg!(target_os="linux"){modifiers.ctrl}else{modifiers.alt} { block_comment = true; }
                     if modifiers.alt && !modifiers.ctrl && !modifiers.shift && *key == Key::Z { toggle_word_wrap = true; }
                     if modifiers.alt && !modifiers.shift && *key == Key::ArrowLeft { navigate_history = -1; }
                     if modifiers.alt && !modifiers.shift && *key == Key::ArrowRight { navigate_history = 1; }
@@ -4867,12 +4691,14 @@ impl VSCodeClone {
         if editor_owns_keys {
             ctx.input_mut(|i|i.events.retain(|event|match event {
                 egui::Event::Key {key: Key::H|Key::K|Key::U|Key::W,modifiers,..} if modifiers.ctrl => false,
-                egui::Event::Text(text) if chord_text.is_some_and(|key|text.eq_ignore_ascii_case(key))=>false,
-                egui::Event::Copy|egui::Event::Cut if chord_clipboard=>false,
                 _=>true,
             }));
         }
         for command in custom_commands {
+            if !self.workspace_trusted && (command.starts_with("git.") || command.starts_with("workbench.action.debug.") || command.starts_with("workbench.action.tasks.")) {
+                self.notify("This command requires a trusted workspace.");
+                continue;
+            }
             match command.as_str() {
                 "workbench.action.showCommands" => { palette = true; palette_command_mode = true; }
                 "workbench.action.quickOpen" => palette = true,
@@ -4925,7 +4751,7 @@ impl VSCodeClone {
                 "editor.action.duplicateSelection" => self.duplicate_selection_or_line(),
                 "editor.action.sortLinesAscending" => self.sort_lines(true),
                 "editor.action.sortLinesDescending" => self.sort_lines(false),
-                "editor.action.trimTrailingWhitespace" => self.trim_trailing_whitespace(),
+                "editor.action.trimTrailingWhitespace" => trim_whitespace=true,
                 "editor.action.jumpToBracket" => jump_bracket = true,
                 "editor.action.triggerSuggest" => { self.completion_open = true; self.completion_explicit = true; self.completion_selected = 0; }
                 "editor.action.selectAll" => self.select_all_pending = true,
@@ -4933,7 +4759,7 @@ impl VSCodeClone {
                 "editor.action.clipboardCutAction" => self.editor_copy_selection(true),
                 "editor.action.clipboardPasteAction" => self.editor_paste(),
                 "undo" | "redo" => self.step_history(command=="redo"),
-                "editor.action.showHover" => self.keyboard_hover_until = Some(std::time::Instant::now()),
+                "editor.action.showHover" => keyboard_hover=true,
                 "editor.action.triggerParameterHints" => {
                     if let Some(tab) = self.tabs.get(self.active_tab) {
                         if let Some(path) = tab.path.clone().filter(|path| path_lsp_language(path).is_some()) {
@@ -4947,7 +4773,7 @@ impl VSCodeClone {
                 "editor.action.copyLinesUpAction" => copy_line = Some(-1),
                 "editor.action.moveLinesDownAction" => move_line = Some(1),
                 "editor.action.moveLinesUpAction" => move_line = Some(-1),
-                "editor.action.startFindAction" => { self.begin_find(false); }
+                "editor.action.startFindAction" | "actions.find" => { self.begin_find(false); }
                 "editor.action.startFindReplaceAction" => { self.begin_find(true); }
                 "editor.action.insertLineAfter" => insert_line_below = true,
                 "editor.action.insertLineBefore" => insert_line_above = true,
@@ -4979,15 +4805,51 @@ impl VSCodeClone {
                 "workbench.action.openSettings" => settings = true,
                 "workbench.action.openGlobalKeybindings" => keybindings = true,
                 "workbench.action.newWindow" => new_window = true,
-                "workbench.action.newUntitledFile" => new_file = true,
+                "workbench.action.quit" | "workbench.action.closeWindow" =>ctx.send_viewport_cmd(ViewportCommand::Close),
+                "workbench.action.newUntitledFile" | "workbench.action.files.newUntitledFile" => new_file = true,
                 "workbench.action.reopenClosedEditor" => reopen_closed = true,
                 "git.stageAll" => { let _ = crate::quiet_command("git").args(["add", "-A"]).current_dir(&self.workspace).output(); self.git_status_dirty = true; }
                 "git.unstageAll" => { let _ = crate::quiet_command("git").arg("reset").current_dir(&self.workspace).output(); self.git_status_dirty = true; }
                 "git.stash" => { let _ = crate::quiet_command("git").args(["stash", "push", "-u"]).current_dir(&self.workspace).output(); self.git_status_dirty = true; }
                 "git.stashPop" => { let _ = crate::quiet_command("git").args(["stash", "pop"]).current_dir(&self.workspace).output(); self.git_status_dirty = true; }
-                "editor.action.toggleTabFocusMode" => {},
+                "workbench.action.replaceInFiles" => workspace_search=Some(true),
+                "workbench.action.problems.focus" => bottom_panel_tab=Some(0),
+                "workbench.action.output.toggleOutput" => bottom_panel_tab=Some(1),
+                "workbench.debug.action.toggleRepl" => bottom_panel_tab=Some(2),
+                "workbench.action.toggleActivityBarVisibility" => {
+                    let hide=self.str_setting("workbench.activityBar.location", "default")!="hidden";
+                    self.string_settings.insert("workbench.activityBar.location".into(),if hide{"hidden"}else{"default"}.into());
+                    self.save_user_settings();
+                }
+                "workbench.action.navigateBack" => navigate_history=-1,
+                "workbench.action.navigateForward" => navigate_history=1,
+                "workbench.action.focusFirstEditorGroup" => tab_number=Some(0),
+                "workbench.action.focusSecondEditorGroup" => tab_number=Some(1),
+                "workbench.action.pinEditor" => self.pin_tab(self.active_tab),
+                "workbench.action.keepEditor" => if let Some(tab)=self.tabs.get_mut(self.active_tab){tab.preview=false;},
+                "workbench.action.closeSavedEditors" => {
+                    for index in (0..self.tabs.len()).rev(){
+                        if !self.tabs[index].pinned && !self.tabs[index].dirty() {self.close_tab(index);}
+                    }
+                }
+                "workbench.action.debug.stop" => debug_action=5,
+                "workbench.action.debug.restart" => debug_action=4,
+                "workbench.action.debug.continue" => start_debug=true,
+                "workbench.action.debug.stepOver" => debug_action=1,
+                "workbench.action.debug.stepInto" => debug_action=2,
+                "workbench.action.debug.stepOut" => debug_action=3,
+                "editor.debug.action.toggleBreakpoint" => breakpoint_toggle=true,
+                "editor.action.marker.nextInFiles" => self.go_to_problem_marker(true),
+                "editor.action.marker.prevInFiles" => self.go_to_problem_marker(false),
+                "editor.action.nextMatchFindAction" => find_direction=1,
+                "editor.action.previousMatchFindAction" => find_direction=-1,
+                "editor.action.changeAll" => select_all_occurrences=true,
+                "editor.action.addCommentLine" | "editor.action.removeCommentLine" => self.set_line_comments(Some(command=="editor.action.addCommentLine")),
+                "editor.action.inlineSuggest.commit"|"editor.action.inlineSuggest.acceptNextWord" => self.accept_inline(command.ends_with("NextWord")),
+
                 _ => {
-                    if !self.extension_host.execute_command(&command) { self.notify(format!("Unsupported keybinding command: {command}")); }
+                    if let Some(action)=keybindings::palette_action(&command){self.bindings.actions.push(action);}
+                    else if !self.workspace_trusted || !self.extension_host.execute_command(&command) { self.notify(format!("Unsupported keybinding command: {command}")); }
                 },
             }
         }
@@ -5061,9 +4923,8 @@ impl VSCodeClone {
                 }
             }
         }
-        if chord_k { self.ctrl_k_at = Some(std::time::Instant::now()); }
-        if keybindings { self.open_keybindings(); self.ctrl_k_at = None; }
-        if save_all { self.save_all(); self.ctrl_k_at = None; }
+        if keybindings { self.open_keybindings(); }
+        if save_all { self.save_all(); }
         if save_as { self.open_save_as_picker(); }
         if zoom_reset { self.zoom_level = 0; self.save_user_settings(); }
         if zoom_delta != 0 { self.zoom_level = (self.zoom_level + zoom_delta).clamp(-4, 8); self.save_user_settings(); }
@@ -5078,7 +4939,7 @@ impl VSCodeClone {
                         self.pending_lsp_hover = Some((path, tab.cursor_line, hover_col));
                     }
                     self.keyboard_hover_until = Some(std::time::Instant::now() + std::time::Duration::from_secs(4));
-                    self.ctrl_k_at = None;
+
                 }
             }
         }
@@ -5236,7 +5097,6 @@ impl VSCodeClone {
         ui.ctx().animate_bool(ui.scope_id().with("folder-dialog"), self.folder_dialog_open);
         ui.ctx().animate_bool(ui.scope_id().with("about-dialog"), self.about_open);
         ui.ctx().animate_bool(ui.scope_id().with("trust-dialog"), self.trust_dialog_open);
-        ui.ctx().animate_bool(ui.scope_id().with("keybinding-edit-dialog"), self.keybinding_edit.is_some());
         ui.ctx().animate_bool(ui.scope_id().with("git-sync-dialog"), self.confirm_git_sync);
         ui.ctx().animate_bool(ui.scope_id().with("breakpoint-condition-dialog"), self.breakpoint_condition_edit.is_some());
         self.draw_explorer_menu(ui, rect);
@@ -5261,7 +5121,6 @@ impl VSCodeClone {
         self.draw_breadcrumb_file_menu(ui, rect);
         self.draw_tab_menu(ui, rect);
         self.draw_folder_dialog(ui, rect);
-        self.draw_keybinding_edit_modal(ui, rect);
         self.draw_about_dialog(ui, rect);
         self.draw_trust_dialog(ui, rect);
         self.draw_confirm_close(ui, rect);
@@ -7680,391 +7539,6 @@ impl VSCodeClone {
         p.text(Pos2::new(rect.center().x, image_rect.bottom() + 23.0), Align2::CENTER_CENTER, format!("{width} × {height}"), font(11.5), FG_DIM());
     }
 
-    fn update_user_keybinding(command: &str, key: Option<String>, previous_key: &str) {
-        let Some(path) = keybinding_file() else { return; };
-        if let Some(parent) = path.parent() { let _ = fs::create_dir_all(parent); }
-        let mut entries = fs::read_to_string(&path).ok()
-            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-            .and_then(|value| value.as_array().cloned())
-            .unwrap_or_default();
-        entries.retain(|entry| entry.get("command").and_then(|value| value.as_str()) != Some(command));
-        let new_key = key.filter(|key| !key.trim().is_empty());
-        if new_key.as_deref() != Some(previous_key) && !previous_key.trim().is_empty() {
-            entries.push(serde_json::json!({"key": previous_key.trim(), "command": format!("-{command}")}));
-        }
-        if let Some(key) = new_key {
-            entries.push(serde_json::json!({"key": key.trim(), "command": command}));
-        }
-        if let Ok(text) = serde_json::to_string_pretty(&serde_json::Value::Array(entries)) { let _ = fs::write(path, format!("{text}\n")); }
-    }
-
-    fn draw_keybinding_edit_modal(&mut self, ui: &mut Ui, root: Rect) {
-        let Some((command, label, previous_key)) = self.keybinding_edit.clone() else { return; };
-        let t = ui.ctx().animate_bool(ui.scope_id().with("keybinding-edit-dialog"), true);
-        let rect = Rect::from_center_size(root.center() + Vec2::new(0.0, (1.0 - t) * 8.0), Vec2::new(430.0, 178.0) * (0.96 + 0.04 * t));
-        let p = ui.painter().clone();
-        p.rect_filled(root, CornerRadius::ZERO, Color32::from_black_alpha((60.0 * t) as u8));
-        p.rect_filled(rect, CornerRadius::same(5), PANEL_ALT());
-        p.rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
-        p.text(rect.left_top() + Vec2::new(20.0, 27.0), Align2::LEFT_CENTER, format!("Change Keybinding for {label}"), bold(12.5), FG());
-        p.text(rect.left_top() + Vec2::new(20.0, 50.0), Align2::LEFT_CENTER, command.chars().take(58).collect::<String>(), font(10.5), FG_DIM());
-        let captured = ui.input(|input| {
-            input.events.iter().filter_map(|event| {
-                let egui::Event::Key { key, pressed: true, modifiers, .. } = event else { return None; };
-                if matches!(key, Key::Enter | Key::Escape) { return None; }
-                let name = match key {
-                    Key::A => "a", Key::B => "b", Key::C => "c", Key::D => "d", Key::E => "e", Key::F => "f", Key::G => "g", Key::H => "h", Key::I => "i", Key::J => "j", Key::K => "k", Key::L => "l", Key::M => "m", Key::N => "n", Key::O => "o", Key::P => "p", Key::Q => "q", Key::R => "r", Key::S => "s", Key::T => "t", Key::U => "u", Key::V => "v", Key::W => "w", Key::X => "x", Key::Y => "y", Key::Z => "z",
-                    Key::Num0 => "0", Key::Num1 => "1", Key::Num2 => "2", Key::Num3 => "3", Key::Num4 => "4", Key::Num5 => "5", Key::Num6 => "6", Key::Num7 => "7", Key::Num8 => "8", Key::Num9 => "9",
-                    Key::ArrowUp => "up", Key::ArrowDown => "down", Key::ArrowLeft => "left", Key::ArrowRight => "right",
-                    Key::OpenBracket => "[", Key::CloseBracket => "]", Key::Slash => "/", Key::Backslash => "\\", Key::Comma => ",", Key::Period => ".", Key::Minus => "-", Key::Equals => "=", Key::Semicolon => ";", Key::Quote => "'", Key::Backtick => "`",
-                    Key::F1 => "f1", Key::F2 => "f2", Key::F3 => "f3", Key::F4 => "f4", Key::F5 => "f5", Key::F6 => "f6", Key::F7 => "f7", Key::F8 => "f8", Key::F9 => "f9", Key::F10 => "f10", Key::F11 => "f11", Key::F12 => "f12",
-                    _ => return None,
-                };
-                let mut text = String::new();
-                if modifiers.ctrl { text.push_str("ctrl+"); }
-                if modifiers.shift { text.push_str("shift+"); }
-                if modifiers.alt { text.push_str("alt+"); }
-                text.push_str(name);
-                Some(text)
-            }).next_back()
-        });
-        if let Some(captured) = captured {
-            if self.keybinding_capture == "ctrl+k" && captured != "ctrl+k" { self.keybinding_capture = format!("ctrl+k {captured}"); }
-            else { self.keybinding_capture = captured; }
-        }
-        let input = Rect::from_min_size(rect.left_top() + Vec2::new(20.0, 68.0), Vec2::new(390.0, 30.0));
-        p.rect_filled(input, CornerRadius::same(2), BG());
-        p.rect_stroke(input, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER()), StrokeKind::Inside);
-        ui.scope_builder(UiBuilder::new().max_rect(input.shrink2(Vec2::new(9.0, 5.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
-            ui.add(egui::TextEdit::singleline(&mut self.keybinding_capture).frame(Frame::NONE).margin(Margin::ZERO).font(font(11.5)).text_color(FG()).hint_text("ctrl+shift+p"));
-        });
-        let save_rect = Rect::from_min_size(Pos2::new(rect.right() - 94.0, rect.bottom() - 43.0), Vec2::new(74.0, 28.0));
-        let remove_rect = Rect::from_min_size(Pos2::new(rect.right() - 178.0, rect.bottom() - 43.0), Vec2::new(74.0, 28.0));
-        let cancel_rect = Rect::from_min_size(Pos2::new(rect.right() - 260.0, rect.bottom() - 43.0), Vec2::new(72.0, 28.0));
-        if Self::text_button(ui, save_rect, "Save", "save-keybinding", true) || ui.input(|i| i.key_pressed(Key::Enter)) {
-            Self::update_user_keybinding(&command, Some(self.keybinding_capture.clone()), &previous_key);
-            self.notify("Keybinding saved");
-            self.keybinding_edit = None;
-        }
-        if Self::text_button(ui, remove_rect, "Remove", "remove-keybinding", false) {
-            Self::update_user_keybinding(&command, None, &previous_key);
-            self.notify("Keybinding removed");
-            self.keybinding_edit = None;
-        }
-        if Self::text_button(ui, cancel_rect, "Cancel", "cancel-keybinding", false) || ui.input(|i| i.key_pressed(Key::Escape)) {
-            self.keybinding_edit = None;
-        }
-    }
-
-    fn draw_keybindings_editor(&mut self, ui: &mut Ui, rect: Rect) {
-        let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
-        p.rect_filled(rect, CornerRadius::ZERO, EDITOR_BG());
-        let x = rect.left() + 28.0;
-        let table_w = (rect.width() - 56.0).max(320.0);
-        let search = Rect::from_min_size(Pos2::new(x, rect.top() + 14.0), Vec2::new(table_w, 26.0));
-        p.rect_filled(search, CornerRadius::same(2), BG());
-        let mut search_focused = false;
-        ui.scope_builder(UiBuilder::new().max_rect(Rect::from_min_max(search.min + Vec2::new(9.0, 3.0), Pos2::new(search.right() - 56.0, search.bottom() - 3.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
-            let r = ui.add(egui::TextEdit::singleline(&mut self.keybinding_query).frame(Frame::NONE).margin(Margin::ZERO).font(font(12.0)).text_color(FG()).hint_text("Type to search in keybindings").desired_width((table_w - 68.0).max(100.0)));
-            search_focused = r.has_focus();
-        });
-        p.rect_stroke(search, CornerRadius::same(2), Stroke::new(1.0, if search_focused { ACCENT() } else { INPUT_BORDER() }), StrokeKind::Inside);
-        // Inline search icons: Record Keys, Sort by Precedence, Clear
-        let rec_r = Rect::from_center_size(Pos2::new(search.right() - 36.0, search.center().y), Vec2::splat(18.0));
-        Self::draw_icon_button_sized(ui, rec_r, icons::RECORD, "kb-record", false, 11.5);
-        let sort_r = Rect::from_center_size(Pos2::new(search.right() - 16.0, search.center().y), Vec2::splat(18.0));
-        Self::draw_icon_button_sized(ui, sort_r, icons::SORT_PRECEDENCE, "kb-sort", false, 11.5);
-        let mut rows: Vec<(String, String, String)> = vec![
-            ("workbench.action.showCommands".to_string(), "Show All Commands".to_string(), "Ctrl+Shift+P".to_string()),
-            ("workbench.action.quickOpen".to_string(), "Go to File...".to_string(), "Ctrl+P".to_string()),
-            ("workbench.action.openGlobalKeybindings".to_string(), "Open Keyboard Shortcuts".to_string(), "Ctrl+K Ctrl+S".to_string()),
-            ("workbench.action.files.save".to_string(), "Save".to_string(), "Ctrl+S".to_string()),
-            ("workbench.action.files.saveAll".to_string(), "Save All".to_string(), "Ctrl+K S".to_string()),
-            ("workbench.action.closeActiveEditor".to_string(), "Close Editor".to_string(), "Ctrl+W".to_string()),
-            ("workbench.action.toggleSidebarVisibility".to_string(), "Toggle Primary Side Bar".to_string(), "Ctrl+B".to_string()),
-            ("workbench.action.togglePanel".to_string(), "Toggle Panel".to_string(), "Ctrl+J".to_string()),
-            ("workbench.action.splitEditor".to_string(), "Split Editor".to_string(), "Ctrl+\\".to_string()),
-            ("workbench.action.terminal.toggleTerminal".to_string(), "Toggle Terminal".to_string(), "Ctrl+`".to_string()),
-            ("workbench.action.gotoSymbol".to_string(), "Go to Symbol in Editor...".to_string(), "Ctrl+Shift+O".to_string()),
-            ("workbench.action.showAllSymbols".to_string(), "Go to Symbol in Workspace...".to_string(), "Ctrl+T".to_string()),
-            ("editor.action.revealDefinition".to_string(), "Go to Definition".to_string(), "F12".to_string()),
-            ("editor.action.referenceSearch.trigger".to_string(), "Find All References".to_string(), "Shift+F12".to_string()),
-            ("editor.action.rename".to_string(), "Rename Symbol".to_string(), "F2".to_string()),
-            ("editor.action.quickFix".to_string(), "Quick Fix...".to_string(), "Ctrl+.".to_string()),
-            ("editor.action.formatDocument".to_string(), "Format Document".to_string(), "Shift+Alt+F".to_string()),
-            ("editor.action.commentLine".to_string(), "Toggle Line Comment".to_string(), "Ctrl+/".to_string()),
-            ("editor.action.deleteLines".to_string(), "Delete Line".to_string(), "Ctrl+Shift+K".to_string()),
-            ("editor.action.copyLinesDownAction".to_string(), "Copy Line Down".to_string(), "Shift+Alt+Down".to_string()),
-            ("editor.action.copyLinesUpAction".to_string(), "Copy Line Up".to_string(), "Shift+Alt+Up".to_string()),
-            ("editor.action.addCursorDown".to_string(), "Add Cursor Below".to_string(), "Ctrl+Alt+Down".to_string()),
-            ("editor.action.addCursorUp".to_string(), "Add Cursor Above".to_string(), "Ctrl+Alt+Up".to_string()),
-            ("editor.action.addSelectionToNextFindMatch".to_string(), "Add Selection To Next Find Match".to_string(), "Ctrl+D".to_string()),
-            ("editor.action.selectHighlights".to_string(), "Select All Occurrences of Find Match".to_string(), "Ctrl+Shift+L".to_string()),
-            ("editor.action.undoCursor".to_string(), "Undo Cursor".to_string(), "Ctrl+U".to_string()),
-            ("editor.action.moveLinesDownAction".to_string(), "Move Line Down".to_string(), "Alt+Down".to_string()),
-            ("editor.action.moveLinesUpAction".to_string(), "Move Line Up".to_string(), "Alt+Up".to_string()),
-            ("editor.action.indentationToSpaces".to_string(), "Convert Indentation to Spaces".to_string(), "".to_string()),
-            ("editor.action.indentationToTabs".to_string(), "Convert Indentation to Tabs".to_string(), "".to_string()),
-            ("editor.action.transformToUppercase".to_string(), "Transform to Uppercase".to_string(), "".to_string()),
-            ("editor.action.transformToLowercase".to_string(), "Transform to Lowercase".to_string(), "".to_string()),
-            ("editor.action.joinLines".to_string(), "Join Lines".to_string(), "".to_string()),
-            ("editor.action.duplicateSelection".to_string(), "Duplicate Selection".to_string(), "".to_string()),
-            ("editor.action.sortLinesAscending".to_string(), "Sort Lines Ascending".to_string(), "".to_string()),
-            ("editor.action.sortLinesDescending".to_string(), "Sort Lines Descending".to_string(), "".to_string()),
-            ("editor.action.trimTrailingWhitespace".to_string(), "Trim Trailing Whitespace".to_string(), "".to_string()),
-            ("editor.action.jumpToBracket".to_string(), "Go to Bracket".to_string(), "Ctrl+Shift+\\".to_string()),
-            ("editor.action.triggerSuggest".to_string(), "Trigger Suggest".to_string(), "Ctrl+Space".to_string()),
-            ("editor.action.triggerParameterHints".to_string(), "Trigger Parameter Hints".to_string(), "Ctrl+Shift+Space".to_string()),
-            ("editor.action.showHover".to_string(), "Show Hover".to_string(), "Ctrl+K Ctrl+I".to_string()),
-            ("editor.action.selectAll".to_string(), "Select All".to_string(), "Ctrl+A".to_string()),
-            ("editor.action.clipboardCopyAction".to_string(), "Copy".to_string(), "Ctrl+C".to_string()),
-            ("editor.action.clipboardCutAction".to_string(), "Cut".to_string(), "Ctrl+X".to_string()),
-            ("editor.action.clipboardPasteAction".to_string(), "Paste".to_string(), "Ctrl+V".to_string()),
-            ("workbench.action.quickOpen".to_string(), "Go to File...".to_string(), "Ctrl+P".to_string()),
-            ("workbench.action.showCommands".to_string(), "Show All Commands".to_string(), "Ctrl+Shift+P".to_string()),
-            ("editor.action.startFindAction".to_string(), "Find".to_string(), "Ctrl+F".to_string()),
-            ("editor.action.startFindReplaceAction".to_string(), "Replace".to_string(), "Ctrl+H".to_string()),
-            ("editor.action.goToImplementation".to_string(), "Go to Implementation".to_string(), "Ctrl+F12".to_string()),
-            ("editor.action.peekDefinition".to_string(), "Peek Definition".to_string(), "Alt+F12".to_string()),
-            ("editor.action.smartSelect.expand".to_string(), "Expand Selection".to_string(), "Shift+Alt+Right".to_string()),
-            ("editor.action.smartSelect.shrink".to_string(), "Shrink Selection".to_string(), "Shift+Alt+Left".to_string()),
-            ("editor.action.fold".to_string(), "Fold".to_string(), "Ctrl+Shift+[".to_string()),
-            ("editor.action.unfold".to_string(), "Unfold".to_string(), "Ctrl+Shift+]".to_string()),
-            ("editor.action.foldAll".to_string(), "Fold All".to_string(), "Ctrl+K Ctrl+0".to_string()),
-            ("editor.action.unfoldAll".to_string(), "Unfold All".to_string(), "Ctrl+K Ctrl+J".to_string()),
-            ("workbench.action.toggleZenMode".to_string(), "Toggle Zen Mode".to_string(), "Ctrl+K Z".to_string()),
-            ("workbench.action.tasks.build".to_string(), "Run Build Task".to_string(), "Ctrl+Shift+B".to_string()),
-            ("workbench.action.debug.start".to_string(), "Start Debugging".to_string(), "F5".to_string()),
-        ];
-        if let Some(path) = keybinding_file() {
-            if let Ok(text) = fs::read_to_string(path) {
-                if let Ok(serde_json::Value::Array(entries)) = serde_json::from_str::<serde_json::Value>(&text) {
-                    for entry in entries.iter().rev() {
-                        let Some(command) = entry.get("command").and_then(|value| value.as_str()) else { continue; };
-                        let Some(key) = entry.get("key").and_then(|value| value.as_str()) else { continue; };
-                        if command.starts_with('-') { continue; }
-                        let label = rows.iter().find(|(id, _, _)| id == command).map(|(_, label, _)| label.clone()).unwrap_or_else(|| "User keybinding".to_string());
-                        rows.insert(0, (command.to_string(), label, key.to_string()));
-                    }
-                }
-            }
-        }
-        if ui.input(|i| i.pointer.hover_pos().is_some_and(|pos| rect.contains(pos))) {
-            self.keybinding_scroll = (self.keybinding_scroll - ui.input(|i| i.smooth_scroll_delta.y)).max(0.0);
-        }
-        let query = self.keybinding_query.to_lowercase();
-        for (id, label, key) in [
-            ("editor.action.inlineSuggest.commit", "Accept Inline Completion", "Ctrl+/"),
-            ("editor.action.inlineSuggest.accept", "Accept Inline Suggestion", "Tab"),
-            ("editor.action.inlineSuggest.acceptAlternative", "Accept Inline Suggestion Alternative Action", "Shift+Tab"),
-            ("editor.action.inlineSuggest.acceptNextWord", "Accept Next Word Of Inline Suggestion", "Ctrl+RightArrow"),
-            ("editor.action.accessibleDiffViewer.next", "Accessible Diff Viewer: Go to Next Difference", "F7"),
-            ("editor.action.accessibleDiffViewer.prev", "Accessible Diff Viewer: Go to Previous Difference", "Shift+F7"),
-            ("editor.action.insertCursorAbove.alt", "Add Cursor Above", "Shift+Alt+UpArrow"),
-            ("editor.action.insertCursorBelow.alt", "Add Cursor Below", "Shift+Alt+DownArrow"),
-            ("editor.action.addCursorsToLineEnds", "Add Cursors to Line Ends", "Shift+Alt+I"),
-            ("editor.action.addCommentLine", "Add Line Comment", "Ctrl+K Ctrl+C"),
-            ("editor.action.announceCursorPosition", "Announce Cursor Position", ""),
-            ("editor.action.autoFix", "Auto Fix...", "Shift+Alt+."),
-            ("editor.action.autoFix.all", "Auto Fix...", "Ctrl+Shift+."),
-            ("editor.action.selectNextFindMatch", "Add Selection To Next Find Match", "Ctrl+D"),
-            ("workbench.action.files.newUntitledFile", "File: New Text File", "Ctrl+N"),
-            ("workbench.action.files.openFile", "File: Open File...", "Ctrl+O"),
-            ("workbench.action.files.openFolder", "File: Open Folder...", "Ctrl+K Ctrl+O"),
-            ("workbench.action.files.saveAs", "File: Save As...", "Ctrl+Shift+S"),
-            ("workbench.action.closeAllEditors", "View: Close All Editors", "Ctrl+K Ctrl+W"),
-            ("workbench.action.openRecent", "File: Open Recent...", "Ctrl+R"),
-            ("workbench.action.revertAndCloseActiveEditor", "File: Revert File", ""),
-            ("workbench.action.showCommands", "View: Command Palette...", "Ctrl+Shift+P"),
-            ("workbench.action.toggleActivityBarVisibility", "View: Toggle Appearance", ""),
-            ("workbench.action.toggleZenMode", "View: Toggle Zen Mode", "Ctrl+K Z"),
-            ("workbench.action.toggleMinimap", "View: Toggle Minimap", ""),
-            ("workbench.action.toggleWordWrap", "View: Toggle Word Wrap", "Alt+Z"),
-            ("workbench.action.zoomIn", "View: Zoom In", "Ctrl+="),
-            ("workbench.action.zoomOut", "View: Zoom Out", "Ctrl+-"),
-            ("workbench.action.zoomReset", "View: Reset Zoom", "Ctrl+Numpad0"),
-            ("workbench.action.navigateBack", "Go Back", "Alt+Left"),
-            ("workbench.action.navigateForward", "Go Forward", "Alt+Right"),
-            ("workbench.action.nextEditor", "View: Open Next Editor", "Ctrl+PageDown"),
-            ("workbench.action.previousEditor", "View: Open Previous Editor", "Ctrl+PageUp"),
-            ("workbench.action.reopenClosedEditor", "View: Reopen Closed Editor", "Ctrl+Shift+T"),
-            ("workbench.action.quickOpen", "Go to File...", "Ctrl+P"),
-            ("workbench.action.gotoLine", "Go to Line/Column...", "Ctrl+G"),
-            ("editor.action.revealDefinition", "Go to Definition", "F12"),
-            ("editor.action.goToReferences", "Go to References", "Shift+F12"),
-            ("editor.action.rename", "Rename Symbol", "F2"),
-            ("editor.action.formatDocument", "Format Document", "Shift+Alt+F"),
-            ("editor.action.commentLine", "Toggle Line Comment", "Ctrl+/"),
-            ("editor.action.blockComment", "Toggle Block Comment", "Shift+Alt+A"),
-            ("editor.action.clipboardCopyAction", "Copy", "Ctrl+C"),
-            ("editor.action.clipboardCutAction", "Cut", "Ctrl+X"),
-            ("editor.action.clipboardPasteAction", "Paste", "Ctrl+V"),
-            ("editor.action.selectAll", "Select All", "Ctrl+A"),
-            ("actions.find", "Find", "Ctrl+F"),
-            ("editor.action.startFindReplaceAction", "Replace", "Ctrl+H"),
-            ("editor.action.nextMatchFindAction", "Find Next", "F3"),
-            ("editor.action.previousMatchFindAction", "Find Previous", "Shift+F3"),
-            ("editor.action.selectHighlights", "Select All Occurrences of Find Match", "Alt+Enter"),
-            ("editor.action.changeAll", "Change All Occurrences", "Ctrl+F2"),
-            ("editor.action.indentationToSpaces", "Convert Indentation to Spaces", ""),
-            ("editor.action.foldAll", "Fold All", "Ctrl+K Ctrl+0"),
-            ("editor.action.unfoldAll", "Unfold All", "Ctrl+K Ctrl+J"),
-            ("editor.action.foldLevel2", "Fold Level 2", "Ctrl+K Ctrl+2"),
-            ("editor.action.foldLevel3", "Fold Level 3", "Ctrl+K Ctrl+3"),
-            ("editor.action.gotoLine", "Go to Line/Column...", "Ctrl+G"),
-            ("workbench.action.terminal.new", "Terminal: Create New Terminal", "Ctrl+Shift+`"),
-            ("workbench.action.terminal.toggleTerminal", "View: Toggle Terminal", "Ctrl+`"),
-            ("workbench.action.terminal.clear", "Terminal: Clear", ""),
-            ("workbench.action.terminal.kill", "Terminal: Kill the Active Terminal Instance", ""),
-            ("workbench.action.terminal.split", "Terminal: Split Terminal", "Ctrl+Shift+5"),
-            ("workbench.action.terminal.focusNext", "Terminal: Focus Next Terminal", "Ctrl+PageDown"),
-            ("workbench.action.terminal.focusPrevious", "Terminal: Focus Previous Terminal", "Ctrl+PageUp"),
-            ("git.commit", "Git: Commit", ""),
-            ("git.push", "Git: Push", ""),
-            ("git.pull", "Git: Pull", ""),
-            ("git.fetch", "Git: Fetch", ""),
-            ("git.sync", "Git: Sync", ""),
-            ("git.stageAll", "Git: Stage All Changes", ""),
-            ("git.unstageAll", "Git: Unstage All Changes", ""),
-            ("git.stash", "Git: Stash", ""),
-            ("git.stashPop", "Git: Pop Stash", ""),
-            ("git.openChange", "Git: Open Changes", ""),
-            ("workbench.action.debug.start", "Run: Start Debugging", "F5"),
-            ("workbench.action.debug.stop", "Run: Stop Debugging", "Shift+F5"),
-            ("workbench.action.debug.restart", "Run: Restart Debugging", "Ctrl+Shift+F5"),
-            ("workbench.action.debug.continue", "Run: Continue", "F5"),
-            ("workbench.action.debug.stepOver", "Run: Step Over", "F10"),
-            ("workbench.action.debug.stepInto", "Run: Step Into", "F11"),
-            ("workbench.action.debug.stepOut", "Run: Step Out", "Shift+F11"),
-            ("editor.debug.action.toggleBreakpoint", "Debug: Toggle Breakpoint", "F9"),
-            ("workbench.action.tasks.runTask", "Tasks: Run Task", ""),
-            ("workbench.action.tasks.build", "Tasks: Run Build Task", "Ctrl+Shift+B"),
-            ("markdown.showPreview", "Markdown: Open Preview", "Ctrl+Shift+V"),
-            ("markdown.showPreviewToSide", "Markdown: Open Preview to the Side", "Ctrl+K V"),
-            ("workbench.action.openSettings", "Preferences: Open Settings", "Ctrl+,"),
-            ("workbench.action.openGlobalKeybindings", "Preferences: Open Keyboard Shortcuts", "Ctrl+K Ctrl+S"),
-            ("workbench.action.selectTheme", "Preferences: Color Theme", "Ctrl+K Ctrl+T"),
-            ("workbench.action.editor.changeLanguageMode", "Change Language Mode", "Ctrl+K M"),
-            ("editor.action.insertCursorAbove", "Add Cursor Above", "Ctrl+Alt+Up"),
-            ("editor.action.copyLinesDownAction", "Copy Line Down", "Shift+Alt+Down"),
-            ("editor.action.copyLinesUpAction", "Copy Line Up", "Shift+Alt+Up"),
-            ("editor.action.moveLinesDownAction", "Move Line Down", "Alt+Down"),
-            ("editor.action.moveLinesUpAction", "Move Line Up", "Alt+Up"),
-            ("editor.action.deleteLines", "Delete Line", "Ctrl+Shift+K"),
-            ("editor.action.joinLines", "Join Lines", ""),
-            ("editor.action.transformToUppercase", "Transform to Uppercase", ""),
-            ("editor.action.transformToLowercase", "Transform to Lowercase", ""),
-            ("editor.action.trimTrailingWhitespace", "Trim Trailing Whitespace", "Ctrl+K Ctrl+X"),
-            ("editor.action.smartSelect.expand", "Expand Selection", "Shift+Alt+Right"),
-            ("editor.action.smartSelect.shrink", "Shrink Selection", "Shift+Alt+Left"),
-            ("editor.action.triggerSuggest", "Trigger Suggest", "Ctrl+Space"),
-            ("editor.action.triggerParameterHints", "Trigger Parameter Hints", "Ctrl+Shift+Space"),
-            ("editor.action.showHover", "Show Hover", "Ctrl+K Ctrl+I"),
-            ("editor.action.quickFix", "Quick Fix...", "Ctrl+."),
-            ("editor.action.goToImplementation", "Go to Implementation", "Ctrl+F12"),
-            ("editor.action.peekDefinition", "Peek Definition", "Alt+F12"),
-            ("editor.action.goToTypeDefinition", "Go to Type Definition", ""),
-            ("editor.action.inPlaceReplace.down", "Replace with Previous Value", ""),
-            ("workbench.action.splitEditor", "View: Split Editor", "Ctrl+\\"),
-            ("workbench.action.splitEditorDown", "View: Split Editor Down", ""),
-            ("workbench.action.focusFirstEditorGroup", "View: Focus First Editor Group", "Ctrl+1"),
-            ("workbench.action.focusSecondEditorGroup", "View: Focus Second Editor Group", "Ctrl+2"),
-            ("workbench.action.showAllSymbols", "Go to Symbol in Workspace...", "Ctrl+T"),
-            ("workbench.action.showAllEditors", "View: Show All Editors", ""),
-            ("workbench.action.output.toggleOutput", "View: Toggle Output", "Ctrl+K Ctrl+H"),
-            ("workbench.view.debug", "View: Show Run and Debug", "Ctrl+Shift+D"),
-            ("workbench.view.explorer", "View: Show Explorer", "Ctrl+Shift+E"),
-            ("workbench.view.search", "View: Show Search", "Ctrl+Shift+F"),
-            ("workbench.view.scm", "View: Show Source Control", "Ctrl+Shift+G"),
-            ("workbench.view.extensions", "View: Show Extensions", "Ctrl+Shift+X"),
-            ("workbench.action.toggleSidebarVisibility", "View: Toggle Primary Side Bar", "Ctrl+B"),
-            ("workbench.action.togglePanel", "View: Toggle Panel", "Ctrl+J"),
-            ("workbench.action.toggleAuxiliaryBar", "View: Toggle Secondary Side Bar", "Ctrl+Alt+B"),
-            ("workbench.action.toggleFullScreen", "View: Toggle Full Screen", "F11"),
-        ] {
-            let id_string = id.to_string();
-            if !rows.iter().any(|(_, existing, _)| existing == label) {
-                rows.push((id_string, label.to_string(), key.to_string()));
-            }
-        }
-        rows.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
-        rows.dedup_by(|a, b| a.0 == b.0 && a.2 == b.2);
-        let header_y = rect.top() + 54.0;
-        let content_x = x + 12.0;
-        let kb_x = x + table_w * 0.42;
-        let when_x = x + table_w * 0.67;
-        let src_x = x + table_w * 0.88;
-        p.text(Pos2::new(content_x, header_y), Align2::LEFT_CENTER, "Command", bold(11.0), FG_DIM());
-        p.text(Pos2::new(kb_x, header_y), Align2::LEFT_CENTER, "Keybinding", bold(11.0), FG_DIM());
-        p.text(Pos2::new(when_x, header_y), Align2::LEFT_CENTER, "When", bold(11.0), FG_DIM());
-        p.text(Pos2::new(src_x, header_y), Align2::LEFT_CENTER, "Source", bold(11.0), FG_DIM());
-        p.line_segment([Pos2::new(x, header_y + 12.0), Pos2::new(x + table_w, header_y + 12.0)], Stroke::new(1.0, BORDER()));
-        let body_rect = Rect::from_min_max(Pos2::new(rect.left(), header_y + 14.0), rect.max);
-        let p = ui.painter().with_clip_rect(body_rect.intersect(ui.clip_rect()));
-        let row_h = 24.0;
-        let mut y = body_rect.top() + 12.0 - self.keybinding_scroll;
-        let mut visible_idx = 0usize;
-        for (id, command, binding) in rows {
-            if !query.is_empty() && !command.to_lowercase().contains(&query) && !id.contains(&query) && !binding.to_lowercase().contains(&query) { continue; }
-            if y - row_h * 0.5 > rect.bottom() { break; }
-            if y + row_h * 0.5 < body_rect.top() {
-                y += row_h;
-                visible_idx += 1;
-                continue;
-            }
-            let row = Rect::from_min_size(Pos2::new(x, y - row_h * 0.5), Vec2::new(table_w, row_h));
-            if visible_idx % 2 == 1 {
-                p.rect_filled(row, CornerRadius::ZERO, Color32::from_white_alpha(5));
-            }
-            let response = Self::hover_response(ui, row, &format!("keybinding-{id}-{visible_idx}"));
-            Self::paint_hover(ui, &response, row, 0, 0x12);
-            if response.clicked() {
-                self.keybinding_edit = Some((id.clone(), command.clone(), binding.clone()));
-                self.keybinding_capture = binding.clone();
-            }
-            let is_user = binding.starts_with("user:");
-            let binding = binding.strip_prefix("user:").unwrap_or(&binding).to_string();
-            let max_cmd_chars = ((kb_x - content_x - 12.0) / 6.2).max(12.0) as usize;
-            let cmd_label = if command.chars().count() > max_cmd_chars {
-                format!("{}…", command.chars().take(max_cmd_chars.saturating_sub(1)).collect::<String>())
-            } else {
-                command.clone()
-            };
-            p.text(Pos2::new(content_x, y), Align2::LEFT_CENTER, cmd_label, font(11.5), FG());
-            let mut cap_x = kb_x;
-            if !binding.is_empty() {
-                let chords: Vec<&str> = binding.split(' ').filter(|s| !s.is_empty()).collect();
-                for (ci, chord) in chords.iter().enumerate() {
-                    if ci > 0 { cap_x += 6.0; }
-                    let tokens: Vec<&str> = chord.split('+').filter(|t| !t.is_empty()).collect();
-                    for (ti, token) in tokens.iter().enumerate() {
-                        let label = match *token {
-                            "Ctrl" => "Ctrl", "Shift" => "Shift", "Alt" => "Alt",
-                            "Up" => "UpArrow", "Down" => "DownArrow", "Left" => "LeftArrow", "Right" => "RightArrow",
-                            other => other,
-                        };
-                        let width = ui.fonts_mut(|f| f.layout_no_wrap(label.to_string(), font(10.0), FG_DIM()).size().x) + 10.0;
-                        if cap_x + width < when_x - 8.0 {
-                            let cap = Rect::from_min_size(Pos2::new(cap_x, y - 8.0), Vec2::new(width, 16.0));
-                            p.rect_filled(cap, CornerRadius::same(3), Color32::from_rgb(0x2d, 0x2e, 0x30));
-                            p.rect_stroke(cap, CornerRadius::same(3), Stroke::new(1.0, Color32::from_rgb(0x45, 0x46, 0x48)), StrokeKind::Inside);
-                            p.text(cap.center(), Align2::CENTER_CENTER, label, font(10.0), FG());
-                        }
-                        cap_x += width + 11.0;
-                        if ti + 1 < tokens.len() && cap_x < when_x - 10.0 {
-                            p.text(Pos2::new(cap_x - 8.0, y), Align2::LEFT_CENTER, "+", font(9.5), FG_DIM());
-                        }
-                    }
-                }
-            }
-            let when = if id.starts_with("editor.action") { "editorTextFocus" } else { "" };
-            p.text(Pos2::new(when_x, y), Align2::LEFT_CENTER, when, mono(10.5), FG_DIM());
-            p.text(Pos2::new(src_x, y), Align2::LEFT_CENTER, if is_user { "User" } else { "Default" }, font(11.0), FG_DIM());
-            y += row_h;
-            visible_idx += 1;
-        }
-    }
-
     fn paint_markdown_inline(p: &egui::Painter, pos: Pos2, text: &str, size: f32) {
         let mut x = pos.x;
         for (text, bold_text, italic_text, code, url, strike) in markdown_inline_segments(text) {
@@ -8470,7 +7944,6 @@ impl VSCodeClone {
         let mut line_number_select = None;
         let mut color_picker_click = None;
         let mut toggle_fold_line = None;
-        let mut ghost_accept: Option<(usize, String)> = None;
         for visual_line in 0..((rect.height() / editor_line_height()) as usize + 2) {
             let visual_index = first_line + visual_line;
             let Some(line) = visible_editor_lines.get(visual_index).copied() else { break; };
@@ -8505,25 +7978,7 @@ impl VSCodeClone {
                         if gl == line && gc == cursor_col && !ghost.is_empty() {
                             let gx=at_col(cursor_col);
                             text_p.text(Pos2::new(gx, y), Align2::LEFT_CENTER, &ghost, editor_mono(), Color32::from_rgba_unmultiplied(0x9a, 0x9c, 0xa0, 128));
-                            let accept_full = ui.input(|i| i.key_pressed(Key::Tab) && !i.modifiers.shift && !i.modifiers.ctrl);
-                            let accept_word = ui.input(|i| i.key_pressed(Key::ArrowRight) && i.modifiers.ctrl);
-                            let dismiss = ui.input(|i| i.key_pressed(Key::Escape));
-                            if dismiss {
-                                self.ghost_text = None;
-                            } else if accept_full || accept_word {
-                                let insert = if accept_full {
-                                    ghost.clone()
-                                } else {
-                                    let mut end = 0;
-                                    for (idx, ch) in ghost.char_indices() {
-                                        if idx > 0 && !ch.is_alphanumeric() && ch != '_' { break; }
-                                        end = idx + ch.len_utf8();
-                                    }
-                                    ghost[..end.max(1).min(ghost.len())].to_string()
-                                };
-                                ghost_accept = Some((line, insert));
-                                self.ghost_text = None;
-                            }
+                            if ui.input(|i|i.key_pressed(Key::Escape)){self.ghost_text=None;}
                         }
                     }
                 }
@@ -8812,16 +8267,6 @@ impl VSCodeClone {
             let _ = crate::quiet_command("open").arg(&url).spawn();
             #[cfg(all(unix, not(target_os = "macos")))]
             let _ = crate::quiet_command("xdg-open").arg(&url).spawn();
-        }
-        if let Some((gline, insert)) = ghost_accept {
-            if let Some(tab_mut) = self.tabs.get_mut(self.active_tab) {
-                let mut lines_v: Vec<String> = tab_mut.content.lines().map(|s| s.to_string()).collect();
-                if let Some(l) = lines_v.get_mut(gline) {
-                    l.push_str(&insert);
-                    tab_mut.cursor_col += insert.chars().count();
-                }
-                tab_mut.content = lines_v.join("\n");
-            }
         }
         if let Some((line, folded)) = toggle_fold_line {
             if let Some(tab) = self.tabs.get_mut(self.active_tab) {
@@ -14200,15 +13645,6 @@ impl VSCodeClone {
         self.notify("Opened Interactive Window (Python REPL)");
     }
 
-    fn open_default_keybindings_json(&mut self) {
-        let json = "[\n  { \"key\": \"ctrl+shift+p\", \"command\": \"workbench.action.showCommands\" },\n  { \"key\": \"ctrl+p\", \"command\": \"workbench.action.quickOpen\" },\n  { \"key\": \"ctrl+s\", \"command\": \"workbench.action.files.save\" },\n  { \"key\": \"ctrl+f\", \"command\": \"actions.find\" },\n  { \"key\": \"ctrl+h\", \"command\": \"editor.action.startFindReplaceAction\" },\n  { \"key\": \"ctrl+i\", \"command\": \"inlineChat.start\" },\n  { \"key\": \"ctrl+`\", \"command\": \"workbench.action.terminal.toggleTerminal\" },\n  { \"key\": \"ctrl+b\", \"command\": \"workbench.action.toggleSidebarVisibility\" },\n  { \"key\": \"ctrl+j\", \"command\": \"workbench.action.togglePanel\" },\n  { \"key\": \"ctrl+,\", \"command\": \"workbench.action.openSettings\" },\n  { \"key\": \"f12\", \"command\": \"editor.action.revealDefinition\" },\n  { \"key\": \"f2\", \"command\": \"editor.action.rename\" },\n  { \"key\": \"f8\", \"command\": \"editor.action.marker.nextInFiles\" },\n  { \"key\": \"ctrl+alt+k\", \"command\": \"bookmarks.toggle\" }\n]\n";
-        let mut tab = EditorTab::untitled(self.tabs.len() + 1);
-        tab.title = "Default Keybindings (JSON)".into();
-        tab.content = json.into();
-        self.tabs.push(tab);
-        self.active_tab = self.tabs.len() - 1;
-    }
-
     fn open_process_explorer(&mut self) {
         let my_pid = std::process::id();
         let mut out = String::from("# Process Explorer — rust-code\n\n");
@@ -15126,6 +14562,8 @@ impl eframe::App for VSCodeClone {
         self.poll_chat(ctx);
         if self.settings.is_open() {
             self.settings_keys(ctx);
+        } else if self.tabs.get(self.active_tab).is_some_and(|t|t.keybindings_ui) && self.shortcut_editor_keys(ctx){
+            // The shortcut editor consumes recording and list navigation keys.
         } else if self.layout_picker.is_some() {
             self.layout_keys(ctx);
         } else {

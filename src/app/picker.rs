@@ -120,7 +120,7 @@ struct Item {
     label: String,
     detail: String,
     group: String,
-    shortcut: &'static str,
+    shortcut: String,
     target: Target,
     rank: usize,
     recent: bool,
@@ -133,7 +133,7 @@ impl Item {
             target,
             detail: String::new(),
             group: String::new(),
-            shortcut: "",
+            shortcut: String::new(),
             rank: 0,
             recent: false,
         }
@@ -389,10 +389,7 @@ impl VSCodeClone {
                     *start >= line
                         || folds
                             .and_then(|ranges| {
-                                ranges
-                                    .iter()
-                                    .find(|(i, _)| i == start)
-                                    .map(|(_, end)| *end)
+                                ranges.iter().find(|(i, _)| i == start).map(|(_, end)| *end)
                             })
                             .or_else(|| fold_region_end(&lines, *start))
                             .is_none_or(|end| end <= line)
@@ -417,7 +414,9 @@ impl VSCodeClone {
                 .iter()
                 .position(|action| action == command);
             let mut item = Item::new(name, Target::Command(command.to_string()));
-            item.shortcut = keys;
+            item.shortcut = self
+                .bindings
+                .shortcut(&keybindings::command_id(command, name), keys);
             item.recent = recent.is_some();
             item.rank = if query.is_empty() {
                 recent.unwrap_or(100)
@@ -774,7 +773,7 @@ impl VSCodeClone {
                     ));
                 }
                 let mut text = Item::new("Text File", Target::Command("new".into()));
-                text.shortcut = "Ctrl+N";
+                text.shortcut = "Ctrl+N".into();
                 list.push(text);
                 list
             }
@@ -820,7 +819,7 @@ impl VSCodeClone {
                     .map(|(prefix, name, keys)| {
                         let mut item =
                             Item::new(format!("{prefix}   {name}"), Target::Prefix(prefix));
-                        item.shortcut = keys;
+                        item.shortcut = keys.into();
                         item
                     })
                     .collect();
@@ -1248,7 +1247,7 @@ impl VSCodeClone {
                 );
                 right = used.left() - 10.;
             } else if !item.shortcut.is_empty() && right - left > 260. {
-                right = keycaps(&port_p, Pos2::new(right, r.center().y), item.shortcut, dim) - 10.;
+                right = keycaps(&port_p, Pos2::new(right, r.center().y), &item.shortcut, dim) - 10.;
             }
             let title = Rect::from_min_max(
                 Pos2::new(left, r.top() - 1.),
@@ -1292,7 +1291,13 @@ impl VSCodeClone {
                 state.items.push(Item::message("No matching results"));
             }
         } else if let Some(i) = configure {
-            self.keybinding_query = state.items[i].label.clone();
+            self.bindings.query = match &state.items[i].target {
+                Target::Command(action) => format!(
+                    "@command:{}",
+                    keybindings::command_id(action, &state.items[i].label)
+                ),
+                _ => state.items[i].label.clone(),
+            };
             self.dismiss_picker(&ctx, false);
             self.open_keybindings();
             return;
@@ -1338,7 +1343,7 @@ fn symbol_icon(kind: u64) -> char {
     }
 }
 
-fn match_label(
+pub(super) fn match_label(
     p: &egui::Painter,
     rect: Rect,
     title: &str,

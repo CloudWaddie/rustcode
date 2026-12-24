@@ -378,6 +378,8 @@ pub(in crate::app) fn palette_action(command: &str) -> Option<&'static str> {
         "workbench.action.revertAndCloseActiveEditor" => "revert",
         "workbench.action.toggleMinimap" => "minimap",
         "workbench.action.toggleWordWrap" => "word-wrap",
+        "workbench.action.selectIconTheme" => "select-icons",
+        "workbench.action.selectProductIconTheme" => "product-icons",
         "workbench.action.selectTheme" => "select-theme",
         "workbench.action.editor.changeLanguageMode" => "language-mode",
         "workbench.action.editor.changeEncoding" => "encoding",

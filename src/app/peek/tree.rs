@@ -38,7 +38,7 @@ pub(super) fn draw_tree(
     port: Rect,
     result: &mut Results,
     focused: bool,
-    icons_enabled: bool,
+    icons: Option<&file_icons::State>,
 ) -> Option<(Location, bool)> {
     let mut action = None;
     if !port.is_positive() {
@@ -134,15 +134,8 @@ pub(super) fn draw_tree(
                     right -= 37.;
                 }
                 let mut left = x + 21.;
-                if sidebar && icons_enabled {
-                    let (glyph, color) = file_icon(&name);
-                    p.text(
-                        Pos2::new(left + 1., r.center().y),
-                        Align2::CENTER_CENTER,
-                        glyph.to_string(),
-                        seti_font(18.),
-                        color,
-                    );
+                if sidebar && let Some(icons) = icons.filter(|i| i.enabled()) {
+                    icons.paint(&p, Pos2::new(left + 1., r.center().y), path, 18.);
                     left += 14.;
                 }
                 label(
@@ -278,7 +271,7 @@ impl VSCodeClone {
             rect.left_top() + Vec2::new(5., 59.),
             rect.right_bottom() - Vec2::new(5., 3.),
         );
-        let icons = self.str_setting("workbench.iconTheme", "vs-seti") != "none";
+        let icons = Some(&self.file_icons);
         if let Some(results) = &mut self.peek.sidebar {
             let action = draw_tree(ui, port, results, self.peek.side_focus, icons);
             if results.hits.is_empty() {

@@ -757,21 +757,29 @@ impl VSCodeClone {
             } else if hit.hovered() {
                 p.rect_filled(row, 3, HOVER());
             }
-            let (glyph, fg) = if *dir {
-                (icons::CHEVRON_RIGHT, FG_DIM())
+            let pos = row.left_center() + Vec2::X * 15.;
+            let path = menu.parent.join(name);
+            if *dir {
+                if !self.file_icons.folder(&p, pos, &path, false, false) {
+                    p.text(
+                        pos,
+                        Align2::CENTER_CENTER,
+                        icons::CHEVRON_RIGHT.to_string(),
+                        font(13.),
+                        FG_DIM(),
+                    );
+                }
             } else {
-                self.workbench_file_icon(name)
+                self.file_icons.paint(&p, pos, &path, 18.);
+            }
+            let left = if *dir || self.file_icons.enabled() {
+                27.
+            } else {
+                7.
             };
-            p.text(
-                row.left_center() + Vec2::X * 15.,
-                Align2::CENTER_CENTER,
-                glyph.to_string(),
-                if *dir { font(13.) } else { seti_font(18.) },
-                fg,
-            );
             label(
                 &p,
-                Rect::from_min_max(row.min + Vec2::new(27., -1.), row.max - Vec2::new(8., 1.)),
+                Rect::from_min_max(row.min + Vec2::new(left, -1.), row.max - Vec2::new(8., 1.)),
                 name,
                 font(13.),
                 FG(),

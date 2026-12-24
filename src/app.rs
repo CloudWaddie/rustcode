@@ -29,6 +29,7 @@ mod scm;
 mod groups;
 mod explorer;
 mod file_ops;
+mod file_icons;
 mod editor_layout;
 mod tabs;
 mod editor_menus;
@@ -304,89 +305,6 @@ fn available_terminal_profiles() -> Vec<String> {
         }
         profiles
     }
-}
-
-fn seti_theme() -> &'static serde_json::Value {
-    static THEME: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
-    THEME.get_or_init(|| serde_json::from_str(include_str!("../assets/vs-seti-icon-theme.json")).unwrap_or(serde_json::Value::Null))
-}
-
-fn seti_icon(icon_key: &str) -> Option<(char, Color32)> {
-    let definition = seti_theme().get("iconDefinitions")?.get(icon_key)?;
-    let character = definition.get("fontCharacter").and_then(serde_json::Value::as_str)?;
-    let code = u32::from_str_radix(character.trim_start_matches('\\'), 16).ok()?;
-    let glyph = char::from_u32(code)?;
-    let color_text = definition.get("fontColor").and_then(serde_json::Value::as_str).unwrap_or("#d4d7d6");
-    let color = u32::from_str_radix(color_text.trim_start_matches('#'), 16).unwrap_or(0xd4d7d6);
-    Some((glyph, Color32::from_rgb(((color >> 16) & 0xff) as u8, ((color >> 8) & 0xff) as u8, (color & 0xff) as u8)))
-}
-
-fn file_icon(name: &str) -> (char, Color32) {
-    let lower = name.to_lowercase();
-    let theme = seti_theme();
-    let mut icon_key = theme.get("fileNames").and_then(|names| names.get(&lower)).and_then(serde_json::Value::as_str);
-    if icon_key.is_none() {
-        let mut best_len = 0usize;
-        if let Some(entries) = theme.get("fileExtensions").and_then(serde_json::Value::as_object) {
-            for (extension, key) in entries {
-                if lower.len() > extension.len() + 1
-                    && lower.ends_with(extension)
-                    && lower.as_bytes().get(lower.len() - extension.len() - 1) == Some(&b'.')
-                    && extension.len() > best_len
-                {
-                    if let Some(key) = key.as_str() {
-                        best_len = extension.len();
-                        icon_key = Some(key);
-                    }
-                }
-            }
-        }
-    }
-    if icon_key.is_none() && lower.rsplit_once('.').is_some_and(|(_, extension)| matches!(extension, "toml" | "ini" | "conf" | "cfg" | "editorconfig")) {
-        icon_key = Some("_config");
-    }
-    if icon_key.is_none() {
-        let extension = lower.rsplit_once('.').map(|(_, extension)| extension).unwrap_or(lower.as_str());
-        let special_name = lower.as_str();
-        let language = if special_name == "dockerfile" || special_name.ends_with(".dockerfile") { Some("dockerfile") }
-            else if special_name == "makefile" || special_name == "gnumakefile" { Some("makefile") }
-            else {
-                Some(match extension {
-                    "rs" => "rust",
-                    "md" | "markdown" => "markdown",
-                    "json" => "json",
-                    "jsonc" => "jsonc",
-                    "py" | "pyi" => "python",
-                    "ts" | "mts" | "cts" => "typescript",
-                    "tsx" => "typescriptreact",
-                    "js" | "mjs" | "cjs" => "javascript",
-                    "jsx" => "javascriptreact",
-                    "yml" | "yaml" => "yaml",
-                    "html" | "htm" => "html",
-                    "css" => "css",
-                    "scss" => "scss",
-                    "less" => "less",
-                    "c" => "c",
-                    "cpp" | "cc" | "cxx" => "cpp",
-                    "sh" | "bash" | "zsh" => "shellscript",
-                    "go" => "go",
-                    "java" => "java",
-                    "xml" => "xml",
-                    "php" => "php",
-                    "rb" => "ruby",
-                    "cs" => "csharp",
-                    "swift" => "swift",
-                    "lua" => "lua",
-                    "pl" | "pm" => "perl",
-                    "sql" => "sql",
-                    _ => "",
-                })
-            };
-        if let Some(language) = language.filter(|language| !language.is_empty()) {
-            icon_key = theme.get("languageIds").and_then(|languages| languages.get(language)).and_then(serde_json::Value::as_str);
-        }
-    }
-    icon_key.and_then(seti_icon).or_else(|| seti_icon("_default")).unwrap_or((icons::SETI_FILE, Color32::from_rgb(0xd4, 0xd7, 0xd6)))
 }
 
 fn extensions_dir()->Option<PathBuf>{
@@ -1464,6 +1382,7 @@ pub struct VSCodeClone {
     extension_installed: HashMap<String, bool>,
     gallery: gallery::State,
     theme_picker: bool,
+    file_icons: file_icons::State,
     theme_before_picker: String,
     extension_host: ExtensionHostManager,
     extension_editor_state: Option<(PathBuf, u64)>,
@@ -1910,6 +1829,7 @@ impl VSCodeClone {
             extension_diagnostics: HashMap::new(),
             extension_status_items: HashMap::new(),
             theme_picker: false,
+            file_icons: file_icons::State::default(),
             theme_before_picker: String::new(),
             preferences: preferences::Preferences::default(),
             custom_settings: HashMap::new(),
@@ -2199,11 +2119,6 @@ impl VSCodeClone {
         }
         let active=self.tabs.get(self.active_tab);
         if let Some(path)=active.and_then(|tab|tab.path.clone()) { self.activate_language_extensions(&path); }
-    }
-
-    fn workbench_file_icon(&self,name:&str)->(char,Color32){
-        if self.string_settings.get("workbench.iconTheme").is_some_and(|v|v=="none"){return (' ', Color32::TRANSPARENT);}
-        file_icon(name)
     }
 
     fn settings_file() -> Option<PathBuf> {
@@ -3381,6 +3296,7 @@ impl VSCodeClone {
                         self.editor_menu = None; self.tab_menu = None; self.explorer_menu = None;
                     }
                     if *key == Key::Escape && !consumed_escape && self.command_palette {
+                        self.file_icons.restore();
                         if self.theme_picker {
                             crate::theme::apply_theme(&self.theme_before_picker.clone());
                             self.theme_picker = false;
@@ -7473,8 +7389,12 @@ impl VSCodeClone {
             if position == self.ctrl_tab_selected {
                 p.rect_filled(row, CornerRadius::same(3), BUTTON());
             }
-            let (icon, icon_color, icon_font) = if tab.welcome { (icons::VSCODE, FG_DIM(), font(13.0)) } else { let (i, c) = file_icon(&tab.title); (i, c, seti_font(15.0)) };
-            p.text(row.left_center() + Vec2::new(14.0, 0.0), Align2::CENTER_CENTER, icon.to_string(), icon_font, icon_color);
+            let icon_pos = row.left_center() + Vec2::new(14.0, 0.0);
+            if tab.welcome {
+                p.text(icon_pos, Align2::CENTER_CENTER, icons::VSCODE.to_string(), font(13.0), FG_DIM());
+            } else {
+                self.file_icons.paint(&p, icon_pos, tab.path.as_deref().unwrap_or_else(||Path::new(&tab.title)), 15.0);
+            }
             p.text(row.left_center() + Vec2::new(30.0, 0.0), Align2::LEFT_CENTER, tab.title.clone(), font(11.5), FG());
             if let Some(path) = &tab.path {
                 let dir = path.parent().and_then(|parent| parent.strip_prefix(&self.workspace).ok()).map(|parent| parent.to_string_lossy().to_string()).unwrap_or_default();
@@ -7657,6 +7577,8 @@ impl eframe::App for VSCodeClone {
         }
         self.frame_counter += 1;
         self.sync_theme(root_ui.ctx(),false);
+        if !self.command_palette { self.file_icons.restore(); }
+        self.file_icons.sync(root_ui.ctx());
         if root_ui.input(|i|i.viewport().close_requested())
             && self.tabs.iter().chain(self.grid.other_tabs()).any(EditorTab::dirty)
             && !self.save_workspace_state(){

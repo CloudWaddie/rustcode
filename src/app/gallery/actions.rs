@@ -279,7 +279,7 @@ impl VSCodeClone {
                         local.version()
                     ));
                     self.gallery.selected = Some(local.id.clone());
-                    if !self.gallery.auto.contains(&local.id) && Entry::local(&local).has_themes() {
+                    if !self.gallery.auto.contains(&local.id) {
                         choose_theme = Some(local.id.clone());
                     }
                 }
@@ -297,11 +297,22 @@ impl VSCodeClone {
         if let Some(id) = choose_theme
             && !self.command_palette
             && !self.gallery.modal()
-            && theme_choices()
+        {
+            if theme_choices()
                 .iter()
                 .any(|t| t.owner.as_ref() == Some(&id))
-        {
-            self.show_package_themes(&id);
+            {
+                self.show_package_themes(&id);
+            } else if let Some(kind) = [file_icons::Kind::File, file_icons::Kind::Product]
+                .into_iter()
+                .find(|kind| {
+                    self.file_icons
+                        .choices(*kind)
+                        .any(|t| t.owner.as_ref() == Some(&id))
+                })
+            {
+                self.show_icon_themes(kind, Some(&id));
+            }
         }
     }
     pub(super) fn manage_action(&mut self, ctx: &egui::Context, item: Card, action: &str) {
@@ -314,6 +325,8 @@ impl VSCodeClone {
                     action.starts_with("enable"),
                 ),
             "set-theme" => self.show_package_themes(&item.id),
+            "set-file-icons" => self.show_icon_themes(file_icons::Kind::File, Some(&item.id)),
+            "set-product-icons" => self.show_icon_themes(file_icons::Kind::Product, Some(&item.id)),
             "auto" => self.auto_update(&item),
             "install" | "uninstall" | "update" => {
                 self.package_prompt(ctx, item, action == "uninstall")
@@ -532,6 +545,15 @@ impl VSCodeClone {
                             && enabled
                         {
                             list.extend([("Set Color Theme", "set-theme", "", true), sep]);
+                        }
+                        if enabled && card.has_icons(file_icons::Kind::File) {
+                            list.extend([("Set File Icon Theme", "set-file-icons", "", true), sep]);
+                        }
+                        if enabled && card.has_icons(file_icons::Kind::Product) {
+                            list.extend([
+                                ("Set Product Icon Theme", "set-product-icons", "", true),
+                                sep,
+                            ]);
                         }
                         list.extend([
                             ("Enable", "enable", "", !enabled),

@@ -237,6 +237,7 @@ impl VSCodeClone {
             return;
         };
         let themes;
+        let icon_themes;
         let mut entries: Vec<(String, &str, &str, bool)> = Vec::new();
         let salt = match popup.menu {
             Menu::Filters => {
@@ -304,6 +305,18 @@ impl VSCodeClone {
                 ) {
                     themes = theme_choices();
                     themes.iter().map(|c| c.id.as_str()).collect::<Vec<_>>()
+                } else if matches!(id, "workbench.iconTheme" | "workbench.productIconTheme") {
+                    let which = if id == "workbench.iconTheme" {
+                        file_icons::Kind::File
+                    } else {
+                        file_icons::Kind::Product
+                    };
+                    icon_themes = self
+                        .file_icons
+                        .choices(which)
+                        .map(|c| c.id.clone())
+                        .collect::<Vec<_>>();
+                    icon_themes.iter().map(String::as_str).collect()
                 } else if let Kind::Select(values) = kind(id) {
                     values.to_vec()
                 } else {

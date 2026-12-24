@@ -252,22 +252,72 @@ impl VSCodeClone {
         self.new_file_name.clear();
     }
 
+    fn explorer_indent(&self) -> f32 {
+        self.num_setting("workbench.tree.indent", 8.)
+            .clamp(4., 40.)
+            .round()
+    }
+
+    fn tree_icon_shift(&self) -> f32 {
+        if self.file_icons.folders() && self.file_icons.arrows() {
+            22.
+        } else {
+            0.
+        }
+    }
+
+    fn draw_tree_icon(
+        &self,
+        p: &egui::Painter,
+        center: Pos2,
+        path: &Path,
+        dir: bool,
+        expanded: bool,
+        root: bool,
+    ) {
+        let shift = self.tree_icon_shift();
+        let pos = if shift > 0. {
+            center - Vec2::X * 2.
+        } else {
+            center
+        };
+        if !dir {
+            self.file_icons.paint(p, pos, path, 18.);
+            return;
+        }
+        if self.file_icons.arrows() {
+            let glyph = if expanded {
+                icons::CHEVRON_DOWN
+            } else {
+                icons::CHEVRON_RIGHT
+            };
+            p.text(
+                center - Vec2::X * shift,
+                Align2::CENTER_CENTER,
+                glyph.to_string(),
+                font(14.),
+                FG_DIM(),
+            );
+        }
+        if self.file_icons.folders() {
+            self.file_icons.folder(p, pos, path, expanded, root);
+        }
+    }
+
     fn edit_explorer_name(&mut self, ui: &mut Ui, row: Rect, depth: usize) {
-        let x = (row.left() + 30. + 14. * depth as f32).min(row.right() - 65.);
+        let shift = self.tree_icon_shift();
+        let x = (row.left() + 30. + self.explorer_indent() * depth as f32 + shift)
+            .min(row.right() - 65.);
         let input = Rect::from_min_max(Pos2::new(x, row.top()), row.max - Vec2::new(3., 0.));
         let p = ui.painter().clone();
-        let (glyph, color, face) = if self.creating_folder {
-            (icons::CHEVRON_RIGHT, FG_DIM(), font(14.))
-        } else {
-            let (glyph, color) = self.workbench_file_icon(&self.new_file_name);
-            (glyph, color, seti_font(17.))
-        };
-        p.text(
-            input.left_center() - Vec2::new(12., 0.),
-            Align2::CENTER_CENTER,
-            glyph.to_string(),
-            face,
-            color,
+        let icon_pos = input.left_center() - Vec2::new(12., 0.);
+        self.draw_tree_icon(
+            &p,
+            icon_pos,
+            Path::new(&self.new_file_name),
+            self.creating_folder,
+            false,
+            false,
         );
         p.rect_filled(input, 2, EDITOR_BG());
         p.rect_stroke(input, 2, Stroke::new(1., ACCENT()), StrokeKind::Inside);
@@ -1043,8 +1093,33 @@ impl VSCodeClone {
         }
         self.explorer.scroll = self.explorer.scroll.clamp(0., max);
         let start = (self.explorer.scroll / ROW) as usize;
-        let paint_guides = self.custom_setting("workbench.tree.renderIndentGuides", true)
-            && ui.rect_contains_pointer(port);
+        let indent_size = self.explorer_indent();
+        let guides = self.str_setting("workbench.tree.renderIndentGuides", "onHover");
+        let guides_enabled =
+            guides != "none" && self.custom_setting("workbench.tree.renderIndentGuides", true);
+        let paint_guides = guides_enabled && (guides == "always" || ui.rect_contains_pointer(port));
+        // VS Code keeps the selected branch's guide visible even when the
+        // pointer is in the editor and the other guides are set to onHover.
+        let active_guide = self
+            .explorer
+            .selected
+            .as_ref()
+            .filter(|_| guides_enabled)
+            .and_then(|path| rows.iter().position(|r| r.path == *path))
+            .and_then(|i| {
+                if rows[i].is_dir && self.expanded.contains(&rows[i].path) {
+                    Some(i)
+                } else {
+                    parent_row(&rows, i)
+                }
+            })
+            .map(|i| {
+                let depth = rows[i].depth;
+                let end = (i + 1..rows.len())
+                    .find(|j| rows[*j].depth <= depth)
+                    .unwrap_or(rows.len());
+                (i + 1..end, depth)
+            });
         let show_git = self.custom_setting("git.decorations.enabled", true);
         let mut click = None;
         let offset = port.top() - self.explorer.scroll.round();
@@ -1113,46 +1188,39 @@ impl VSCodeClone {
             } else if response.hovered() {
                 p.rect_filled(bounds, 4, HOVER());
             }
-            let indent = |level: usize| {
-                bounds.left() + 18. + level as f32 * 14.
-                    - if level > 0 && self.scope.multi() {
-                        6.
-                    } else {
-                        0.
-                    }
-            };
+            let indent = |level: usize| bounds.left() + 18. + level as f32 * indent_size;
             let x = indent(row.depth);
-            if paint_guides {
+            if paint_guides || active_guide.is_some() {
                 for level in 0..row.depth {
-                    let x = indent(level);
-                    vline(&p, bounds, x + 0.5, BORDER());
+                    let active = active_guide
+                        .as_ref()
+                        .is_some_and(|(range, depth)| level == *depth && range.contains(&i));
+                    if active || paint_guides {
+                        let color = if active {
+                            themed("tree.indentGuidesStroke", Color32::from_gray(88))
+                        } else {
+                            themed(
+                                "tree.inactiveIndentGuidesStroke",
+                                Color32::from_white_alpha(26),
+                            )
+                        };
+                        vline(&p, bounds, indent(level) - 1.5, color);
+                    }
                 }
             }
             let mut fg = if selected { FG_BRIGHT() } else { FG() };
             let mut right = bounds.right() - 6.;
+            let x = x + self.tree_icon_shift();
             let center = Pos2::new(x, bounds.center().y);
-            if row.is_dir {
-                let glyph = if self.expanded.contains(&row.path) {
-                    icons::CHEVRON_DOWN
-                } else {
-                    icons::CHEVRON_RIGHT
-                };
-                p.text(
-                    center,
-                    Align2::CENTER_CENTER,
-                    glyph.to_string(),
-                    font(14.),
-                    FG_DIM(),
-                );
-            } else {
-                let (icon, color) = self.workbench_file_icon(&row.name);
-                p.text(
-                    center,
-                    Align2::CENTER_CENTER,
-                    icon.to_string(),
-                    seti_font(18.),
-                    color,
-                );
+            self.draw_tree_icon(
+                &p,
+                center,
+                &row.path,
+                row.is_dir,
+                self.expanded.contains(&row.path),
+                self.scope.multi() && row.depth == 0,
+            );
+            if !row.is_dir {
                 if show_git {
                     if let Some((glyph, color)) = self.scm.decoration(&row.path) {
                         p.text(

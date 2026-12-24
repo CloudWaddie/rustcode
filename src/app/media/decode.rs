@@ -168,6 +168,13 @@ fn render_svg(data: &[u8], thumbnail: Option<u32>) -> Result<Decoded> {
     )))
 }
 
+pub(in crate::app) fn icon_image(data: &[u8], size: u32) -> Result<egui::ColorImage> {
+    if std::str::from_utf8(data).is_ok_and(|s| s.contains("<svg")) {
+        return Ok((*render_svg(data, Some(size))?.frames[0].pixels).clone());
+    }
+    thumbnail(data).map(|image| (*image).clone())
+}
+
 pub(in crate::app) fn thumbnail(data: &[u8]) -> Result<Arc<egui::ColorImage>> {
     if std::str::from_utf8(data).is_ok_and(|s| s.contains("<svg")) {
         return Ok(render_svg(data, Some(128))?.frames[0].pixels.clone());

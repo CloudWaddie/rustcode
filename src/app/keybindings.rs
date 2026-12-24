@@ -132,6 +132,8 @@ pub(super) fn command_id(action: &str, title: &str) -> String {
         return entry.0.into();
     }
     match action {
+        "select-icons" => "workbench.action.selectIconTheme",
+        "product-icons" => "workbench.action.selectProductIconTheme",
         "md-front" => "_markdown.openFrontMatterSettings",
         "markdown-preview" => "markdown.showPreview",
         "md-side" => "markdown.showPreviewToSide",

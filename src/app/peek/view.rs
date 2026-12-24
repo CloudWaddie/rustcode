@@ -369,8 +369,7 @@ impl VSCodeClone {
                 if show_preview && state.preview.editor(ui, left, result, colorize, tokens) {
                     open = Some((result.current().clone(), false));
                 }
-                if let Some(action) =
-                    tree::draw_tree(ui, tree, result, state.preview.on_tree, false)
+                if let Some(action) = tree::draw_tree(ui, tree, result, state.preview.on_tree, None)
                 {
                     open = Some(action);
                 }

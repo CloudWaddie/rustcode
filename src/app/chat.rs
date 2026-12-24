@@ -971,7 +971,6 @@ impl VSCodeClone {
                         ));
                     }
                 }
-                let (glyph, color) = file_icon(&name);
                 p.text(
                     chip.left_center() + Vec2::new(10., 0.),
                     Align2::CENTER_CENTER,
@@ -979,16 +978,16 @@ impl VSCodeClone {
                     font(14.),
                     FG_DIM(),
                 );
-                p.text(
+                self.file_icons.paint(
+                    &p,
                     chip.left_center() + Vec2::new(27., 0.),
-                    Align2::CENTER_CENTER,
-                    glyph.to_string(),
-                    seti_font(16.),
-                    color,
+                    name.as_str(),
+                    16.,
                 );
+                let left = if self.file_icons.enabled() { 39. } else { 20. };
                 styled_label(
                     &p,
-                    Rect::from_min_max(chip.min + Vec2::new(39., -1.), chip.max - Vec2::Y),
+                    Rect::from_min_max(chip.min + Vec2::new(left, -1.), chip.max - Vec2::Y),
                     &name,
                     font(11.),
                     FG_DIM(),

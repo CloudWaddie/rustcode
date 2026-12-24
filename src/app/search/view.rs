@@ -660,25 +660,25 @@ impl Search {
                         font(16.),
                         FG_DIM(),
                     );
-                    let (icon, color) = if folder {
-                        (
-                            if closed {
-                                icons::FOLDER
-                            } else {
-                                icons::FOLDER_OPENED
-                            },
-                            FG_DIM(),
-                        )
+                    let pos = Pos2::new(x + 40., y);
+                    if folder {
+                        if !app.file_icons.folder(&p, pos, path, !closed, false) {
+                            p.text(
+                                pos,
+                                Align2::CENTER_CENTER,
+                                if closed {
+                                    icons::FOLDER
+                                } else {
+                                    icons::FOLDER_OPENED
+                                }
+                                .to_string(),
+                                font(16.),
+                                FG_DIM(),
+                            );
+                        }
                     } else {
-                        app.workbench_file_icon(&name)
-                    };
-                    p.text(
-                        Pos2::new(x + 40., y),
-                        Align2::CENTER_CENTER,
-                        icon.to_string(),
-                        if folder { font(16.) } else { seti_font(20.) },
-                        color,
-                    );
+                        app.file_icons.paint(&p, pos, path, 20.);
+                    }
                     if !folder && !tools {
                         let count = file.hits.len().to_string();
                         let w = (text_width(&p, &count, font(11.)) + 12.).max(18.);

@@ -247,7 +247,17 @@ impl VSCodeClone {
         let enabled = self.extension_enabled(&card.id);
         let busy = self.gallery.busy(&card.id);
         if busy || card.builtin() || !installed {
-            if card.builtin() {
+            if card.builtin() && card.has_icons(file_icons::Kind::File) {
+                if action_button(
+                    ui,
+                    rect(x, y, 138., 24.),
+                    "Set File Icon Theme",
+                    false,
+                    true,
+                ) {
+                    self.show_icon_themes(file_icons::Kind::File, Some(&card.id))
+                }
+            } else if card.builtin() {
                 label(
                     &p,
                     rect(x, y, width - 4., 24.),
@@ -281,6 +291,20 @@ impl VSCodeClone {
                     self.show_package_themes(&card.id);
                 }
                 x += 111.;
+            }
+            for kind in [file_icons::Kind::File, file_icons::Kind::Product] {
+                if !enabled || !card.has_icons(kind) {
+                    continue;
+                }
+                let title = format!("Set {}", kind.label());
+                let space = text_width(&p, &title, font(12.)).ceil() + 24.;
+                if area.right() - x < space + 190. {
+                    continue;
+                }
+                if action_button(ui, rect(x, y, space, 24.), &title, false, true) {
+                    self.show_icon_themes(kind, Some(&card.id))
+                }
+                x += space + 8.;
             }
             let btn = rect(x, y, 73., 24.);
             let resp = ui.interact(btn, ui.scope_id().with("extension-switch"), Sense::click());

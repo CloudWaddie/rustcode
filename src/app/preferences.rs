@@ -328,6 +328,8 @@ impl VSCodeClone {
     pub(super) fn load_user_settings(&mut self) {
         if self.preferences.defaults.is_empty() {
             let mut defaults = self.snapshot_settings();
+            defaults.insert("workbench.iconTheme".into(), json!("vs-seti"));
+            defaults.insert("workbench.productIconTheme".into(), json!("Default"));
             defaults.insert("workbench.colorTheme".into(), json!("Dark 2026"));
             defaults.insert("editor.lineHeight".into(), json!(0));
             defaults.insert("editor.renderWhitespace".into(), json!("selection"));
@@ -448,6 +450,12 @@ impl VSCodeClone {
                     .map(|f| f.path.as_path()),
             );
         }
+        self.file_icons.configure(
+            self.extension_host.active_packages(),
+            self.extension_host.revision,
+            &self.preferences.user,
+            &self.preferences.workspace,
+        );
         configure_themes(
             self.extension_host.active_packages(),
             self.extension_host.revision,

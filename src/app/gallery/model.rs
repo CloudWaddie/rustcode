@@ -70,6 +70,24 @@ impl Entry {
                 .is_some_and(|a| !a.is_empty())
         })
     }
+    pub fn has_icons(&self, kind: file_icons::Kind) -> bool {
+        if self.builtin() {
+            return kind == file_icons::Kind::File
+                && matches!(
+                    self.id.as_str(),
+                    "vscode.theme-seti" | "vscode.vscode-modern-icons" | "vscode.theme-defaults"
+                );
+        }
+        let key = match kind {
+            file_icons::Kind::File => "iconThemes",
+            file_icons::Kind::Product => "productIconThemes",
+        };
+        self.local_manifest().is_some_and(|m| {
+            m["contributes"][key]
+                .as_array()
+                .is_some_and(|a| !a.is_empty())
+        })
+    }
     pub fn builtin(&self) -> bool {
         matches!(self.source, Source::Builtin(..))
     }
@@ -237,6 +255,13 @@ pub(super) fn builtins() -> Vec<Card> {
         "Seti File Icon Theme",
         "Seti file icons for the Explorer and editor tabs.",
         '\u{eaf0}',
+    );
+    add(
+        "Themes",
+        "vscode-modern-icons",
+        "VS Code Modern Icons",
+        "Monochrome and color file icons for files and folders.",
+        icons::FILES,
     );
     for (name, id) in [
         ("C/C++", "cpp"),

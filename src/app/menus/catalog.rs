@@ -579,14 +579,9 @@ impl VSCodeClone {
             ],
             "Themes" => vec![
                 cmd("&Color Theme", "select-theme", "Ctrl+K Ctrl+T"),
-                group("&File Icon Theme", "File Icon Theme"),
-                cmd("&Product Icon Theme", "product-icons", "").when(false),
+                cmd("&File Icon Theme", "select-icons", ""),
+                cmd("&Product Icon Theme", "product-icons", ""),
             ],
-            "File Icon Theme" => options(
-                "workbench.iconTheme",
-                "vs-seti",
-                &[("Seti (Visual Studio Code)", "vs-seti"), ("None", "none")],
-            ),
             "Activity Bar Position" => options(
                 "workbench.activityBar.location",
                 "default",

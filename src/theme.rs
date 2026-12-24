@@ -3,6 +3,7 @@ mod catalog;
 mod mapping;
 pub use catalog::{
     canonical as canonical_theme, choices as theme_choices, configure as configure_themes,
+    hex as parse_theme_color,
 };
 use std::sync::{
     Arc,

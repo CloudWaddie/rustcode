@@ -419,6 +419,30 @@ pub(super) const ITEMS: &[Item] = &[
     ),
     (
         "Workbench",
+        "workbench.iconTheme",
+        "Workbench: Icon Theme",
+        "Select the file icon theme for the Explorer, editor tabs and other views. Select none to hide file icons.",
+    ),
+    (
+        "Workbench",
+        "workbench.productIconTheme",
+        "Workbench: Product Icon Theme",
+        "Specifies the product icon theme used for workbench actions and views.",
+    ),
+    (
+        "Workbench",
+        "workbench.editor.showIcons",
+        "Workbench › Editor: Show Icons",
+        "Show icons next to editor titles.",
+    ),
+    (
+        "Workbench",
+        "breadcrumbs.icons",
+        "Breadcrumbs: Icons",
+        "Render file and symbol icons in breadcrumbs.",
+    ),
+    (
+        "Workbench",
         "workbench.colorTheme",
         "Workbench: Color Theme",
         "Specifies the color theme used in the workbench.",
@@ -476,6 +500,12 @@ pub(super) const ITEMS: &[Item] = &[
         "workbench.startupEditor",
         "Workbench: Startup Editor",
         "Controls which editor is shown at startup (welcomePage, none, readme).",
+    ),
+    (
+        "Workbench",
+        "workbench.tree.indent",
+        "Workbench › Tree: Indent",
+        "Controls the indentation in pixels for each level in a tree.",
     ),
     (
         "Workbench",
@@ -989,14 +1019,16 @@ pub(super) fn subgroup(id: &str) -> &'static str {
         | "editor.inlineSuggest.enabled"
         | "editor.parameterHints.enabled"
         | "editor.hover.enabled" => "Suggestions",
-        "workbench.colorTheme" => "Appearance",
+        "workbench.colorTheme" | "workbench.iconTheme" | "workbench.productIconTheme" => {
+            "Appearance"
+        }
         "workbench.editor.splitInGroupLayout"
         | "workbench.editor.openSideBySideDirection"
         | "workbench.editor.closeEmptyGroups"
         | "workbench.editor.showTabs"
         | "workbench.editor.enablePreview"
         | "workbench.editor.useModal" => "Editor Management",
-        "breadcrumbs.enabled" => "Breadcrumbs",
+        "breadcrumbs.enabled" | "breadcrumbs.icons" => "Breadcrumbs",
         id if id.starts_with("diffEditor.") => "Diff Editor",
         id if id.starts_with("files.") => "Files",
         id if id.starts_with("terminal.") => "Terminal",
@@ -1128,6 +1160,8 @@ pub(super) fn kind(id: &str) -> Kind {
         "workbench.editor.closeEmptyGroups" => Toggle(true),
         "workbench.editor.showTabs" => Select(&["multiple", "single", "none"]),
         "workbench.editor.useModal" => Select(&["some", "none"]),
+        "workbench.tree.indent" => Number(8., 4., 40.),
+        "workbench.tree.renderIndentGuides" => Select(&["onHover", "always", "none"]),
         "workbench.startupEditor" => Select(&["welcomePage", "none", "newUntitledFile"]),
         "window.menuBarVisibility" => Select(&["classic", "compact", "hidden"]),
         "files.autoSave" => Select(&["off", "afterDelay", "onFocusChange", "onWindowChange"]),
@@ -1143,6 +1177,15 @@ pub(super) fn kind(id: &str) -> Kind {
         "explorer.sortOrder" => Select(&["default", "mixed", "filesFirst", "type", "modified"]),
         "terminal.integrated.cursorStyle" => Select(&["block", "line", "underline"]),
         "telemetry.telemetryLevel" => Select(&["off"]),
+        "workbench.iconTheme" => Select(&[
+            "vs-seti",
+            "vs-minimal",
+            "vscode-modern-icons",
+            "vscode-modern-color-icons",
+            "none",
+        ]),
+        "workbench.productIconTheme" => Select(&["Default"]),
+        "breadcrumbs.icons" | "workbench.editor.showIcons" => Toggle(true),
         "workbench.colorTheme" | "workbench.preferredDarkColorTheme" => Select(&["Dark 2026"]),
         "workbench.preferredLightColorTheme" => Select(&["Light 2026"]),
         "window.autoDetectColorScheme" => Toggle(false),
@@ -1170,6 +1213,7 @@ pub(super) fn kind(id: &str) -> Kind {
 pub(super) fn display(id: &str, value: Option<&Value>) -> String {
     if let Some(value) = value {
         match value {
+            Value::Null if id == "workbench.iconTheme" => return "none".into(),
             Value::String(text) if id == "files.eol" => {
                 return match text.as_str() {
                     "\n" => "LF",
@@ -1227,6 +1271,7 @@ pub(super) fn parse(id: &str, text: &str) -> Result<Value, String> {
             "CRLF" => "\r\n",
             other => other,
         })),
+        Kind::Select(_) if id == "workbench.iconTheme" && text == "none" => Ok(Value::Null),
         Kind::Select(_) if id == "editor.defaultFormatter" && text == "None" => Ok(Value::Null),
         Kind::Text(_) | Kind::Select(_) => Ok(json!(text)),
         Kind::Json => Err("Edit this property in settings.json.".into()),

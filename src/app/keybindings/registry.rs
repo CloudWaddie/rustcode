@@ -372,6 +372,16 @@ pub(super) const DEFAULTS: &[(&str, &str, &str)] = &[
     ),
     ("editor.action.peekDefinition", "Peek Definition", "alt+f12"),
     (
+        "workbench.action.selectIconTheme",
+        "Preferences: File Icon Theme",
+        "",
+    ),
+    (
+        "workbench.action.selectProductIconTheme",
+        "Preferences: Product Icon Theme",
+        "",
+    ),
+    (
         "workbench.action.selectTheme",
         "Preferences: Color Theme",
         "ctrl+k ctrl+t",

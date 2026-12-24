@@ -176,7 +176,9 @@ impl VSCodeClone {
     fn open_issue(&mut self, issue: &Issue) {
         let address = picker::Address::new(issue.line as i64 + 1, issue.column as i64 + 1);
         if let Some(view) = issue.untitled {
-            if let Some(index)=self.group_of_view(view) {self.focus_group(index);}
+            if let Some(index) = self.group_of_view(view) {
+                self.focus_group(index);
+            }
             if let Some(i) = self.tabs.iter().position(|t| t.view_id == view) {
                 self.select_tab(i);
                 self.goto_address(address);
@@ -371,7 +373,7 @@ impl VSCodeClone {
             let file = self.scope.label_path(&issue.file);
             if n > 0 {
                 let collapsed = tree.collapsed.contains(&issue.file);
-                draw_group(&p, row, &file, collapsed, n);
+                draw_group(&self.file_icons, &p, row, &file, collapsed, n);
             } else {
                 draw_item(&p, row, issue, &file, wide, tree.table);
                 resp.on_hover_text(&issue.message);
@@ -395,7 +397,14 @@ impl VSCodeClone {
         }
     }
 }
-fn draw_group(p: &egui::Painter, row: Rect, file: &Path, collapsed: bool, count: usize) {
+fn draw_group(
+    icons: &file_icons::State,
+    p: &egui::Painter,
+    row: Rect,
+    file: &Path,
+    collapsed: bool,
+    count: usize,
+) {
     let at = |x: f32| row.left_center() + Vec2::X * x;
     p.text(
         at(15.),
@@ -410,19 +419,12 @@ fn draw_group(p: &egui::Painter, row: Rect, file: &Path, collapsed: bool, count:
         FG(),
     );
     let name = file.file_name().unwrap_or_default().to_string_lossy();
-    let (icon, color) = file_icon(&name);
-    p.text(
-        at(34.),
-        Align2::CENTER_CENTER,
-        icon.to_string(),
-        seti_font(16.),
-        color,
-    );
+    icons.paint(p, at(34.), file, 16.);
     let dir = file.parent().unwrap_or(Path::new("")).to_string_lossy();
     let heading = count.to_string();
     let w = (text_width(p, &heading, font(11.)) + 10.).max(18.);
     let end = row.width() - w - 18.;
-    let mut x = 47.;
+    let mut x = if icons.enabled() { 47. } else { 27. };
     for (title, size, fg) in [(name.as_ref(), 13., FG()), (dir.as_ref(), 11., FG_DIM())] {
         if title.is_empty() || x > end {
             continue;

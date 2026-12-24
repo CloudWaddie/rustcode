@@ -382,22 +382,17 @@ impl VSCodeClone {
                 .parent()
                 .unwrap_or_else(|| Path::new(""))
                 .to_string_lossy();
-            let (icon, color) = self.workbench_file_icon(&name);
-            cp.text(
-                Pos2::new(x + 47., mid),
-                Align2::CENTER_CENTER,
-                icon.to_string(),
-                seti_font(18.),
-                color,
-            );
+            self.file_icons
+                .paint(&cp, Pos2::new(x + 47., mid), &entry.path, 18.);
+            let left = if self.file_icons.enabled() { 59. } else { 39. };
             label(
                 &cp,
-                rect(x + 59., mid - 12., right - x - 59., 22.),
+                rect(x + left, mid - 12., right - x - left, 22.),
                 &name,
                 font(13.),
                 FG(),
             );
-            let mut cursor = x + 59. + text_width(&cp, &name, font(13.)) + 6.;
+            let mut cursor = x + left + text_width(&cp, &name, font(13.)) + 6.;
             if !dir.is_empty() {
                 label(
                     &cp,
@@ -425,15 +420,11 @@ impl VSCodeClone {
             }
             if let Some(from) = &entry.from {
                 let old = from.file_name().unwrap_or_default().to_string_lossy();
-                let (icon, color) = self.workbench_file_icon(&old);
-                cp.text(
-                    Pos2::new(cursor + 8., mid),
-                    Align2::CENTER_CENTER,
-                    icon.to_string(),
-                    seti_font(18.),
-                    color,
-                );
-                cursor += 20.;
+                if self.file_icons.enabled() {
+                    self.file_icons
+                        .paint(&cp, Pos2::new(cursor + 8., mid), from, 18.);
+                    cursor += 20.;
+                }
                 let old = if dir.is_empty() {
                     old.into_owned()
                 } else {

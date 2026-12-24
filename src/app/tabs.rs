@@ -30,6 +30,24 @@ pub(super) enum MarkdownMode {
 }
 
 impl EditorTab {
+    fn tab_icon(&self) -> Option<(char, Color32, FontId)> {
+        Some(if self.multi_diff.is_some() {
+            ('\u{ec23}', FG(), font(16.))
+        } else if self.extension_ui.is_some() {
+            (icons::EXTENSIONS, FG(), font(14.))
+        } else if self.trust_ui {
+            (icons::SHIELD, FG_DIM(), font(16.))
+        } else if self.markdown_mode != MarkdownMode::Source {
+            (icons::PREVIEW, FG(), font(16.))
+        } else if self.settings_ui {
+            (icons::SETTINGS_GEAR, FG_DIM(), font(16.))
+        } else if self.keybindings_ui {
+            (icons::KEYBOARD, FG_DIM(), font(16.))
+        } else {
+            return None;
+        })
+    }
+
     pub(super) fn display_title(&self) -> std::borrow::Cow<'_, str> {
         if self.markdown_mode == MarkdownMode::Side {
             let prefix = if self.md.locked {
@@ -123,6 +141,17 @@ pub(super) fn moved_index(index: usize, from: usize, to: usize) -> usize {
 }
 
 impl VSCodeClone {
+    fn tab_icon_space(&self, tab: &EditorTab) -> f32 {
+        if !self.custom_setting("workbench.editor.showIcons", true) {
+            return 0.;
+        }
+        if self.file_icons.enabled() || tab.tab_icon().is_some() || tab.welcome {
+            20.
+        } else {
+            0.
+        }
+    }
+
     fn markdown_full(&self) -> bool {
         self.tabs
             .get(self.active_tab)
@@ -309,10 +338,14 @@ impl VSCodeClone {
             } else {
                 text_width(&p, &description, font(11.)).ceil() + 6.
             };
-            let width =
-                (text_width(&p, &tab.display_title(), font(13.)).ceil() + 60. + extra + detail)
-                    .clamp(84., 285.)
-                    .min(port.width());
+            let space = self.tab_icon_space(tab);
+            let width = (text_width(&p, &tab.display_title(), font(13.)).ceil()
+                + 40.
+                + space
+                + extra
+                + detail)
+                .clamp(64. + space, 285.)
+                .min(port.width());
             let bounds = Rect::from_min_size(Pos2::new(x, bar.top()), Vec2::new(width, TAB_H));
             if active {
                 selected = (x, x + width);
@@ -394,7 +427,8 @@ impl VSCodeClone {
                 painter.rect_filled(tr.shrink(1.), top, HOVER());
             }
             let icon_pos = Pos2::new(tr.left() + 17., center_y);
-            if tab.welcome {
+            let space = self.tab_icon_space(tab);
+            if space > 0. && tab.welcome {
                 if let Some(texture) = &self.logo_texture {
                     painter.image(
                         texture.id(),
@@ -403,36 +437,28 @@ impl VSCodeClone {
                         Color32::WHITE,
                     );
                 }
-            } else {
-                let (icon, color, face) = if tab.multi_diff.is_some() {
-                    ('\u{ec23}', FG(), font(16.))
-                } else if tab.extension_ui.is_some() {
-                    (icons::EXTENSIONS, FG(), font(14.))
-                } else if tab.trust_ui {
-                    (icons::SHIELD, FG_DIM(), font(16.))
-                } else if tab.markdown_mode != MarkdownMode::Source {
-                    (icons::PREVIEW, FG(), font(16.))
-                } else if tab.settings_ui {
-                    (icons::SETTINGS_GEAR, FG_DIM(), font(16.))
-                } else if tab.keybindings_ui {
-                    (icons::KEYBOARD, FG_DIM(), font(16.))
-                } else {
-                    let (icon, color) = self.workbench_file_icon(
-                        tab.path
-                            .as_deref()
-                            .and_then(Path::file_name)
-                            .and_then(|name| name.to_str())
-                            .unwrap_or(&tab.title),
+            } else if space > 0. {
+                if let Some((icon, color, face)) = tab.tab_icon() {
+                    painter.text(
+                        icon_pos,
+                        Align2::CENTER_CENTER,
+                        icon.to_string(),
+                        face,
+                        color,
                     );
-                    (icon, color, seti_font(18.))
-                };
-                painter.text(
-                    icon_pos,
-                    Align2::CENTER_CENTER,
-                    icon.to_string(),
-                    face,
-                    color,
-                );
+                } else {
+                    let lang = tab
+                        .language_override
+                        .as_deref()
+                        .and_then(picker::language_id);
+                    self.file_icons.paint_language(
+                        &painter,
+                        icon_pos,
+                        tab.path.as_deref().unwrap_or_else(|| Path::new(&tab.title)),
+                        lang.as_deref(),
+                        18.,
+                    );
+                }
             }
             let mut right = close_rect.left() - 2.;
             if !slot.badge.is_empty() && tr.width() > 100. {
@@ -441,7 +467,7 @@ impl VSCodeClone {
                 right -= text_width(&p, &slot.badge, font(11.)) + 10.;
             }
             let title = Rect::from_min_max(
-                tr.min + Vec2::new(28., -2.),
+                tr.min + Vec2::new(8. + space, -2.),
                 Pos2::new(right, tr.bottom() - 2.),
             );
             styled_label(
@@ -684,7 +710,13 @@ impl VSCodeClone {
         } else {
             &tab.title
         };
-        let file_w = text_width(&p, title, font(13.)).ceil() + 21.;
+        let icon_space =
+            if self.file_icons.enabled() && self.custom_setting("breadcrumbs.icons", true) {
+                21.
+            } else {
+                0.
+            };
+        let file_w = text_width(&p, title, font(13.)).ceil() + icon_space;
         let mut directory = None;
         let mut x = port.left() + 17.;
         let mut quick = None;
@@ -725,17 +757,20 @@ impl VSCodeClone {
             .intersect(port);
         let file = Self::hover_response(ui, fh, "breadcrumb-file");
         Self::paint_hover(ui, &file, fh, 3, 0x14);
-        let (icon, color) = self.workbench_file_icon(title);
-        painter.text(
-            fh.left_center() + Vec2::new(9., 0.),
-            Align2::CENTER_CENTER,
-            icon.to_string(),
-            seti_font(18.),
-            color,
-        );
+        if icon_space > 0. {
+            self.file_icons.paint(
+                &painter,
+                fh.left_center() + Vec2::new(9., 0.),
+                tab.path.as_deref().unwrap_or_else(|| Path::new(title)),
+                18.,
+            );
+        }
         label(
             &painter,
-            Rect::from_min_max(fh.min + Vec2::new(21., -2.), fh.max + Vec2::new(2., -2.)),
+            Rect::from_min_max(
+                fh.min + Vec2::new(icon_space, -2.),
+                fh.max + Vec2::new(2., -2.),
+            ),
             title,
             font(13.),
             FG_DIM(),
@@ -788,7 +823,9 @@ impl VSCodeClone {
                 if x + 28. > port.right() {
                     break;
                 }
-                let w = (text_width(&p, name, font(13.)) + 36.).min(port.right() - x);
+                let show_icon = self.custom_setting("breadcrumbs.icons", true);
+                let left = if show_icon { 35. } else { 17. };
+                let w = (text_width(&p, name, font(13.)) + left + 1.).min(port.right() - x);
                 let hit =
                     Rect::from_min_size(Pos2::new(x, area.top()), Vec2::new(w, area.height()));
                 let resp = ui.interact(
@@ -804,23 +841,25 @@ impl VSCodeClone {
                     font(12.),
                     FG_DIM(),
                 );
-                let icon = picker::symbol_icon(*kind);
-                painter.text(
-                    hit.left_center() + Vec2::new(23., 0.),
-                    Align2::CENTER_CENTER,
-                    icon.to_string(),
-                    font(14.),
-                    if md {
-                        FG()
-                    } else if matches!(*kind, 13 | 14) {
-                        SYN_PROPERTY()
-                    } else {
-                        SYN_FUNCTION()
-                    },
-                );
+                if show_icon {
+                    let icon = picker::symbol_icon(*kind);
+                    painter.text(
+                        hit.left_center() + Vec2::new(23., 0.),
+                        Align2::CENTER_CENTER,
+                        icon.to_string(),
+                        font(14.),
+                        if md {
+                            FG()
+                        } else if matches!(*kind, 13 | 14) {
+                            SYN_PROPERTY()
+                        } else {
+                            SYN_FUNCTION()
+                        },
+                    );
+                }
                 label(
                     &painter,
-                    Rect::from_min_max(hit.min + Vec2::new(35., -2.), hit.max - Vec2::Y * 2.),
+                    Rect::from_min_max(hit.min + Vec2::new(left, -2.), hit.max - Vec2::Y * 2.),
                     name,
                     font(13.),
                     FG_DIM(),

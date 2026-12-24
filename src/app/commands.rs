@@ -260,6 +260,8 @@ pub(super) const COMMANDS: &[(&str, &str, &str)] = &[
         "all-implementations",
         "",
     ),
+    ("Preferences: File Icon Theme", "select-icons", ""),
+    ("Preferences: Product Icon Theme", "product-icons", ""),
     ("Preferences: Color Theme", "select-theme", "Ctrl+K Ctrl+T"),
     (
         "Preferences: Open Default Keyboard Shortcuts (JSON)",
@@ -923,6 +925,8 @@ impl VSCodeClone {
             "find" => self.begin_find(false),
             "welcome" => self.show_welcome(),
             "select-theme" => self.show_themes(),
+            "select-icons" => self.show_icon_themes(file_icons::Kind::File, None),
+            "product-icons" => self.show_icon_themes(file_icons::Kind::Product, None),
             "quick-open" => self.show_picker(""),
             "revert" => {
                 if let Some(tab) = self.tabs.get_mut(self.active_tab).filter(|t| t.editable()) {

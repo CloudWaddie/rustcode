@@ -166,7 +166,13 @@ impl Query {
             return None;
         }
         let mut text = self.text.clone();
-        for extra in [&self.ext, &self.tag] {
+        // Open VSX indexes these terms as words rather than Marketplace flags.
+        let tag = match self.tag.as_str() {
+            "icon-theme" | "file-icon-theme" => "icon theme",
+            "product-icon-theme" => "product icons",
+            other => other,
+        };
+        for extra in [self.ext.as_str(), tag] {
             if !extra.is_empty() {
                 if !text.is_empty() {
                     text.push(' ')
@@ -202,7 +208,13 @@ impl Query {
         if !self.ext.is_empty() && !item.supports(&self.ext) {
             return false;
         }
-        if !self.tag.is_empty() && !item.matches(&self.tag) {
+        let tag = match self.tag.as_str() {
+            "" => true,
+            "icon-theme" | "file-icon-theme" => item.has_icons(file_icons::Kind::File),
+            "product-icon-theme" => item.has_icons(file_icons::Kind::Product),
+            _ => item.matches(&self.tag),
+        };
+        if !tag {
             return false;
         }
         item.matches(&self.text)

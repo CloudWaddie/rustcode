@@ -648,17 +648,14 @@ impl VSCodeClone {
             .parent()
             .unwrap_or_else(|| Path::new(""))
             .to_string_lossy();
-        let (icon, color) = self.workbench_file_icon(&name);
         let text =
             p.with_clip_rect(rect(x - 9., y - 11., right - x + 9., ROW).intersect(p.clip_rect()));
-        text.text(
-            Pos2::new(x, y),
-            Align2::CENTER_CENTER,
-            icon.to_string(),
-            seti_font(18.),
-            color,
-        );
-        let start = x + 12.;
+        self.file_icons.paint(&text, Pos2::new(x, y), &e.path, 18.);
+        let start = if self.file_icons.enabled() {
+            x + 12.
+        } else {
+            x - 8.
+        };
         label(
             &text,
             rect(start, y - 12., right - start, ROW),

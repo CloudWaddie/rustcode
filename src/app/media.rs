@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 mod decode;
 mod view;
 use decode::Decoded;
-pub(super) use decode::thumbnail;
+pub(super) use decode::{icon_image, thumbnail};
 
 pub(super) fn is_svg(path: &Path) -> bool {
     path.extension()

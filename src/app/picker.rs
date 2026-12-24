@@ -20,6 +20,7 @@ enum Mode {
     Quick,
     Recent,
     Themes,
+    Icons(file_icons::Kind),
     NewFile,
     Clone,
     Url,
@@ -115,6 +116,8 @@ enum Target {
     Symbol(Option<PathBuf>, Address, u64),
     Position(Address),
     Theme(String),
+    IconTheme(file_icons::Kind, String),
+    BrowseIcons(file_icons::Kind),
     BrowseThemes,
     Prefix(&'static str),
     NewFile(String),
@@ -363,6 +366,7 @@ fn fallback_symbols(text: &str, path: Option<&Path>, workspace: Option<&Path>) -
 
 impl VSCodeClone {
     pub(super) fn show_picker(&mut self, prefix: &str) {
+        self.file_icons.restore();
         self.open_menu = None;
         self.layout_picker = None;
         self.command_query = prefix.to_string();
@@ -389,6 +393,62 @@ impl VSCodeClone {
     pub(super) fn show_package_themes(&mut self, id: &str) {
         self.show_themes();
         self.picker.theme_owner = Some(id.into());
+    }
+
+    pub(super) fn show_icon_themes(&mut self, kind: file_icons::Kind, owner: Option<&str>) {
+        self.show_picker("");
+        self.picker.mode = Mode::Icons(kind);
+        self.picker.theme_owner = owner.map(str::to_owned);
+    }
+
+    fn icon_themes(&self, kind: file_icons::Kind, query: &str, owner: Option<&str>) -> Vec<Item> {
+        let mut out = vec![];
+        let query = query.trim();
+        let product = kind == file_icons::Kind::Product;
+        let browse = Item::new(
+            if product {
+                "Browse Additional Product Icon Themes..."
+            } else {
+                "Install Additional File Icon Themes..."
+            },
+            Target::BrowseIcons(kind),
+        );
+        if product && owner.is_none() && query.is_empty() {
+            out.push(browse.clone())
+        }
+        let mut first = true;
+        for choice in self.file_icons.choices(kind) {
+            if owner.is_some() && owner != choice.owner.as_deref() {
+                continue;
+            }
+            let mut item = Item::new(&choice.label, Target::IconTheme(kind, choice.id.clone()));
+            item.detail = match choice.id.as_str() {
+                "none" => "Disable File Icons".into(),
+                id if id != choice.label => id.into(),
+                _ => String::new(),
+            };
+            if query.is_empty() {
+                if first && owner.is_none() {
+                    item.group = format!("{}s", kind.label().to_lowercase());
+                }
+            } else {
+                let Some(rank) =
+                    fuzzy_score(query, &choice.label).or_else(|| fuzzy_score(query, &item.detail))
+                else {
+                    continue;
+                };
+                item.rank = rank;
+            }
+            first = false;
+            out.push(item);
+        }
+        if !query.is_empty() {
+            out.sort_by_key(|i| (i.rank, i.label.len()));
+        }
+        if owner.is_none() && (!product || !query.is_empty()) {
+            out.push(browse)
+        }
+        out
     }
 
     fn color_themes(&self, query: &str, owner: Option<&str>) -> Vec<Item> {
@@ -900,6 +960,7 @@ impl VSCodeClone {
                     item
                 })
                 .collect(),
+            Mode::Icons(kind) => self.icon_themes(kind, &q, state.theme_owner.as_deref()),
             Mode::Themes => self.color_themes(&q, state.theme_owner.as_deref()),
             Mode::Url => {
                 let target = q.trim();
@@ -1005,6 +1066,9 @@ impl VSCodeClone {
         if restore {
             self.tasks.cancel_prompt();
         }
+        if restore {
+            self.file_icons.restore();
+        }
         if self.theme_picker && restore {
             crate::theme::apply_theme(&self.theme_before_picker);
         }
@@ -1059,6 +1123,27 @@ impl VSCodeClone {
             }
             Target::Position(at) => self.goto_address(at),
             Target::Document(action) => self.apply_choice(action, mode),
+            Target::IconTheme(kind, name) => {
+                if self.file_icons.preview(kind, &name) {
+                    let key = kind.setting();
+                    let workspace = self.inspect_setting(true, None, key).1;
+                    let value = if kind == file_icons::Kind::File && name == "none" {
+                        serde_json::Value::Null
+                    } else {
+                        serde_json::json!(name)
+                    };
+                    if let Err(error) = self.update_setting(workspace, None, key, Some(value)) {
+                        self.notify(error);
+                    }
+                } else {
+                    self.notify(format!("Could not read {} '{}'.", kind.label(), name));
+                }
+                self.file_icons.restore();
+            }
+            Target::BrowseIcons(kind) => {
+                self.file_icons.restore();
+                self.extension_action(ui.ctx(), kind.query());
+            }
             Target::Theme(name) => {
                 if !apply_theme(&name) {
                     apply_theme(&self.theme_before_picker);
@@ -1195,6 +1280,8 @@ impl VSCodeClone {
                         .iter()
                         .position(|i| i.rank == 1)
                         .unwrap_or_default()
+                } else if first && let Mode::Icons(kind) = state.mode {
+                    state.items.iter().position(|i|matches!(&i.target,Target::IconTheme(_,id) if id==self.file_icons.selected(kind))).unwrap_or_default()
                 } else if first && state.mode == Mode::Themes {
                     state
                         .items
@@ -1278,6 +1365,20 @@ impl VSCodeClone {
                 .unwrap_or((0., ROW));
             state.scroll = state.scroll.max(bottom - port.height()).min(y);
         }
+        if let Mode::Icons(kind) = state.mode
+            && (changed || prior != self.command_selected)
+        {
+            if let Some(Item {
+                target: Target::IconTheme(_, name),
+                ..
+            }) = state.items.get(self.command_selected)
+            {
+                self.file_icons.preview(kind, name);
+            } else {
+                self.file_icons.restore()
+            }
+            ctx.request_repaint();
+        }
         if state.mode == Mode::Themes {
             if let Some(Item {
                 target: Target::Theme(name),
@@ -1349,6 +1450,12 @@ impl VSCodeClone {
         let hint = match state.mode {
             Mode::Tasks(mode) => self.tasks.hint(mode),
             Mode::Document(mode) => mode.hint(),
+            Mode::Icons(file_icons::Kind::File) => {
+                "Select File Icon Theme (Up/Down Keys to Preview)"
+            }
+            Mode::Icons(file_icons::Kind::Product) => {
+                "Select Product Icon Theme (Up/Down Keys to Preview)"
+            }
             Mode::Themes => {
                 if auto {
                     "Select Color Theme (detect system color mode enabled)"
@@ -1521,6 +1628,15 @@ impl VSCodeClone {
                     side = true;
                     choose = Some(i);
                 }
+                if let Target::IconTheme(kind, ref id) = item.target
+                    && self
+                        .file_icons
+                        .choices(kind)
+                        .any(|c| c.id == *id && c.owner.is_some())
+                    && action(icons::SETTINGS_GEAR, &format!("Manage {}", kind.label()))
+                {
+                    configure = Some(i);
+                }
                 if matches!(item.target, Target::Theme(_))
                     && action(icons::SETTINGS_GEAR, "Manage Color Theme")
                 {
@@ -1534,18 +1650,38 @@ impl VSCodeClone {
                 }
             }
             let mut left = r.left() + 9.;
+            let center = Pos2::new(left + 10., r.center().y);
             let icon = match item.target {
-                Target::File(..) => {
-                    let (glyph, color) = self.workbench_file_icon(&item.label);
-                    Some((glyph, color, seti_font(18.)))
+                Target::File(ref path, _) => {
+                    if self.file_icons.enabled() {
+                        self.file_icons.paint(&port_p, center, path, 18.);
+                        left += 22.;
+                    }
+                    None
                 }
-                Target::BrowseThemes => Some((icons::ADD, dim, font(16.))),
+                Target::BrowseThemes | Target::BrowseIcons(file_icons::Kind::Product) => {
+                    Some((icons::ADD, dim, font(16.)))
+                }
+                Target::Folder(ref path)
+                    if self.file_icons.folder(&port_p, center, path, false, true) =>
+                {
+                    left += 22.;
+                    None
+                }
                 Target::Folder(_) => Some((icons::FOLDER, dim, font(16.))),
                 Target::Task(_) if item.folder => Some((icons::FOLDER, dim, font(16.))),
                 Target::Document(document::Action::Language(_, ref id)) => {
-                    let (glyph, color) =
-                        self.workbench_file_icon(&format!("file.{}", document::extension(id)));
-                    Some((glyph, color, seti_font(18.)))
+                    if self.file_icons.enabled() {
+                        self.file_icons.paint_language(
+                            &port_p,
+                            center,
+                            Path::new(&format!("file.{}", document::extension(id))),
+                            Some(id),
+                            18.,
+                        );
+                        left += 22.;
+                    }
+                    None
                 }
                 Target::Symbol(_, _, kind) => Some((
                     symbol_icon(kind),
@@ -1564,7 +1700,10 @@ impl VSCodeClone {
                 );
                 left += 22.;
             }
-            if i > 0 && !item.group.is_empty() {
+            if i > 0
+                && (!item.group.is_empty()
+                    || matches!(item.target, Target::BrowseIcons(file_icons::Kind::File)))
+            {
                 port_p.hline(r.x_range(), r.top(), Stroke::new(1., BORDER()));
             }
             if !item.group.is_empty() && right - left > 250. {
@@ -1640,6 +1779,18 @@ impl VSCodeClone {
                 state.items.push(Item::message("No matching results"));
             }
         } else if let Some(i) = configure {
+            if let Target::IconTheme(kind, name) = &state.items[i].target {
+                let owner = self
+                    .file_icons
+                    .choices(*kind)
+                    .find(|c| &c.id == name)
+                    .and_then(|c| c.owner.clone());
+                self.dismiss_picker(&ctx, true);
+                if let Some(owner) = owner {
+                    self.extension_action(&ctx, &format!("@id:{owner}"));
+                }
+                return;
+            }
             if let Target::Theme(name) = &state.items[i].target {
                 let owner = theme_choices()
                     .into_iter()

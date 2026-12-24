@@ -691,6 +691,80 @@ pub(super) const DEFAULTS: &[(&str, &str, &str)] = &[
         "View: Toggle Zen Mode",
         "ctrl+k z",
     ),
+    (
+        "workbench.view.testing.focus",
+        "Testing: Focus on Test Explorer View",
+        "",
+    ),
+    ("testing.runAll", "Testing: Run All Tests", "ctrl+; a"),
+    (
+        "testing.runAtCursor",
+        "Testing: Run Test at Cursor",
+        "ctrl+; c",
+    ),
+    (
+        "testing.runCurrentFile",
+        "Testing: Run Tests in Current File",
+        "ctrl+; f",
+    ),
+    (
+        "testing.debugAll",
+        "Testing: Debug All Tests",
+        "ctrl+; ctrl+a",
+    ),
+    (
+        "testing.debugAtCursor",
+        "Testing: Debug Test at Cursor",
+        "ctrl+; ctrl+c",
+    ),
+    (
+        "testing.debugCurrentFile",
+        "Testing: Debug Tests in Current File",
+        "ctrl+; ctrl+f",
+    ),
+    (
+        "testing.reRunFailTests",
+        "Testing: Rerun Failed Tests",
+        "ctrl+; e",
+    ),
+    (
+        "testing.reRunLastRun",
+        "Testing: Rerun Last Run",
+        "ctrl+; l",
+    ),
+    (
+        "testing.cancelRun",
+        "Testing: Cancel Test Run",
+        "ctrl+; ctrl+x",
+    ),
+    (
+        "testing.refreshTests",
+        "Testing: Refresh Tests",
+        "ctrl+; ctrl+r",
+    ),
+    (
+        "testing.showMostRecentOutput",
+        "Testing: Show Output for Last Run",
+        "ctrl+; ctrl+o",
+    ),
+    ("testing.openTesting", "Testing: Show Test Results", ""),
+    ("testing.clearTestResults", "Testing: Clear All Results", ""),
+    ("testing.collapseAll", "Testing: Collapse All Tests", ""),
+    (
+        "testing.revealTest",
+        "Testing: Reveal Test in Test Explorer",
+        "",
+    ),
+    (
+        "testing.goToNextMessage",
+        "Testing: Go to Next Test Failure",
+        "",
+    ),
+    (
+        "testing.goToPreviousMessage",
+        "Testing: Go to Previous Test Failure",
+        "",
+    ),
     ("workbench.action.zoomIn", "View: Zoom In", "ctrl+="),
     ("workbench.action.zoomOut", "View: Zoom Out", "ctrl+-"),
 ];

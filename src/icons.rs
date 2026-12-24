@@ -126,7 +126,10 @@ pub const DEBUG_STACKFRAME_ACTIVE: char = '\u{eb89}';
 pub const DISCARD: char = '\u{eae2}';
 pub const BEAKER: char = '\u{ea79}';
 pub const PASS: char = '\u{eba4}';
-pub const RUN_ALL: char = '\u{eb91}';
+pub const RUN_ALL: char = '\u{eb9e}';
+pub const PLAY: char = '\u{eb2c}';
+pub const RUN_ERRORS: char = '\u{ebde}';
+pub const LOADING: char = '\u{eb19}';
 
 pub const LAYOUT_ACTIVITYBAR: char = '\u{ebec}';
 pub const LAYOUT_MENU: char = '\u{ebf6}';

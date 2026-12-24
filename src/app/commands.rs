@@ -355,7 +355,59 @@ pub(super) const COMMANDS: &[(&str, &str, &str)] = &[
     ("Terminal: Select Default Profile", "terminal-profile", ""),
     ("Terminal: Split Terminal", "terminal-split", ""),
     ("Testing: Focus on Test Explorer View", "testing-view", ""),
-    ("Testing: Run All Tests", "testing-run-all", ""),
+    ("Testing: Run All Tests", "testing-run-all", "Ctrl+; A"),
+    ("Testing: Run Test at Cursor", "testing-current", "Ctrl+; C"),
+    (
+        "Testing: Run Tests in Current File",
+        "testing-file",
+        "Ctrl+; F",
+    ),
+    (
+        "Testing: Debug All Tests",
+        "testing-debug-all",
+        "Ctrl+; Ctrl+A",
+    ),
+    (
+        "Testing: Debug Test at Cursor",
+        "testing-debug-current",
+        "Ctrl+; Ctrl+C",
+    ),
+    (
+        "Testing: Debug Tests in Current File",
+        "testing-debug-file",
+        "Ctrl+; Ctrl+F",
+    ),
+    (
+        "Testing: Rerun Failed Tests",
+        "testing-rerun-failed",
+        "Ctrl+; E",
+    ),
+    ("Testing: Rerun Last Run", "testing-rerun", "Ctrl+; L"),
+    (
+        "Testing: Cancel Test Run",
+        "testing-cancel",
+        "Ctrl+; Ctrl+X",
+    ),
+    ("Testing: Refresh Tests", "testing-refresh", "Ctrl+; Ctrl+R"),
+    (
+        "Testing: Show Output for Last Run",
+        "testing-last-output",
+        "Ctrl+; Ctrl+O",
+    ),
+    ("Testing: Show Test Results", "testing-show-results", ""),
+    ("Testing: Clear All Results", "testing-clear", ""),
+    ("Testing: Collapse All Tests", "testing-collapse", ""),
+    ("Testing: Reveal Test in Test Explorer", "testing-goto", ""),
+    (
+        "Testing: Go to Next Test Failure",
+        "testing-next-failure",
+        "",
+    ),
+    (
+        "Testing: Go to Previous Test Failure",
+        "testing-prev-failure",
+        "",
+    ),
     ("Remove Line Comment", "remove-comment", "Ctrl+K Ctrl+U"),
     ("Toggle Block Comment", "block-comment", "Ctrl+Shift+A"),
     ("Toggle Line Comment", "toggle-comment", "Ctrl+/"),
@@ -605,16 +657,7 @@ impl VSCodeClone {
                 self.chat_visible = true;
                 self.copilot_settings_open = true;
             }
-            "testing-view" => {
-                self.activity = Activity::Testing;
-                self.sidebar_visible = true;
-                self.discover_workspace_tests();
-            }
-            "testing-run-all" => {
-                self.activity = Activity::Testing;
-                self.sidebar_visible = true;
-                self.run_discovered_tests(None);
-            }
+            id if id.starts_with("testing-") => self.testing_action(ui.ctx(), id),
             "call-hierarchy" => self.open_hierarchy("call"),
             "type-hierarchy" => self.open_hierarchy("type"),
             "insert-snippet" => self.show_document_picker(picker::DocumentPicker::Snippets),

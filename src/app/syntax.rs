@@ -7,6 +7,7 @@ use std::{cell::RefCell, ops::Range, rc::Rc, time::Instant};
 use tree_sitter::Tree;
 
 mod grammar;
+pub(super) use grammar::parse as parse_tree;
 mod markdown;
 mod styles;
 use styles::{ColorScheme, Role};

@@ -194,6 +194,7 @@ impl VSCodeClone {
                 self.activate_workspace_services();
             } else {
                 self.stop_debugging();
+                self.revoke_testing();
                 self.extension_host.shutdown();
                 self.stop_language_servers();
                 self.stop_terminals();

@@ -641,6 +641,42 @@ pub(super) const ITEMS: &[Item] = &[
     ),
     (
         "Features",
+        "testing.alwaysShowTestExplorer",
+        "Testing: Always Show Test Explorer",
+        "Keep the Testing icon in the Activity Bar even when there are no tests.",
+    ),
+    (
+        "Features",
+        "testing.automaticallyOpenTestResults",
+        "Testing: Automatically Open Test Results",
+        "Choose when a test run opens the results panel or Test Explorer.",
+    ),
+    (
+        "Features",
+        "testing.automaticallyOpenPeekView",
+        "Testing: Automatically Open Peek View",
+        "Choose when to show a failing test inside the editor.",
+    ),
+    (
+        "Features",
+        "testing.defaultGutterClickAction",
+        "Testing: Default Gutter Click Action",
+        "Choose what happens when clicking a test icon in the editor gutter.",
+    ),
+    (
+        "Features",
+        "testing.gutterEnabled",
+        "Testing: Gutter Enabled",
+        "Show test actions and results next to the line numbers.",
+    ),
+    (
+        "Features",
+        "testing.saveBeforeTest",
+        "Testing: Save Before Test",
+        "Save modified files before starting a test run.",
+    ),
+    (
+        "Features",
         "terminal.integrated.fontSize",
         "Terminal: Integrated: Font Size",
         "Controls the font size in pixels of the terminal.",
@@ -912,6 +948,19 @@ pub(super) fn kind(id: &str) -> Kind {
         "debug.saveBeforeStart" => Toggle(true),
         "task.saveBeforeRun" => Select(&["always", "never"]),
         "task.quickOpen.showAll" => Toggle(false),
+        "testing.alwaysShowTestExplorer" => Toggle(false),
+        "testing.automaticallyOpenTestResults" => Select(&[
+            "openOnTestStart",
+            "openOnTestFailure",
+            "openExplorerOnTestStart",
+            "neverOpen",
+        ]),
+        "testing.automaticallyOpenPeekView" => {
+            Select(&["failureInVisibleDocument", "failureAnywhere", "never"])
+        }
+        "testing.defaultGutterClickAction" => Select(&["run", "debug", "contextMenu"]),
+        "testing.gutterEnabled" => Toggle(true),
+        "testing.saveBeforeTest" => Toggle(true),
         "editor.cursorWidth" => Number(2., 1., 20.),
         "files.autoSaveDelay" => Number(1000., 0., 3600000.),
         "editor.wordWrapColumn" => Number(80., 1., 10000.),

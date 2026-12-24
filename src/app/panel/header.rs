@@ -29,13 +29,13 @@ fn checked(title: &str, check: bool) -> String {
 
 /// At narrow widths the active view displaces less important tabs. Leave
 /// space for the overflow button even when the active label won't fit.
-fn visible_tabs(widths: [f32; 5], selected: usize, room: f32) -> [bool; 5] {
+fn visible_tabs<const N: usize>(widths: [f32; N], selected: usize, room: f32) -> [bool; N] {
     if widths.iter().sum::<f32>() <= room {
-        return [true; 5];
+        return [true; N];
     }
-    let mut visible = [false; 5];
+    let mut visible = [false; N];
     let mut left = room - 30.;
-    for index in std::iter::once(selected).chain((0..5).filter(|i| *i != selected)) {
+    for index in std::iter::once(selected).chain((0..N).filter(|i| *i != selected)) {
         if widths[index] > left {
             break;
         }
@@ -217,6 +217,7 @@ impl VSCodeClone {
                     left = right - 116.;
                 }
                 3 => left = self.terminal_tools(ui, bar),
+                5 => left = self.test_results_tools(ui, bar),
                 _ => {
                     if tool_button(ui, at(78.), icons::REFRESH, "Refresh Ports", false, true) {
                         self.scan_listening_ports();
@@ -256,18 +257,24 @@ impl VSCodeClone {
         } else {
             text_width(&p, &count.to_string(), font(11.)).max(8.) + 15.
         };
-        let widths = std::array::from_fn(|i| {
+        let order = [0, 1, 2, 3, 5, 4];
+        let widths: [f32; 6] = std::array::from_fn(|n| {
+            let i = order[n];
+            if i == 5 && !self.testing.show_tab && tab != 5 {
+                return 0.;
+            }
             text_width(&p, TABS[i], font(13.)).ceil() + 32. + if i == 0 { badge } else { 0. }
         });
         let mut x = bar.left() + 1.;
-        let show = visible_tabs(widths, tab, left - x - 33.);
-        for i in 0..5 {
-            if !show[i] {
+        let selected = order.iter().position(|i| *i == tab).unwrap_or(0);
+        let show = visible_tabs(widths, selected, left - x - 33.);
+        for (n, &i) in order.iter().enumerate() {
+            if widths[n] == 0. || !show[n] {
                 continue;
             }
             let r = Rect::from_min_size(
                 Pos2::new(x, bar.top() + 1.),
-                Vec2::new(widths[i], TAB_H - 1.),
+                Vec2::new(widths[n], TAB_H - 1.),
             );
             let resp = ui.interact(r, ui.scope_id().with(("tab", i)), Sense::click());
             let active = i == tab;
@@ -275,7 +282,10 @@ impl VSCodeClone {
                 p.rect_filled(r, top, BG());
             } else if resp.hovered() {
                 p.rect_filled(r, top, HOVER());
-            } else if i + 1 < 5 && i + 1 != tab && show[i + 1] {
+            } else if (n + 1..6)
+                .find(|&k| widths[k] > 0.)
+                .is_some_and(|k| k != selected && show[k])
+            {
                 p.line_segment(
                     [
                         r.right_center() - Vec2::Y * 8.,
@@ -318,9 +328,9 @@ impl VSCodeClone {
             if !KEYS[i].is_empty() {
                 resp.on_hover_text(format!("{} ({})", TABS[i], KEYS[i]));
             }
-            x += widths[i];
+            x += widths[n];
         }
-        if show.contains(&false)
+        if (0..6).any(|n| !show[n] && widths[n] > 0.)
             && x + 24. < left
             && tool_button(
                 ui,
@@ -331,8 +341,9 @@ impl VSCodeClone {
                 true,
             )
         {
-            let menu = (0..5)
-                .filter(|&i| !show[i])
+            let menu = (0..6)
+                .filter(|&i| !show[i] && widths[i] > 0.)
+                .map(|i| order[i])
                 .map(|i| (checked(TABS[i], i == tab), Action::Tab(i), ""))
                 .collect();
             self.open_panel_menu(ui, Pos2::new(x, bar.bottom()), menu);

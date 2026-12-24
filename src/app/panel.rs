@@ -8,12 +8,20 @@ mod logs;
 mod ports;
 mod problems;
 
-const TABS: [&str; 5] = ["Problems", "Output", "Debug Console", "Terminal", "Ports"];
-const KEYS: [&str; 5] = [
+const TABS: [&str; 6] = [
+    "Problems",
+    "Output",
+    "Debug Console",
+    "Terminal",
+    "Ports",
+    "Test Results",
+];
+const KEYS: [&str; 6] = [
     "Ctrl+Shift+M",
     "Ctrl+Shift+U",
     "Ctrl+Shift+Y",
     "Ctrl+\u{60}",
+    "",
     "",
 ];
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -35,7 +43,7 @@ pub(super) struct State {
     logs: logs::Logs,
     pub(super) console: Vec<String>,
     ports: ports::Ports,
-    key: Option<Key>,
+    pub(super) key: Option<Key>,
 }
 
 fn field_id(tab: usize) -> egui::Id {
@@ -142,7 +150,7 @@ impl VSCodeClone {
         let tab = self.bottom_tab;
         let (filter, typing) = ctx.memory(|m| {
             (
-                m.has_focus(field_id(tab)),
+                tab <= 2 && m.has_focus(field_id(tab)),
                 m.has_focus(field_id(5)) || m.has_focus(field_id(6)),
             )
         });
@@ -280,6 +288,7 @@ impl VSCodeClone {
                         0 => self.draw_problems(ui, body, &issues),
                         1 | 2 => self.draw_logs(ui, body),
                         3 => self.draw_terminal_body(ui, body),
+                        5 => self.draw_test_results(ui, body),
                         _ => self.draw_ports(ui, body),
                     }
                 },

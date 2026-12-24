@@ -8,7 +8,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 
 const HOST_PREFIX: &str = "__RUST_CODE_EXTENSION_HOST__";
 
-const HOST_SCRIPT: &str = r##"'use strict';
+const HOST_SCRIPT: &str = concat!(r##"'use strict';
 const fs = require('fs');
 const path = require('path');
 const Module = require('module');
@@ -334,7 +334,7 @@ const vscode = {
       const id = nextUiRequestId++;
       const progress = { report(value) { send({ type: 'progressReport', id, message: value && value.message, increment: value && value.increment }); } };
       send({ type: 'progressStart', id, title: options && options.title || '', location: options && options.location || 15, cancellable: !!(options && options.cancellable) });
-      return Promise.resolve(task(progress, new CancellationTokenSource().token)).finally(() => send({ type: 'progressEnd', id }));
+      return Promise.resolve(task(progress, new vscode.CancellationTokenSource().token)).finally(() => send({ type: 'progressEnd', id }));
     }
   },
   workspace: {
@@ -569,27 +569,8 @@ const vscode = {
       return { id, requestHandler: handler, iconPath: undefined, followupProvider: undefined, dispose() {} };
     }
   },
-  tests: {
-    createTestController(id, label) {
-      const items = new Map();
-      const collection = {
-        size: 0,
-        add(item) { items.set(item.id, item); collection.size = items.size; },
-        delete(itemId) { items.delete(itemId); collection.size = items.size; },
-        get(itemId) { return items.get(itemId); },
-        forEach(cb) { items.forEach(cb); },
-        replace(newItems) { items.clear(); for (const i of newItems) items.set(i.id, i); collection.size = items.size; }
-      };
-      return {
-        id, label, items: collection,
-        createTestItem(itemId, itemLabel, uri) { return { id: itemId, label: itemLabel, uri, children: collection, canResolveChildren: false, busy: false, tags: [] }; },
-        createRunProfile() { return makeDisposable(() => {}); },
-        createTestRun() { return { started() {}, passed() {}, failed() {}, skipped() {}, appendOutput() {}, end() {}, token: new CancellationTokenSource().token }; },
-        dispose() {}
-      };
-    }
-  }
 };
+"##, include_str!("exthost/testing.cjs"), r##"
 vscode.workspace.fs = {
   readFile(uri) { return fs.promises.readFile(uri.fsPath || uri.path).then((b) => new Uint8Array(b)); },
   writeFile(uri, content) { return fs.promises.writeFile(uri.fsPath || uri.path, Buffer.from(content)); },
@@ -629,6 +610,7 @@ const pendingLines = readline.createInterface({ input: process.stdin });
 pendingLines.on('line', (line) => {
   let message;
   try { message = JSON.parse(line); } catch (_) { return; }
+  if (message.type === 'testRequest') handleTestRequest(message);
   if (message.type === 'execute') runCommand(message.command, message.args || []);
   if (message.type === 'webviewPostMessage') {
     const entry = webviewPanels.get(message.viewType);
@@ -913,7 +895,7 @@ try {
 } catch (error) {
   send({ type: 'error', message: String(error && error.stack || error) });
 }
-"##;
+"##);
 
 #[derive(Clone, Debug)]
 pub struct ExtensionInfo {
@@ -976,7 +958,7 @@ impl ExtensionHostManager {
         if self.hosts.contains_key(&info.id) { return true; }
         let script = self.root.join("_extension_host.js");
         if fs::write(&script, HOST_SCRIPT).is_err() { return false; }
-        let extension_dir = info.root.join("extension");
+        let extension_dir = info.root.clone();
         let Some(settings) = crate::app::config_dir().map(|dir|dir.join("settings.json")) else {return false;};
         let mut command = crate::quiet_command("node");
         command.arg(script).arg(&extension_dir).arg(self.workspace.as_deref().unwrap_or_else(|| extension_dir.as_path())).arg(&settings).arg(&settings)
@@ -1054,7 +1036,10 @@ impl ExtensionHostManager {
         let dead: Vec<String> = self.hosts.iter_mut().filter_map(|(id, host)| {
             match host.child.try_wait() { Ok(Some(_)) => Some(id.clone()), _ => None }
         }).collect();
-        for id in dead { self.hosts.remove(&id); }
+        for id in dead {
+            self.hosts.remove(&id);
+            events.push(HostEvent { extension: id, value: serde_json::json!({"type":"hostExited"}) });
+        }
         events
     }
 
@@ -1078,7 +1063,13 @@ pub fn scan_extensions(root: &Path) -> Vec<ExtensionInfo> {
     let mut out = Vec::new();
     let Ok(entries) = fs::read_dir(root) else { return out; };
     for entry in entries.flatten() {
-        let extension_dir = entry.path().join("extension");
+        // VS Code uses an unpacked extension directory. Older Rust Code
+        // installs keep the extension/ prefix from the VSIX archive.
+        let extension_dir = if entry.path().join("package.json").is_file() {
+            entry.path()
+        } else {
+            entry.path().join("extension")
+        };
         let manifest_path = extension_dir.join("package.json");
         let Ok(text) = fs::read_to_string(manifest_path) else { continue; };
         let Ok(json) = serde_json::from_str::<Value>(&text) else { continue; };
@@ -1116,7 +1107,7 @@ pub fn scan_extensions(root: &Path) -> Vec<ExtensionInfo> {
             .unwrap_or_default();
         out.push(ExtensionInfo {
             id: format!("{publisher}.{name}"),
-            root: entry.path(),
+            root: extension_dir,
             commands,
             keybindings,
             activation_events,
@@ -1126,3 +1117,5 @@ pub fn scan_extensions(root: &Path) -> Vec<ExtensionInfo> {
     out.sort_by(|a, b| a.id.cmp(&b.id));
     out
 }
+#[cfg(test)]
+mod tests;

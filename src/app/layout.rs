@@ -310,7 +310,7 @@ impl VSCodeClone {
         }
         if self.activity == Activity::Testing
             || self.custom_setting("testing.alwaysShowTestExplorer", false)
-            || !self.test_items.is_empty()
+            || self.testing.visible()
         {
             items.push((icons::BEAKER, Activity::Testing, "Testing"));
         }

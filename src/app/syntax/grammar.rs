@@ -31,7 +31,7 @@ fn language(ext: &str) -> Option<Language> {
     )
 }
 
-pub(super) fn parse(source: &str, ext: &str, old: Option<&Tree>, started: Instant) -> Option<Tree> {
+pub(in crate::app) fn parse(source: &str, ext: &str, old: Option<&Tree>, started: Instant) -> Option<Tree> {
     let mut parser = Parser::new();
     parser.set_language(&language(ext)?).ok()?;
     // A pathological incomplete expression should never stall the UI.

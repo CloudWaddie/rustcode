@@ -40,6 +40,7 @@ mod status;
 mod panel;
 mod terminal;
 mod tasks;
+mod testing;
 mod layout;
 mod language;
 mod peek;
@@ -1743,10 +1744,7 @@ pub struct VSCodeClone {
     hierarchy_symbol: String,
     hierarchy_outgoing: bool,
     hierarchy_items: Vec<(String, PathBuf, usize, String)>,
-    test_items: Vec<(String, PathBuf, usize, i8)>, // (name, path, line, status: 0=idle, 1=pass, -1=fail)
-    test_filter: String,
-    test_scroll: f32,
-    tests_discovered: bool,
+    testing: testing::State,
     notebook_scroll: f32,
     extension_detail_tab: usize,
     active_extension_detail: Option<(String, String, String, String)>,
@@ -2174,10 +2172,7 @@ impl VSCodeClone {
             hierarchy_symbol: String::new(),
             hierarchy_outgoing: false,
             hierarchy_items: Vec::new(),
-            test_items: Vec::new(),
-            test_filter: String::new(),
-            test_scroll: 0.0,
-            tests_discovered: false,
+            testing: Default::default(),
             notebook_scroll: 0.0,
             extension_detail_tab: 0,
             active_extension_detail: None,
@@ -3923,6 +3918,7 @@ impl VSCodeClone {
         self.draw_symbol_rename(ui, rect);
         self.draw_code_actions(ui, rect);
         self.draw_peek(ui);
+        self.draw_test_overlays(ui,rect);
         self.draw_marker_navigation_widget(ui, rect);
         self.draw_hierarchy_panel(ui, rect);
         self.draw_debug_overlays(ui,rect);
@@ -4042,7 +4038,7 @@ impl VSCodeClone {
         ];
         let references=self.peek.has_sidebar();
         for (i, (icon, activity, tooltip)) in items.iter().filter(|item|item.1!=Activity::References || references).enumerate() {
-            if *activity == Activity::Testing && self.test_items.is_empty() && self.activity!=Activity::Testing && !self.custom_setting("testing.alwaysShowTestExplorer",false) { continue; }
+            if *activity == Activity::Testing && !self.testing.visible() && self.activity!=Activity::Testing && !self.custom_setting("testing.alwaysShowTestExplorer",false) { continue; }
             let r = Rect::from_min_size(Pos2::new(rect.left() + 8.0, rect.top() + 4.0 + i as f32 * 44.0), Vec2::splat(36.0));
             if r.bottom() > rect.bottom()-84. {break;}
             let active = self.activity == *activity && self.sidebar_visible;
@@ -4054,8 +4050,8 @@ impl VSCodeClone {
             }
             Self::paint_hover(ui, &response, r.shrink(2.0), 7, 0x10);
             p.text(r.center() + Vec2::new(0.0, 0.5), Align2::CENTER_CENTER, icon.to_string(), font(24.0), if active { FG_BRIGHT() } else { FG_DIM() });
-            if *activity == Activity::SourceControl || (*activity==Activity::Run && self.debug_active) {
-                let change_count = if *activity==Activity::Run{1}else{self.scm.count()};
+            if matches!(activity,Activity::SourceControl|Activity::Testing) || (*activity==Activity::Run && self.debug_active) {
+                let change_count = if *activity==Activity::Run{1}else if *activity==Activity::Testing{self.testing.badge()}else{self.scm.count()};
                 if change_count > 0 {
                     let badge = Rect::from_center_size(Pos2::new(r.right() - 11., r.bottom() - 10.), Vec2::new(if change_count>9{21.}else{16.}, 16.));
                     p.rect_filled(badge, CornerRadius::same(8), BADGE());
@@ -4069,6 +4065,7 @@ impl VSCodeClone {
                     self.activity = *activity;
                     self.sidebar_visible = true;
                 }
+                if self.sidebar_visible && self.activity==Activity::Testing {self.testing_action(ui.ctx(),"testing-view");}
                 if self.sidebar_visible && self.activity==Activity::SourceControl {self.scm.focus_message();}
                 if self.sidebar_visible && self.activity==Activity::Search {self.show_search(false);}
                 if self.sidebar_visible && self.activity==Activity::Explorer {self.focus_explorer(ui.ctx());}
@@ -4136,142 +4133,6 @@ impl VSCodeClone {
     fn collect_tree_files(nodes: &[FileNode], out: &mut Vec<PathBuf>) {
         for n in nodes {
             if n.is_dir { Self::collect_tree_files(&n.children, out); } else { out.push(n.path.clone()); }
-        }
-    }
-
-    fn discover_workspace_tests(&mut self) {
-        self.test_items.clear();
-        self.tests_discovered = true;
-        let mut files = Vec::new();
-        Self::collect_tree_files(&self.tree, &mut files);
-        for path in files.into_iter().take(150) {
-            let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-            if !matches!(ext, "rs" | "py" | "ts" | "tsx" | "js" | "jsx") { continue; }
-            let Ok(text) = fs::read_to_string(&path) else { continue; };
-            let lines: Vec<&str> = text.lines().collect();
-            for (i, line) in lines.iter().enumerate() {
-                let t = line.trim();
-                if ext == "rs" && (t == "#[test]" || t == "#[tokio::test]") {
-                    if let Some(next) = lines.get(i + 1) {
-                        if let Some(after) = next.trim().split("fn ").nth(1) {
-                            let name = after.split('(').next().unwrap_or("").trim().to_string();
-                            if !name.is_empty() { self.test_items.push((name, path.clone(), i + 2, 0)); }
-                        }
-                    }
-                } else if ext == "py" && t.starts_with("def test_") {
-                    let name = t.trim_start_matches("def ").split('(').next().unwrap_or("").trim().to_string();
-                    if !name.is_empty() { self.test_items.push((name, path.clone(), i + 1, 0)); }
-                } else if matches!(ext, "ts" | "tsx" | "js" | "jsx") && (t.starts_with("test(") || t.starts_with("it(")) {
-                    if let Some(q) = t.split('\'').nth(1).or_else(|| t.split('"').nth(1)) {
-                        self.test_items.push((q.to_string(), path.clone(), i + 1, 0));
-                    }
-                }
-            }
-        }
-    }
-
-    fn run_discovered_tests(&mut self, single_name: Option<String>) {
-        if !self.workspace_trusted {self.trust_dialog_open=true;return;}
-        let mut command = if self.workspace.join("Cargo.toml").exists() {
-            let mut cmd=crate::quiet_command("cargo");
-            cmd.arg("test");
-            if let Some(name)=single_name.as_ref() { cmd.arg(name).args(["--","--nocapture"]); }
-            cmd
-        } else if self.workspace.join("package.json").exists() {
-            let mut cmd=crate::quiet_command(if cfg!(windows){"npm.cmd"}else{"npm"});
-            cmd.arg("test");
-            cmd
-        } else {
-            let mut cmd=crate::quiet_command("pytest");
-            if let Some(name)=single_name.as_ref() {cmd.arg("-k").arg(name);}
-            cmd
-        };
-        let out = command.current_dir(&self.workspace).output();
-        match out {
-            Ok(o) => {
-                let combined = format!("{}\n{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
-                for line in combined.lines().take(80) {
-                    self.output_log.push(format!("[Test] {line}"));
-                }
-                let ok = o.status.success();
-                for (name, _, _, status) in &mut self.test_items {
-                    if single_name.as_ref().is_none_or(|s| s == name) {
-                        if combined.contains(&format!("{name} ... ok")) { *status = 1; }
-                        else if combined.contains(&format!("{name} ... FAILED")) { *status = -1; }
-                        else { *status = if ok { 1 } else { -1 }; }
-                    }
-                }
-                self.notify(if ok { "Tests passed" } else { "Some tests failed — see Output" });
-            }
-            Err(e) => self.notify(format!("Test run failed: {e}")),
-        }
-    }
-
-    fn draw_testing_sidebar(&mut self, ui: &mut Ui, rect: Rect) {
-        if !self.tests_discovered { self.discover_workspace_tests(); }
-        let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
-        p.text(Pos2::new(rect.left() + 16.0, rect.top() + 18.0), Align2::LEFT_CENTER, "Testing", font(11.5), FG());
-        let refresh_r = Rect::from_center_size(Pos2::new(rect.right() - 42.0, rect.top() + 18.0), Vec2::splat(20.0));
-        let run_all_r = Rect::from_center_size(Pos2::new(rect.right() - 18.0, rect.top() + 18.0), Vec2::splat(20.0));
-        if Self::draw_icon_button_sized(ui, refresh_r, icons::REFRESH, "tests-refresh", false, 12.0) { self.discover_workspace_tests(); }
-        if Self::draw_icon_button_sized(ui, run_all_r, icons::RUN_ALL, "tests-run-all", false, 12.0) { self.run_discovered_tests(None); }
-
-        let filter_r = Rect::from_min_size(Pos2::new(rect.left() + 12.0, rect.top() + 36.0), Vec2::new((rect.width() - 24.0).max(80.0), 24.0));
-        p.rect_filled(filter_r, CornerRadius::same(2), PANEL_ALT());
-        p.rect_stroke(filter_r, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER()), StrokeKind::Inside);
-        let mut filter_copy = self.test_filter.clone();
-        ui.put(filter_r.shrink2(Vec2::new(6.0, 2.0)), egui::TextEdit::singleline(&mut filter_copy).frame(egui::Frame::NONE).font(font(11.5)).text_color(FG()).hint_text("Filter tests..."));
-        self.test_filter = filter_copy;
-
-        let list_r = Rect::from_min_max(Pos2::new(rect.left(), rect.top() + 68.0), rect.max);
-        let q = self.test_filter.to_lowercase();
-        let filtered: Vec<(usize, String, PathBuf, usize, i8)> = self.test_items.iter().enumerate()
-            .filter(|(_, (n, _, _, _))| q.is_empty() || n.to_lowercase().contains(&q))
-            .map(|(i, (n, p, l, s))| (i, n.clone(), p.clone(), *l, *s))
-            .collect();
-        let max_scroll = (filtered.len() as f32 * 24.0 - list_r.height() + 12.0).max(0.0);
-        let wheel = ui.input(|i| i.smooth_scroll_delta.y);
-        if wheel != 0.0 && list_r.contains(ui.input(|i| i.pointer.hover_pos().unwrap_or_default())) {
-            self.test_scroll = (self.test_scroll - wheel).clamp(0.0, max_scroll);
-        }
-        self.test_scroll = self.test_scroll.clamp(0.0, max_scroll);
-        let lp = ui.painter().with_clip_rect(list_r.intersect(ui.clip_rect()));
-        if filtered.is_empty() {
-            lp.text(Pos2::new(list_r.left() + 16.0, list_r.top() + 18.0), Align2::LEFT_CENTER, "No tests discovered in workspace.", font(11.5), FG_DIM());
-        } else {
-            let mut jump: Option<(PathBuf, usize)> = None;
-            let mut run_one: Option<String> = None;
-            for (idx, (_, name, path, line_no, status)) in filtered.iter().enumerate() {
-                let y = list_r.top() + idx as f32 * 24.0 - self.test_scroll;
-                if y + 24.0 < list_r.top() || y > list_r.bottom() { continue; }
-                let row = Rect::from_min_size(Pos2::new(list_r.left(), y), Vec2::new(list_r.width(), 24.0));
-                let r = Self::hover_response(ui, row, &format!("test-row-{idx}"));
-                if r.hovered() { lp.rect_filled(row, CornerRadius::ZERO, HOVER()); }
-                let (icon, col) = match *status {
-                    1 => (icons::PASS, Color32::from_rgb(0x73, 0xc9, 0x91)),
-                    -1 => (icons::ERROR, Color32::from_rgb(0xf4, 0x87, 0x71)),
-                    _ => (icons::BEAKER, FG_DIM()),
-                };
-                lp.text(Pos2::new(row.left() + 16.0, row.center().y), Align2::LEFT_CENTER, icon.to_string(), font(11.5), col);
-                let max_ch = ((row.width() - 74.0) / 6.2).max(10.0) as usize;
-                let disp = if name.chars().count() > max_ch { format!("{}...", name.chars().take(max_ch.saturating_sub(3)).collect::<String>()) } else { name.clone() };
-                lp.text(Pos2::new(row.left() + 34.0, row.center().y), Align2::LEFT_CENTER, disp, font(11.5), FG());
-                let play_r = Rect::from_center_size(Pos2::new(row.right() - 16.0, row.center().y), Vec2::splat(18.0));
-                if r.hovered() && Self::draw_icon_button_sized(ui, play_r, icons::DEBUG_CONTINUE, &format!("test-run-{idx}"), false, 11.0) {
-                    run_one = Some(name.clone());
-                } else if r.clicked() {
-                    jump = Some((path.clone(), *line_no));
-                }
-            }
-            if let Some(n) = run_one { self.run_discovered_tests(Some(n)); }
-            if let Some((path, line_no)) = jump {
-                self.open_file(path);
-                if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-                    tab.cursor_line = line_no.saturating_sub(1);
-                    tab.cursor_col = 0;
-                    self.editor_scroll_target = Some((tab.cursor_line as f32 * editor_line_height() - 80.0).max(0.0));
-                }
-            }
         }
     }
 
@@ -5098,6 +4959,9 @@ impl VSCodeClone {
         let peek_row=if focused_group && comparison.is_none(){
             self.peek.reserve(tab.view_id,rect,&mut rows)
         }else{None};
+        let test_row=if focused_group && comparison.is_none() && peek_row.is_none(){
+            self.testing.reserve(tab.view_id,rect,&mut rows)
+        }else{None};
         let hidden_editor_lines=&options.hidden;
         let visible_editor_lines=&rows.lines;
         let tab=&mut self.tabs[self.active_tab];
@@ -5129,7 +4993,11 @@ impl VSCodeClone {
             let port=Rect::from_min_max(Pos2::new(left,rect.top()),text_rect.right_bottom());
             self.peek.position(port,row,&mut tab.viewport.offset.y);
         }
-        let over_peek=focused_group && ui.input(|i|i.pointer.hover_pos().is_some_and(|pos|self.peek.contains(pos)));
+        if let Some(row)=test_row {
+            let port=Rect::from_min_max(Pos2::new(chrome.gutter.left(),rect.top()),text_rect.right_bottom());
+            self.testing.position(port,row,&mut tab.viewport.offset.y);
+        }
+        let mut over_peek=focused_group && ui.input(|i|i.pointer.hover_pos().is_some_and(|pos|self.peek.contains(pos) || self.testing.over(pos)));
         let text_left=text_rect.left()-tab.viewport.offset.x;
         self.editor_scroll=tab.viewport.offset.y;
         let word_selection=tab.multi.seed.is_some();
@@ -5320,6 +5188,9 @@ impl VSCodeClone {
                 })
             })
         } else { None };
+        let mut test_action=None;
+        let test_gutter=comparison.is_none() && self.testing.visible() && self.custom_setting("testing.gutterEnabled",true);
+        let test_inline=comparison.is_none() && self.custom_setting("testing.showAllMessages", true);
         let mut toggle_breakpoint = None;
         let mut gutter_menu=None;
         let mut line_number_select = None;
@@ -5335,6 +5206,11 @@ impl VSCodeClone {
             let row_cols=rows.columns(visual_index);
             let at_col=|col:usize|text_left+rows.x(visual_index,col);
             let text_p=p.with_clip_rect(text_rect.intersect(p.clip_rect()));
+            if test_inline && !continuation && let Some(file)=active_file.as_deref()
+                && let Some(action)=self.testing.paint_failure(ui,&text_p,file,line,Pos2::new(at_col(row_cols.end),y)){
+                over_peek=true;
+                test_action=Some(action);
+            }
             if Some(line)==debug_line{
                 let highlight=Rect::from_min_size(Pos2::new(text_rect.left(),y-editor_line_height()/2.),Vec2::new(text_rect.width(),editor_line_height()));
                 text_p.rect_filled(highlight,0,Color32::from_rgb(0x50,0x50,0x20));
@@ -5403,8 +5279,12 @@ impl VSCodeClone {
             if !continuation && comparison.is_none() {
             let gutter_hit = Rect::from_min_size(Pos2::new(chrome.gutter.left(), y - editor_line_height() * 0.5), Vec2::new(24.0, editor_line_height()));
             let gutter_response = ui.interact(gutter_hit, ui.scope_id().with(("breakpoint", line)), Sense::click());
-            if gutter_response.clicked() && active_file.is_some() { toggle_breakpoint = Some(line + 1); }
-            if gutter_response.secondary_clicked() && let Some(path)=active_file.clone(){
+            let test_entry=active_file.as_deref().filter(|path|test_gutter && !self.breakpoints.get(*path).is_some_and(|set|set.contains(&(line+1))))
+                .and_then(|path|self.testing.gutter_entry(path,line));
+            if let Some(index)=test_entry {
+                if let Some(action)=self.testing.paint_test(&p,&gutter_response,gutter_hit,index){test_action=Some(action);}
+            } else if gutter_response.clicked() && active_file.is_some() { toggle_breakpoint = Some(line + 1); }
+            if test_entry.is_none() && gutter_response.secondary_clicked() && let Some(path)=active_file.clone(){
                 gutter_menu=Some((gutter_response.interact_pointer_pos().unwrap_or(gutter_hit.center()),path,line+1));
             }
             let number_hit = Rect::from_min_size(Pos2::new(rect.left() + 24.0, y - editor_line_height() * 0.5), Vec2::new(28.0, editor_line_height()));
@@ -5416,7 +5296,7 @@ impl VSCodeClone {
                 if !disabled && failed.is_none(){p.circle_filled(center,if debug_line==Some(line){2.5}else{4.},Color32::from_rgb(0xe5,0x14,0x00));}
                 else{p.circle_stroke(center,3.8,Stroke::new(1.4,if disabled{FG_DIM()}else{Color32::from_rgb(0xe5,0x14,0x00)}));}
                 if let Some(hint)=failed{gutter_response.on_hover_text(hint);}
-            }else if gutter_response.hovered() && active_file.is_some() {
+            }else if test_entry.is_none() && gutter_response.hovered() && active_file.is_some() {
                 p.circle_filled(Pos2::new(rect.left()+10.5,y),4.,Color32::from_rgba_unmultiplied(0xe5,0x14,0x00,110));
             }
             if active_file.as_ref().and_then(|path| self.bookmarks.get(path)).is_some_and(|lines| lines.contains(&line)) {
@@ -5663,6 +5543,7 @@ impl VSCodeClone {
             self.select_line_target = Some(line);
             self.select_line_pending = true;
         }
+        if let Some(action)=test_action {self.test_gutter_action(ui,action);}
         if let Some((at,path,line))=gutter_menu{self.debug_location_menu(ui.ctx(),at,path,line);}
         if let (Some(path), Some(line)) = (active_file, toggle_breakpoint) {
             self.set_breakpoint_state(path, line);
@@ -5786,6 +5667,7 @@ impl VSCodeClone {
                 editor_changed=output.response.changed();
                 if editor_changed && focused_group {
                     self.peek.dismiss();
+                    self.testing.dismiss_peek();
                     self.lsp_hover_last=None;
                     self.lsp_signature_last=None;
                     self.lsp_hover_text=None;
@@ -8461,7 +8343,7 @@ impl eframe::App for VSCodeClone {
                 }
             }
         }
-        if filesystem_changed { self.search.invalidate(); self.refresh_files(); self.git_status_dirty = true; }
+        if filesystem_changed { self.invalidate_tests(); self.search.invalidate(); self.refresh_files(); self.git_status_dirty = true; }
         self.poll_git_action(root_ui.ctx());
         self.poll_git(root_ui.ctx());
         if self.workspace_trusted && !self.scope.is_empty() && self.scm.active().is_some() && self.custom_setting("git.autofetch", false) && self.last_git_fetch.map_or(true, |time| time.elapsed() > std::time::Duration::from_secs(self.num_setting("git.autofetchPeriod",180.).clamp(30.,86400.) as u64)) {
@@ -8500,7 +8382,7 @@ impl eframe::App for VSCodeClone {
             } else if !self.command_palette && !self.trust_dialog_open && self.confirm_close.is_none() && self.tab_menu.is_none()
                 && !self.navigation_keys(ctx)
                 && self.editor_context_menu.is_none() && self.breadcrumb_file_menu.is_none()
-                && !self.scm_keys(ctx) && !self.panel_keys(ctx) && !self.search_keys(ctx) && !self.chat_keys(ctx) && !self.find_keys(ctx)
+                && !self.testing_keys(ctx) && !self.scm_keys(ctx) && !self.panel_keys(ctx) && !self.search_keys(ctx) && !self.chat_keys(ctx) && !self.find_keys(ctx)
                 && !self.menu_keys(ctx) && !self.explorer_keys(ctx) {self.handle_keys(ctx);}
         }
         for log in [&mut self.output_log,&mut self.panel.console] {
@@ -8508,6 +8390,7 @@ impl eframe::App for VSCodeClone {
         }
         self.poll_terminal(ctx);
         self.poll_tasks();
+        self.poll_tests(ctx);
         self.poll_lsp(ctx);
         self.poll_navigation(ctx);
         self.poll_debug();
@@ -8515,6 +8398,7 @@ impl eframe::App for VSCodeClone {
         for event in self.extension_host.poll() {
             let kind = event.value.get("type").and_then(serde_json::Value::as_str).unwrap_or("");
             match kind {
+                "testTree"|"testInvalidated"|"testEvent"|"hostExited"=>self.test_event(&event.extension,&event.value),
                 "message" => {
                     let message = event.value.get("message").and_then(serde_json::Value::as_str).unwrap_or("Extension message").to_string();
                     let items = event.value.get("items").and_then(serde_json::Value::as_array).map(|items| items.iter().filter_map(|item| item.as_str().map(str::to_string)).collect::<Vec<_>>()).unwrap_or_default();

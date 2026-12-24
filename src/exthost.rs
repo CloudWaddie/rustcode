@@ -117,11 +117,20 @@ function runCommand(command, args) {
   catch (error) { send({ type: 'error', message: String(error && error.stack || error) }); return Promise.resolve(undefined); }
 }
 function outputChannel(name) {
+  name = String(name || 'Extension');
+  let disposed = false;
+  function post(operation, text, preserveFocus) {
+    if (!disposed) send({type: 'outputLog', operation, channel: name, text, preserveFocus: !!preserveFocus});
+  }
   return {
     name,
-    appendLine(value) { send({ type: 'output', name, message: String(value) }); },
-    append(value) { send({ type: 'output', name, message: String(value) }); },
-    clear() {}, dispose() {}, hide() {}, show() { send({ type: 'outputChannelShow', name }); }
+    append(value) { post('append', String(value)); },
+    appendLine(value) { post('append', String(value) + '\n'); },
+    replace(value) { post('replace', String(value)); },
+    clear() { post('clear'); },
+    show(column, preserveFocus) { post('show', '', typeof column === 'boolean' ? column : preserveFocus); },
+    hide() { post('hide'); },
+    dispose() { post('dispose'); disposed = true; }
   };
 }
 function positionValue(position) {
@@ -316,15 +325,6 @@ const vscode = {
       customEditorProviders.set(viewType, provider);
       send({ type: 'registerCustomEditorProvider', viewType });
       return makeDisposable(() => customEditorProviders.delete(viewType));
-    },
-    createOutputChannel(name) {
-      return {
-        name: String(name || 'Extension'),
-        append(val) { send({ type: 'outputLog', channel: name, text: String(val || '') }); },
-        appendLine(val) { send({ type: 'outputLog', channel: name, text: String(val || '') + '\n' }); },
-        replace(val) { send({ type: 'outputLog', channel: name, text: String(val || '') }); },
-        clear() {}, show() {}, hide() {}, dispose() {}
-      };
     },
     registerWebviewViewProvider(viewId, _provider) {
       send({ type: 'registerWebviewViewProvider', viewId });

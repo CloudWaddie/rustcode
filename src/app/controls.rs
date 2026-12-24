@@ -242,6 +242,7 @@ pub(super) fn context_menu<'a>(
         "group-actions" => 313.,
         "settings-filters" => 250.,
         "setting-options" => 320.,
+        "panel-popup" => 162.,
         _ => 205.0_f32,
     };
     let mut height = 0.0_f32;

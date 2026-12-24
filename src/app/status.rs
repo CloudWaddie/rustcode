@@ -175,38 +175,6 @@ impl Blame {
 }
 
 impl VSCodeClone {
-    fn problem_totals(&self) -> (usize, usize) {
-        let mut errors = 0;
-        let mut warnings = 0;
-        let active = self
-            .tabs
-            .get(self.active_tab)
-            .and_then(|t| t.path.as_deref());
-        let mut count = |severity| match severity {
-            1 => errors += 1,
-            2 => warnings += 1,
-            _ => {}
-        };
-        for item in self.active_diagnostics() {
-            count(item.5);
-        }
-        for source in [
-            &self.lsp_diagnostics,
-            &self.task_diagnostics,
-            &self.extension_diagnostics,
-        ] {
-            for (path, items) in source {
-                if Some(path.as_path()) == active {
-                    continue;
-                }
-                for item in items {
-                    count(item.5);
-                }
-            }
-        }
-        (errors, warnings)
-    }
-
     pub(super) fn draw_statusbar(&mut self, ui: &mut Ui, rect: Rect) {
         let p = ui.painter().clone();
         let focused = ui.input(|i| i.viewport().focused.unwrap_or(true));
@@ -410,9 +378,7 @@ impl VSCodeClone {
                 x += 24. + text_width(&p, &n.to_string(), font(12.)).ceil();
             }
             if resp.clicked() {
-                self.panel_visible = !(self.panel_visible && self.bottom_tab == 0);
-                self.bottom_tab = 0;
-                self.terminal_focused = false;
+                self.toggle_panel_tab(ui.ctx(),0);
             }
         }
         if let Some(tab) = self.tabs.get(self.active_tab).filter(|t| {

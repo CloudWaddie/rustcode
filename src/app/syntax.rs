@@ -47,6 +47,14 @@ pub(super) struct Snapshot {
 }
 
 impl Cache {
+    pub(super) fn current(&self, text: &str, ext: &str) -> Option<Rc<Snapshot>> {
+        self.0
+            .borrow()
+            .as_ref()
+            .filter(|item| item.extension == ext && item.snapshot.job.text == text)
+            .map(|item| item.snapshot.clone())
+    }
+
     pub fn get(&self, text: &str, ext: &str, colorize: bool) -> Rc<Snapshot> {
         let mut entry = self.0.borrow_mut();
         let style = Style {

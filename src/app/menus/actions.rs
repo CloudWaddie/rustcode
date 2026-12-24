@@ -135,13 +135,12 @@ impl VSCodeClone {
             }
             "open-url" => self.show_url_picker(),
             "problems" | "output" | "console" => {
-                self.panel_visible = true;
-                self.bottom_tab = match id {
+                let tab = match id {
                     "problems" => 0,
                     "output" => 1,
                     _ => 2,
                 };
-                self.terminal_focused = false;
+                self.focus_panel(ui.ctx(),tab);
             }
             "menu-bar" => self.apply_layout_action(customize::LayoutAction::Menu, ui.ctx()),
             "move-sidebar" => {

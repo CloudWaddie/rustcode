@@ -33,6 +33,7 @@ mod session;
 mod settings;
 mod keybindings;
 mod status;
+mod panel;
 mod layout;
 
 use crate::icons;
@@ -1937,7 +1938,6 @@ pub struct VSCodeClone {
     terminal_mouse_last_cell: Option<(usize, usize)>,
     terminal_sessions: Vec<Option<StoredTerminal>>,
     terminal_shell: String,
-    terminal_profile_menu_open: bool,
     terminal_explicitly_closed: bool,
     terminal_split: bool,
     active_terminal: usize,
@@ -2029,14 +2029,10 @@ pub struct VSCodeClone {
     peek_references: Option<(String, Vec<(PathBuf, usize, String)>)>,
     peek_references_pending: bool,
     reference_query: String,
-    problems_filter: String,
-    problems_collapsed: HashSet<PathBuf>,
-    problems_scroll: f32,
+    panel: panel::State,
     marker_nav_open: bool,
     marker_nav_index: usize,
     extensions_collapsed: HashSet<String>,
-    output_channel: usize,
-    output_scroll: f32,
     diff_inline: bool,
     diff_hide_unchanged: bool,
     ghost_text: Option<(usize, usize, String)>,
@@ -2482,7 +2478,6 @@ impl VSCodeClone {
             terminal_mouse_last_cell: None,
             terminal_sessions: Vec::new(),
             terminal_shell: default_terminal_shell(),
-            terminal_profile_menu_open: false,
             terminal_explicitly_closed: false,
             terminal_split: false,
             active_terminal: 0,
@@ -2576,14 +2571,10 @@ impl VSCodeClone {
             peek_references: None,
             peek_references_pending: false,
             reference_query: String::new(),
-            problems_filter: String::new(),
-            problems_collapsed: HashSet::new(),
-            problems_scroll: 0.0,
+            panel: panel::State::default(),
             marker_nav_open: false,
             marker_nav_index: 0,
             extensions_collapsed: HashSet::new(),
-            output_channel: 0,
-            output_scroll: 0.0,
             diff_inline: false,
             diff_hide_unchanged: false,
             ghost_text: None,
@@ -4376,7 +4367,7 @@ impl VSCodeClone {
             for event in &key_events {
                 if let egui::Event::Key { key, pressed: true, modifiers, .. } = event {
                     if controls::is_modifier(*key) {continue;}
-                    if self.editor_focused && editor_owns_keys && (modifiers.command || modifiers.ctrl) && !modifiers.alt && matches!(*key, Key::Z | Key::Y) {
+                    if self.editor_focused && editor_owns_keys && (modifiers.command || modifiers.ctrl) && !modifiers.alt && (*key==Key::Z || (*key==Key::Y&&!modifiers.shift)) {
                         self.step_history(*key==Key::Y || modifiers.shift);
                         ctx.input_mut(|i| i.events.retain(|e|!matches!(e,egui::Event::Key{key:Key::Z|Key::Y, ..})));
                         continue;
@@ -4454,6 +4445,7 @@ impl VSCodeClone {
                     if modifiers.alt && modifiers.shift && *key == Key::ArrowLeft { shrink_selection = true; }
                     if modifiers.alt && !modifiers.ctrl && !modifiers.shift && *key == Key::ArrowDown { move_line = Some(1); }
                     if modifiers.alt && !modifiers.ctrl && !modifiers.shift && *key == Key::ArrowUp { move_line = Some(-1); }
+                    if modifiers.ctrl && modifiers.shift && *key == Key::Num5 && self.terminal_focused { self.split_terminal(); }
                     if modifiers.ctrl && modifiers.shift && *key == Key::Backtick { self.create_terminal(); self.panel_visible = true; self.bottom_tab = 3; }
                     else if modifiers.ctrl && *key == Key::Backtick { terminal_toggle = true; }
                     if modifiers.ctrl && modifiers.shift && (*key == Key::Tab || *key == Key::PageUp) && !self.terminal_focused {
@@ -4567,7 +4559,7 @@ impl VSCodeClone {
                 "workbench.action.terminal.kill" => self.kill_active_terminal(),
                 "workbench.action.terminal.focusNext" => { let count = self.terminal_sessions.len().max(self.active_terminal + 1); if count > 1 { self.switch_terminal((self.active_terminal + 1) % count); } }
                 "workbench.action.terminal.focusPrevious" => { let count = self.terminal_sessions.len().max(self.active_terminal + 1); if count > 1 { self.switch_terminal((self.active_terminal + count - 1) % count); } }
-                "workbench.action.terminal.split" => self.terminal_split = !self.terminal_split,
+                "workbench.action.terminal.split" => self.split_terminal(),
                 "workbench.action.toggleStatusbarVisibility" => { let enabled = !self.custom_setting("workbench.statusBar.visible", true); self.custom_settings.insert("workbench.statusBar.visible".into(), enabled); self.save_user_settings(); }
                 "workbench.action.zoomIn" => { self.zoom_level = (self.zoom_level + 1).min(8); self.save_user_settings(); }
                 "workbench.action.zoomOut" => { self.zoom_level = (self.zoom_level - 1).max(-5); self.save_user_settings(); }
@@ -4768,7 +4760,7 @@ impl VSCodeClone {
             }
         }
         if sidebar { self.sidebar_visible = !self.sidebar_visible; }
-        if panel { self.panel_visible = !self.panel_visible; }
+        if panel { self.toggle_panel(ctx); }
         if close { let ix = self.active_tab; self.close_tab(ix); }
         if let Some(replacing)=workspace_search {self.show_search(replacing);}
         if new_file {self.new_untitled();}
@@ -4777,7 +4769,7 @@ impl VSCodeClone {
         if source_control { self.activity = Activity::SourceControl; self.sidebar_visible = true; }
         if run_view { self.activity = Activity::Run; self.sidebar_visible = true; }
         if terminal_toggle { self.toggle_terminal_panel(); }
-        if let Some(tab) = bottom_panel_tab { self.panel_visible = true; self.bottom_tab = tab; }
+        if let Some(tab) = bottom_panel_tab { self.toggle_panel_tab(ctx,tab); }
         if next_tab && !self.tabs.is_empty() {self.select_tab((self.active_tab+1)%self.tabs.len());}
         if previous_tab && !self.tabs.is_empty() {self.select_tab((self.active_tab+self.tabs.len()-1)%self.tabs.len());}
         if self.ctrl_tab_switcher && !ctx.input(|i| i.modifiers.ctrl) {
@@ -4924,6 +4916,7 @@ impl VSCodeClone {
         ui.ctx().animate_bool(ui.scope_id().with("breakpoint-condition-dialog"), self.breakpoint_condition_edit.is_some());
         self.draw_explorer_menu(ui, rect);
         self.draw_chat_menu(ui, rect);
+        self.draw_panel_menu(ui, rect);
         self.draw_symbol_rename(ui, rect);
         self.draw_code_actions(ui, rect);
         self.draw_peek_definition(ui, rect);
@@ -5465,7 +5458,7 @@ impl VSCodeClone {
             Ok(client) => client,
             Err(error) => {
                 self.notify(format!("Python debugger could not start: {error}"));
-                self.output_log.push("Install debugpy with: python3 -m pip install debugpy".into());
+                self.panel.console.push("Install debugpy with: python3 -m pip install debugpy".into());
                 return;
             }
         };
@@ -5488,7 +5481,7 @@ impl VSCodeClone {
         self.debug_stopped = false;
         self.panel_visible = true;
         self.bottom_tab = 2;
-        self.output_log.push("Starting Python debugger...".into());
+        self.panel.console.push("Starting Python debugger...".into());
     }
 
     fn start_debugging(&mut self) {
@@ -5571,7 +5564,7 @@ impl VSCodeClone {
         self.debug_start_rx = Some(rx);
         self.panel_visible = true;
         self.bottom_tab = 2;
-        self.output_log.push("Starting debugger...".into());
+        self.panel.console.push("Starting debugger...".into());
     }
 
     fn stop_debugging(&mut self) {
@@ -5646,7 +5639,7 @@ impl VSCodeClone {
                 self.start_debugging();
             }
             "quit" => {
-                self.output_log.push("Debug session ended.".into());
+                self.panel.console.push("Debug session ended.".into());
                 self.stop_debugging();
             }
             _ => {}
@@ -5679,7 +5672,7 @@ impl VSCodeClone {
                     let request_seq = message.get("request_seq").and_then(serde_json::Value::as_u64).unwrap_or(0);
                     if message.get("success").and_then(serde_json::Value::as_bool) == Some(false) {
                         let error = message.get("message").and_then(serde_json::Value::as_str).unwrap_or("debug adapter request failed");
-                        self.output_log.push(error.to_string());
+                        self.panel.console.push(error.to_string());
                     }
                     match command {
                         "initialize" => {
@@ -5758,7 +5751,7 @@ impl VSCodeClone {
                                 if let Some(expression) = self.debug_watch_requests.remove(&request_seq) {
                                     self.watch_values.insert(expression, result.to_string());
                                 } else {
-                                    self.output_log.push(result.to_string());
+                                    self.panel.console.push(result.to_string());
                                 }
                             }
                         }
@@ -5793,7 +5786,7 @@ impl VSCodeClone {
                         Some("continued") => self.debug_stopped = false,
                         Some("output") => {
                             if let Some(output) = message.get("body").and_then(|body| body.get("output")).and_then(serde_json::Value::as_str) {
-                                for line in output.lines().take(10) { self.output_log.push(line.to_string()); }
+                                for line in output.lines().take(10) { self.panel.console.push(line.to_string()); }
                             }
                         }
                         Some("terminated") | Some("exited") => terminate = true,
@@ -5805,7 +5798,7 @@ impl VSCodeClone {
         }
         if let Some((path, line)) = open_location { self.open_debug_location(path, line); }
         if terminate {
-            self.output_log.push("Debuggee exited.".into());
+            self.panel.console.push("Debuggee exited.".into());
             self.stop_debugging();
         }
     }
@@ -5813,7 +5806,7 @@ impl VSCodeClone {
     fn poll_debug(&mut self) {
         if let Some(rx) = &self.debug_start_rx {
             if let Ok((result, logs)) = rx.try_recv() {
-                self.output_log.extend(logs);
+                self.panel.console.extend(logs);
                 match result {
                     Ok(client) => {
                         self.debug_client = Some(client);
@@ -5822,10 +5815,10 @@ impl VSCodeClone {
                         self.activity = Activity::Run;
                         self.sidebar_visible = true;
                         self.notify("Debug session started");
-                        self.output_log.push("Debug session started.".into());
+                        self.panel.console.push("Debug session started.".into());
                     }
                     Err(error) => {
-                        self.output_log.push(error.clone());
+                        self.panel.console.push(error.clone());
                         self.notify(error);
                     }
                 }
@@ -5846,13 +5839,13 @@ impl VSCodeClone {
                 for output_line in text.lines().take(8) {
                     let output_line = output_line.trim_end();
                     if !output_line.is_empty() && !output_line.starts_with("GNU gdb") && !output_line.starts_with("Reading symbols") {
-                        self.output_log.push(output_line.to_string());
+                        self.panel.console.push(output_line.to_string());
                     }
                 }
             }
             if let Some((file, line_number, function, reason)) = debug::stopped_location(&line) {
                 if reason.starts_with("exited") {
-                    self.output_log.push("Debuggee exited.".into());
+                    self.panel.console.push("Debuggee exited.".into());
                     self.stop_debugging();
                     continue;
                 }
@@ -5908,17 +5901,17 @@ impl VSCodeClone {
                 if let Some(expression) = self.debug_eval_requests.get(&token).cloned() {
                     if record.starts_with("^done") {
                         let value = debug::result_value(record, "value").unwrap_or_else(|| "<no value>".into());
-                        self.output_log.push(value);
+                        self.panel.console.push(value);
                     } else if record.starts_with("^error") {
                         let message = debug::result_value(record, "msg").unwrap_or_else(|| "evaluation failed".into());
-                        self.output_log.push(format!("{expression}: {message}"));
+                        self.panel.console.push(format!("{expression}: {message}"));
                     }
                     self.debug_eval_requests.remove(&token);
                 }
             }
         }
         if exited && self.debug_client.is_some() {
-            self.output_log.push("Debugger exited.".into());
+            self.panel.console.push("Debugger exited.".into());
             self.stop_debugging();
         }
     }
@@ -10198,107 +10191,8 @@ impl VSCodeClone {
         }
     }
 
-    fn draw_bottom_panel(&mut self, ui: &mut Ui, rect: Rect) {
-        let p = ui.painter().clone();
-        let card_radius = CornerRadius::same(FLOATING_PANEL_RADIUS);
-        p.rect_filled(rect, card_radius, BG());
-        p.rect_stroke(rect, card_radius, Stroke::new(1.0, BORDER()), StrokeKind::Inside);
-        let total_problems: usize = [&self.lsp_diagnostics, &self.task_diagnostics, &self.extension_diagnostics]
-            .iter()
-            .flat_map(|m| m.values())
-            .map(|v| v.len())
-            .sum();
-        let tabs = ["Problems", "Output", "Debug Console", "Terminal", "Ports"];
-        let mut x = rect.left() + 18.0;
-        let mut clicked_tab = None;
-        for (i, label) in tabs.iter().enumerate() {
-            let text_w = ui.fonts_mut(|f| f.layout_no_wrap((*label).to_string(), font(11.0), FG()).size().x);
-            let badge_text = if i == 0 && total_problems > 0 { Some(total_problems.to_string()) } else { None };
-            let badge_w = badge_text.as_ref().map(|t| (t.len() as f32 * 6.0 + 10.0).max(18.0) + 6.0).unwrap_or(0.0);
-            let width = text_w + badge_w + 10.0;
-            let rr = Rect::from_min_size(Pos2::new(x - 6.0, rect.top() + 6.0), Vec2::new(width + 6.0, 29.0));
-            let response = Self::hover_response(ui, rr, &format!("bottom-tab-{label}"));
-            if response.clicked() { clicked_tab = Some(i); }
-            let active = i == self.bottom_tab;
-            p.text(Pos2::new(x, rect.top() + 19.0), Align2::LEFT_CENTER, *label, font(11.0), if active { FG() } else { FG_DIM() });
-            if let Some(bt) = badge_text {
-                let bw = (bt.len() as f32 * 6.0 + 10.0).max(18.0);
-                let br = Rect::from_center_size(Pos2::new(x + text_w + 5.0 + bw * 0.5, rect.top() + 19.0), Vec2::new(bw, 16.0));
-                p.rect_filled(br, CornerRadius::same(8), Color32::from_rgb(0x4d, 0x4d, 0x4d));
-                p.text(br.center(), Align2::CENTER_CENTER, bt, font(9.5), FG_BRIGHT());
-            }
-            if active {
-                p.line_segment([Pos2::new(x - 2.0, rect.top() + 34.0), Pos2::new(x + text_w + badge_w + 2.0, rect.top() + 34.0)], Stroke::new(1.0, ACCENT()));
-            }
-            x += width + 12.0;
-        }
-        if let Some(tab) = clicked_tab { self.bottom_tab = tab; }
-        if self.bottom_tab == 0 {
-            let filter_w = 210.0_f32.min((rect.right() - x - 120.0).max(0.0));
-            if filter_w >= 80.0 {
-                let filter_rect = Rect::from_min_size(Pos2::new(rect.right() - 108.0 - filter_w, rect.top() + 8.0), Vec2::new(filter_w, 22.0));
-                p.rect_filled(filter_rect, CornerRadius::same(3), PANEL_ALT());
-                p.rect_stroke(filter_rect, CornerRadius::same(3), Stroke::new(1.0, INPUT_BORDER()), StrokeKind::Inside);
-                ui.scope_builder(UiBuilder::new().max_rect(filter_rect.shrink2(Vec2::new(6.0, 2.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
-                    ui.add(egui::TextEdit::singleline(&mut self.problems_filter).frame(Frame::NONE).margin(Margin::ZERO).font(font(10.5)).text_color(FG()).hint_text("Filter (e.g. text, **/*.rs)"));
-                });
-            }
-            let collapse_rect = Rect::from_center_size(Pos2::new(rect.right() - 83.0, rect.top() + 19.0), Vec2::splat(24.0));
-            if Self::draw_icon_button(ui, collapse_rect, icons::COLLAPSE_ALL, "problems-collapse-all", false) {
-                for diagnostics in [&self.lsp_diagnostics, &self.task_diagnostics, &self.extension_diagnostics] {
-                    for path in diagnostics.keys() { self.problems_collapsed.insert(path.clone()); }
-                }
-            }
-        }
-        if self.bottom_tab == 3 {
-            let new_terminal = Rect::from_center_size(Pos2::new(rect.right() - 164.0, rect.top() + 19.0), Vec2::splat(24.0));
-            let new_response = ui.interact(new_terminal, ui.scope_id().with("terminal-new-hit"), Sense::click());
-            if Self::draw_icon_button(ui, new_terminal, icons::ADD, "terminal-new", false) { self.create_terminal(); }
-            if new_response.secondary_clicked() { self.terminal_profile_menu_open = !self.terminal_profile_menu_open; }
-            let profile_button = Rect::from_center_size(Pos2::new(rect.right() - 136.0, rect.top() + 19.0), Vec2::splat(24.0));
-            if Self::draw_icon_button(ui, profile_button, icons::CHEVRON_DOWN, "terminal-profile-open", false) { self.terminal_profile_menu_open = !self.terminal_profile_menu_open; }
-            if self.terminal_profile_menu_open {
-                let profiles = available_terminal_profiles();
-                let menu = Rect::from_min_size(Pos2::new(new_terminal.left() - 110.0, rect.top() + 39.0), Vec2::new(170.0, profiles.len() as f32 * 24.0 + 9.0));
-                p.rect_filled(menu, CornerRadius::same(4), PANEL_ALT());
-                p.rect_stroke(menu, CornerRadius::same(4), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
-                for (index, shell) in profiles.iter().enumerate() {
-                    let row = Rect::from_min_size(Pos2::new(menu.left() + 3.0, menu.top() + 4.0 + index as f32 * 24.0), Vec2::new(menu.width() - 6.0, 23.0));
-                    let response = Self::hover_response(ui, row, &format!("terminal-profile-{shell}"));
-                    Self::paint_hover(ui, &response, row, 3, 0x16);
-                    p.text(row.left_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER, terminal_shell_name(shell), font(11.0), FG());
-                    if response.clicked() {
-                        self.create_terminal_with_shell(shell.clone());
-                        self.terminal_profile_menu_open = false;
-                    }
-                }
-                if ui.input(|i| i.key_pressed(Key::Escape)) { self.terminal_profile_menu_open = false; }
-            }
-            let split_terminal = Rect::from_center_size(Pos2::new(rect.right() - 106.0, rect.top() + 19.0), Vec2::splat(24.0));
-            if Self::draw_icon_button(ui, split_terminal, icons::SPLIT_HORIZONTAL, "terminal-split", self.terminal_split) {
-                if self.terminal_sessions.iter().filter(|stored| stored.is_some()).count() == 0 && self.terminal_sessions.len() <= 1 {
-                    self.create_terminal();
-                    self.terminal_split = true;
-                } else {
-                    self.terminal_split = !self.terminal_split;
-                }
-            }
-            let clear_terminal = Rect::from_center_size(Pos2::new(rect.right() - 76.0, rect.top() + 19.0), Vec2::splat(24.0));
-            if Self::draw_icon_button(ui, clear_terminal, icons::CLEAR_ALL, "terminal-clear", false) {
-                if let Ok(mut parser) = self.terminal_parser.lock() { parser.process(b"\x1b[2J\x1b[H"); }
-                self.terminal_write_bytes(b"\x0c");
-            }
-        }
-        let chevron_rect = Rect::from_center_size(Pos2::new(rect.right() - 53.0, rect.top() + 19.0), Vec2::splat(24.0));
-        if Self::draw_icon_button(ui, chevron_rect, icons::CHEVRON_UP, "panel-maximize", false) {
-            self.panel_maximized = !self.panel_maximized;
-        }
-        let close_rect = Rect::from_center_size(Pos2::new(rect.right() - 23.0, rect.top() + 19.0), Vec2::splat(24.0));
-        if Self::draw_icon_button(ui, close_rect, icons::CLOSE, "panel-close", false) {
-            self.panel_visible = false;
-        }
-        let body = Rect::from_min_max(Pos2::new(rect.left(), rect.top() + 38.0), rect.max);
-        if self.bottom_tab == 3 {
+    fn draw_terminal_body(&mut self,ui:&mut Ui,body:Rect) {
+        let p=ui.painter().clone();
             let terminal_count = self.terminal_sessions.len();
             let terminal_list_width = if terminal_count <= 1 { 34.0 } else { 148.0_f32.min(body.width() * 0.28) };
             let terminal_body = Rect::from_min_max(body.min, Pos2::new(body.right() - terminal_list_width, body.bottom()));
@@ -10576,276 +10470,6 @@ impl VSCodeClone {
             }
             if let Some(index) = kill_terminal { self.kill_terminal_at(index); }
             else if let Some(index) = switch_to { self.switch_terminal(index); }
-        } else {
-            let input_rect = Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - 28.0), rect.max);
-            let body = Rect::from_min_max(Pos2::new(rect.left(), rect.top() + 38.0), Pos2::new(rect.right(), input_rect.top()));
-            if self.bottom_tab == 2 {
-                let input_body = input_rect.shrink2(Vec2::new(12.0, 4.0));
-                p.rect_filled(input_rect, CornerRadius::ZERO, BG());
-                p.text(input_body.left_center() + Vec2::new(2.0, 0.0), Align2::LEFT_CENTER, ">", mono(11.5), FG_DIM());
-                let mut submit = false;
-                let enter_pressed = ui.input(|i| i.key_pressed(Key::Enter));
-                ui.scope_builder(UiBuilder::new().max_rect(Rect::from_min_max(input_body.left_top() + Vec2::new(16.0, 0.0), input_body.max)), |ui| {
-                    let response = ui.add(egui::TextEdit::singleline(&mut self.debug_console_input).frame(Frame::NONE).margin(Margin::ZERO).font(mono(11.5)).text_color(FG()).hint_text("Evaluate expression"));
-                    if response.lost_focus() && enter_pressed { submit = true; }
-                });
-                if submit && !self.debug_console_input.trim().is_empty() {
-                    let expression = self.debug_console_input.trim().to_string();
-                    self.output_log.push(format!("> {expression}"));
-                    if let Some(client) = &mut self.debug_client {
-                        let token = client.evaluate(&expression);
-                        self.debug_eval_requests.insert(token, expression);
-                    } else if let Some(client) = &mut self.dap_client {
-                        client.evaluate(&expression, self.dap_frame_id);
-                    } else { self.output_log.push("No active debug session.".into()); }
-                    self.debug_console_input.clear();
-                }
-            }
-            if self.bottom_tab == 0 {
-                let problems_body = Rect::from_min_max(Pos2::new(rect.left(), rect.top() + 38.0), rect.max);
-                let filter_q = self.problems_filter.trim().to_lowercase();
-                let mut grouped: std::collections::BTreeMap<PathBuf, Vec<(usize, usize, String, u64)>> = std::collections::BTreeMap::new();
-                for diagnostics in [&self.lsp_diagnostics, &self.task_diagnostics, &self.extension_diagnostics] {
-                    for (path, diagnostics) in diagnostics {
-                        let rel_lower = path.strip_prefix(&self.workspace).unwrap_or(path).to_string_lossy().to_lowercase();
-                        for (line, col, _, _, message, severity) in diagnostics {
-                            if !filter_q.is_empty() && !message.to_lowercase().contains(&filter_q) && !rel_lower.contains(&filter_q) {
-                                continue;
-                            }
-                            grouped.entry(path.clone()).or_default().push((*line, *col, message.clone(), *severity));
-                        }
-                    }
-                }
-                for list in grouped.values_mut() { list.sort_by_key(|(line, col, _, _)| (*line, *col)); }
-                if grouped.is_empty() {
-                    let empty_msg = if filter_q.is_empty() {
-                        "No problems have been detected in the workspace."
-                    } else {
-                        "No results found with provided filter criteria."
-                    };
-                    p.text(problems_body.left_top() + Vec2::new(18.0, 8.0), Align2::LEFT_TOP, empty_msg, font(11.5), FG_DIM());
-                } else {
-                    let mut total_h = 8.0f32;
-                    for (path, items) in &grouped {
-                        total_h += 22.0;
-                        if !self.problems_collapsed.contains(path) {
-                            total_h += items.len() as f32 * 21.0;
-                        }
-                    }
-                    let max_scroll = (total_h - problems_body.height()).max(0.0);
-                    if ui.input(|i| i.pointer.hover_pos().is_some_and(|pos| problems_body.contains(pos))) {
-                        let delta = ui.input(|i| i.smooth_scroll_delta.y);
-                        if delta.abs() > 0.0 { self.problems_scroll -= delta; }
-                    }
-                    self.problems_scroll = self.problems_scroll.clamp(0.0, max_scroll);
-                    let pp = ui.painter().with_clip_rect(problems_body.intersect(ui.clip_rect()));
-                    let mut y = problems_body.top() + 4.0 - self.problems_scroll;
-                    let mut open_problem = None;
-                    let mut toggle_file = None;
-                    for (path, items) in &grouped {
-                        let header = Rect::from_min_size(Pos2::new(problems_body.left() + 6.0, y), Vec2::new(problems_body.width() - 12.0, 22.0));
-                        let collapsed = self.problems_collapsed.contains(path);
-                        if header.bottom() >= problems_body.top() && header.top() <= problems_body.bottom() {
-                            let hresp = Self::hover_response(ui, header.intersect(problems_body), &format!("problem-file-{path:?}"));
-                            Self::paint_hover(ui, &hresp, header, 3, 0x10);
-                            if hresp.clicked() { toggle_file = Some(path.clone()); }
-                            pp.text(header.left_center() + Vec2::new(10.0, 0.0), Align2::CENTER_CENTER, if collapsed { icons::CHEVRON_RIGHT } else { icons::CHEVRON_DOWN }.to_string(), font(10.0), FG_DIM());
-                            let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
-                            let (ficon, fcolor) = file_icon(&name);
-                            pp.text(header.left_center() + Vec2::new(24.0, 0.0), Align2::CENTER_CENTER, ficon.to_string(), seti_font(14.0), fcolor);
-                            pp.text(header.left_center() + Vec2::new(38.0, 0.0), Align2::LEFT_CENTER, name.clone(), bold(11.5), FG());
-                            let name_w = ui.fonts_mut(|f| f.layout_no_wrap(name, bold(11.5), FG()).size().x);
-                            let parent = path.parent().map(|par| par.strip_prefix(&self.workspace).unwrap_or(par).to_string_lossy().to_string()).unwrap_or_default();
-                            let mut badge_x = header.left() + 38.0 + name_w + 8.0;
-                            if !parent.is_empty() && parent != "." {
-                                pp.text(Pos2::new(badge_x, header.center().y), Align2::LEFT_CENTER, parent.clone(), font(10.5), FG_DIM());
-                                badge_x += ui.fonts_mut(|f| f.layout_no_wrap(parent, font(10.5), FG_DIM()).size().x) + 8.0;
-                            }
-                            let ctext = items.len().to_string();
-                            let bw = (ctext.len() as f32 * 6.0 + 10.0).max(18.0);
-                            let br = Rect::from_center_size(Pos2::new(badge_x + bw * 0.5, header.center().y), Vec2::new(bw, 15.0));
-                            pp.rect_filled(br, CornerRadius::same(7), Color32::from_rgb(0x4d, 0x4d, 0x4d));
-                            pp.text(br.center(), Align2::CENTER_CENTER, ctext, font(9.5), FG_BRIGHT());
-                        }
-                        y += 22.0;
-                        if collapsed { continue; }
-                        for (idx, (line, col, message, severity)) in items.iter().enumerate() {
-                            let row = Rect::from_min_size(Pos2::new(problems_body.left() + 6.0, y), Vec2::new(problems_body.width() - 12.0, 21.0));
-                            if row.bottom() >= problems_body.top() && row.top() <= problems_body.bottom() {
-                                let response = Self::hover_response(ui, row.intersect(problems_body), &format!("problem-{path:?}-{idx}"));
-                                Self::paint_hover(ui, &response, row, 2, 0x10);
-                                let color = if *severity == 1 { Color32::from_rgb(0xf1, 0x4c, 0x4c) } else { Color32::from_rgb(0xcc, 0xa7, 0x00) };
-                                pp.text(row.left_center() + Vec2::new(34.0, 0.0), Align2::CENTER_CENTER, if *severity == 1 { icons::ERROR } else { icons::WARNING }.to_string(), font(12.0), color);
-                                let loc = format!("[Ln {}, Col {}]", line + 1, col + 1);
-                                let max_chars = (((row.width() - 165.0) / 6.5).max(16.0)) as usize;
-                                let msg_text = if message.chars().count() > max_chars {
-                                    format!("{}…", message.chars().take(max_chars.saturating_sub(1)).collect::<String>())
-                                } else { message.clone() };
-                                pp.text(row.left_center() + Vec2::new(50.0, 0.0), Align2::LEFT_CENTER, msg_text.clone(), font(11.5), FG());
-                                let msg_w = ui.fonts_mut(|f| f.layout_no_wrap(msg_text, font(11.5), FG()).size().x);
-                                pp.text(Pos2::new((row.left() + 50.0 + msg_w + 8.0).min(row.right() - 88.0), row.center().y), Align2::LEFT_CENTER, loc, font(10.5), FG_DIM());
-                                if response.clicked() { open_problem = Some((path.clone(), *line, *col)); }
-                            }
-                            y += 21.0;
-                        }
-                    }
-                    if let Some(file) = toggle_file {
-                        if self.problems_collapsed.contains(&file) { self.problems_collapsed.remove(&file); }
-                        else { self.problems_collapsed.insert(file); }
-                    }
-                    if let Some((path, line, col)) = open_problem {
-                        self.open_file(path);
-                        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-                            tab.cursor_line = line;
-                            tab.cursor_col = col;
-                        }
-                        self.editor_scroll_target = Some((line as f32 * editor_line_height() - 95.0).max(0.0));
-                    }
-                }
-            } else if self.bottom_tab == 1 {
-                // Output panel: channel selector + clear button + clipped scrollable monospace log
-                let channels = ["All", "Tasks", "Extension Host", "Git", "Language Server"];
-                let sel_ch = self.output_channel % channels.len();
-                let ch_rect = Rect::from_min_size(Pos2::new(rect.right() - 230.0, rect.top() + 7.0), Vec2::new(138.0, 20.0));
-                let ch_resp = Self::hover_response(ui, ch_rect, "output-channel-select");
-                p.rect_filled(ch_rect, CornerRadius::same(3), PANEL_ALT());
-                p.rect_stroke(ch_rect, CornerRadius::same(3), Stroke::new(1.0, INPUT_BORDER()), StrokeKind::Inside);
-                p.text(ch_rect.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, channels[sel_ch], font(10.5), FG());
-                p.text(ch_rect.right_center() + Vec2::new(-10.0, 0.0), Align2::CENTER_CENTER, icons::CHEVRON_DOWN.to_string(), font(10.0), FG_DIM());
-                if ch_resp.clicked() { self.output_channel = (self.output_channel + 1) % channels.len(); }
-                let clear_r = Rect::from_center_size(Pos2::new(rect.right() - 74.0, rect.top() + 17.0), Vec2::splat(20.0));
-                if Self::draw_icon_button_sized(ui, clear_r, icons::CLEAR_ALL, "output-clear-btn", false, 12.0) {
-                    self.output_log.clear();
-                }
-                let filtered: Vec<&String> = self.output_log.iter().filter(|line| {
-                    let l = line.to_lowercase();
-                    match sel_ch {
-                        1 => l.contains("task") || l.contains("cargo") || l.contains("build"),
-                        2 => l.contains("ext") || l.contains("plugin"),
-                        3 => l.contains("git") || l.contains("commit") || l.contains("branch"),
-                        4 => l.contains("lsp") || l.contains("analyzer") || l.contains("diagnostic"),
-                        _ => true,
-                    }
-                }).collect();
-                let op = ui.painter().with_clip_rect(body.intersect(ui.clip_rect()));
-                if filtered.is_empty() {
-                    op.text(body.left_top() + Vec2::new(18.0, 12.0), Align2::LEFT_TOP, format!("No output in \"{}\" channel.", channels[sel_ch]), font(11.5), FG_DIM());
-                } else {
-                    let line_h = 18.0;
-                    let total_h = filtered.len() as f32 * line_h + 12.0;
-                    let max_scroll = (total_h - body.height()).max(0.0);
-                    if ui.input(|i| i.pointer.hover_pos().is_some_and(|pos| body.contains(pos))) {
-                        let d = ui.input(|i| i.smooth_scroll_delta.y);
-                        if d.abs() > 0.0 { self.output_scroll -= d; }
-                    }
-                    self.output_scroll = self.output_scroll.clamp(0.0, max_scroll);
-                    let mut y = body.top() + 6.0 - self.output_scroll;
-                    for (idx, line) in filtered.iter().enumerate() {
-                        if y + line_h >= body.top() && y <= body.bottom() {
-                            op.text(Pos2::new(body.left() + 34.0, y + line_h * 0.5), Align2::RIGHT_CENTER, format!("{}", idx + 1), mono(10.5), FG_DISABLED());
-                            let low = line.to_lowercase();
-                            let col = if low.contains("error") || low.contains("failed") {
-                                Color32::from_rgb(0xf4, 0x87, 0x71)
-                            } else if low.contains("warn") {
-                                Color32::from_rgb(0xcc, 0xa7, 0x00)
-                            } else { FG() };
-                            op.text(Pos2::new(body.left() + 44.0, y + line_h * 0.5), Align2::LEFT_CENTER, line.as_str(), mono(11.5), col);
-                        }
-                        y += line_h;
-                    }
-                }
-            } else if self.bottom_tab == 2 {
-                let dp = ui.painter().with_clip_rect(body.intersect(ui.clip_rect()));
-                if self.output_log.is_empty() {
-                    let msg = if self.debug_active { "Debug session is active. Evaluate expressions below." } else { "Start a debug session to evaluate expressions." };
-                    dp.text(body.left_top() + Vec2::new(18.0, 12.0), Align2::LEFT_TOP, msg, mono(11.5), FG_DIM());
-                } else {
-                    let mut y = body.top() + 8.0;
-                    for line in self.output_log.iter().rev().take(12).rev() {
-                        dp.text(Pos2::new(body.left() + 18.0, y), Align2::LEFT_TOP, line.as_str(), mono(11.5), FG());
-                        y += 18.0;
-                    }
-                }
-            } else {
-                // Live Ports view (VS Code ports contrib)
-                if !self.ports_scanned {
-                    self.scan_listening_ports();
-                }
-                let pp = ui.painter().with_clip_rect(body.intersect(ui.clip_rect()));
-                // Top toolbar: Forward a Port input + button + Refresh
-                let inp_r = Rect::from_min_size(body.left_top() + Vec2::new(14.0, 6.0), Vec2::new(120.0, 24.0));
-                pp.rect_filled(inp_r, CornerRadius::same(4), EDITOR_BG());
-                pp.rect_stroke(inp_r, CornerRadius::same(4), Stroke::new(1.0, INPUT_BORDER()), StrokeKind::Inside);
-                let mut p_in = self.port_input.clone();
-                ui.put(inp_r.shrink2(Vec2::new(5.0, 2.0)), egui::TextEdit::singleline(&mut p_in).frame(Frame::NONE).font(font(11.0)).text_color(FG()).hint_text("Port (e.g. 3000)"));
-                self.port_input = p_in;
-                let add_btn = Rect::from_min_size(Pos2::new(inp_r.right() + 8.0, inp_r.top()), Vec2::new(104.0, 24.0));
-                if Self::text_button(ui, add_btn, "Forward a Port", "ports-forward-btn", true) {
-                    if let Ok(port) = self.port_input.trim().parse::<u16>() {
-                        if !self.manual_ports.contains(&port) {
-                            self.manual_ports.push(port);
-                        }
-                        self.port_input.clear();
-                        self.notify(format!("Forwarded localhost:{port}"));
-                    } else {
-                        self.notify("Enter a valid port number (1-65535)");
-                    }
-                }
-                let ref_btn = Rect::from_min_size(Pos2::new(add_btn.right() + 8.0, inp_r.top()), Vec2::new(72.0, 24.0));
-                if Self::text_button(ui, ref_btn, "Refresh", "ports-refresh-btn", false) {
-                    self.scan_listening_ports();
-                }
-                // Table header
-                let mut y = body.top() + 38.0;
-                pp.text(Pos2::new(body.left() + 18.0, y), Align2::LEFT_CENTER, "Port", bold(11.0), FG_DIM());
-                pp.text(Pos2::new(body.left() + 100.0, y), Align2::LEFT_CENTER, "Forwarded Address", bold(11.0), FG_DIM());
-                pp.text(Pos2::new(body.left() + 300.0, y), Align2::LEFT_CENTER, "Running Process", bold(11.0), FG_DIM());
-                pp.text(Pos2::new(body.left() + 500.0, y), Align2::LEFT_CENTER, "Actions", bold(11.0), FG_DIM());
-                pp.line_segment([Pos2::new(body.left() + 14.0, y + 10.0), Pos2::new(body.right() - 14.0, y + 10.0)], Stroke::new(1.0, BORDER()));
-                y += 22.0;
-                let mut rows: Vec<(u16, String, String, bool)> = self.discovered_ports.iter().map(|(p, a, proc)| (*p, a.clone(), proc.clone(), false)).collect();
-                for &mp in &self.manual_ports {
-                    if !rows.iter().any(|r| r.0 == mp) {
-                        rows.push((mp, format!("http://localhost:{mp}"), "Manual Forward".into(), true));
-                    }
-                }
-                if rows.is_empty() {
-                    pp.text(Pos2::new(body.left() + 18.0, y + 6.0), Align2::LEFT_CENTER, "No listening or forwarded ports detected.", font(11.5), FG_DIM());
-                } else {
-                    let mut remove_port: Option<u16> = None;
-                    for (idx, (port, addr, proc_name, is_manual)) in rows.iter().take(8).enumerate() {
-                        if y > body.bottom() - 14.0 { break; }
-                        let row_r = Rect::from_min_size(Pos2::new(body.left() + 12.0, y - 10.0), Vec2::new(body.width() - 24.0, 22.0));
-                        let r = Self::hover_response(ui, row_r, &format!("port-row-{idx}"));
-                        if r.hovered() { pp.rect_filled(row_r, CornerRadius::same(3), HOVER()); }
-                        pp.circle_filled(Pos2::new(body.left() + 22.0, y), 3.5, Color32::from_rgb(0x4e, 0xc9, 0x70));
-                        pp.text(Pos2::new(body.left() + 32.0, y), Align2::LEFT_CENTER, port.to_string(), mono(11.5), FG());
-                        pp.text(Pos2::new(body.left() + 100.0, y), Align2::LEFT_CENTER, addr, mono(11.0), LINK());
-                        pp.text(Pos2::new(body.left() + 300.0, y), Align2::LEFT_CENTER, proc_name, font(11.0), FG_DIM());
-                        let open_r = Rect::from_min_size(Pos2::new(body.left() + 500.0, y - 9.0), Vec2::new(52.0, 18.0));
-                        if Self::text_button(ui, open_r, "Open", &format!("port-open-{idx}"), false) {
-                            let _ = crate::quiet_command("xdg-open").arg(addr).spawn();
-                            self.notify(format!("Opened {addr}"));
-                        }
-                        let copy_r = Rect::from_min_size(Pos2::new(open_r.right() + 6.0, y - 9.0), Vec2::new(50.0, 18.0));
-                        if Self::text_button(ui, copy_r, "Copy", &format!("port-copy-{idx}"), false) {
-                            ui.ctx().copy_text(addr.clone());
-                            self.notify(format!("Copied {addr}"));
-                        }
-                        if *is_manual {
-                            let stop_r = Rect::from_min_size(Pos2::new(copy_r.right() + 6.0, y - 9.0), Vec2::new(48.0, 18.0));
-                            if Self::text_button(ui, stop_r, "Stop", &format!("port-stop-{idx}"), false) {
-                                remove_port = Some(*port);
-                            }
-                        }
-                        y += 24.0;
-                    }
-                    if let Some(rp) = remove_port {
-                        self.manual_ports.retain(|&p| p != rp);
-                    }
-                }
-            }
-        }
     }
 
     fn scan_listening_ports(&mut self) {
@@ -11291,10 +10915,9 @@ impl VSCodeClone {
         let message = message.into();
         self.notification_history.push(message.clone());
         self.output_log.push(message.clone());
-        self.output_log.truncate(200);
-        self.notification_history.truncate(30);
+        if self.notification_history.len()>30 {self.notification_history.remove(0);}
         self.notifications.push((message, std::time::Instant::now()));
-        self.notifications.truncate(4);
+        if self.notifications.len()>4 {self.notifications.remove(0);}
     }
 
     fn draw_task_picker(&mut self, ui: &mut Ui, root: Rect) {
@@ -11883,7 +11506,7 @@ impl VSCodeClone {
             if forward {
                 (self.marker_nav_index + 1) % diagnostics.len()
             } else {
-                if self.marker_nav_index == 0 { diagnostics.len() - 1 } else { self.marker_nav_index - 1 }
+                if self.marker_nav_index == 0 { diagnostics.len() - 1 } else { (self.marker_nav_index - 1).min(diagnostics.len()-1) }
             }
         } else {
             let cursor = (tab.cursor_line, tab.cursor_col);
@@ -11896,9 +11519,9 @@ impl VSCodeClone {
         self.marker_nav_index = next_idx;
         self.marker_nav_open = true;
         let (target_line, target_col, _, _, _, _) = diagnostics[next_idx];
-        tab.cursor_line = target_line;
-        tab.cursor_col = target_col;
-        self.editor_scroll_target = Some((target_line as f32 * editor_line_height() - 95.0).max(0.0));
+        let address=picker::Address::from_scalar(&tab.content,target_line,target_col);
+        self.goto_address(address);
+        self.editor_focus_request=true;
     }
 
     fn run_settings_sync_push(&mut self) {
@@ -13637,8 +13260,11 @@ impl eframe::App for VSCodeClone {
                 self.menu_keys(ctx);
             } else if !self.command_palette && !self.trust_dialog_open && self.confirm_close.is_none() && self.tab_menu.is_none()
                 && self.editor_context_menu.is_none() && self.breadcrumb_file_menu.is_none()
-                && !self.search_keys(ctx) && !self.chat_keys(ctx) && !self.find_keys(ctx)
+                && !self.panel_keys(ctx) && !self.search_keys(ctx) && !self.chat_keys(ctx) && !self.find_keys(ctx)
                 && !self.menu_keys(ctx) && !self.explorer_keys(ctx) {self.handle_keys(ctx);}
+        }
+        for log in [&mut self.output_log,&mut self.panel.console] {
+            if log.len()>5500 { log.drain(..log.len()-5000); }
         }
         self.poll_terminal();
         self.poll_lsp();
@@ -13674,13 +13300,7 @@ impl eframe::App for VSCodeClone {
                         self.active_tab = self.tabs.len() - 1;
                     }
                 }
-                "outputLog" => {
-                    let channel = event.value.get("channel").and_then(serde_json::Value::as_str).unwrap_or("Extension");
-                    let text = event.value.get("text").and_then(serde_json::Value::as_str).unwrap_or("").trim_end();
-                    if !text.is_empty() {
-                        self.output_log.push(format!("[{channel}] {text}"));
-                    }
-                }
+                "outputLog" => self.output_event(ctx, &event.value),
                 "progressStart" => {
                     if let Some(id) = event.value.get("id").and_then(serde_json::Value::as_u64) {
                         let title = event.value.get("title").and_then(serde_json::Value::as_str).unwrap_or("Extension progress").to_string();
@@ -13698,15 +13318,6 @@ impl eframe::App for VSCodeClone {
                     if let Some(id) = event.value.get("id").and_then(serde_json::Value::as_u64) {
                         self.extension_progress.remove(&id);
                     }
-                }
-                "output" => {
-                    let name = event.value.get("name").and_then(serde_json::Value::as_str).unwrap_or("Extension");
-                    let message = event.value.get("message").and_then(serde_json::Value::as_str).unwrap_or_default();
-                    self.output_log.push(format!("[{name}] {message}"));
-                }
-                "outputChannelShow" => {
-                    self.panel_visible = true;
-                    self.bottom_tab = 1;
                 }
                 "terminal" => {
                     self.panel_visible = true;

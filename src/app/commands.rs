@@ -438,7 +438,7 @@ impl VSCodeClone {
             "git-clone" => self.show_clone(),
             "customize-layout" => self.toggle_layout_picker(ui.ctx()),
             "sidebar" => self.sidebar_visible = !self.sidebar_visible,
-            "panel" => self.panel_visible = !self.panel_visible,
+            "panel" => self.toggle_panel(ui.ctx()),
             "chat" => self.chat_visible = !self.chat_visible,
             "close" => {
                 let ix = self.active_tab;
@@ -685,9 +685,8 @@ impl VSCodeClone {
                 self.active_tab = self.tabs.len() - 1;
             }
             "show-logs" => {
-                self.panel_visible = true;
-                self.bottom_tab = 1;
-                self.notify("Opened Output / Developer Logs panel");
+                self.focus_panel(ui.ctx(),1);
+                self.show_all_output();
             }
             "bookmark-toggle" => self.toggle_bookmark_at_cursor(),
             "bookmark-next" => self.jump_next_bookmark(),
@@ -721,7 +720,7 @@ impl VSCodeClone {
             "terminal-split" => {
                 self.panel_visible = true;
                 self.bottom_tab = 3;
-                self.terminal_split = !self.terminal_split;
+                self.split_terminal();
             }
             "toggle-statusbar" => {
                 let enabled = !self.custom_setting("workbench.statusBar.visible", true);

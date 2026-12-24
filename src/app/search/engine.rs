@@ -90,7 +90,7 @@ impl Drop for Job {
 }
 
 // Commas inside a brace expression or character class are part of the glob.
-pub(super) fn split_patterns(text: &str) -> Vec<String> {
+pub(in crate::app) fn split_patterns(text: &str) -> Vec<String> {
     let mut patterns = Vec::new();
     let mut depth = 0usize;
     let mut from = 0;
@@ -110,7 +110,7 @@ pub(super) fn split_patterns(text: &str) -> Vec<String> {
     patterns
 }
 
-fn globs(patterns: Vec<String>) -> Result<GlobSet, String> {
+pub(in crate::app) fn globs(patterns: Vec<String>) -> Result<GlobSet, String> {
     let mut set = GlobSetBuilder::new();
     for raw in patterns {
         let raw = raw.replace('\\', "/");

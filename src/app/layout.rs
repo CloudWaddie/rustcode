@@ -167,6 +167,8 @@ impl LayoutSizes<'_> {
         let usable = (total - activity_width).max(0.0);
         let min_editor = if split_columns {
             2.0 * 170.0
+        } else if panel > 0.5 && alignment == "center" {
+            296.0
         } else {
             MIN_EDITOR
         };
@@ -585,6 +587,13 @@ mod tests {
         let narrow = defaults().arrange(window(800.));
         assert_eq!(narrow.editor.width(), 216.);
         assert_eq!(narrow.sidebar.unwrap().width(), 232.);
+        let with_panel = LayoutSizes {
+            panel: 292.,
+            ..defaults()
+        }
+        .arrange(window(800.));
+        assert_eq!(with_panel.panel.unwrap().width(), 296.);
+        assert_eq!(with_panel.editor.left(), 222.);
         let right = LayoutSizes {
             primary_right: true,
             ..defaults()

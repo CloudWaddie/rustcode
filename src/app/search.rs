@@ -5,6 +5,7 @@ use matching::Query;
 use replace::{Target, Transaction};
 use std::time::{Duration, Instant};
 mod engine;
+pub(super) use engine::{globs, split_patterns};
 mod replace;
 mod view;
 
@@ -686,7 +687,4 @@ impl VSCodeClone {
         self.search = state;
         true
     }
-}
-pub(super) fn split_patterns(raw: &str) -> Vec<String> {
-    engine::split_patterns(raw)
 }

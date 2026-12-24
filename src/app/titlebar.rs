@@ -312,7 +312,7 @@ impl VSCodeClone {
                 match action {
                     0 => self.toggle_layout_picker(ui.ctx()),
                     1 => self.sidebar_visible = !self.sidebar_visible,
-                    2 => self.panel_visible = !self.panel_visible,
+                    2 => self.toggle_panel(ui.ctx()),
                     _ => self.chat_visible = !self.chat_visible,
                 }
             }

@@ -86,7 +86,8 @@ pub(super) const COMMANDS: &[(&str, &str, &str)] = &[
     ("File: Save All", "save-all", "Ctrl+K S"),
     ("File: Save As...", "save-as", "Ctrl+Shift+S"),
     ("Find", "find", "Ctrl+F"),
-    ("Fold All", "fold-all", ""),
+    ("Fold", "fold", "Ctrl+Shift+["),
+    ("Fold All", "fold-all", "Ctrl+K Ctrl+0"),
     ("Format Document", "format-document", "Ctrl+Shift+I"),
     ("Git: Abort Rebase", "git-rebase-abort", ""),
     ("Git: Checkout to...", "git-checkout", ""),
@@ -235,7 +236,8 @@ pub(super) const COMMANDS: &[(&str, &str, &str)] = &[
     ("Testing: Focus on Test Explorer View", "testing-view", ""),
     ("Testing: Run All Tests", "testing-run-all", ""),
     ("Toggle Line Comment", "toggle-comment", "Ctrl+/"),
-    ("Unfold All", "unfold-all", ""),
+    ("Unfold", "unfold", "Ctrl+Shift+]"),
+    ("Unfold All", "unfold-all", "Ctrl+K Ctrl+J"),
     ("View: Close All Editors", "close-all", ""),
     ("View: Close Editors to the Right", "close-right", ""),
     ("View: Close Other Editors", "close-others", ""),
@@ -771,10 +773,7 @@ impl VSCodeClone {
                     self.open_file(path);
                 }
             }
-            "word-wrap" => {
-                self.word_wrap = !self.word_wrap;
-                self.save_user_settings();
-            }
+            "word-wrap" => self.toggle_word_wrap(),
             "minimap" => {
                 self.minimap_enabled = !self.minimap_enabled;
                 self.save_user_settings();
@@ -790,6 +789,8 @@ impl VSCodeClone {
                 self.sidebar_visible = true;
                 self.function_breakpoint_input_open = true;
             }
+            "fold" => self.fold_at_cursor(true),
+            "unfold" => self.fold_at_cursor(false),
             "fold-all" => self.fold_all_regions(),
             "unfold-all" => self.unfold_all_regions(),
             "toggle-zen" => self.toggle_zen_mode(),

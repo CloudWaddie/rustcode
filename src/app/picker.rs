@@ -392,7 +392,7 @@ impl VSCodeClone {
                                 ranges
                                     .iter()
                                     .find(|(i, _)| i == start)
-                                    .map(|(_, end)| *end + 1)
+                                    .map(|(_, end)| *end)
                             })
                             .or_else(|| fold_region_end(&lines, *start))
                             .is_none_or(|end| end <= line)

@@ -108,26 +108,14 @@ impl Find {
         p: &egui::Painter,
         view: u64,
         line: usize,
-        text: &str,
-        x: f32,
+        columns: std::ops::Range<usize>,
         y: f32,
-        cell: f32,
-        size: usize,
+        at: impl Fn(usize) -> f32,
     ) {
         if !self.belongs_to(view) {
             return;
         }
         let first = self.hits.partition_point(|hit| hit.end.0 < line);
-        let mut last = 0;
-        let mut visual = 0;
-        let mut chars = text.chars();
-        let mut column = |target: usize| {
-            for c in chars.by_ref().take(target.saturating_sub(last)) {
-                visual += if c == '\t' { size - visual % size } else { 1 };
-            }
-            last = target;
-            visual
-        };
         for (i, hit) in self
             .hits
             .iter()
@@ -135,19 +123,24 @@ impl Find {
             .skip(first)
             .take_while(|(_, h)| h.start.0 <= line)
         {
-            let a = column(if hit.start.0 == line { hit.start.1 } else { 0 });
-            let b = column(if hit.end.0 == line {
+            let start = if hit.start.0 == line { hit.start.1 } else { 0 };
+            let end = if hit.end.0 == line {
                 hit.end.1
             } else {
-                text.chars().count()
-            });
+                columns.end
+            };
+            if start > columns.end
+                || end < columns.start
+                || (start != end && (start == columns.end || end == columns.start))
+            {
+                continue;
+            }
+            let a = at(start.max(columns.start));
+            let b = at(end.min(columns.end));
             let active = i == self.current && !self.show_unknown;
             let area = Rect::from_min_size(
-                Pos2::new(x + a as f32 * cell, y - editor_line_height() / 2.),
-                Vec2::new(
-                    (b.saturating_sub(a) as f32 * cell).max(2.),
-                    editor_line_height(),
-                ),
+                Pos2::new(a, y - editor_line_height() / 2.),
+                Vec2::new((b - a).max(2.), editor_line_height()),
             );
             let color = if EDITOR_BG().r() > 128 {
                 Color32::from_rgba_unmultiplied(255, 190, 51, 100)

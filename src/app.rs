@@ -8,6 +8,7 @@ mod matching;
 mod find;
 mod syntax;
 mod typing;
+mod viewport;
 use syntax::highlight_job;
 mod history;
 mod search;
@@ -700,13 +701,6 @@ fn keybinding_when_matches(expression: &str, editor: bool, terminal: bool, quick
     })
 }
 
-fn fold_target_line(lines: &[&str], cursor: usize, folded: &HashSet<usize>) -> Option<usize> {
-    if fold_region_end(lines, cursor).is_some() { return Some(cursor); }
-    folded.iter().copied().filter(|start| {
-        fold_region_end(lines, *start).is_some_and(|end| cursor > *start && cursor < end)
-    }).max()
-}
-
 fn indentation_width(line: &str) -> usize {
     line.chars().take_while(|ch| ch.is_whitespace() && *ch != '\n').map(|ch| if ch == '\t' { 4 } else { 1 }).sum()
 }
@@ -714,11 +708,14 @@ fn indentation_width(line: &str) -> usize {
 fn fold_region_end(lines: &[&str], start: usize) -> Option<usize> {
     let start_text = lines.get(start)?.trim_end();
     if start_text.is_empty() { return None; }
-    if let Some(level) = start_text.chars().take_while(|ch| *ch == '#').count().checked_sub(1).filter(|_| start_text.starts_with('#')) {
+    let heading = |s:&str| {
+        let level=s.bytes().take_while(|b|*b==b'#').count();
+        (level>0 && level<=6 && s[level..].starts_with([' ', '\t'])).then_some(level)
+    };
+    if let Some(level) = heading(start_text) {
         for index in start + 1..lines.len() {
             let trimmed = lines[index].trim_start();
-            let next_level = trimmed.chars().take_while(|ch| *ch == '#').count();
-            if next_level > 0 && next_level <= level + 1 {
+            if heading(trimmed).is_some_and(|next|next<=level) {
                 return (index > start + 1).then_some(index);
             }
         }
@@ -736,16 +733,6 @@ fn fold_region_end(lines: &[&str], start: usize) -> Option<usize> {
         saw_content = true;
     }
     if saw_content && lines.len() > start + 1 { Some(lines.len()) } else { None }
-}
-
-fn folded_hidden_lines(lines: &[&str], folded: &HashSet<usize>) -> HashSet<usize> {
-    let mut hidden = HashSet::new();
-    for start in folded {
-        if let Some(end) = fold_region_end(lines, *start) {
-            for line in start + 1..end { hidden.insert(line); }
-        }
-    }
-    hidden
 }
 
 fn line_utf16_col_at_char(text: &str, target: usize) -> (usize, usize) {
@@ -818,55 +805,6 @@ fn folded_hidden_lines_with_ranges(lines: &[&str], folded: &HashSet<usize>, lsp_
         }
     }
     hidden
-}
-
-fn visual_line_index(line: usize, hidden: &HashSet<usize>) -> Option<usize> {
-    if hidden.contains(&line) { return None; }
-    Some(line.saturating_sub(hidden.iter().filter(|hidden_line| **hidden_line < line).count()))
-}
-
-fn apply_folding_to_layout(job: &mut egui::text::LayoutJob, text: &str, lines: &[&str], folded: &HashSet<usize>, lsp_ranges: &[(usize, usize)]) {
-    if folded.is_empty() { return; }
-    let hidden_lines = folded_hidden_lines_with_ranges(lines, folded, lsp_ranges);
-    if hidden_lines.is_empty() { return; }
-    let mut byte = 0usize;
-    let mut hidden_ranges = Vec::new();
-    for (index, line) in text.split_inclusive('\n').enumerate() {
-        let end = byte + line.len();
-        if hidden_lines.contains(&index) { hidden_ranges.push((byte, end)); }
-        byte = end;
-    }
-    if byte < text.len() && hidden_lines.contains(&lines.len().saturating_sub(1)) {
-        hidden_ranges.push((byte, text.len()));
-    }
-    if hidden_ranges.is_empty() { return; }
-    let mut points = Vec::new();
-    for section in &job.sections {
-        points.push(section.byte_range.start.0);
-        points.push(section.byte_range.end.0);
-        for (start, end) in &hidden_ranges {
-            if *start > section.byte_range.start.0 && *start < section.byte_range.end.0 { points.push(*start); }
-            if *end > section.byte_range.start.0 && *end < section.byte_range.end.0 { points.push(*end); }
-        }
-    }
-    points.sort_unstable();
-    points.dedup();
-    let mut sections = Vec::new();
-    for pair in points.windows(2) {
-        let (start, end) = (pair[0], pair[1]);
-        if start >= end { continue; }
-        let Some(original) = job.sections.iter().find(|section| start >= section.byte_range.start.0 && end <= section.byte_range.end.0).cloned() else { continue; };
-        let hidden = hidden_ranges.iter().any(|(hidden_start, hidden_end)| start >= *hidden_start && end <= *hidden_end);
-        let mut section = original;
-        section.byte_range = egui::text::ByteIndex(start)..egui::text::ByteIndex(end);
-        if hidden {
-            section.format.font_id.size = 0.0;
-            section.format.line_height = Some(0.0);
-            section.format.color = Color32::TRANSPARENT;
-        }
-        sections.push(section);
-    }
-    if !sections.is_empty() { job.sections = sections; }
 }
 
 fn overlay_alpha(base: u8, t: f32) -> Color32 {
@@ -1229,6 +1167,7 @@ struct EditorTab {
     syntax: syntax::Cache,
     pairs: typing::Pairs,
     viewport_height: f32,
+    viewport: viewport::State,
     crlf: bool,
     encoding: FileEncoding,
     modified_time: Option<std::time::SystemTime>,
@@ -1268,6 +1207,7 @@ impl EditorTab {
             syntax: syntax::Cache::default(),
             pairs: typing::Pairs::default(),
             viewport_height: 0.,
+            viewport: viewport::State::default(),
             crlf: false,
             encoding: FileEncoding::Utf8,
             modified_time: None,
@@ -1322,6 +1262,7 @@ impl EditorTab {
             syntax: syntax::Cache::default(),
             pairs: typing::Pairs::default(),
             viewport_height: 0.,
+            viewport: viewport::State::default(),
             crlf,
             encoding,
             modified_time: fs::metadata(&path).and_then(|metadata| metadata.modified()).ok(),
@@ -1361,6 +1302,7 @@ impl EditorTab {
             syntax: syntax::Cache::default(),
             pairs: typing::Pairs::default(),
             viewport_height: 0.,
+            viewport: viewport::State::default(),
             crlf: false,
             encoding: FileEncoding::Utf8,
             modified_time: None,
@@ -1400,6 +1342,7 @@ impl EditorTab {
             syntax: syntax::Cache::default(),
             pairs: typing::Pairs::default(),
             viewport_height: 0.,
+            viewport: viewport::State::default(),
             crlf: false,
             encoding: FileEncoding::Utf8,
             modified_time: None,
@@ -1439,6 +1382,7 @@ impl EditorTab {
             syntax: syntax::Cache::default(),
             pairs: typing::Pairs::default(),
             viewport_height: 0.,
+            viewport: viewport::State::default(),
             crlf: false,
             encoding: FileEncoding::Utf8,
             modified_time: None,
@@ -1524,6 +1468,14 @@ fn byte_index_at(text: &str, line: usize, col: usize) -> usize {
         byte += part.len() + 1;
     }
     text.len()
+}
+
+fn scalar_at_utf16_col(line:&str,units:usize) -> usize {
+    let mut consumed=0;
+    line.chars().take_while(|ch|{
+        consumed+=ch.len_utf16();
+        consumed<=units
+    }).count()
 }
 
 fn byte_index_at_utf16(text: &str, line: usize, character: usize) -> usize {
@@ -4803,16 +4755,16 @@ impl VSCodeClone {
                     if modifiers.ctrl && modifiers.shift && *key == Key::K { delete_line = true; }
                     if modifiers.ctrl && !modifiers.shift && *key == Key::Enter && self.editor_focused && !self.completion_open && !self.command_palette { insert_line_below = true; }
                     if modifiers.ctrl && modifiers.shift && *key == Key::Enter && self.editor_focused && !self.completion_open && !self.command_palette { insert_line_above = true; }
-                    if modifiers.ctrl && modifiers.shift && *key == Key::CloseBracket { unfold_region = true; }
+                    if modifiers.ctrl && modifiers.shift && matches!(*key,Key::CloseBracket|Key::CloseCurlyBracket) { unfold_region = true; }
                     else if modifiers.ctrl && !modifiers.shift && *key == Key::CloseBracket { indent_line = true; }
-                    if modifiers.ctrl && modifiers.shift && *key == Key::OpenBracket { fold_region = true; }
+                    if modifiers.ctrl && modifiers.shift && matches!(*key,Key::OpenBracket|Key::OpenCurlyBracket) { fold_region = true; }
                     else if modifiers.ctrl && !modifiers.shift && *key == Key::OpenBracket { outdent_line = true; }
                     if modifiers.ctrl && modifiers.alt && *key == Key::ArrowDown { add_cursor_direction = 1; }
                     else if modifiers.ctrl && modifiers.alt && *key == Key::ArrowUp { add_cursor_direction = -1; }
                     else if modifiers.alt && modifiers.shift && *key == Key::ArrowDown { copy_line = Some(1); }
                     else if modifiers.alt && modifiers.shift && *key == Key::ArrowUp { copy_line = Some(-1); }
                     if modifiers.alt && modifiers.shift && *key == Key::A { block_comment = true; }
-                    if modifiers.alt && !modifiers.shift && *key == Key::Z { toggle_word_wrap = true; }
+                    if modifiers.alt && !modifiers.ctrl && !modifiers.shift && *key == Key::Z { toggle_word_wrap = true; }
                     if modifiers.alt && !modifiers.shift && *key == Key::ArrowLeft { navigate_history = -1; }
                     if modifiers.alt && !modifiers.shift && *key == Key::ArrowRight { navigate_history = 1; }
                     if modifiers.alt && modifiers.shift && *key == Key::ArrowRight { expand_selection = true; }
@@ -5042,15 +4994,7 @@ impl VSCodeClone {
         if go_definition { self.go_to_definition(); }
         if go_implementation { self.go_to_implementation(); }
         if peek_definition { self.peek_definition_at_cursor(); }
-        if fold_region || unfold_region {
-            if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-                let lines: Vec<&str> = tab.content.lines().collect();
-                if let Some(target) = fold_target_line(&lines, tab.cursor_line, &tab.folded_lines) {
-                    if fold_region && fold_region_end(&lines, target).is_some() { tab.folded_lines.insert(target); }
-                    if unfold_region { tab.folded_lines.remove(&target); }
-                }
-            }
-        }
+        if fold_region || unfold_region {self.fold_at_cursor(fold_region);}
         if format_document { self.format_active_document(); }
         if find_references { self.find_references(); }
         if rename_symbol { self.open_symbol_rename(); }
@@ -5153,7 +5097,10 @@ impl VSCodeClone {
             self.jump_to_find_match(find_direction);
         }
         if navigate_history != 0 { self.navigate_history(navigate_history); }
-        if toggle_word_wrap { self.word_wrap = !self.word_wrap; self.save_user_settings(); }
+        if toggle_word_wrap {
+            ctx.input_mut(|i|i.events.retain(|e|!matches!(e,egui::Event::Text(t) if t.eq_ignore_ascii_case("z"))));
+            self.toggle_word_wrap();
+        }
         if split_editor { self.split_active_editor(); }
         if jump_bracket { self.go_to_bracket(); }
         if fullscreen {
@@ -8637,6 +8584,7 @@ impl VSCodeClone {
         p.rect_filled(rect, CornerRadius::ZERO, EDITOR_BG());
         let focused_group=self.groups_swapped as usize==self.focused_editor_group;
         if focused_group && self.find.visible {self.prepare_find();}
+        if let Some(tab)=self.tabs.get(self.active_tab) {self.editor_scroll=tab.viewport.offset.y;}
         let mut rect=rect;
         if focused_group && self.find.visible && rect.height()>145. {
             // Leave room for the find widget above the first line.
@@ -8645,7 +8593,6 @@ impl VSCodeClone {
         let chrome=self.editor_layout(rect);
         let text_rect=chrome.text;
         let gutter_w=text_rect.left()-rect.left();
-        let text_left=text_rect.left();
         let text_right=text_rect.right();
         if ui.input(|i| i.modifiers.alt && !i.modifiers.ctrl && i.pointer.primary_clicked()) {
             if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
@@ -8661,28 +8608,57 @@ impl VSCodeClone {
         }
 
         let line_count = self.tabs.get(self.active_tab).map(|t| editor_line_count(&t.content)).unwrap_or(1);
-        let cursor_line = self.tabs.get(self.active_tab).map(|t| t.cursor_line).unwrap_or(0);
-        let cursor_col = self.tabs.get(self.active_tab).map(|t| t.cursor_col).unwrap_or(0);
         let overlay_folding_enabled = self.custom_setting("editor.folding", true);
         let active_lsp_folds = self.tabs.get(self.active_tab)
             .and_then(|tab| tab.path.as_ref())
             .and_then(|path| self.lsp_folding_ranges.get(path))
             .cloned()
             .unwrap_or_default();
-        let (overlay_folds, cursor_visual_line) = self.tabs.get(self.active_tab).map(|tab| {
-            let lines: Vec<&str> = tab.content.lines().collect();
-            let hidden = if overlay_folding_enabled { folded_hidden_lines_with_ranges(&lines, &tab.folded_lines, &active_lsp_folds) } else { HashSet::new() };
-            let visual_cursor = tab.cursor_line.saturating_sub(hidden.iter().filter(|line| **line < tab.cursor_line).count());
-            (tab.folded_lines.clone(), visual_cursor)
-        }).unwrap_or_default();
-        if cursor_line < line_count {
+        let Some(tab)=self.tabs.get(self.active_tab) else {return;};
+        let overlay_folds=tab.folded_lines.clone();
+        let bracket_pair_colorization = self.custom_setting("editor.bracketPairColorization.enabled", true);
+        let extension=Self::syntax_extension_for(tab);
+        let cache=tab.syntax.clone();
+        let code=cache.get(&tab.content,&extension,bracket_pair_colorization);
+        let options=self.viewport_options(ui,tab,text_rect,&active_lsp_folds);
+        let semantic_highlighting=self.custom_setting("editor.semanticHighlighting.enabled",true);
+        let tokens=tab.path.as_ref().filter(|path|semantic_highlighting &&
+            self.lsp_versions.get(*path).is_some_and(|(_,hash)|self.lsp_semantic_requested.get(*path)==Some(hash)))
+            .and_then(|path|self.lsp_semantic_tokens.get(path)).map_or(&[][..],Vec::as_slice);
+        let rows=viewport::Rows::new(options.layout(ui,&code,tokens),&options.hidden);
+        let hidden_editor_lines=&options.hidden;
+        let visible_editor_lines=&rows.lines;
+        let tab=&mut self.tabs[self.active_tab];
+        if options.hidden.contains(&tab.cursor_line) {
+            // A fold was toggled with the mouse or the Fold All command.
+            let index=rows.first.get(tab.cursor_line).copied().unwrap_or(1).saturating_sub(1);
+            tab.cursor_line=rows.lines.get(index).copied().unwrap_or(0);
+            tab.cursor_col=rows.columns(index).end;
+            tab.restore_position=true;
+            tab.selection_request=None;
+        }
+        let (cursor_line,cursor_col)=(tab.cursor_line,tab.cursor_col);
+        tab.viewport.first=rows.first.clone();
+        tab.viewport.lines=rows.lines.clone();
+        let (cursor_visual_line,cursor_x)=rows.cursor(cursor_line,cursor_col);
+        if (tab.restore_position || tab.selection_request.is_some()) && cursor_visual_line!=cursor_line && self.editor_scroll_target.is_some() {
+            self.editor_scroll_target=Some(cursor_visual_line.saturating_sub(6) as f32*editor_line_height());
+        }
+        let content_size=rows.content_size(text_rect,&options);
+        let tab=&mut self.tabs[self.active_tab];
+        if tab.restore_position || tab.selection_request.is_some() {tab.viewport.seeking=true;}
+        tab.viewport.scroll(content_size,text_rect,(cursor_line,cursor_col),cursor_visual_line,cursor_x,options.cell);
+        let text_left=text_rect.left()-tab.viewport.offset.x;
+        self.editor_scroll=tab.viewport.offset.y;
+        if let Some(first)=rows.first(cursor_line) {
             let hl_mode = self.str_setting("editor.renderLineHighlight", "line");
-            let y = rect.top() + cursor_visual_line as f32 * editor_line_height() - self.editor_scroll;
+            let y = rect.top() + first as f32 * editor_line_height() - self.editor_scroll;
+            let h = rows.count(cursor_line) as f32 * editor_line_height();
             if hl_mode == "line" || hl_mode == "all" {
-                p.rect_filled(Rect::from_min_size(Pos2::new(text_left, y), Vec2::new(text_right - text_left, editor_line_height())), CornerRadius::ZERO, LINE_HIGHLIGHT());
+                p.rect_filled(Rect::from_min_size(Pos2::new(text_rect.left(), y), Vec2::new(text_rect.width(),h)), 0, LINE_HIGHLIGHT());
             }
             if hl_mode == "gutter" || hl_mode == "all" {
-                p.rect_filled(Rect::from_min_size(Pos2::new(rect.left(), y), Vec2::new((text_left - rect.left()).max(0.0), editor_line_height())), CornerRadius::ZERO, LINE_HIGHLIGHT());
+                p.rect_filled(Rect::from_min_size(Pos2::new(chrome.gutter.left(), y),Vec2::new(chrome.gutter.width(),h)),0,LINE_HIGHLIGHT());
             }
         }
         // Inline Git Merge Conflict decorations & Accept Current / Incoming / Both actions
@@ -8821,13 +8797,9 @@ impl VSCodeClone {
         let line_scroll_remainder = self.editor_scroll - first_line as f32 * editor_line_height();
         let indent_char_w = ui.fonts_mut(|f| f.glyph_width(&editor_mono(), 'm'));
         let editor_lines: Vec<&str> = self.tabs.get(self.active_tab).map(|tab| tab.content.lines().collect()).unwrap_or_default();
-        let bracket_pair_colorization = self.custom_setting("editor.bracketPairColorization.enabled", true);
-        let code = self.tabs.get(self.active_tab).map(|tab| tab.syntax.get(&tab.content,&Self::syntax_extension_for(tab),bracket_pair_colorization));
         let bracket_match = if self.custom_setting("editor.matchBrackets", true) {
-            code.as_ref().and_then(|doc|doc.matching_bracket(cursor_line,cursor_col))
+            code.matching_bracket(cursor_line,cursor_col)
         } else {None};
-        let hidden_editor_lines = if overlay_folding_enabled { folded_hidden_lines(&editor_lines, &overlay_folds) } else { HashSet::new() };
-        let visible_editor_lines: Vec<usize> = (0..line_count).filter(|line| !hidden_editor_lines.contains(line)).collect();
         let cursor_word = self.tabs.get(self.active_tab).map(|tab| word_at(&tab.content, tab.cursor_line, tab.cursor_col)).unwrap_or_default();
         let selection_highlight = if self.custom_setting("editor.selectionHighlight", true) { self.selected_editor_text().filter(|text| !text.contains('\n') && !text.trim().is_empty()) } else { None };
         let view_id=self.tabs.get(self.active_tab).map_or(0,|t|t.view_id);
@@ -8841,7 +8813,7 @@ impl VSCodeClone {
             ui.input(|i| i.pointer.interact_pos()).and_then(|pos| {
                 if !text_rect.contains(pos) { return None; }
                 let line = ((pos.y - rect.top() + self.editor_scroll) / editor_line_height()).floor().max(0.0) as usize;
-                let col = ((pos.x - text_rect.left()) / indent_char_w).floor().max(0.0) as usize;
+                let col=rows.column_at(line,pos.x-text_left);
                 visible_editor_lines.get(line).and_then(|logical| editor_lines.get(*logical)).and_then(|text| {
                     url_spans(text).into_iter().find(|(start, end, _)| col >= *start && col < *end).map(|(_, _, url)| url)
                 })
@@ -8857,8 +8829,12 @@ impl VSCodeClone {
             let Some(line) = visible_editor_lines.get(visual_index).copied() else { break; };
             let y = rect.top() + visual_line as f32 * editor_line_height() - line_scroll_remainder + editor_line_height() * 0.5;
             let active = line == cursor_line;
+            let continuation=rows.first(line)!=Some(visual_index);
+            let row_cols=rows.columns(visual_index);
+            let at_col=|col:usize|text_left+rows.x(visual_index,col);
+            let text_p=p.with_clip_rect(text_rect.intersect(p.clip_rect()));
             // Inline Completions (Ghost Text) on active cursor line
-            if active && !self.completion_open && self.custom_setting("editor.inlineSuggest.enabled", true) {
+            if active && visual_index==cursor_visual_line && focused_group && self.editor_focused && !self.completion_open && self.custom_setting("editor.inlineSuggest.enabled", true) {
                 if let Some(line_str) = editor_lines.get(line) {
                     let line_chars = line_str.chars().count();
                     if cursor_col == line_chars && line_str.trim().len() >= 5 {
@@ -8880,8 +8856,8 @@ impl VSCodeClone {
                     }
                     if let Some((gl, gc, ghost)) = self.ghost_text.clone() {
                         if gl == line && gc == cursor_col && !ghost.is_empty() {
-                            let gx = text_rect.left() + cursor_col as f32 * indent_char_w;
-                            p.text(Pos2::new(gx, y), Align2::LEFT_CENTER, &ghost, editor_mono(), Color32::from_rgba_unmultiplied(0x9a, 0x9c, 0xa0, 128));
+                            let gx=at_col(cursor_col);
+                            text_p.text(Pos2::new(gx, y), Align2::LEFT_CENTER, &ghost, editor_mono(), Color32::from_rgba_unmultiplied(0x9a, 0x9c, 0xa0, 128));
                             let accept_full = ui.input(|i| i.key_pressed(Key::Tab) && !i.modifiers.shift && !i.modifiers.ctrl);
                             let accept_word = ui.input(|i| i.key_pressed(Key::ArrowRight) && i.modifiers.ctrl);
                             let dismiss = ui.input(|i| i.key_pressed(Key::Escape));
@@ -8912,8 +8888,8 @@ impl VSCodeClone {
                     let suspicious = matches!(ch,
                         '\u{00A0}' | '\u{1680}' | '\u{2000}'..='\u{200F}' | '\u{2028}'..='\u{202F}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}' | '\u{3000}'
                     );
-                    if suspicious {
-                        let ux = text_rect.left() + col_idx as f32 * indent_char_w;
+                    if suspicious && row_cols.contains(&col_idx) {
+                        let ux=at_col(col_idx);
                         let ur = Rect::from_min_size(Pos2::new(ux, y - editor_line_height() * 0.5 + 1.0), Vec2::new(indent_char_w.max(6.0), editor_line_height() - 2.0));
                         p.rect_filled(ur, CornerRadius::same(1), Color32::from_rgba_unmultiplied(0xd7, 0xba, 0x7d, 42));
                         p.rect_stroke(ur, CornerRadius::same(1), Stroke::new(1.0, Color32::from_rgb(0xd7, 0xba, 0x7d)), StrokeKind::Inside);
@@ -8936,7 +8912,8 @@ impl VSCodeClone {
                     }
                 }
             }
-            let gutter_hit = Rect::from_min_size(Pos2::new(rect.left(), y - editor_line_height() * 0.5), Vec2::new(24.0, editor_line_height()));
+            if !continuation {
+            let gutter_hit = Rect::from_min_size(Pos2::new(chrome.gutter.left(), y - editor_line_height() * 0.5), Vec2::new(24.0, editor_line_height()));
             let gutter_response = ui.interact(gutter_hit, ui.scope_id().with(("breakpoint", line)), Sense::click());
             if gutter_response.clicked() && active_file.is_some() { toggle_breakpoint = Some(line + 1); }
             if gutter_response.secondary_clicked() {
@@ -8989,6 +8966,7 @@ impl VSCodeClone {
                 p.rect_filled(Rect::from_min_size(Pos2::new(rect.left() + 24.0, y - editor_line_height() * 0.5), Vec2::new(rect.width() - 24.0, editor_line_height())), CornerRadius::ZERO, Color32::from_rgba_unmultiplied(0xd7, 0xba, 0x55, 24));
                 p.text(Pos2::new(rect.left() + 32.0, y), Align2::CENTER_CENTER, icons::DEBUG_STACKFRAME_ACTIVE.to_string(), font(10.5), Color32::from_rgb(0xd7, 0xba, 0x55));
             }
+            }
             if self.custom_setting("editor.guides.indentation", true) {
                 let indent_cols = |index: usize| -> Option<usize> {
                     let text = editor_lines.get(index)?;
@@ -9019,7 +8997,7 @@ impl VSCodeClone {
                 }
             }
             let ln_mode = self.str_setting("editor.lineNumbers", if self.line_numbers_enabled { "on" } else { "off" });
-            if ln_mode != "off" {
+            if ln_mode != "off" && !continuation {
                 let display_num = if ln_mode == "relative" && line != cursor_line {
                     line.abs_diff(cursor_line)
                 } else {
@@ -9030,7 +9008,7 @@ impl VSCodeClone {
             if active {
                 let cursor_style = self.str_setting("editor.cursorStyle", "line");
                 if cursor_style == "block" || cursor_style == "underline" {
-                    let cx = text_rect.left() + (cursor_col as f32) * indent_char_w;
+                    let cx=at_col(cursor_col);
                     let cy_top = y - editor_line_height() * 0.5;
                     if cursor_style == "block" {
                         p.rect_filled(Rect::from_min_size(Pos2::new(cx, cy_top), Vec2::new(indent_char_w.max(7.0), editor_line_height())), CornerRadius::ZERO, Color32::from_rgba_unmultiplied(0xae, 0xaf, 0xad, 110));
@@ -9045,7 +9023,7 @@ impl VSCodeClone {
                 for part in rulers_str.split(',') {
                     if let Ok(col) = part.trim().parse::<usize>() {
                         if col > 0 {
-                            let rx = text_rect.left() + (col as f32) * indent_char_w;
+                            let rx = text_left + (col as f32) * indent_char_w;
                             if rx > text_rect.left() && rx < rect.right() {
                                 p.line_segment([Pos2::new(rx, y - editor_line_height() * 0.5), Pos2::new(rx, y + editor_line_height() * 0.5)], Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 18)));
                             }
@@ -9053,11 +9031,11 @@ impl VSCodeClone {
                     }
                 }
             }
-            if overlay_folding_enabled {
+            if overlay_folding_enabled && !continuation {
                 if let Some(end) = folding_region_end(&editor_lines, line, &active_lsp_folds) {
                     let folded = overlay_folds.contains(&line);
-                    let row_hovered = ui.input(|input| input.pointer.hover_pos()).is_some_and(|pos| pos.y >= y - editor_line_height() * 0.5 && pos.y < y + editor_line_height() * 0.5 && pos.x >= rect.left() && pos.x < text_left);
-                    let fold_rect = Rect::from_center_size(Pos2::new(rect.left() + 57.0, y), Vec2::new(13.0, editor_line_height()));
+                    let row_hovered = ui.input(|input| input.pointer.hover_pos()).is_some_and(|pos| pos.y >= y - editor_line_height() * 0.5 && pos.y < y + editor_line_height() * 0.5 && pos.x >= chrome.gutter.left() && pos.x < text_rect.left());
+                    let fold_rect = Rect::from_center_size(Pos2::new(chrome.gutter.right()-11.0, y), Vec2::new(13.0, editor_line_height()));
                     let fold_response = ui.interact(fold_rect, ui.scope_id().with(("fold-line", line)), Sense::click());
                     if fold_response.clicked() { toggle_fold_line = Some((line, folded)); }
                     if folded || row_hovered {
@@ -9065,27 +9043,30 @@ impl VSCodeClone {
                         if folded {
                             let hidden_count = end.saturating_sub(line + 1);
                             if hidden_count > 0 {
-                                p.text(Pos2::new(text_left + 4.0, y), Align2::LEFT_CENTER, "⋯", mono(12.0), FG_DIM());
+                                text_p.rect_filled(Rect::from_min_size(Pos2::new(text_rect.left(),y-editor_line_height()*0.5),Vec2::new(text_rect.width(),editor_line_height())),0,Color32::from_rgba_unmultiplied(57,148,188,40));
+                                text_p.text(Pos2::new(at_col(row_cols.end) + 4.0, y), Align2::LEFT_CENTER, "⋯", mono(12.0), FG_DIM());
                             }
                         }
                     }
                 }
             }
             if let Some(text) = editor_lines.get(line) {
+                let p=&text_p;
                 if let Some((al, ac, bl, bc)) = bracket_match {
                     for (bl_line, bl_col) in [(al, ac), (bl, bc)] {
-                        if bl_line == line {
-                            let bx = text_left + indentation::column(text, bl_col, tab_size) as f32 * indent_char_w;
+                        if bl_line == line && row_cols.contains(&bl_col) {
+                            let bx=at_col(bl_col);
                             let brect = Rect::from_min_size(Pos2::new(bx, y - editor_line_height() * 0.5 + 2.5), Vec2::new(indent_char_w, editor_line_height() - 5.0));
                             p.rect_filled(brect, CornerRadius::ZERO, Color32::from_rgba_unmultiplied(0x5a, 0x5d, 0x5e, 60));
                             p.rect_stroke(brect, CornerRadius::ZERO, Stroke::new(1.0, Color32::from_rgb(0x5a, 0x5d, 0x5e)), StrokeKind::Inside);
                         }
                     }
                 }
-                self.find.highlights(&p.with_clip_rect(text_rect),view_id,line,text,text_left,y,indent_char_w,tab_size);
+                self.find.highlights(p,view_id,line,row_cols.clone(),y,at_col);
                 if self.custom_setting("editor.colorDecorators", true) {
                     for (column, _, color) in hex_color_spans(text) {
-                        let x = text_left + column as f32 * indent_char_w - 11.0;
+                        if !row_cols.contains(&column) {continue;}
+                        let x = at_col(column)-11.;
                         let swatch = Rect::from_center_size(Pos2::new(x, y), Vec2::new(10.0, 10.0));
                         p.rect_filled(swatch, CornerRadius::same(2), color);
                         p.rect_stroke(swatch, CornerRadius::same(2), Stroke::new(0.7, BORDER()), StrokeKind::Inside);
@@ -9095,8 +9076,9 @@ impl VSCodeClone {
                 }
                 if self.custom_setting("editor.links", true) {
                     for (start, end, _) in url_spans(text) {
-                        let x = text_left + start as f32 * indent_char_w;
-                        let width = (end - start) as f32 * indent_char_w;
+                        if start>=row_cols.end || end<=row_cols.start {continue;}
+                        let x = at_col(start);
+                        let width = at_col(end)-x;
                         let link_y = y + 7.0;
                         p.line_segment([Pos2::new(x, link_y), Pos2::new(x + width, link_y)], Stroke::new(1.0, LINK()));
                     }
@@ -9109,18 +9091,18 @@ impl VSCodeClone {
                     }
                 }
                 if self.render_whitespace {
-                    for (column, ch) in text.chars().enumerate().take(180) {
+                    for (column,ch) in text.chars().enumerate().skip(row_cols.start).take(row_cols.len()) {
                         if ch == ' ' || ch == '\t' {
-                            let x = text_left + column as f32 * indent_char_w + indent_char_w * 0.5;
+                            let x = (at_col(column)+at_col(column+1))*0.5;
                             if ch == ' ' { p.circle_filled(Pos2::new(x, y), 0.8, Color32::from_rgb(0x4b, 0x4d, 0x4e)); }
                             else { p.line_segment([Pos2::new(x - 3.0, y), Pos2::new(x + 3.0, y)], Stroke::new(1.0, Color32::from_rgb(0x4b, 0x4d, 0x4e))); }
                         }
                     }
                 }
                 if self.custom_setting("editor.renderControlCharacters", false) {
-                    for (column, ch) in text.chars().enumerate().take(180) {
+                    for (column,ch) in text.chars().enumerate().skip(row_cols.start).take(row_cols.len()) {
                         if ch.is_control() && ch != '\t' && ch != '\n' && ch != '\r' {
-                            let x = text_left + column as f32 * indent_char_w;
+                            let x = at_col(column);
                             let cr = Rect::from_min_size(Pos2::new(x, y - editor_line_height() * 0.4), Vec2::new(indent_char_w.max(7.0), editor_line_height() * 0.8));
                             p.rect_stroke(cr, CornerRadius::same(2), Stroke::new(1.0, Color32::from_rgb(0xd1, 0x86, 0x16)), StrokeKind::Inside);
                         }
@@ -9129,7 +9111,8 @@ impl VSCodeClone {
                 if let Some(selected) = selection_highlight.as_ref().filter(|selected| selected.len() > 1) {
                     for (byte_index, _) in text.match_indices(selected) {
                         let column = text[..byte_index].chars().count();
-                        let x = text_left + column as f32 * indent_char_w;
+                        if !row_cols.contains(&column) {continue;}
+                        let x = at_col(column);
                         let occurrence_rect = Rect::from_min_size(Pos2::new(x, y - editor_line_height() * 0.5 + 2.0), Vec2::new(selected.chars().count() as f32 * indent_char_w, editor_line_height() - 4.0));
                         p.rect_filled(occurrence_rect, CornerRadius::same(2), Color32::from_rgba_unmultiplied(0x52, 0x5a, 0x66, 46));
                     }
@@ -9138,21 +9121,24 @@ impl VSCodeClone {
                     .and_then(|path| self.lsp_document_highlights.get(path))
                     .map(|ranges| ranges.iter().filter(|(range_line, _, _)| *range_line == line).copied().collect::<Vec<_>>())
                     .unwrap_or_default();
-                if !semantic_occurrences.is_empty() && self.custom_setting("editor.occurrencesHighlight", true) {
+                let occurrences=self.custom_setting("editor.occurrencesHighlight",true) && self.string_settings.get("editor.occurrencesHighlight").is_none_or(|mode|mode!="off");
+                if !semantic_occurrences.is_empty() && occurrences {
                     for (_, col, len) in semantic_occurrences {
-                        let x = text_left + col as f32 * indent_char_w;
+                        if !row_cols.contains(&col) {continue;}
+                        let x = at_col(col);
                         let occurrence_rect = Rect::from_min_size(Pos2::new(x, y - editor_line_height() * 0.5 + 2.0), Vec2::new(len as f32 * indent_char_w, editor_line_height() - 4.0));
                         p.rect_filled(occurrence_rect, CornerRadius::same(2), Color32::from_rgba_unmultiplied(0x62, 0x62, 0x62, 48));
                         p.rect_stroke(occurrence_rect, CornerRadius::same(2), Stroke::new(1.0, Color32::from_rgba_unmultiplied(0x82, 0x82, 0x82, 54)), StrokeKind::Inside);
                     }
-                } else if focused_group && self.editor_focused && cursor_word.len() > 1 && self.custom_setting("editor.occurrencesHighlight", true) {
+                } else if focused_group && self.editor_focused && cursor_word.len() > 1 && occurrences {
                     for (byte_index, _) in text.match_indices(&cursor_word) {
                         let before = text[..byte_index].chars().last();
                         let after = text[byte_index + cursor_word.len()..].chars().next();
                         let word_char = |ch: Option<char>| ch.map(|ch| ch.is_alphanumeric() || ch == '_').unwrap_or(false);
                         if word_char(before) || word_char(after) { continue; }
                         let column = text[..byte_index].chars().count();
-                        let x = text_left + column as f32 * indent_char_w;
+                        if !row_cols.contains(&column) {continue;}
+                        let x = at_col(column);
                         let occurrence_rect = Rect::from_min_size(Pos2::new(x, y - editor_line_height() * 0.5 + 2.0), Vec2::new(cursor_word.chars().count() as f32 * indent_char_w, editor_line_height() - 4.0));
                         p.rect_filled(occurrence_rect, CornerRadius::same(2), Color32::from_rgba_unmultiplied(0x62, 0x62, 0x62, 48));
                         p.rect_stroke(occurrence_rect, CornerRadius::same(2), Stroke::new(1.0, Color32::from_rgba_unmultiplied(0x82, 0x82, 0x82, 54)), StrokeKind::Inside);
@@ -9172,64 +9158,6 @@ impl VSCodeClone {
             #[cfg(all(unix, not(target_os = "macos")))]
             let _ = crate::quiet_command("xdg-open").arg(&url).spawn();
         }
-        if first_line > 0 && self.custom_setting("editor.stickyScroll.enabled", true) {
-            let target = visible_editor_lines.get(first_line).copied().unwrap_or(first_line);
-            let mut sticky_lines: Vec<usize> = Vec::new();
-            if let Some(path) = active_file.as_ref() {
-                if let Some(symbols) = self.lsp_symbols.get(path) {
-                    let mut depth_limit = usize::MAX;
-                    for (line, _, _, depth) in symbols.iter().rev() {
-                        if *line <= target && *depth < depth_limit {
-                            let enclosed = sticky_lines.last().map(|_| true).unwrap_or(true);
-                            if enclosed {
-                                sticky_lines.push(*line);
-                                depth_limit = *depth;
-                                if *depth == 0 { break; }
-                            }
-                        }
-                        if sticky_lines.len() >= 5 { break; }
-                    }
-                    sticky_lines.reverse();
-                }
-            }
-            if sticky_lines.is_empty() {
-                let indent_of = |i: usize| -> Option<usize> {
-                    let line = editor_lines.get(i)?;
-                    if line.trim().is_empty() { return None; }
-                    Some(line.len() - line.trim_start().len())
-                };
-                let mut min_indent = indent_of(target).unwrap_or(0);
-                if min_indent > 0 {
-                    let mut i = target;
-                    while i > 0 && sticky_lines.len() < 5 {
-                        i -= 1;
-                        if let Some(ind) = indent_of(i) {
-                            if ind < min_indent {
-                                sticky_lines.push(i);
-                                min_indent = ind;
-                                if ind == 0 { break; }
-                            }
-                        }
-                    }
-                    sticky_lines.reverse();
-                }
-            }
-            for (pos, symbol_line) in sticky_lines.iter().enumerate() {
-                let sticky_rect = Rect::from_min_size(Pos2::new(text_left, rect.top() + pos as f32 * editor_line_height()), Vec2::new(text_rect.width(), editor_line_height()));
-                p.rect_filled(sticky_rect, CornerRadius::ZERO, EDITOR_BG());
-                if pos + 1 == sticky_lines.len() {
-                    p.line_segment([sticky_rect.left_bottom(), sticky_rect.right_bottom()], Stroke::new(1.0, BORDER()));
-                }
-                if let Some(text) = editor_lines.get(*symbol_line) {
-                    p.text(sticky_rect.left_center() + Vec2::new(0.0, 0.5), Align2::LEFT_CENTER, text.chars().take(118).collect::<String>(), editor_mono(), EDITOR_FG());
-                }
-                let hit = ui.interact(sticky_rect, ui.scope_id().with(("sticky-scroll", pos)), Sense::click());
-                if hit.clicked() {
-                    self.editor_scroll_target = visual_line_index(*symbol_line, &hidden_editor_lines).map(|visual| visual as f32 * editor_line_height());
-                }
-            }
-        }
-
         if let Some((gline, insert)) = ghost_accept {
             if let Some(tab_mut) = self.tabs.get_mut(self.active_tab) {
                 let mut lines_v: Vec<String> = tab_mut.content.lines().map(|s| s.to_string()).collect();
@@ -9258,13 +9186,12 @@ impl VSCodeClone {
         {
             let char_w = ui.fonts_mut(|f| f.glyph_width(&editor_mono(), 'm'));
             let cursor_line = self.tabs.get(self.active_tab).map(|tab| tab.cursor_line).unwrap_or(0);
-            let cursor_col_chars = self.tabs.get(self.active_tab).map(|tab| tab.cursor_col).unwrap_or(0);
-            self.editor_cursor_pos = Some(Pos2::new(text_left + cursor_col_chars as f32 * char_w, rect.top() + cursor_visual_line as f32 * editor_line_height() - self.editor_scroll));
+            self.editor_cursor_pos = Some(Pos2::new(text_left + cursor_x, rect.top() + cursor_visual_line as f32 * editor_line_height() - self.editor_scroll));
             let diagnostic_lines: HashSet<usize> = self.active_diagnostics().iter().map(|diagnostic| diagnostic.0).collect();
             if diagnostic_lines.contains(&cursor_line) {
                 let y = rect.top() + cursor_visual_line as f32 * editor_line_height() - self.editor_scroll + editor_line_height() * 0.5;
                 if y > rect.top() && y < rect.bottom() {
-                    let bulb = Rect::from_center_size(Pos2::new(text_left - 8.0, y), Vec2::splat(15.0));
+                    let bulb = Rect::from_center_size(Pos2::new(text_rect.left() - 8.0, y), Vec2::splat(15.0));
                     let response = Self::hover_response(ui, bulb, "diagnostic-lightbulb");
                     p.text(bulb.center(), Align2::CENTER_CENTER, icons::LIGHTBULB.to_string(), font(11.0), Color32::from_rgb(0xe5, 0xba, 0x7d));
                     if response.clicked() { show_code_actions = true; }
@@ -9272,9 +9199,10 @@ impl VSCodeClone {
             }
             for (line, col, end_line, end_col, _, severity) in self.active_diagnostics() {
                 if end_line != line { continue; }
-                let Some(visual_line) = visual_line_index(line, &hidden_editor_lines) else { continue; };
-                let width = ((end_col.saturating_sub(col)).max(1) as f32 * char_w).max(12.0);
-                let x = text_left + col as f32 * char_w;
+                let Some(visual_line) = rows.at(line,col) else { continue; };
+                let width = (rows.x(visual_line,end_col)-rows.x(visual_line,col)).max(char_w);
+                let x=text_left+rows.x(visual_line,col);
+                let p=p.with_clip_rect(text_rect.intersect(p.clip_rect()));
                 let y = rect.top() + (visual_line + 1) as f32 * editor_line_height() - self.editor_scroll - 4.0;
                 let color = if severity == 1 { Color32::from_rgb(0xf4, 0x87, 0x71) } else { Color32::from_rgb(0xe5, 0xba, 0x7d) };
                 if y > rect.top() && y < rect.bottom() {
@@ -9289,11 +9217,9 @@ impl VSCodeClone {
             }
         }
         if show_code_actions { self.request_code_actions(); }
-        let scroll_past_end=self.custom_setting("editor.scrollBeyondLastLine", true);
-        let end_padding=if scroll_past_end {(text_rect.height()-editor_line_height()*3.).max(0.)}else{0.};
         let scroll_target = self.editor_scroll_target.take().map(|target| {
-            let max_y = (line_count as f32 * editor_line_height() + end_padding - text_rect.height()).max(0.);
-            let target=if self.word_wrap {target.max(0.)}else{target.clamp(0.,max_y)};
+            let max_y=(content_size.y-text_rect.height()).max(0.);
+            let target=target.clamp(0.,max_y);
             if self.custom_setting("editor.smoothScrolling", false) {
                 let next = self.editor_scroll + (target - self.editor_scroll) * 0.32;
                 if (target - next).abs() > 0.8 {
@@ -9431,8 +9357,7 @@ impl VSCodeClone {
                             }
                         }
                     }
-                    let char_w = ui.fonts_mut(|f| f.glyph_width(&editor_mono(), 'm'));
-                    let x = (text_left + cursor_col as f32 * char_w).min(rect.right() - 285.0).max(rect.left() + 8.0);
+                    let x = (text_left + cursor_x).min(rect.right() - 285.0).max(rect.left() + 8.0);
                     let y = rect.top() + (cursor_visual_line + 1) as f32 * editor_line_height() - self.editor_scroll + 3.0;
                     let max_y = rect.bottom() - (items.len() as f32 * 22.0 + 10.0);
                     completion_popup = Some((items, Pos2::new(x, y.min(max_y)), prefix_start, cursor_byte));
@@ -9440,45 +9365,25 @@ impl VSCodeClone {
             }
         }
         let parameter_hints_enabled = self.custom_setting("editor.parameterHints.enabled", true);
-        let semantic_highlighting = self.custom_setting("editor.semanticHighlighting.enabled", true);
-        let folding_enabled = self.custom_setting("editor.folding", true);
-        let linked_editing_on = self.custom_setting("editor.linkedEditing", true);
-        let word_wrap_col = self.num_setting("editor.wordWrapColumn", 80.0).clamp(20.0, 400.0);
+        let linked_editing_on = self.custom_setting("editor.linkedEditing", false);
+        // egui defaults to 40 points per line unit. VS Code on Linux moves
+        // 50 points per wheel notch (two units from winit).
+        let wheel_multiplier = self.num_setting("editor.mouseWheelScrollSensitivity",1.).clamp(0.01,100.) *
+            (if cfg!(target_os="linux") { 0.625 } else { 1. });
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-            let extension = Self::syntax_extension_for(tab);
-            let cache = tab.syntax.clone();
-            let semantic_tokens = tab.path.as_ref()
-                .filter(|path| semantic_highlighting && self.lsp_versions.get(*path).is_some_and(|(_,hash)|self.lsp_semantic_requested.get(*path)==Some(hash)))
-                .and_then(|path| self.lsp_semantic_tokens.get(path)).map_or(&[][..], Vec::as_slice);
-            let word_wrap = self.word_wrap;
-            let folded_lines = tab.folded_lines.clone();
             tab.viewport_height=text_rect.height();
-            let visual_rows = if folding_enabled {
-                let layout_lines: Vec<&str> = tab.content.lines().collect();
-                editor_line_count(&tab.content).saturating_sub(folded_hidden_lines_with_ranges(&layout_lines, &folded_lines, &active_lsp_folds).len()).max(1)
-            } else { line_count };
-            let mut layouter = move |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap_width: f32| {
+            let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, _:f32| {
+                if code.job.text==buf.as_str() {return rows.galley.clone();}
                 let syntax = cache.get(buf.as_str(), &extension, bracket_pair_colorization);
-                let mut job = syntax.layout(semantic_tokens);
-                if folding_enabled && !folded_lines.is_empty() {
-                    let layout_lines: Vec<&str> = buf.as_str().lines().collect();
-                    let mut folded_lines = folded_lines.clone();
-                if !active_lsp_folds.is_empty() {
-                    folded_lines.retain(|line| active_lsp_folds.iter().any(|(start, _)| start == line) || fold_region_end(&layout_lines, *line).is_some());
-                }
-                apply_folding_to_layout(&mut job, buf.as_str(), &layout_lines, &folded_lines, &active_lsp_folds);
-                }
-                indentation::apply_tab_stops(&mut job,tab_size);
-                job.wrap.max_width = if word_wrap {
-                    let col_w = word_wrap_col * ui.fonts_mut(|f| f.glyph_width(&editor_mono(), 'm'));
-                    wrap_width.min(col_w.max(120.0))
-                } else { f32::INFINITY };
-                ui.fonts_mut(|f| f.layout_job(job))
+                options.layout(ui,&syntax,&[])
             };
             ui.scope_builder(UiBuilder::new().max_rect(text_rect).layout(Layout::top_down(Align::Min)), |ui| {
                 ui.set_clip_rect(text_rect.intersect(ui.clip_rect()));
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
-                let mut scroll_area = egui::ScrollArea::vertical()
+                let mut scroll_area = egui::ScrollArea::new([content_size.x>text_rect.width(),true])
+                    .animated(false)
+                    .wheel_scroll_multiplier(Vec2::splat(wheel_multiplier))
+                    .scroll_offset(tab.viewport.offset)
                     .id_salt(("editor-text-scroll", tab.view_id))
                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                     .auto_shrink([false, false]);
@@ -9497,11 +9402,12 @@ impl VSCodeClone {
                             .text_color(EDITOR_FG())
                             .desired_width(text_rect.width())
                             .desired_rows(1)
-                            .min_size(Vec2::new(0.,(visual_rows as f32*editor_line_height()+end_padding).max(text_rect.height())))
+                            .min_size(content_size)
                             .layouter(&mut layouter)
                             .show(ui)
                     });
-                self.editor_scroll = scroll_output.state.clamped_offset().y;
+                tab.viewport.offset=scroll_output.state.clamped_offset();
+                self.editor_scroll = tab.viewport.offset.y;
                 self.editor_content_height = scroll_output.content_size.y;
                 if let Some(goal)=self.editor_scroll_target.as_mut() {
                     *goal=goal.min((self.editor_content_height-text_rect.height()).max(0.));
@@ -9544,6 +9450,16 @@ impl VSCodeClone {
                     let before = tab.content.chars().take(ccursor.index.0).collect::<String>();
                     tab.cursor_line = before.matches('\n').count();
                     tab.cursor_col = before.rsplit('\n').next().map(|s| s.chars().count()).unwrap_or(0);
+                    if !output.response.changed() && tab.selection_request.is_none() && restore_cursor_position.is_none()
+                        && options.hidden.contains(&tab.cursor_line)
+                    {
+                        let horizontal=ui.input(|i|i.events.iter().any(|event|matches!(event,egui::Event::Key{key:Key::ArrowLeft|Key::ArrowRight,pressed:true,..})));
+                        if let Some((line,col))=rows.visible_cursor(tab.cursor_line,tab.cursor_col,cursor_line,cursor_col,horizontal) {
+                            let target=char_index_at_line_col(&tab.content,line,col);
+                            let anchor=if cursor.is_empty(){target}else{cursor.secondary.index.0};
+                            tab.selection_request=Some((anchor,target));
+                        }
+                    }
                     let mut primary_after_edit = ccursor.index.0;
                     if output.response.clicked() && ui.input(|i| i.modifiers.alt) {
                         if primary_after_edit != self.previous_primary_cursor && !tab.extra_cursors.contains(&primary_after_edit) {
@@ -9646,7 +9562,7 @@ impl VSCodeClone {
                     }
                 }
                 if let Some(anchor) = self.box_select_anchor {
-                    if let Some(pos) = ui.input(|i| i.pointer.interact_pos()).filter(|pos| box_modifiers) {
+                    if let Some(pos) = ui.input(|i| i.pointer.interact_pos()).filter(|_| box_modifiers) {
                         let row = ((pos.y - rect.top() + self.editor_scroll) / editor_line_height()).floor().max(0.0) as usize;
                         let col = ((pos.x - rect.left() - gutter_w) / indent_char_w).round().max(0.0) as usize;
                         if let Some(current_line) = visible_editor_lines.get(row.min(visible_editor_lines.len().saturating_sub(1))).copied() {
@@ -9710,11 +9626,11 @@ impl VSCodeClone {
                     if focused_group {self.editor_cursor_restore = false;}
                 }
                 if !tab.extra_cursors.is_empty() || !tab.extra_selections.is_empty() {
-                    let char_w = ui.fonts_mut(|f| f.glyph_width(&editor_mono(), 'm'));
+                    let p=&p.with_clip_rect(text_rect.intersect(p.clip_rect()));
                     let paint_cursor = |position: usize| {
                         let (line, col) = line_col_at_char(&tab.content, position);
-                        if let Some(visual) = visual_line_index(line, &hidden_editor_lines) {
-                            let x = text_left + col as f32 * char_w;
+                        if let Some(visual) = rows.at(line,col) {
+                            let x = text_left + rows.x(visual,col);
                             let y = rect.top() + visual as f32 * editor_line_height() - self.editor_scroll;
                             if y >= rect.top() - editor_line_height() && y <= rect.bottom() {
                                 p.line_segment([Pos2::new(x, y + 2.0), Pos2::new(x, y + editor_line_height() - 2.0)], Stroke::new(1.2, EDITOR_FG()));
@@ -9730,20 +9646,25 @@ impl VSCodeClone {
                             let from = if line == start_line { start_col } else { 0 };
                             let to = if line == end_line { end_col } else { line_len };
                             if to <= from { continue; }
-                            if let Some(visual) = visual_line_index(line, &hidden_editor_lines) {
-                                let x = text_left + from as f32 * char_w;
+                            let Some(first)=rows.first(line) else {continue;};
+                            for visual in first..first+rows.count(line) {
+                                let left=rows.x(visual,from);
+                                let width=rows.x(visual,to)-left;
+                                if width<=0. {continue;}
+                                let x = text_left + left;
                                 let y = rect.top() + visual as f32 * editor_line_height() - self.editor_scroll + 2.0;
-                                p.rect_filled(Rect::from_min_size(Pos2::new(x, y), Vec2::new((to - from) as f32 * char_w, editor_line_height() - 4.0)), CornerRadius::ZERO, Color32::from_rgba_unmultiplied(0x39, 0x94, 0xbc, 58));
+                                p.rect_filled(Rect::from_min_size(Pos2::new(x, y), Vec2::new(width, editor_line_height() - 4.0)), CornerRadius::ZERO, Color32::from_rgba_unmultiplied(0x39, 0x94, 0xbc, 58));
                             }
                         }
                         paint_cursor(end);
                     }
                 }
                 for (hint_line, hint_col, hint_text) in visible_inlay_hints.iter().take(if self.inlay_hints_enabled { 80 } else { 0 }) {
-                    let Some(visual_hint_line) = visual_line_index(*hint_line, &hidden_editor_lines) else { continue; };
+                    let col=scalar_at_utf16_col(tab.content.split('\n').nth(*hint_line).unwrap_or(""),*hint_col);
+                    let Some(visual_hint_line) = rows.at(*hint_line,col) else { continue; };
                     let char_w = ui.fonts_mut(|f| f.glyph_width(&editor_mono(), 'm'));
-                    let x = text_left + *hint_col as f32 * char_w + 2.0;
-                    if x + char_w > rect.right() - 107.0 { continue; }
+                    let x = text_left + rows.x(visual_hint_line,col) + 2.0;
+                    if x + char_w > text_rect.right() || x<text_rect.left() { continue; }
                     let y = rect.top() + visual_hint_line as f32 * editor_line_height() - self.editor_scroll + editor_line_height() * 0.5;
                     if y > rect.top() && y < rect.bottom() {
                         p.text(Pos2::new(x, y), Align2::LEFT_CENTER, hint_text, font(10.5), Color32::from_rgb(0x8a, 0x8e, 0x91));
@@ -9769,7 +9690,7 @@ impl VSCodeClone {
                             }
                         }
                         if let Some((_, end, value)) = best {
-                            let Some(visual_line) = visual_line_index(line_index, &hidden_editor_lines) else { continue; };
+                            let Some(visual_line) = rows.first(line_index) else { continue; };
                             let x = text_left + end as f32 * char_w + 13.0;
                             let y = rect.top() + visual_line as f32 * editor_line_height() - self.editor_scroll + editor_line_height() * 0.5;
                             if x < rect.right() - 100.0 && y > rect.top() && y < rect.bottom() {
@@ -9780,7 +9701,7 @@ impl VSCodeClone {
                     }
                 }
                 if completion_popup.is_none() && parameter_hints_enabled && output.response.has_focus() && rect.width()>110. {
-                    if let Some(doc)=&code {
+                    { let doc=&code;
                         if let Some((callee,active_arg))=doc.call_at(tab.cursor_line,tab.cursor_col) {
                             let mut display = completion_documentation(callee).map(|(signature, documentation)| (signature.to_string(), format!("argument {active_arg} — {documentation}")));
                             if tab.path.as_ref().and_then(|path| path_lsp_language(path)).is_some() {
@@ -9811,8 +9732,7 @@ impl VSCodeClone {
                                 let sig_h = sig_galley.size().y.max(18.0) + 12.0;
                                 let doc_h = doc_galley.as_ref().map(|g| g.size().y + 12.0).unwrap_or(0.0);
                                 let height = (sig_h + doc_h).min(180.0);
-                                let char_w = ui.fonts_mut(|f| f.glyph_width(&editor_mono(), 'm'));
-                                let x = (text_left + tab.cursor_col as f32 * char_w - 24.0).clamp(rect.left() + 8.0, rect.right() - width - 8.0);
+                                let x = (text_left + cursor_x - 24.0).min(rect.right() - width - 8.0).max(rect.left() + 8.0);
                                 let y = (rect.top() + cursor_visual_line as f32 * editor_line_height() - self.editor_scroll - height - 4.0).max(rect.top() + 4.0);
                                 let tip = Rect::from_min_size(Pos2::new(x, y), Vec2::new(width, height));
                                 p.rect_filled(tip.translate(Vec2::new(0.0, 3.0)), CornerRadius::same(4), Color32::from_black_alpha(95));
@@ -9831,23 +9751,20 @@ impl VSCodeClone {
                 }
                 if completion_popup.is_none() {
                     let keyboard_hover_pos = self.keyboard_hover_until.filter(|until| until.elapsed() < std::time::Duration::from_secs(4)).map(|_| {
-                        let char_w = ui.fonts_mut(|f| f.glyph_width(&editor_mono(), 'm'));
                         Pos2::new(
-                            text_left + tab.cursor_col as f32 * char_w,
+                            text_left + cursor_x,
                             rect.top() + cursor_visual_line as f32 * editor_line_height() - self.editor_scroll + editor_line_height() * 0.5,
                         )
                     });
                     if keyboard_hover_pos.is_none() { self.keyboard_hover_until = None; }
                     if let Some(hover_pos) = output.response.hover_pos().or_else(|| ui.ctx().input(|input| input.pointer.hover_pos()).filter(|pos| rect.contains(*pos))).or(keyboard_hover_pos) {
-                        let char_w = ui.fonts_mut(|f| f.glyph_width(&editor_mono(), 'm'));
                         let hover_visual_line = ((hover_pos.y - rect.top() + self.editor_scroll) / editor_line_height()).floor().max(0.0) as usize;
                         let hover_line = visible_editor_lines.get(hover_visual_line).copied().unwrap_or(hover_visual_line);
-                        let hover_col = ((hover_pos.x - rect.left() - gutter_w) / char_w).floor().max(0.0) as usize;
+                        let hover_col=rows.column_at(hover_visual_line,hover_pos.x-text_left);
                         if let Some((word_start, word_end, word)) = word_span_at(&tab.content, hover_line, hover_col) {
                             if ui.input(|i| i.modifiers.ctrl) && !word.is_empty() && tab.path.as_ref().and_then(|path| path_lsp_language(path)).is_some() {
-                                let char_w2 = ui.fonts_mut(|f| f.glyph_width(&editor_mono(), 'm'));
-                                let x1 = text_left + word_start as f32 * char_w2;
-                                let x2 = text_left + word_end as f32 * char_w2;
+                                let x1 = text_left + rows.x(hover_visual_line,word_start);
+                                let x2 = text_left + rows.x(hover_visual_line,word_end);
                                 let underline_y = rect.top() + hover_visual_line as f32 * editor_line_height() - self.editor_scroll + editor_line_height() - 5.0;
                                 if underline_y > rect.top() && underline_y < rect.bottom() && x2 < rect.right() - 107.0 {
                                     p.line_segment([Pos2::new(x1, underline_y), Pos2::new(x2, underline_y)], Stroke::new(1.0, Color32::from_rgb(0x4e, 0x94, 0xce)));
@@ -10282,6 +10199,10 @@ impl VSCodeClone {
                     }
                 }
             }
+        }
+        self.draw_sticky_rows(ui,&chrome,&code,&rows);
+        if let Some(tab)=self.tabs.get_mut(self.active_tab){
+            tab.viewport.horizontal_scrollbar(ui,text_rect,tab.view_id);
         }
         if let Some((path, line, col)) = self.pending_lsp_hover.take() {
             if self.lsp_hover_last.as_ref().is_none_or(|last| *last != (path.clone(), line, col)) {
@@ -12619,7 +12540,7 @@ impl VSCodeClone {
                 "Terminal" => { self.panel_visible = true; self.bottom_tab = 3; }
                 "New Terminal" => { self.panel_visible = true; self.bottom_tab = 3; self.create_terminal(); }
                 "Welcome" => self.show_welcome(),
-                "Word Wrap" => { self.word_wrap = !self.word_wrap; self.save_user_settings(); }
+                "Word Wrap" => self.toggle_word_wrap(),
                 "Minimap" => { self.minimap_enabled = !self.minimap_enabled; self.save_user_settings(); }
                 "Split Editor" => self.split_active_editor(),
                 "Zoom In" => { self.zoom_level = (self.zoom_level + 1).clamp(-4, 8); self.save_user_settings(); }

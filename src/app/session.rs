@@ -40,6 +40,8 @@ impl EditorTab {
             "kind":kind,"path": self.path, "title":self.title,
             "line":self.cursor_line, "col":self.cursor_col,
             "indentation":self.indent_override, "language":self.language_override, "crlf":self.crlf, "encoding":encoding_state_name(self.encoding),
+            "scrollX":self.viewport.offset.x, "scrollY":self.viewport.offset.y,
+            "wordWrapOverride":self.viewport.wrap,
             "foldedLines":self.folded_lines,"pinned":self.pinned,"preview":self.replaceable(),
             "unsavedContent": self.dirty().then_some(self.content.as_str()),
             "diskFingerprint": self.disk_fingerprint,
@@ -145,6 +147,15 @@ impl EditorTab {
             .unwrap_or(tab.preview)
             && !tab.pinned
             && !tab.dirty();
+        tab.viewport.wrap = entry.get("wordWrapOverride").and_then(Value::as_bool);
+        if let Some(y) = entry.get("scrollY").and_then(Value::as_f64) {
+            let x = entry
+                .get("scrollX")
+                .and_then(Value::as_f64)
+                .unwrap_or_default();
+            tab.viewport.offset = Vec2::new(x.max(0.) as f32, y.max(0.) as f32);
+            tab.viewport.restoring_scroll = true;
+        }
         tab.restore_position = true;
         Some(tab)
     }
@@ -221,6 +232,8 @@ mod tests {
         one.cursor_line = 1;
         one.cursor_col = 2;
         one.pinned = true;
+        one.viewport.offset = Vec2::new(47., 312.);
+        one.viewport.wrap = Some(false);
         one.folded_lines.insert(0);
         let mut preview = EditorTab::welcome();
         preview.preview = true;
@@ -231,6 +244,8 @@ mod tests {
         assert!(tabs[1].settings_ui && tabs[2].replaceable());
         assert!(tabs[0].pinned && tabs[0].dirty() && tabs[0].folded_lines.contains(&0));
         assert_eq!(tabs[0].title, "Untitled-42");
+        assert_eq!(tabs[0].viewport.offset, Vec2::new(47., 312.));
+        assert_eq!(tabs[0].viewport.wrap, Some(false));
         assert_eq!((tabs[0].cursor_line, tabs[0].cursor_col), (1, 2));
         assert_eq!(tabs[0].content, "first\nλ🚀\n");
     }

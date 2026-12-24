@@ -79,7 +79,7 @@ impl VSCodeClone {
             p.rect_filled(minimap, 0, EDITOR_BG());
             if let Some(tab) = self.tabs.get(self.active_tab).filter(|t| !t.welcome) {
                 let mini_x = minimap.left() + 8.0;
-                let line_count = editor_line_count(&tab.content);
+                let line_count = tab.viewport.lines.len().max(1);
                 let total_mini_h = line_count as f32 * 2.0;
                 let viewport_mini_y = (self.editor_scroll / editor_line_height()) * 2.0;
                 let viewport_h = (rect.height() / editor_line_height()) * 2.0;
@@ -108,15 +108,22 @@ impl VSCodeClone {
                 let mp = ui
                     .painter()
                     .with_clip_rect(minimap.intersect(ui.clip_rect()));
-                for (offset, line) in tab
-                    .content
-                    .lines()
+                for (visual, &line_index) in tab
+                    .viewport
+                    .lines
+                    .iter()
+                    .enumerate()
                     .skip(first_mini_line)
                     .take(visible_mini_lines)
-                    .enumerate()
                 {
-                    let line_index = first_mini_line + offset;
-                    let y = minimap.top() + line_index as f32 * 2.0 - mini_offset;
+                    let Some(bytes) = syntax.line_bytes(line_index) else {
+                        continue;
+                    };
+                    // During an edit the shaped rows catch up on the next frame.
+                    let Some(line) = tab.content.get(bytes.clone()) else {
+                        continue;
+                    };
+                    let y = minimap.top() + visual as f32 * 2.0 - mini_offset;
                     let trimmed = line.trim();
                     // Section headers (// MARK: / // #region / // region)
                     if let Some(hdr) = trimmed
@@ -172,9 +179,6 @@ impl VSCodeClone {
                                 Color32::from_rgba_unmultiplied(0x3a, 0x94, 0xbc, 175),
                             );
                         }
-                    }
-                    let Some(bytes) = syntax.line_bytes(line_index) else {
-                        continue;
                     };
                     let sections = &syntax.job.sections;
                     let mut token = sections.partition_point(|t| t.byte_range.end.0 <= bytes.start);
@@ -248,9 +252,7 @@ impl VSCodeClone {
                 if mini_resp.clicked() || mini_resp.dragged() {
                     if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
                         let target_line = ((pos.y - minimap.top() + mini_offset) / 2.0).max(0.0);
-                        let max_ed_scroll =
-                            (line_count as f32 * editor_line_height() - rect.height() + 40.0)
-                                .max(0.0);
+                        let max_ed_scroll = (self.editor_content_height - rect.height()).max(0.0);
                         self.editor_scroll_target = Some(
                             (target_line * editor_line_height() - rect.height() * 0.5)
                                 .clamp(0.0, max_ed_scroll),
@@ -267,7 +269,8 @@ impl VSCodeClone {
                     .filter_map(|source| source.get(path))
                     {
                         for (line, _, _, _, _, severity) in diagnostics {
-                            let y = minimap.top() + *line as f32 * 2.0 - mini_offset;
+                            let y = minimap.top() + tab.viewport.visual_line(*line) as f32 * 2.0
+                                - mini_offset;
                             if y > minimap.top() && y < minimap.bottom() {
                                 let color = if *severity == 1 {
                                     Color32::from_rgb(0xe5, 0x14, 0x28)
@@ -291,16 +294,7 @@ impl VSCodeClone {
         let Some(tab) = self.tabs.get(self.active_tab) else {
             return;
         };
-        let logical = editor_line_count(&tab.content).max(1);
-        let line_count =
-            if self.custom_setting("editor.folding", true) && !tab.folded_lines.is_empty() {
-                let lines: Vec<_> = tab.content.lines().collect();
-                logical
-                    .saturating_sub(folded_hidden_lines(&lines, &tab.folded_lines).len())
-                    .max(1)
-            } else {
-                logical
-            };
+        let line_count = tab.viewport.lines.len().max(1);
         let lh = editor_line_height();
         let visible = rect.height().max(1.);
         let content = self
@@ -315,7 +309,8 @@ impl VSCodeClone {
             scroll_rect.left() + 0.5,
             mix(EDITOR_BG(), BORDER(), 0.5),
         );
-        let show_thumb = ui.input(|i| i.pointer.hover_pos().is_some_and(|pos| rect.contains(pos)))
+        let show_thumb = tab.viewport.show_scrollbars(ui.ctx())
+            || ui.input(|i| i.pointer.hover_pos().is_some_and(|pos| rect.contains(pos)))
             || ui
                 .ctx()
                 .is_being_dragged(ui.scope_id().with("editor-scroll-thumb"));
@@ -362,7 +357,9 @@ impl VSCodeClone {
             }
         }
         let ruler_x = scroll_rect.right() - 6.;
-        let ruler_y = |line: usize| rect.top() + (line as f32 * lh / content) * visible;
+        let ruler_y = |line: usize| {
+            rect.top() + (tab.viewport.visual_line(line) as f32 * lh / content) * visible
+        };
         let cy = ruler_y(tab.cursor_line);
         p.rect_filled(
             Rect::from_min_size(

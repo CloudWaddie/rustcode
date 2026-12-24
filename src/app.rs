@@ -25,6 +25,7 @@ mod picker;
 mod customize;
 mod titlebar;
 mod session;
+mod settings;
 mod status;
 mod layout;
 
@@ -1025,18 +1026,36 @@ impl FileNode {
     }
 
     fn read_with_options(path: &Path, excludes: &[&str], sort_order: &str) -> Vec<FileNode> {
+        let mut builder=globset::GlobSetBuilder::new();
+        for pattern in excludes.iter().filter(|p|!p.is_empty()) {
+            if let Ok(glob)=globset::GlobBuilder::new(pattern).literal_separator(true).build(){
+                builder.add(glob);
+            }
+        }
+        let exclude=builder.build().unwrap_or_else(|_|globset::GlobSet::empty());
+        Self::read_directory(path,path,&exclude,sort_order)
+    }
+
+    fn read_directory(root:&Path, path:&Path, excludes:&globset::GlobSet,sort_order:&str)->Vec<FileNode>{
         let mut nodes = Vec::new();
         if let Ok(entries) = fs::read_dir(path) {
             for entry in entries.flatten() {
                 let path = entry.path();
                 let name = entry.file_name().to_string_lossy().to_string();
-                if excludes.iter().any(|ex| !ex.is_empty() && (name == *ex || ex.strip_prefix("**/")==Some(name.as_str()))) {
+                if excludes.is_match(path.strip_prefix(root).unwrap_or(&path)) || excludes.is_match(&name) {
                     continue;
                 }
                 let is_dir = path.is_dir();
-                let children = if is_dir && !path.is_symlink() { Self::read_with_options(&path, excludes, sort_order) } else { Vec::new() };
+                let children = if is_dir && !path.is_symlink() { Self::read_directory(root,&path,excludes,sort_order) } else { Vec::new() };
                 nodes.push(FileNode { path, name, is_dir, children });
             }
+        }
+        if sort_order=="modified" {
+            nodes.sort_by_cached_key(|node|{
+                let time=fs::metadata(&node.path).ok().and_then(|m|m.modified().ok());
+                (!node.is_dir,std::cmp::Reverse(time),node.name.to_lowercase())
+            });
+            return nodes;
         }
         nodes.sort_by(|a, b| match sort_order {
             "mixed" => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
@@ -2065,8 +2084,7 @@ pub struct VSCodeClone {
     right_editor_scroll_target: Option<f32>,
     logo_texture: Option<egui::TextureHandle>,
     watermark_texture: Option<egui::TextureHandle>,
-    settings_query: String,
-    settings_scroll: f32,
+    settings: settings::State,
     keybinding_query: String,
     keybinding_scroll: f32,
     keybinding_edit: Option<(String, String, String)>,
@@ -2076,7 +2094,6 @@ pub struct VSCodeClone {
     line_numbers_enabled: bool,
     auto_save: bool,
     auto_save_mode: String,
-    settings_auto_save_menu_open: bool,
     auto_save_delay: u64,
     editor_focused_before: bool,
     window_focused_before: bool,
@@ -2189,9 +2206,7 @@ pub struct VSCodeClone {
     comment_draft: String,
     scroll_locked: bool,
     string_settings: HashMap<String, String>,
-    settings_category: String,
     settings_scope_workspace: bool,
-    settings_open_dropdown: Option<String>,
     mcp_manager: crate::mcp::McpManager,
     editor_split_horizontal: bool,
     editor_split_ratio: f32,
@@ -2689,8 +2704,7 @@ impl VSCodeClone {
             right_editor_scroll_target: None,
             logo_texture: None,
             watermark_texture: None,
-            settings_query: String::new(),
-            settings_scroll: 0.0,
+            settings: Default::default(),
             keybinding_scroll: 0.0,
             keybinding_query: String::new(),
             keybinding_edit: None,
@@ -2700,7 +2714,6 @@ impl VSCodeClone {
             line_numbers_enabled: true,
             auto_save: false,
             auto_save_mode: "off".to_string(),
-            settings_auto_save_menu_open: false,
             auto_save_delay: 1000,
             editor_focused_before: false,
             window_focused_before: false,
@@ -2813,9 +2826,7 @@ impl VSCodeClone {
             comment_draft: String::new(),
             scroll_locked: false,
             string_settings: HashMap::new(),
-            settings_category: "Commonly Used".into(),
             settings_scope_workspace: false,
-            settings_open_dropdown: None,
             mcp_manager: crate::mcp::McpManager::new(),
             editor_split_horizontal: false,
             editor_split_ratio: 0.5,
@@ -2872,7 +2883,7 @@ impl VSCodeClone {
         // workspace options, starting extensions or launching a language server.
         app.load_workspace_state();
         app.load_user_settings();
-        if app.string_settings.contains_key("files.exclude") || app.string_settings.contains_key("explorer.sortOrder"){
+        if app.inspect_setting(true,None,"files.exclude").0.is_some() || app.string_settings.contains_key("explorer.sortOrder"){
             app.refresh_files();
         }
         let ext_dir = config_dir().map(|d| d.join("extensions"));
@@ -2916,11 +2927,13 @@ impl VSCodeClone {
     }
 
     fn str_setting(&self, id: &str, default: &str) -> String {
-        self.string_settings.get(id).cloned().unwrap_or_else(|| default.to_string())
+        self.language_setting(id).and_then(serde_json::Value::as_str).map(str::to_owned)
+            .or_else(||self.string_settings.get(id).cloned()).unwrap_or_else(||default.to_string())
     }
 
     fn num_setting(&self, id: &str, default: f32) -> f32 {
-        self.string_settings.get(id).and_then(|s| s.trim().parse::<f32>().ok()).unwrap_or(default)
+        self.language_setting(id).and_then(serde_json::Value::as_f64).map(|n|n as f32)
+            .or_else(||self.string_settings.get(id).and_then(|s|s.trim().parse::<f32>().ok())).filter(|n|n.is_finite()).unwrap_or(default)
     }
 
     fn open_user_keybindings_json(&mut self) {
@@ -3121,14 +3134,14 @@ impl VSCodeClone {
     }
 
     fn refresh_files(&mut self) {
-        let ex_str = self.str_setting("files.exclude", ".git, target, node_modules");
-        let excludes: Vec<&str> = ex_str.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
+        let patterns=self.explorer_exclusions();
+        let excludes=patterns.iter().map(String::as_str).collect::<Vec<_>>();
         let sort_order = self.str_setting("explorer.sortOrder", "default");
         self.tree = FileNode::read_with_options(&self.workspace, &excludes, &sort_order);
         self.git_status_dirty = true;
     }
 
-    fn open_settings(&mut self) {
+    fn dock_settings(&mut self) {
         if let Some(index) = self.tabs.iter().position(|tab| tab.settings_ui) {
             self.active_tab = index;
         } else {
@@ -3137,7 +3150,7 @@ impl VSCodeClone {
         }
     }
 
-    fn open_keybindings(&mut self) {
+    fn dock_keybindings(&mut self) {
         if let Some(index) = self.tabs.iter().position(|tab| tab.keybindings_ui) {
             self.active_tab = index;
         } else {
@@ -3493,6 +3506,11 @@ impl VSCodeClone {
         } else {
             let mut file=EditorTab::file(path);
             self.apply_file_association(&mut file);
+            if file.encoding==FileEncoding::Utf8 && file.image.is_none() && let Some(configured)=encoding_from_state_name(&self.str_setting("files.encoding","utf8"))
+                && configured!=FileEncoding::Utf8 && file.path.as_ref()!=Self::settings_file().as_ref() && file.path.as_ref()!=keybinding_file().as_ref()
+            {
+                let _=file.reopen_with(configured);
+            }
             file
         };
         new_tab.preview = preview;
@@ -4394,7 +4412,7 @@ impl VSCodeClone {
 
 
     fn custom_setting(&self, id: &str, default: bool) -> bool {
-        *self.custom_settings.get(id).unwrap_or(&default)
+        self.language_setting(id).and_then(serde_json::Value::as_bool).or_else(||self.custom_settings.get(id).copied()).unwrap_or(default)
     }
 
     fn workspace_tree_signature(&self) -> u64 {
@@ -8047,384 +8065,6 @@ impl VSCodeClone {
         }
     }
 
-    fn draw_settings_editor(&mut self, ui: &mut Ui, rect: Rect) {
-        let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
-        p.rect_filled(rect, CornerRadius::ZERO, EDITOR_BG());
-        let x = rect.left() + 32.0;
-        p.text(Pos2::new(x, rect.top() + 26.0), Align2::LEFT_CENTER, "Settings", bold(18.0), FG());
-        let search = Rect::from_min_size(Pos2::new(x, rect.top() + 48.0), Vec2::new((rect.width() - 64.0).max(200.0), 26.0));
-        p.rect_filled(search, CornerRadius::same(2), BG());
-        p.rect_stroke(search, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER()), StrokeKind::Inside);
-        ui.scope_builder(UiBuilder::new().max_rect(search.shrink2(Vec2::new(9.0, 3.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
-            ui.set_clip_rect(search.intersect(ui.clip_rect()));
-            ui.add(egui::TextEdit::singleline(&mut self.settings_query).frame(Frame::NONE).margin(Margin::ZERO).font(font(12.0)).text_color(FG()).hint_text("Search settings").desired_width((search.width() - 48.0).max(100.0)));
-        });
-        // Filter & clear icons inside right side of Settings search bar
-        p.text(Pos2::new(search.right() - 16.0, search.center().y), Align2::CENTER_CENTER, icons::FILTER.to_string(), font(12.0), FG_DIM());
-        if !self.settings_query.is_empty() {
-            let clear_rect = Rect::from_center_size(Pos2::new(search.right() - 34.0, search.center().y), Vec2::new(18.0, 18.0));
-            let clear_resp = Self::hover_response(ui, clear_rect, "settings-search-clear");
-            Self::paint_hover(ui, &clear_resp, clear_rect, 2, 0x16);
-            p.text(clear_rect.center(), Align2::CENTER_CENTER, icons::CLOSE.to_string(), font(11.0), FG_DIM());
-            if clear_resp.clicked() { self.settings_query.clear(); }
-        }
-        if ui.input(|i| i.pointer.hover_pos().is_some_and(|pos| rect.contains(pos))) {
-            self.settings_scroll = (self.settings_scroll - ui.input(|i| i.smooth_scroll_delta.y)).max(0.0);
-        }
-        let tabs_y = rect.top() + 88.0;
-        let user_tab = Rect::from_min_size(Pos2::new(x - 4.0, tabs_y - 10.0), Vec2::new(36.0, 22.0));
-        let ws_tab = Rect::from_min_size(Pos2::new(x + 40.0, tabs_y - 10.0), Vec2::new(68.0, 22.0));
-        if Self::hover_response(ui, user_tab, "settings-tab-user").clicked() { self.settings_scope_workspace = false; }
-        if Self::hover_response(ui, ws_tab, "settings-tab-ws").clicked() { self.settings_scope_workspace = true; }
-        p.text(Pos2::new(x, tabs_y), Align2::LEFT_CENTER, "User", if !self.settings_scope_workspace { bold(11.5) } else { font(11.5) }, if !self.settings_scope_workspace { FG() } else { FG_DIM() });
-        p.text(Pos2::new(x + 44.0, tabs_y), Align2::LEFT_CENTER, "Workspace", if self.settings_scope_workspace { bold(11.5) } else { font(11.5) }, if self.settings_scope_workspace { FG() } else { FG_DIM() });
-        let ul_x0 = if self.settings_scope_workspace { x + 44.0 } else { x };
-        let ul_x1 = if self.settings_scope_workspace { x + 104.0 } else { x + 28.0 };
-        p.line_segment([Pos2::new(ul_x0, tabs_y + 11.0), Pos2::new(ul_x1, tabs_y + 11.0)], Stroke::new(1.5, ACCENT()));
-        p.line_segment([Pos2::new(x, tabs_y + 12.0), Pos2::new(search.right(), tabs_y + 12.0)], Stroke::new(1.0, BORDER()));
-        let backup = Rect::from_min_size(Pos2::new((search.right() - 158.0).max(x + 120.0), tabs_y - 10.0), Vec2::new(158.0, 22.0));
-        if Self::text_button(ui, backup, "Backup and Sync Settings", "settings-backup-sync", true) {
-            self.run_settings_sync_push();
-        }
-        let body_rect = Rect::from_min_max(Pos2::new(rect.left(), tabs_y + 14.0), rect.max);
-        let p = ui.painter().with_clip_rect(body_rect.intersect(ui.clip_rect()));
-        let toc_y = body_rect.top() + 18.0;
-        let categories = ["Commonly Used", "Text Editor", "Workbench", "Window", "Chat", "Features", "Application", "Security", "Extensions"];
-        for (index, category) in categories.iter().enumerate() {
-            let cy = toc_y + index as f32 * 23.0;
-            let cat_r = Rect::from_min_size(Pos2::new(x - 6.0, cy - 10.0), Vec2::new(160.0, 21.0));
-            let cat_resp = Self::hover_response(ui, cat_r, &format!("settings-cat-{category}"));
-            let active = self.settings_category == *category;
-            if active {
-                p.rect_filled(cat_r, CornerRadius::same(3), ACTIVE());
-            } else {
-                Self::paint_hover(ui, &cat_resp, cat_r, 3, 0x10);
-            }
-            let label = if index == 0 { category.to_string() } else { format!("{}  {}", icons::CHEVRON_RIGHT, category) };
-            p.text(Pos2::new(x, cy), Align2::LEFT_CENTER, label, if active { bold(11.5) } else { font(11.5) }, if active { FG() } else { FG_DIM() });
-            if cat_resp.clicked() {
-                self.settings_category = category.to_string();
-                self.settings_scroll = 0.0;
-            }
-        }
-        let content_x = (rect.left() + 196.0).min(rect.right() - 220.0);
-        let content_w = (rect.right() - content_x - 32.0).max(160.0);
-        let mut y = body_rect.top() + 12.0 - self.settings_scroll;
-        let query = self.settings_query.to_lowercase();
-        if query.is_empty() {
-            p.text(Pos2::new(content_x, y + 12.0), Align2::LEFT_CENTER, self.settings_category.clone(), bold(20.0), FG());
-            y += 38.0;
-        }
-        // (category, id, label, description)
-        let rows: &[(&str, &str, &str, &str)] = &[
-            ("Text Editor", "editor.fontSize", "Editor: Font Size", "Controls the font size in pixels."),
-            ("Text Editor", "editor.formatOnSave", "Editor: Format On Save", "Format a file on save. A formatter must be available."),
-            ("Text Editor", "files.autoSave", "Files: Auto Save", "Controls auto save of editors that have unsaved changes."),
-            ("Text Editor", "editor.defaultFormatter", "Editor: Default Formatter", "Defines a default formatter which takes precedence over all other formatter settings."),
-            ("Text Editor", "editor.fontFamily", "Editor: Font Family", "Controls the font family."),
-            ("Text Editor", "editor.fontWeight", "Editor: Font Weight", "Controls the font weight. Accepts normal, bold, or numeric weights."),
-            ("Text Editor", "editor.lineHeight", "Editor: Line Height", "Controls the line height in pixels. Use 0 for the computed default."),
-            ("Text Editor", "editor.tabSize", "Editor: Tab Size", "The number of spaces a tab is equal to."),
-            ("Text Editor", "editor.insertSpaces", "Editor: Insert Spaces", "Insert spaces when pressing Tab."),
-            ("Text Editor", "editor.lineNumbers", "Editor: Line Numbers", "Controls the display of line numbers (on, off, relative)."),
-            ("Text Editor", "editor.cursorStyle", "Editor: Cursor Style", "Controls the cursor style (line, block, underline)."),
-            ("Text Editor", "editor.cursorBlinking", "Editor: Cursor Blinking", "Control the cursor animation style (blink, smooth, solid)."),
-            ("Text Editor", "editor.rulers", "Editor: Rulers", "Render vertical rulers after a certain number of monospace characters (e.g. 80, 120)."),
-            ("Text Editor", "editor.minimap.enabled", "Editor: Minimap Enabled", "Controls whether the minimap is shown."),
-            ("Text Editor", "editor.minimap.side", "Editor: Minimap Side", "Controls the side where to render the minimap (right, left)."),
-            ("Text Editor", "editor.renderWhitespace", "Editor: Render Whitespace", "Controls how the editor should render whitespace characters."),
-            ("Text Editor", "editor.renderControlCharacters", "Editor: Render Control Characters", "Controls whether the editor should render control characters."),
-            ("Text Editor", "editor.wordWrap", "Editor: Word Wrap", "Controls how lines should wrap."),
-            ("Text Editor", "editor.wordWrapColumn", "Editor: Word Wrap Column", "Controls the wrapping column of the editor when word wrap is enabled."),
-            ("Text Editor", "editor.scrollBeyondLastLine", "Editor: Scroll Beyond Last Line", "Controls whether the editor will scroll beyond the last line."),
-            ("Text Editor", "editor.smoothScrolling", "Editor: Smooth Scrolling", "Controls whether the editor scrolls with an animation."),
-            ("Text Editor", "editor.stickyScroll.enabled", "Editor: Sticky Scroll Enabled", "Shows the nested current scopes during the scroll at the top of the editor."),
-            ("Text Editor", "editor.autoClosingBrackets", "Editor: Auto Closing Brackets", "Controls whether the editor should automatically close brackets after the user adds an opening bracket."),
-            ("Text Editor", "editor.bracketPairColorization.enabled", "Editor: Bracket Pair Colorization", "Controls whether bracket pair colorization is enabled or not."),
-            ("Text Editor", "editor.guides.indentation", "Editor: Guides: Indentation", "Controls whether the editor should render indent guides."),
-            ("Text Editor", "editor.guides.bracketPairs", "Editor: Guides: Bracket Pairs", "Controls whether bracket pair guides are enabled or not."),
-            ("Text Editor", "editor.codeLens", "Editor: Code Lens", "Controls whether the editor shows CodeLens."),
-            ("Text Editor", "editor.inlayHints.enabled", "Editor: Inlay Hints Enabled", "Enables the inlay hints in the editor."),
-            ("Text Editor", "editor.inlineSuggest.enabled", "Editor: Inline Suggest Enabled", "Controls whether to automatically show inline ghost-text suggestions."),
-            ("Text Editor", "editor.linkedEditing", "Editor: Linked Editing", "Controls whether the editor has linked editing enabled for HTML/XML tags."),
-            ("Text Editor", "editor.unicodeHighlight.invisibleCharacters", "Editor: Unicode Highlight: Invisible Characters", "Controls whether characters that just reserve space or have no width at all are highlighted."),
-            ("Text Editor", "editor.suggest.showWords", "Editor: Suggest: Show Words", "Include words from the document in suggestions."),
-            ("Text Editor", "editor.quickSuggestions", "Editor: Quick Suggestions", "Controls whether suggestions should automatically show up while typing."),
-            ("Text Editor", "editor.hover.enabled", "Editor: Hover Enabled", "Controls whether the hover is shown."),
-            ("Text Editor", "editor.parameterHints.enabled", "Editor: Parameter Hints Enabled", "Enables a pop-up that shows parameter documentation and type information as you type."),
-            ("Text Editor", "editor.renderLineHighlight", "Editor: Render Line Highlight", "Controls how the editor should render the current line highlight."),
-            ("Text Editor", "editor.folding", "Editor: Folding", "Controls whether the editor has code folding enabled."),
-            ("Text Editor", "editor.occurrencesHighlight", "Editor: Occurrences Highlight", "Controls whether the editor should highlight semantic symbol occurrences."),
-            ("Text Editor", "editor.detectIndentation", "Editor: Detect Indentation", "Controls whether tabSize and insertSpaces will be automatically detected when a file is opened."),
-            ("Text Editor", "editor.selectionHighlight", "Editor: Selection Highlight", "Controls whether the editor should highlight matches similar to the selection."),
-            ("Text Editor", "editor.links", "Editor: Links", "Controls whether the editor should detect links and make them clickable."),
-            ("Text Editor", "editor.colorDecorators", "Editor: Color Decorators", "Controls whether the editor should render the inline color decorators and color picker."),
-            ("Text Editor", "diffEditor.renderSideBySide", "Diff Editor: Render Side By Side", "Controls whether the diff editor shows the diff side by side or inline."),
-            ("Text Editor", "diffEditor.ignoreTrimWhitespace", "Diff Editor: Ignore Trim Whitespace", "When enabled, the diff editor ignores changes in leading or trailing whitespace."),
-            ("Text Editor", "diffEditor.hideUnchangedRegions.enabled", "Diff Editor: Hide Unchanged Regions", "Controls whether to show collapsed unchanged regions in diff editor."),
-            ("Workbench", "workbench.colorTheme", "Workbench: Color Theme", "Specifies the color theme used in the workbench."),
-            ("Workbench", "workbench.sideBar.location", "Workbench: Side Bar Location", "Controls the location of the primary side bar (left or right)."),
-            ("Workbench", "workbench.activityBar.location", "Workbench: Activity Bar Location", "Controls the location of the Activity Bar (default or hidden)."),
-            ("Workbench", "workbench.statusBar.visible", "Workbench: Status Bar Visible", "Controls the visibility of the status bar at the bottom of the workbench."),
-            ("Workbench", "workbench.editor.showTabs", "Workbench: Editor: Show Tabs", "Controls whether opened editors should show as tabs (multiple, single, none)."),
-            ("Workbench", "workbench.editor.enablePreview", "Workbench: Editor: Enable Preview", "Controls whether opened editors show as preview editors."),
-            ("Workbench", "workbench.startupEditor", "Workbench: Startup Editor", "Controls which editor is shown at startup (welcomePage, none, readme)."),
-            ("Workbench", "workbench.tree.renderIndentGuides", "Workbench: Tree Indent Guides", "Controls whether the tree should render indent guides."),
-            ("Workbench", "breadcrumbs.enabled", "Breadcrumbs: Enabled", "Enable/disable navigation breadcrumbs."),
-            ("Window", "window.zoomLevel", "Window: Zoom Level", "Adjust the default zoom level for all windows (-4 to 8)."),
-            ("Window", "window.menuBarVisibility", "Window: Menu Bar Visibility", "Control the visibility of the menu bar (classic, compact, hidden)."),
-            ("Chat", "chat.agent.enabled", "Chat: Agent Enabled", "Enable the AI Chat & Copilot panel in the secondary sidebar."),
-            ("Chat", "chat.inlineChat.enabled", "Chat: Inline Chat Enabled", "Enable Ctrl+I inline editor chat."),
-            ("Features", "files.autoSaveDelay", "Files: Auto Save Delay", "Controls the delay in ms after which an editor with unsaved changes is saved automatically."),
-            ("Features", "files.eol", "Files: Eol", "The default end of line character (LF or CRLF)."),
-            ("Features", "files.encoding", "Files: Encoding", "The default character set encoding to use when reading and writing files."),
-            ("Features", "files.exclude", "Files: Exclude", "Comma-separated folder/file names to exclude from Explorer (e.g. .git, target, node_modules)."),
-            ("Features", "files.trimTrailingWhitespace", "Files: Trim Trailing Whitespace", "When enabled, will trim trailing whitespace when saving a file."),
-            ("Features", "files.insertFinalNewline", "Files: Insert Final Newline", "When enabled, insert a final newline at the end of the file when saving it."),
-            ("Features", "files.trimFinalNewlines", "Files: Trim Final Newlines", "When enabled, will trim all new lines after the final new line at the end of the file when saving it."),
-            ("Features", "explorer.compactFolders", "Explorer: Compact Folders", "Controls whether the explorer should render folders in a compact form."),
-            ("Features", "explorer.confirmDelete", "Explorer: Confirm Delete", "Controls whether the explorer should ask for confirmation when deleting a file."),
-            ("Features", "explorer.sortOrder", "Explorer: Sort Order", "Controls sorting order of files and folders in the explorer (default, mixed, filesFirst, type)."),
-            ("Features", "search.smartCase", "Search: Smart Case", "Search case-insensitively if the pattern is all lowercase, otherwise, search case-sensitively."),
-            ("Features", "search.followSymlinks", "Search: Follow Symlinks", "Controls whether to follow symlinks while searching."),
-            ("Features", "terminal.integrated.fontSize", "Terminal: Integrated: Font Size", "Controls the font size in pixels of the terminal."),
-            ("Features", "terminal.integrated.cursorStyle", "Terminal: Integrated: Cursor Style", "Controls the style of terminal cursor (block, line, underline)."),
-            ("Features", "terminal.integrated.cursorBlinking", "Terminal: Integrated: Cursor Blinking", "Controls whether the terminal cursor blinks."),
-            ("Features", "terminal.integrated.scrollback", "Terminal: Integrated: Scrollback", "Controls the maximum amount of lines the terminal keeps in its buffer."),
-            ("Features", "terminal.integrated.shellIntegration.enabled", "Terminal: Integrated: Shell Integration", "Determines whether or not shell integration command status dots are shown."),
-            ("Features", "git.autofetch", "Git: Autofetch", "Periodically fetch changes from your remotes."),
-            ("Features", "git.confirmSync", "Git: Confirm Sync", "Confirm before synchronizing Git repositories."),
-            ("Features", "git.enableSmartCommit", "Git: Enable Smart Commit", "Commit all changes when there are no staged changes."),
-            ("Features", "git.decorations.enabled", "Git: Decorations Enabled", "Controls whether Git contributes colors and badges to the Explorer and editor gutter."),
-            ("Features", "debug.inlineValues", "Debug: Inline Values", "Show variable values inline in editor while debugging."),
-            ("Application", "telemetry.telemetryLevel", "Telemetry: Telemetry Level", "Controls usage data sent to telemetry (off, crash, error, all)."),
-            ("Security", "security.workspace.trust.enabled", "Security: Workspace Trust Enabled", "Controls whether or not Workspace Trust is enabled within rust-code."),
-            ("Extensions", "extensions.autoUpdate", "Extensions: Auto Update", "Controls automatic updating of extensions."),
-        ];
-        let enum_options = |id: &str| -> Option<(&'static str, &'static [&'static str])> {
-            match id {
-                "editor.lineNumbers" => Some(("on", &["on", "off", "relative"])),
-                "editor.cursorStyle" => Some(("line", &["line", "block", "underline"])),
-                "editor.cursorBlinking" => Some(("blink", &["blink", "smooth", "solid"])),
-                "editor.minimap.side" => Some(("right", &["right", "left"])),
-                "workbench.sideBar.location" => Some(("left", &["left", "right"])),
-                "workbench.activityBar.location" => Some(("default", &["default", "hidden"])),
-                "workbench.editor.showTabs" => Some(("multiple", &["multiple", "single", "none"])),
-                "workbench.startupEditor" => Some(("welcomePage", &["welcomePage", "none", "readme"])),
-                "window.menuBarVisibility" => Some(("classic", &["classic", "compact", "hidden"])),
-                "files.eol" => Some(("LF", &["LF", "CRLF"])),
-                "files.encoding" => Some(("utf8", &["utf8", "utf16le", "latin1"])),
-                "explorer.sortOrder" => Some(("default", &["default", "mixed", "filesFirst", "type"])),
-                "terminal.integrated.cursorStyle" => Some(("block", &["block", "line", "underline"])),
-                "telemetry.telemetryLevel" => Some(("off", &["off", "crash", "error", "all"])),
-                _ => None,
-            }
-        };
-        for &(cat, id, label, description) in rows {
-            if query.is_empty() && self.settings_category != "Commonly Used" && cat != self.settings_category {
-                continue;
-            }
-            if !query.is_empty() && !label.to_lowercase().contains(&query) && !id.to_lowercase().contains(&query) && !description.to_lowercase().contains(&query) {
-                continue;
-            }
-            let is_text = matches!(id, "editor.fontFamily" | "editor.fontWeight" | "editor.rulers" | "files.exclude");
-            let is_num = matches!(id, "editor.tabSize" | "files.autoSaveDelay" | "editor.fontSize" | "editor.lineHeight" | "editor.wordWrapColumn" | "window.zoomLevel" | "terminal.integrated.fontSize" | "terminal.integrated.scrollback");
-            let is_enum = enum_options(id).is_some() || matches!(id, "workbench.colorTheme" | "editor.defaultFormatter" | "files.autoSave");
-            let is_checkbox = !(is_text || is_num || is_enum);
-            let desc_x_offset = if is_checkbox { 25.0 } else { 0.0 };
-            let desc_galley = ui.fonts_mut(|f| f.layout(description.to_string(), font(11.0), FG_DIM(), (content_w - desc_x_offset - 12.0).max(120.0)));
-            let desc_h = desc_galley.size().y.max(15.0);
-            let row_h = if is_checkbox { (30.0 + desc_h + 14.0).max(58.0) } else { 30.0 + desc_h + 38.0 };
-            let row = Rect::from_min_size(Pos2::new(content_x, y), Vec2::new(content_w, row_h));
-            if row.bottom() < body_rect.top() || row.top() > body_rect.bottom() {
-                y += row_h + 4.0;
-                continue;
-            }
-            let response = Self::hover_response(ui, row, &format!("setting-{id}"));
-            Self::paint_hover(ui, &response, row, 3, 0x10);
-            if let Some((cat_lbl, name)) = label.split_once(": ") {
-                let cat_text = format!("{cat_lbl}: ");
-                let cat_w = ui.fonts_mut(|f| f.layout_no_wrap(cat_text.clone(), font(12.0), FG_DIM()).size().x);
-                p.text(row.left_top() + Vec2::new(0.0, 12.0), Align2::LEFT_CENTER, cat_text, font(12.0), FG_DIM());
-                p.text(row.left_top() + Vec2::new(cat_w, 12.0), Align2::LEFT_CENTER, name, bold(12.0), FG());
-            } else {
-                p.text(row.left_top() + Vec2::new(0.0, 12.0), Align2::LEFT_CENTER, label, bold(12.0), FG());
-            }
-            p.galley(row.left_top() + Vec2::new(desc_x_offset, 24.0), desc_galley, FG_DIM());
-            let ctrl_top = row.top() + 28.0 + desc_h;
-            if is_text {
-                let input_rect = Rect::from_min_size(Pos2::new(row.left(), ctrl_top), Vec2::new(row.width().min(420.0), 23.0));
-                p.rect_filled(input_rect, CornerRadius::same(2), BG());
-                p.rect_stroke(input_rect, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER()), StrokeKind::Inside);
-                let mut value = match id {
-                    "editor.fontFamily" => self.editor_font_family.clone(),
-                    "editor.fontWeight" => self.editor_font_weight.clone(),
-                    "editor.rulers" => self.str_setting("editor.rulers", ""),
-                    _ => self.str_setting("files.exclude", ".git, target, node_modules"),
-                };
-                let resp = ui.scope_builder(UiBuilder::new().max_rect(input_rect.shrink2(Vec2::new(6.0, 2.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
-                    ui.add(egui::TextEdit::singleline(&mut value).frame(Frame::NONE).margin(Margin::ZERO).font(font(11.0)).text_color(FG()).desired_width(390.0))
-                }).inner;
-                if resp.changed() {
-                    match id {
-                        "editor.fontFamily" => {
-                            self.editor_font_family = value;
-                            set_editor_font_family(select_editor_font_family(&self.editor_font_family));
-                            self.editor_fonts_installed_for = None;
-                        }
-                        "editor.fontWeight" => {
-                            self.editor_font_weight = value;
-                            set_editor_font_weight(parse_editor_font_weight(&self.editor_font_weight));
-                        }
-                        _ => {
-                            self.string_settings.insert(id.to_string(), value);
-                            if id == "files.exclude" { self.refresh_files(); }
-                        }
-                    }
-                    self.save_selected_settings();
-                }
-            } else if is_num {
-                let input_rect = Rect::from_min_size(Pos2::new(row.left(), ctrl_top), Vec2::new(120.0, 23.0));
-                p.rect_filled(input_rect, CornerRadius::same(2), BG());
-                p.rect_stroke(input_rect, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER()), StrokeKind::Inside);
-                let mut value = match id {
-                    "editor.tabSize" => self.tab_size.to_string(),
-                    "files.autoSaveDelay" => self.auto_save_delay.to_string(),
-                    "editor.fontSize" => format!("{}", self.editor_font_size),
-                    "editor.lineHeight" => format!("{}", self.editor_line_height),
-                    "window.zoomLevel" => format!("{}", self.zoom_level),
-                    "editor.wordWrapColumn" => self.str_setting(id, "80"),
-                    "terminal.integrated.fontSize" => self.str_setting(id, "13"),
-                    _ => self.str_setting(id, "1000"),
-                };
-                let resp = ui.scope_builder(UiBuilder::new().max_rect(input_rect.shrink2(Vec2::new(6.0, 2.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
-                    ui.add(egui::TextEdit::singleline(&mut value).frame(Frame::NONE).margin(Margin::ZERO).font(font(11.0)).text_color(FG()).desired_width(96.0))
-                }).inner;
-                if resp.changed() {
-                    match id {
-                        "editor.fontSize" => if let Ok(n) = value.trim().parse::<f32>() { self.editor_font_size = n.clamp(6.0, 72.0); set_editor_typography(self.editor_font_size, self.editor_line_height); }
-                        "editor.lineHeight" => if let Ok(n) = value.trim().parse::<f32>() { self.editor_line_height = if n == 0.0 { 19.0 } else { n.clamp(8.0, 120.0) }; set_editor_typography(self.editor_font_size, self.editor_line_height); }
-                        "editor.tabSize" => if let Ok(n) = value.trim().parse::<usize>() { self.tab_size = n.clamp(1, 16); }
-                        "files.autoSaveDelay" => if let Ok(n) = value.trim().parse::<u64>() { self.auto_save_delay = n.clamp(0, 60_000); }
-                        "window.zoomLevel" => if let Ok(n) = value.trim().parse::<i32>() { self.zoom_level = n.clamp(-4, 8); }
-                        _ => { self.string_settings.insert(id.to_string(), value); }
-                    }
-                    self.save_selected_settings();
-                }
-            } else if id == "workbench.colorTheme" {
-                let theme_rect = Rect::from_min_size(Pos2::new(row.left(), ctrl_top), Vec2::new(240.0, 23.0));
-                let theme_response = Self::hover_response(ui, theme_rect, "settings-color-theme");
-                p.rect_filled(theme_rect, CornerRadius::same(2), BG());
-                p.rect_stroke(theme_rect, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER()), StrokeKind::Inside);
-                Self::paint_hover(ui, &theme_response, theme_rect, 2, 0x10);
-                p.text(theme_rect.left_center() + Vec2::new(9.0, 0.0), Align2::LEFT_CENTER, crate::theme::current_theme_name("2026 Dark"), font(11.0), FG());
-                p.text(theme_rect.right_center() + Vec2::new(-13.0, 0.0), Align2::CENTER_CENTER, icons::CHEVRON_DOWN.to_string(), font(10.0), FG_DIM());
-                if theme_response.clicked() {
-                    self.show_themes();
-                }
-            } else if id == "editor.defaultFormatter" {
-                let fmt_rect = Rect::from_min_size(Pos2::new(row.left(), ctrl_top), Vec2::new(240.0, 23.0));
-                p.rect_filled(fmt_rect, CornerRadius::same(2), BG());
-                p.rect_stroke(fmt_rect, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER()), StrokeKind::Inside);
-                p.text(fmt_rect.left_center() + Vec2::new(9.0, 0.0), Align2::LEFT_CENTER, "LSP / Built-in", font(11.0), FG());
-                p.text(fmt_rect.right_center() + Vec2::new(-13.0, 0.0), Align2::CENTER_CENTER, icons::CHEVRON_DOWN.to_string(), font(10.0), FG_DIM());
-            } else if id == "files.autoSave" {
-                let mode_rect = Rect::from_min_size(Pos2::new(row.left(), ctrl_top), Vec2::new(240.0, 23.0));
-                let mode_response = Self::hover_response(ui, mode_rect, "settings-auto-save-mode");
-                p.rect_filled(mode_rect, CornerRadius::same(2), BG());
-                p.rect_stroke(mode_rect, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER()), StrokeKind::Inside);
-                Self::paint_hover(ui, &mode_response, mode_rect, 2, 0x10);
-                p.text(mode_rect.left_center() + Vec2::new(9.0, 0.0), Align2::LEFT_CENTER, self.auto_save_mode.clone(), font(11.0), FG());
-                p.text(mode_rect.right_center() + Vec2::new(-13.0, 0.0), Align2::CENTER_CENTER, icons::CHEVRON_DOWN.to_string(), font(10.0), FG_DIM());
-                if mode_response.clicked() { self.settings_auto_save_menu_open = !self.settings_auto_save_menu_open; if self.settings_auto_save_menu_open { self.mark_popup_open(ui.ctx()); } }
-                if self.settings_auto_save_menu_open {
-                    let modes = ["off", "afterDelay", "onFocusChange", "onWindowChange"];
-                    let menu = Rect::from_min_size(mode_rect.left_bottom() + Vec2::new(0.0, 3.0), Vec2::new(mode_rect.width(), modes.len() as f32 * 23.0 + 6.0));
-                    p.rect_filled(menu, CornerRadius::same(3), PANEL_ALT());
-                    p.rect_stroke(menu, CornerRadius::same(3), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
-                    for (index, mode) in modes.iter().enumerate() {
-                        let item = Rect::from_min_size(Pos2::new(menu.left() + 3.0, menu.top() + 3.0 + index as f32 * 23.0), Vec2::new(menu.width() - 6.0, 22.0));
-                        let item_response = Self::hover_response(ui, item, &format!("settings-auto-save-{mode}"));
-                        Self::paint_hover(ui, &item_response, item, 2, 0x14);
-                        p.text(item.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, *mode, font(10.5), if self.auto_save_mode == *mode { FG() } else { FG_DIM() });
-                        if item_response.clicked() {
-                            self.auto_save_mode = mode.to_string();
-                            self.auto_save = self.auto_save_mode != "off";
-                            self.settings_auto_save_menu_open = false;
-                            self.save_selected_settings();
-                        }
-                    }
-                }
-            } else if let Some((default_val, opts)) = enum_options(id) {
-                let current_val = self.str_setting(id, default_val);
-                let dd_rect = Rect::from_min_size(Pos2::new(row.left(), ctrl_top), Vec2::new(240.0, 23.0));
-                let dd_resp = Self::hover_response(ui, dd_rect, &format!("settings-dd-{id}"));
-                p.rect_filled(dd_rect, CornerRadius::same(2), BG());
-                p.rect_stroke(dd_rect, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER()), StrokeKind::Inside);
-                Self::paint_hover(ui, &dd_resp, dd_rect, 2, 0x10);
-                p.text(dd_rect.left_center() + Vec2::new(9.0, 0.0), Align2::LEFT_CENTER, current_val.clone(), font(11.0), FG());
-                p.text(dd_rect.right_center() + Vec2::new(-13.0, 0.0), Align2::CENTER_CENTER, icons::CHEVRON_DOWN.to_string(), font(10.0), FG_DIM());
-                if dd_resp.clicked() {
-                    if self.settings_open_dropdown.as_deref() == Some(id) {
-                        self.settings_open_dropdown = None;
-                    } else {
-                        self.settings_open_dropdown = Some(id.to_string());
-                    }
-                }
-                if self.settings_open_dropdown.as_deref() == Some(id) {
-                    let menu = Rect::from_min_size(dd_rect.left_bottom() + Vec2::new(0.0, 3.0), Vec2::new(dd_rect.width(), opts.len() as f32 * 23.0 + 6.0));
-                    let mp = ui.painter().with_clip_rect(menu.expand(4.0));
-                    mp.rect_filled(menu, CornerRadius::same(3), PANEL_ALT());
-                    mp.rect_stroke(menu, CornerRadius::same(3), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
-                    for (idx, opt) in opts.iter().enumerate() {
-                        let item = Rect::from_min_size(Pos2::new(menu.left() + 3.0, menu.top() + 3.0 + idx as f32 * 23.0), Vec2::new(menu.width() - 6.0, 22.0));
-                        let ir = Self::hover_response(ui, item, &format!("settings-dd-{id}-{opt}"));
-                        if ir.hovered() { mp.rect_filled(item, CornerRadius::same(2), HOVER()); }
-                        mp.text(item.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, *opt, font(10.5), if current_val == *opt { FG() } else { FG_DIM() });
-                        if ir.clicked() {
-                            self.string_settings.insert(id.to_string(), opt.to_string());
-                            if id == "editor.lineNumbers" { self.line_numbers_enabled = *opt != "off"; }
-                            if id == "explorer.sortOrder" { self.refresh_files(); }
-                            self.settings_open_dropdown = None;
-                            self.save_selected_settings();
-                        }
-                    }
-                }
-            } else {
-                let checked = match id {
-                    "editor.insertSpaces" => self.insert_spaces,
-                    "editor.minimap.enabled" => self.minimap_enabled,
-                    "editor.formatOnSave" => self.format_on_save,
-                    "editor.renderWhitespace" => self.render_whitespace,
-                    "editor.wordWrap" => self.word_wrap,
-                    "editor.inlayHints.enabled" => self.inlay_hints_enabled,
-                    _ => *self.custom_settings.get(id).unwrap_or(&true),
-                };
-                let check_rect = Rect::from_min_size(Pos2::new(row.left(), row.top() + 24.0), Vec2::new(17.0, 17.0));
-                p.rect_filled(check_rect, CornerRadius::same(3), if checked { ACCENT() } else { BG() });
-                p.rect_stroke(check_rect, CornerRadius::same(3), Stroke::new(1.0, if checked { ACCENT() } else { INPUT_BORDER() }), StrokeKind::Inside);
-                if checked { p.text(check_rect.center(), Align2::CENTER_CENTER, icons::CHECK.to_string(), font(10.0), Color32::WHITE); }
-                if response.clicked() {
-                    match id {
-                        "editor.insertSpaces" => self.insert_spaces = !self.insert_spaces,
-                        "editor.minimap.enabled" => self.minimap_enabled = !self.minimap_enabled,
-                        "editor.formatOnSave" => self.format_on_save = !self.format_on_save,
-                        "editor.renderWhitespace" => self.render_whitespace = !self.render_whitespace,
-                        "editor.wordWrap" => self.word_wrap = !self.word_wrap,
-                        "editor.inlayHints.enabled" => self.inlay_hints_enabled = !self.inlay_hints_enabled,
-                        _ => {
-                            let enabled = !*self.custom_settings.get(id).unwrap_or(&true);
-                            self.custom_settings.insert(id.to_string(), enabled);
-                            if id == "chat.agent.enabled" { self.chat_visible = enabled; }
-                        }
-                    }
-                    self.save_selected_settings();
-                }
-            }
-            y += row_h + 4.0;
-        }
-    }
-
     fn paint_markdown_inline(p: &egui::Painter, pos: Pos2, text: &str, size: f32) {
         let mut x = pos.x;
         for (text, bold_text, italic_text, code, url, strike) in markdown_inline_segments(text) {
@@ -8802,6 +8442,13 @@ impl VSCodeClone {
         } else {None};
         let cursor_word = self.tabs.get(self.active_tab).map(|tab| word_at(&tab.content, tab.cursor_line, tab.cursor_col)).unwrap_or_default();
         let selection_highlight = if self.custom_setting("editor.selectionHighlight", true) { self.selected_editor_text().filter(|text| !text.contains('\n') && !text.trim().is_empty()) } else { None };
+        let whitespace=self.str_setting("editor.renderWhitespace","selection");
+        let selected_range=if self.editor_selection_len>0 && whitespace=="selection" {
+            Some((line_col_at_char(&code.job.text,self.editor_selection_start),line_col_at_char(&code.job.text,self.editor_selection_end)))
+        }else{None};
+        let cursor_style=self.str_setting("editor.cursorStyle","line");
+        let cursor_blink=self.str_setting("editor.cursorBlinking","blink")!="solid";
+        let cursor_width=self.num_setting("editor.cursorWidth",2.).clamp(1.,20.);
         let view_id=self.tabs.get(self.active_tab).map_or(0,|t|t.view_id);
         let active_file = self.tabs.get(self.active_tab).and_then(|tab| tab.path.clone());
         let debug_line = if self.debug_active && self.debug_stopped {
@@ -9005,15 +8652,18 @@ impl VSCodeClone {
                 };
                 p.text(Pos2::new(chrome.gutter.right() - 27.0, y - 1.0), Align2::RIGHT_CENTER, display_num.to_string(), editor_mono(), if active { EDITOR_FG() } else { FG_DIM() });
             }
-            if active {
-                let cursor_style = self.str_setting("editor.cursorStyle", "line");
-                if cursor_style == "block" || cursor_style == "underline" {
-                    let cx=at_col(cursor_col);
-                    let cy_top = y - editor_line_height() * 0.5;
-                    if cursor_style == "block" {
-                        p.rect_filled(Rect::from_min_size(Pos2::new(cx, cy_top), Vec2::new(indent_char_w.max(7.0), editor_line_height())), CornerRadius::ZERO, Color32::from_rgba_unmultiplied(0xae, 0xaf, 0xad, 110));
-                    } else {
-                        p.rect_filled(Rect::from_min_size(Pos2::new(cx, cy_top + editor_line_height() - 2.0), Vec2::new(indent_char_w.max(7.0), 2.0)), CornerRadius::ZERO, Color32::from_rgb(0xae, 0xaf, 0xad));
+            if active && visual_index==cursor_visual_line && self.editor_focused && focused_group &&
+                matches!(cursor_style.as_str(),"block"|"block-outline"|"underline"|"underline-thin") {
+                let block=Rect::from_min_size(Pos2::new(at_col(cursor_col),y-editor_line_height()*0.5),Vec2::new(indent_char_w,editor_line_height()));
+                let rect=block.intersect(text_rect);
+                if rect.is_positive() {
+                    match cursor_style.as_str() {
+                        "block"=>{text_p.rect_filled(rect,0,mix(EDITOR_BG(),EDITOR_FG(),0.52));}
+                        "block-outline"=>{text_p.rect_stroke(rect,0,Stroke::new(1.,EDITOR_FG()),StrokeKind::Inside);}
+                        _=>{
+                            let h=if cursor_style.ends_with("thin"){1.}else{2.};
+                            text_p.rect_filled(Rect::from_min_max(rect.left_bottom()-Vec2::Y*h,rect.max),0,EDITOR_FG());
+                        }
                     }
                 }
             }
@@ -9090,8 +8740,13 @@ impl VSCodeClone {
                         p.line_segment([Pos2::new(x, y - editor_line_height() * 0.5 + 2.0), Pos2::new(x, y + editor_line_height() * 0.5 - 2.0)], Stroke::new(1.0, Color32::from_rgb(0x2a, 0x2b, 0x2c)));
                     }
                 }
-                if self.render_whitespace {
-                    for (column,ch) in text.chars().enumerate().skip(row_cols.start).take(row_cols.len()) {
+                if selected_range.is_some() || matches!(whitespace.as_str(),"all"|"boundary"|"trailing") {
+                    let trailing=text.trim_end_matches([' ','\t']).chars().count();
+                    let chars:Vec<_>=text.chars().collect();
+                    for (column,&ch) in chars.iter().enumerate().skip(row_cols.start).take(row_cols.len()) {
+                        if whitespace=="selection" && !selected_range.is_some_and(|(from,to)| from<=(line,column) && (line,column)<to){continue;}
+                        if whitespace=="trailing" && column<trailing{continue;}
+                        if whitespace=="boundary" && ch==' ' && column>0 && column<trailing && !chars[column-1].is_whitespace() && chars.get(column+1).is_some_and(|ch|!ch.is_whitespace()){continue;}
                         if ch == ' ' || ch == '\t' {
                             let x = (at_col(column)+at_col(column+1))*0.5;
                             if ch == ' ' { p.circle_filled(Pos2::new(x, y), 0.8, Color32::from_rgb(0x4b, 0x4d, 0x4e)); }
@@ -9380,6 +9035,13 @@ impl VSCodeClone {
             ui.scope_builder(UiBuilder::new().max_rect(text_rect).layout(Layout::top_down(Align::Min)), |ui| {
                 ui.set_clip_rect(text_rect.intersect(ui.clip_rect()));
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
+                let caret=&mut ui.visuals_mut().text_cursor;
+                caret.blink=cursor_blink;
+                caret.stroke=match cursor_style.as_str(){
+                    "line-thin"=>Stroke::new(1.,EDITOR_FG()),
+                    "line"=>Stroke::new(cursor_width,EDITOR_FG()),
+                    _=>Stroke::NONE
+                };
                 let mut scroll_area = egui::ScrollArea::new([content_size.x>text_rect.width(),true])
                     .animated(false)
                     .wheel_scroll_multiplier(Vec2::splat(wheel_multiplier))
@@ -13692,6 +13354,10 @@ impl VSCodeClone {
 
     fn run_settings_sync_push(&mut self) {
         let Some(dir) = config_dir() else { self.notify("Config directory unavailable"); return; };
+        if crate::sync::cloud_available(&self.copilot_config.github_token)
+            && rfd::MessageDialog::new().set_title("Settings Sync")
+                .set_description("Upload settings.json and keybindings.json to a secret GitHub Gist? Anyone with the link can read it. Check your settings for private information first.")
+                .set_buttons(rfd::MessageButtons::OkCancel).show()!=rfd::MessageDialogResult::Ok {return;}
         self.save_user_settings();
         match crate::sync::push_settings_sync(dir, &self.copilot_config.github_token, &mut self.sync_state) {
             Ok(msg) => self.notify(msg),
@@ -13701,6 +13367,14 @@ impl VSCodeClone {
 
     fn run_settings_sync_pull(&mut self) {
         let Some(dir) = config_dir() else { self.notify("Config directory unavailable"); return; };
+        if self.tabs.iter().chain(&self.right_tabs).any(|tab|tab.dirty() && tab.path.as_ref().is_some_and(|p|*p==dir.join("settings.json") || *p==dir.join("keybindings.json"))){
+            self.notify("Save or discard your pending settings and keyboard shortcut edits before restoring.");
+            return;
+        }
+        let source=if !self.sync_state.gist_id.is_empty() && crate::sync::cloud_available(&self.copilot_config.github_token) {"the GitHub Gist"} else {"the local backup"};
+        if rfd::MessageDialog::new().set_title("Restore Settings")
+            .set_description(format!("Replace local settings and keyboard shortcuts with the versions from {source}? The current files will be backed up in before-restore.json."))
+            .set_buttons(rfd::MessageButtons::OkCancel).show()!=rfd::MessageDialogResult::Ok{return;}
         match crate::sync::pull_settings_sync(dir, &self.copilot_config.github_token, &mut self.sync_state) {
             Ok(msg) => {
                 self.load_user_settings();
@@ -15450,7 +15124,9 @@ impl eframe::App for VSCodeClone {
         self.record_editor_frame(false);
         let typing=ctx.input(|i| i.events.iter().any(|e|matches!(e,egui::Event::Text(_) | egui::Event::Key {key:Key::Backspace | Key::Delete,pressed:true,..})));
         self.poll_chat(ctx);
-        if self.layout_picker.is_some() {
+        if self.settings.is_open() {
+            self.settings_keys(ctx);
+        } else if self.layout_picker.is_some() {
             self.layout_keys(ctx);
         } else {
             if !self.command_palette && !self.trust_dialog_open && self.confirm_close.is_none() && self.tab_menu.is_none() && self.editor_context_menu.is_none() && self.breadcrumb_file_menu.is_none() && !self.search_keys(ctx) && !self.chat_keys(ctx) && !self.find_keys(ctx) && !self.explorer_keys(ctx) {self.handle_keys(ctx);}
@@ -15890,7 +15566,7 @@ impl eframe::App for VSCodeClone {
         egui::CentralPanel::default().frame(Frame::NONE).show(root_ui, |ui| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
             let rect = ui.max_rect();
-            self.draw_root(ui, rect);
+            self.draw_with_settings(ui, rect);
         });
         let focus_lost = self.editor_focused_before && !self.editor_focused;
         let window_focused = ctx.input(|i| i.focused);

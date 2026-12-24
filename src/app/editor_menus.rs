@@ -323,7 +323,7 @@ impl VSCodeClone {
             "lock" => self.group_locked[group] = !self.group_locked[group],
             "configure" => {
                 self.open_settings();
-                self.settings_query = "workbench.editor".into();
+                self.settings.query = "workbench.editor".into();
             }
             "split-right" | "split-down" | "move" => {
                 self.select_tab(index);

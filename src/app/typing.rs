@@ -140,7 +140,9 @@ impl Rules {
     fn for_document(app: &VSCodeClone, tab: &EditorTab) -> Self {
         let mode = |id: &str| {
             policy(
-                app.string_settings.get(id).map(String::as_str),
+                app.language_setting(id)
+                    .and_then(serde_json::Value::as_str)
+                    .or_else(|| app.string_settings.get(id).map(String::as_str)),
                 app.custom_setting(id, true),
             )
         };

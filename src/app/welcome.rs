@@ -67,6 +67,8 @@ impl VSCodeClone {
         let mut tab = EditorTab::untitled(self.untitled_count);
         let eol = self.str_setting("files.eol", "auto");
         tab.crlf = matches!(eol.as_str(), "CRLF" | "\r\n") || (cfg!(windows) && eol == "auto");
+        tab.encoding = encoding_from_state_name(&self.str_setting("files.encoding", "utf8"))
+            .unwrap_or(FileEncoding::Utf8);
         tab.disk_format = (tab.crlf, tab.encoding);
         self.tabs.push(tab);
         self.select_tab(self.tabs.len() - 1);

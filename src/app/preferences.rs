@@ -17,6 +17,18 @@ pub(super) struct Preferences {
     user: Settings,
     workspace: Settings,
     previous: Settings,
+    languages: HashMap<String, Settings>,
+}
+
+fn calculated_height(size: f32, height: f32) -> f32 {
+    let height = if height <= 0. {
+        size * if cfg!(target_os = "macos") { 1.5 } else { 1.35 }
+    } else if height < 8. {
+        size * height
+    } else {
+        height
+    };
+    height.round().clamp(8., 120.)
 }
 
 fn parse_document(raw: &str) -> Result<CstRootNode, String> {
@@ -278,6 +290,8 @@ impl VSCodeClone {
         if self.preferences.defaults.is_empty() {
             let mut defaults = self.snapshot_settings();
             defaults.insert("workbench.colorTheme".into(), json!("2026 Dark"));
+            defaults.insert("editor.lineHeight".into(), json!(0));
+            defaults.insert("editor.renderWhitespace".into(), json!("selection"));
             self.preferences.defaults = defaults;
         }
         for (workspace, file) in [
@@ -312,6 +326,32 @@ impl VSCodeClone {
                 .filter(|(k, _)| allowed_folder_key(k, self.workspace_trusted))
                 .map(|(k, v)| (k.clone(), v.clone())),
         );
+        self.preferences.languages.clear();
+        for (workspace, scope) in [
+            (false, &self.preferences.user),
+            (true, &self.preferences.workspace),
+        ] {
+            for (key, value) in scope {
+                let Some(tags) = key.strip_prefix('[').and_then(|key| key.strip_suffix(']')) else {
+                    continue;
+                };
+                let Some(options) = value.as_object() else {
+                    continue;
+                };
+                for language in tags.split("][") {
+                    let entry = self
+                        .preferences
+                        .languages
+                        .entry(language.to_string())
+                        .or_default();
+                    for (key, value) in options {
+                        if !workspace || allowed_folder_key(key, self.workspace_trusted) {
+                            entry.insert(key.clone(), value.clone());
+                        }
+                    }
+                }
+            }
+        }
         self.custom_settings.clear();
         self.string_settings.clear();
         self.extension_installed.clear();
@@ -319,12 +359,148 @@ impl VSCodeClone {
         self.preferences.previous = self.snapshot_settings();
     }
 
+    pub(super) fn language_setting(&self, id: &str) -> Option<&Value> {
+        if self.preferences.languages.is_empty()
+            || !(id.starts_with("editor.")
+                || id.starts_with("files.")
+                || id.starts_with("diffEditor."))
+        {
+            return None;
+        }
+        let tab = self.tabs.get(self.active_tab)?;
+        let language = picker::language_id(&Self::language_for(tab))?;
+        self.preferences.languages.get(language)?.get(id)
+    }
+
+    pub(super) fn explorer_exclusions(&self) -> Vec<String> {
+        let mut excluded = std::collections::BTreeSet::from([
+            "**/.git".to_string(),
+            "**/target".to_string(),
+            "**/node_modules".to_string(),
+        ]);
+        for scope in [&self.preferences.user, &self.preferences.workspace] {
+            match scope.get("files.exclude") {
+                Some(Value::Object(map)) => {
+                    for (glob, enabled) in map {
+                        if enabled == &Value::Bool(true) {
+                            excluded.insert(glob.clone());
+                        } else if enabled == &Value::Bool(false) {
+                            excluded.remove(glob);
+                        }
+                    }
+                }
+                Some(Value::String(legacy)) => {
+                    excluded = legacy
+                        .split(',')
+                        .map(|pattern| pattern.trim().to_owned())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                }
+                _ => {}
+            }
+        }
+        excluded.into_iter().collect()
+    }
+
     pub(super) fn save_user_settings(&mut self) {
         self.save_preferences(false);
     }
 
-    pub(super) fn save_selected_settings(&mut self) {
-        self.save_preferences(self.settings_scope_workspace);
+    pub(super) fn inspect_setting(
+        &self,
+        workspace: bool,
+        lang: Option<&str>,
+        key: &str,
+    ) -> (Option<&Value>, bool, bool) {
+        fn value<'a>(map: &'a Settings, lang: Option<&str>, key: &str) -> Option<&'a Value> {
+            if let Some(lang) = lang {
+                map.get(format!("[{lang}]").as_str())?.get(key)
+            } else {
+                map.get(key)
+            }
+        }
+        let a = value(&self.preferences.user, lang, key);
+        let b = value(&self.preferences.workspace, lang, key);
+        let scope = if workspace { b } else { a };
+        let effective = scope.or(a).or_else(|| {
+            if lang.is_some() {
+                workspace
+                    .then(|| self.preferences.workspace.get(key))
+                    .flatten()
+                    .or_else(|| self.preferences.user.get(key))
+            } else {
+                None
+            }
+        });
+        (
+            effective,
+            scope.is_some(),
+            if workspace { a.is_some() } else { b.is_some() },
+        )
+    }
+
+    pub(super) fn update_setting(
+        &mut self,
+        workspace: bool,
+        lang: Option<&str>,
+        key: &str,
+        value: Option<Value>,
+    ) -> Result<(), String> {
+        if workspace && !allowed_folder_key(key, true) {
+            return Err("This setting can only be changed in User Settings.".into());
+        }
+        let mut edits = Settings::new();
+        let mut removed = Vec::new();
+        let name;
+        if let Some(lang) = lang {
+            name = format!("[{lang}]");
+            let path = if workspace {
+                self.workspace_preferences()
+            } else {
+                Self::settings_file().ok_or("No user settings directory.")?
+            };
+            let map = read_map(&path)?;
+            let mut group = match map.get(&name) {
+                Some(Value::Object(group)) => group.clone(),
+                None => Settings::new(),
+                Some(_) => return Err(format!("Check the {name} entry in settings.json.")),
+            };
+            if let Some(value) = value {
+                group.insert(key.into(), value);
+            } else {
+                group.remove(key);
+            }
+            if group.is_empty() {
+                removed.push(name.as_str());
+            } else {
+                edits.insert(name.clone(), Value::Object(group));
+            }
+        } else if let Some(value) = value {
+            edits.insert(key.into(), value);
+        } else {
+            removed.push(key);
+        }
+        self.patch_preferences(workspace, &edits, &removed)?;
+        self.apply_preferences();
+        if key == "editor.wordWrap" {
+            for tab in self.tabs.iter_mut().chain(&mut self.right_tabs) {
+                tab.viewport.wrap = None;
+            }
+        }
+        if matches!(key, "files.exclude" | "explorer.sortOrder") {
+            self.refresh_files();
+        }
+        if key.starts_with("search.") || key == "files.exclude" {
+            self.search.invalidate();
+        }
+        Ok(())
+    }
+
+    pub(super) fn setting_needs_trust(&self, workspace: bool, key: &str) -> bool {
+        workspace
+            && !self.workspace_trusted
+            && allowed_folder_key(key, true)
+            && !allowed_folder_key(key, false)
     }
 
     fn save_preferences(&mut self, workspace: bool) {
@@ -432,6 +608,20 @@ impl VSCodeClone {
                     self.custom_settings.insert(k.clone(), b);
                 } else if let Some(s) = v.as_str() {
                     self.string_settings.insert(k.clone(), s.to_string());
+                } else if k == "editor.rulers"
+                    && let Some(columns) = v.as_array()
+                {
+                    self.string_settings.insert(
+                        k.clone(),
+                        columns
+                            .iter()
+                            .filter_map(|entry| {
+                                entry.as_u64().or_else(|| entry.get("column")?.as_u64())
+                            })
+                            .map(|n| n.to_string())
+                            .collect::<Vec<_>>()
+                            .join(","),
+                    );
                 } else if let Some(n) = v.as_f64() {
                     self.string_settings.insert(k.clone(), format!("{n}"));
                 }
@@ -503,7 +693,7 @@ impl VSCodeClone {
         self.editor_line_height = value
             .get("editor.lineHeight")
             .and_then(serde_json::Value::as_f64)
-            .map(|height| if height == 0.0 { 19.0 } else { height as f32 })
+            .map(|height| calculated_height(self.editor_font_size, height as f32))
             .unwrap_or(self.editor_line_height)
             .clamp(8.0, 120.0);
         self.editor_font_family = value
@@ -645,6 +835,13 @@ impl VSCodeClone {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn automatic_line_height_tracks_font_size_and_fractional_multipliers() {
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(calculated_height(14., 0.), 19.);
+        assert_eq!(calculated_height(20., 1.5), 30.);
+        assert_eq!(calculated_height(20., 22.), 22.);
+    }
     #[test]
     fn preserves_comments_trailing_commas_unknown_objects_bom_and_urls() {
         let raw = "\u{feff}{\r\n  // keep this\r\n  \"custom\": {\"url\": \"https://example.com/a\",},\r\n  \"editor.tabSize\": 4, /* keep too */\r\n}\r\n";

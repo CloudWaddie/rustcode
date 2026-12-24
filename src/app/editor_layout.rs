@@ -61,9 +61,9 @@ impl VSCodeClone {
         });
         EditorLayout::measure(
             rect,
-            self.minimap_enabled,
+            self.custom_setting("editor.minimap.enabled", self.minimap_enabled),
             left,
-            self.line_numbers_enabled,
+            self.str_setting("editor.lineNumbers", "on") != "off",
             digits,
         )
     }

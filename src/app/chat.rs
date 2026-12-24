@@ -445,7 +445,7 @@ impl VSCodeClone {
                 "instructions" => self.generate_instructions(),
                 "settings" => {
                     self.open_settings();
-                    self.settings_query = "chat".into();
+                    self.settings.query = "chat".into();
                 }
                 "close" => {
                     self.chat_visible = false;

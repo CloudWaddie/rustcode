@@ -30,8 +30,10 @@ pub(super) struct Options {
 
 impl VSCodeClone {
     pub(super) fn toggle_word_wrap(&mut self) {
+        let wrap =
+            self.str_setting("editor.wordWrap", if self.word_wrap { "on" } else { "off" }) != "off";
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-            tab.viewport.wrap = Some(!tab.viewport.wrap.unwrap_or(self.word_wrap));
+            tab.viewport.wrap = Some(!tab.viewport.wrap.unwrap_or(wrap));
             tab.viewport.seeking = true;
         }
     }
@@ -45,20 +47,17 @@ impl VSCodeClone {
     ) -> Options {
         let (size, _) = self.indentation();
         let cell = ui.fonts_mut(|f| f.glyph_width(&editor_mono(), 'm'));
-        let wrap = tab.viewport.wrap.unwrap_or(self.word_wrap);
+        let mode = self.str_setting("editor.wordWrap", if self.word_wrap { "on" } else { "off" });
+        let wrap = tab.viewport.wrap.unwrap_or(mode != "off");
         let wrap_width = if wrap {
             let column = self
                 .num_setting("editor.wordWrapColumn", 80.)
                 .clamp(1., 10000.)
                 * cell;
             let width = (rect.width() / cell).floor().max(1.) * cell;
-            match self
-                .string_settings
-                .get("editor.wordWrap")
-                .map(String::as_str)
-            {
-                Some("bounded") if tab.viewport.wrap.is_none() => width.min(column),
-                Some("wordWrapColumn") if tab.viewport.wrap.is_none() => column,
+            match mode.as_str() {
+                "bounded" if tab.viewport.wrap.is_none() => width.min(column),
+                "wordWrapColumn" if tab.viewport.wrap.is_none() => column,
                 _ => width,
             }
         } else {
@@ -552,7 +551,7 @@ impl VSCodeClone {
                 )
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
             p.rect_filled(strip, 0, if resp.hovered() { HOVER() } else { EDITOR_BG() });
-            if self.line_numbers_enabled {
+            if self.str_setting("editor.lineNumbers", "on") != "off" {
                 p.text(
                     Pos2::new(chrome.gutter.right() - 26., strip.center().y),
                     Align2::RIGHT_CENTER,

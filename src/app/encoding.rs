@@ -97,6 +97,9 @@ pub(super) fn encoding_state_name(encoding: FileEncoding) -> &'static str {
 }
 
 pub(super) fn encoding_from_state_name(name: &str) -> Option<FileEncoding> {
+    if name.eq_ignore_ascii_case("latin1") {
+        return Some(Latin1);
+    }
     ENCODINGS
         .iter()
         .find(|e| e.1.eq_ignore_ascii_case(name))

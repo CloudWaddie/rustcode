@@ -239,6 +239,8 @@ pub(super) fn context_menu<'a>(
         "tab-context" => 348.,
         "editor-context" => 339.,
         "group-actions" => 313.,
+        "settings-filters" => 250.,
+        "setting-options" => 320.,
         _ => 205.0_f32,
     };
     let mut height = 0.0_f32;

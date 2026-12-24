@@ -1,0 +1,841 @@
+//! The same catalogue powers category navigation, full text search,
+//! per-scope overrides and the setting ID filter.
+use super::*;
+pub(super) type Item = (&'static str, &'static str, &'static str, &'static str);
+pub(super) const ITEMS: &[Item] = &[
+    (
+        "Text Editor",
+        "editor.fontSize",
+        "Editor: Font Size",
+        "Controls the font size in pixels.",
+    ),
+    (
+        "Text Editor",
+        "editor.formatOnSave",
+        "Editor: Format On Save",
+        "Format a file on save. A formatter must be available and the editor must not be shutting down. When Files: Auto Save is set to afterDelay, the file will only be formatted when saved explicitly.",
+    ),
+    (
+        "Features",
+        "files.autoSave",
+        "Files: Auto Save",
+        "Controls auto save of editors that have unsaved changes.",
+    ),
+    (
+        "Text Editor",
+        "editor.defaultFormatter",
+        "Editor: Default Formatter",
+        "Defines a default formatter which takes precedence over all other formatter settings. Must be the identifier of an extension contributing a formatter.",
+    ),
+    (
+        "Text Editor",
+        "editor.fontFamily",
+        "Editor: Font Family",
+        "Controls the font family.",
+    ),
+    (
+        "Text Editor",
+        "editor.fontWeight",
+        "Editor: Font Weight",
+        "Controls the font weight. Accepts normal, bold, or numeric weights.",
+    ),
+    (
+        "Text Editor",
+        "editor.lineHeight",
+        "Editor: Line Height",
+        "Controls the line height in pixels. Use 0 for the computed default.",
+    ),
+    (
+        "Text Editor",
+        "editor.tabSize",
+        "Editor: Tab Size",
+        "The number of spaces a tab is equal to.",
+    ),
+    (
+        "Text Editor",
+        "editor.insertSpaces",
+        "Editor: Insert Spaces",
+        "Insert spaces when pressing Tab.",
+    ),
+    (
+        "Text Editor",
+        "editor.lineNumbers",
+        "Editor: Line Numbers",
+        "Controls the display of line numbers (on, off, relative).",
+    ),
+    (
+        "Text Editor",
+        "editor.cursorStyle",
+        "Editor: Cursor Style",
+        "Controls the cursor style (line, block, underline).",
+    ),
+    (
+        "Text Editor",
+        "editor.cursorBlinking",
+        "Editor: Cursor Blinking",
+        "Control the cursor animation style (blink, smooth, solid).",
+    ),
+    (
+        "Text Editor",
+        "editor.rulers",
+        "Editor: Rulers",
+        "Render vertical rulers after a certain number of monospace characters (e.g. 80, 120).",
+    ),
+    (
+        "Text Editor",
+        "editor.minimap.enabled",
+        "Editor: Minimap Enabled",
+        "Controls whether the minimap is shown.",
+    ),
+    (
+        "Text Editor",
+        "editor.minimap.side",
+        "Editor: Minimap Side",
+        "Controls the side where to render the minimap (right, left).",
+    ),
+    (
+        "Text Editor",
+        "editor.renderWhitespace",
+        "Editor: Render Whitespace",
+        "Controls how the editor should render whitespace characters.",
+    ),
+    (
+        "Text Editor",
+        "editor.renderControlCharacters",
+        "Editor: Render Control Characters",
+        "Controls whether the editor should render control characters.",
+    ),
+    (
+        "Text Editor",
+        "editor.wordWrap",
+        "Editor: Word Wrap",
+        "Controls how lines should wrap.",
+    ),
+    (
+        "Text Editor",
+        "editor.wordWrapColumn",
+        "Editor: Word Wrap Column",
+        "Controls the wrapping column of the editor when word wrap is enabled.",
+    ),
+    (
+        "Text Editor",
+        "editor.scrollBeyondLastLine",
+        "Editor: Scroll Beyond Last Line",
+        "Controls whether the editor will scroll beyond the last line.",
+    ),
+    (
+        "Text Editor",
+        "editor.smoothScrolling",
+        "Editor: Smooth Scrolling",
+        "Controls whether the editor scrolls with an animation.",
+    ),
+    (
+        "Text Editor",
+        "editor.stickyScroll.enabled",
+        "Editor: Sticky Scroll Enabled",
+        "Shows the nested current scopes during the scroll at the top of the editor.",
+    ),
+    (
+        "Text Editor",
+        "editor.autoClosingBrackets",
+        "Editor: Auto Closing Brackets",
+        "Controls whether the editor should automatically close brackets after the user adds an opening bracket.",
+    ),
+    (
+        "Text Editor",
+        "editor.bracketPairColorization.enabled",
+        "Editor: Bracket Pair Colorization",
+        "Controls whether bracket pair colorization is enabled or not.",
+    ),
+    (
+        "Text Editor",
+        "editor.guides.indentation",
+        "Editor: Guides: Indentation",
+        "Controls whether the editor should render indent guides.",
+    ),
+    (
+        "Text Editor",
+        "editor.guides.bracketPairs",
+        "Editor: Guides: Bracket Pairs",
+        "Controls whether bracket pair guides are enabled or not.",
+    ),
+    (
+        "Text Editor",
+        "editor.codeLens",
+        "Editor: Code Lens",
+        "Controls whether the editor shows CodeLens.",
+    ),
+    (
+        "Text Editor",
+        "editor.inlayHints.enabled",
+        "Editor: Inlay Hints Enabled",
+        "Enables the inlay hints in the editor.",
+    ),
+    (
+        "Text Editor",
+        "editor.inlineSuggest.enabled",
+        "Editor: Inline Suggest Enabled",
+        "Controls whether to automatically show inline ghost-text suggestions.",
+    ),
+    (
+        "Text Editor",
+        "editor.linkedEditing",
+        "Editor: Linked Editing",
+        "Controls whether the editor has linked editing enabled for HTML/XML tags.",
+    ),
+    (
+        "Text Editor",
+        "editor.unicodeHighlight.invisibleCharacters",
+        "Editor: Unicode Highlight: Invisible Characters",
+        "Controls whether characters that just reserve space or have no width at all are highlighted.",
+    ),
+    (
+        "Text Editor",
+        "editor.suggest.showWords",
+        "Editor: Suggest: Show Words",
+        "Include words from the document in suggestions.",
+    ),
+    (
+        "Text Editor",
+        "editor.quickSuggestions",
+        "Editor: Quick Suggestions",
+        "Controls whether suggestions should automatically show up while typing.",
+    ),
+    (
+        "Text Editor",
+        "editor.hover.enabled",
+        "Editor: Hover Enabled",
+        "Controls whether the hover is shown.",
+    ),
+    (
+        "Text Editor",
+        "editor.parameterHints.enabled",
+        "Editor: Parameter Hints Enabled",
+        "Enables a pop-up that shows parameter documentation and type information as you type.",
+    ),
+    (
+        "Text Editor",
+        "editor.renderLineHighlight",
+        "Editor: Render Line Highlight",
+        "Controls how the editor should render the current line highlight.",
+    ),
+    (
+        "Text Editor",
+        "editor.folding",
+        "Editor: Folding",
+        "Controls whether the editor has code folding enabled.",
+    ),
+    (
+        "Text Editor",
+        "editor.occurrencesHighlight",
+        "Editor: Occurrences Highlight",
+        "Controls whether the editor should highlight semantic symbol occurrences.",
+    ),
+    (
+        "Text Editor",
+        "editor.detectIndentation",
+        "Editor: Detect Indentation",
+        "Controls whether tabSize and insertSpaces will be automatically detected when a file is opened.",
+    ),
+    (
+        "Text Editor",
+        "editor.selectionHighlight",
+        "Editor: Selection Highlight",
+        "Controls whether the editor should highlight matches similar to the selection.",
+    ),
+    (
+        "Text Editor",
+        "editor.links",
+        "Editor: Links",
+        "Controls whether the editor should detect links and make them clickable.",
+    ),
+    (
+        "Text Editor",
+        "editor.colorDecorators",
+        "Editor: Color Decorators",
+        "Controls whether the editor should render the inline color decorators and color picker.",
+    ),
+    (
+        "Text Editor",
+        "diffEditor.renderSideBySide",
+        "Diff Editor: Render Side By Side",
+        "Controls whether the diff editor shows the diff side by side or inline.",
+    ),
+    (
+        "Text Editor",
+        "diffEditor.ignoreTrimWhitespace",
+        "Diff Editor: Ignore Trim Whitespace",
+        "When enabled, the diff editor ignores changes in leading or trailing whitespace.",
+    ),
+    (
+        "Text Editor",
+        "diffEditor.hideUnchangedRegions.enabled",
+        "Diff Editor: Hide Unchanged Regions",
+        "Controls whether to show collapsed unchanged regions in diff editor.",
+    ),
+    (
+        "Workbench",
+        "workbench.colorTheme",
+        "Workbench: Color Theme",
+        "Specifies the color theme used in the workbench.",
+    ),
+    (
+        "Workbench",
+        "workbench.sideBar.location",
+        "Workbench: Side Bar Location",
+        "Controls the location of the primary side bar (left or right).",
+    ),
+    (
+        "Workbench",
+        "workbench.activityBar.location",
+        "Workbench: Activity Bar Location",
+        "Controls the location of the Activity Bar (default or hidden).",
+    ),
+    (
+        "Workbench",
+        "workbench.statusBar.visible",
+        "Workbench: Status Bar Visible",
+        "Controls the visibility of the status bar at the bottom of the workbench.",
+    ),
+    (
+        "Workbench",
+        "workbench.editor.showTabs",
+        "Workbench: Editor: Show Tabs",
+        "Controls whether opened editors should show as tabs (multiple, single, none).",
+    ),
+    (
+        "Workbench",
+        "workbench.editor.enablePreview",
+        "Workbench: Editor: Enable Preview",
+        "Controls whether opened editors show as preview editors.",
+    ),
+    (
+        "Workbench",
+        "workbench.startupEditor",
+        "Workbench: Startup Editor",
+        "Controls which editor is shown at startup (welcomePage, none, readme).",
+    ),
+    (
+        "Workbench",
+        "workbench.tree.renderIndentGuides",
+        "Workbench: Tree Indent Guides",
+        "Controls whether the tree should render indent guides.",
+    ),
+    (
+        "Workbench",
+        "breadcrumbs.enabled",
+        "Breadcrumbs: Enabled",
+        "Enable/disable navigation breadcrumbs.",
+    ),
+    (
+        "Window",
+        "window.zoomLevel",
+        "Window: Zoom Level",
+        "Adjust the default zoom level for all windows (-4 to 8).",
+    ),
+    (
+        "Window",
+        "window.menuBarVisibility",
+        "Window: Menu Bar Visibility",
+        "Control the visibility of the menu bar (classic, compact, hidden).",
+    ),
+    (
+        "Chat",
+        "chat.agent.enabled",
+        "Chat: Agent Enabled",
+        "Enable the AI Chat & Copilot panel in the secondary sidebar.",
+    ),
+    (
+        "Chat",
+        "chat.inlineChat.enabled",
+        "Chat: Inline Chat Enabled",
+        "Enable Ctrl+I inline editor chat.",
+    ),
+    (
+        "Features",
+        "files.autoSaveDelay",
+        "Files: Auto Save Delay",
+        "Controls the delay in ms after which an editor with unsaved changes is saved automatically.",
+    ),
+    (
+        "Features",
+        "files.eol",
+        "Files: Eol",
+        "The default end of line character (LF or CRLF).",
+    ),
+    (
+        "Features",
+        "files.encoding",
+        "Files: Encoding",
+        "The default character set encoding to use when reading and writing files.",
+    ),
+    (
+        "Features",
+        "files.exclude",
+        "Files: Exclude",
+        "Comma-separated folder/file names to exclude from Explorer (e.g. .git, target, node_modules).",
+    ),
+    (
+        "Features",
+        "files.trimTrailingWhitespace",
+        "Files: Trim Trailing Whitespace",
+        "When enabled, will trim trailing whitespace when saving a file.",
+    ),
+    (
+        "Features",
+        "files.insertFinalNewline",
+        "Files: Insert Final Newline",
+        "When enabled, insert a final newline at the end of the file when saving it.",
+    ),
+    (
+        "Features",
+        "files.trimFinalNewlines",
+        "Files: Trim Final Newlines",
+        "When enabled, will trim all new lines after the final new line at the end of the file when saving it.",
+    ),
+    (
+        "Features",
+        "explorer.compactFolders",
+        "Explorer: Compact Folders",
+        "Controls whether the explorer should render folders in a compact form.",
+    ),
+    (
+        "Features",
+        "explorer.confirmDelete",
+        "Explorer: Confirm Delete",
+        "Controls whether the explorer should ask for confirmation when deleting a file.",
+    ),
+    (
+        "Features",
+        "explorer.sortOrder",
+        "Explorer: Sort Order",
+        "Controls sorting order of files and folders in the explorer (default, mixed, filesFirst, type).",
+    ),
+    (
+        "Features",
+        "search.smartCase",
+        "Search: Smart Case",
+        "Search case-insensitively if the pattern is all lowercase, otherwise, search case-sensitively.",
+    ),
+    (
+        "Features",
+        "search.followSymlinks",
+        "Search: Follow Symlinks",
+        "Controls whether to follow symlinks while searching.",
+    ),
+    (
+        "Features",
+        "terminal.integrated.fontSize",
+        "Terminal: Integrated: Font Size",
+        "Controls the font size in pixels of the terminal.",
+    ),
+    (
+        "Features",
+        "terminal.integrated.cursorStyle",
+        "Terminal: Integrated: Cursor Style",
+        "Controls the style of terminal cursor (block, line, underline).",
+    ),
+    (
+        "Features",
+        "terminal.integrated.cursorBlinking",
+        "Terminal: Integrated: Cursor Blinking",
+        "Controls whether the terminal cursor blinks.",
+    ),
+    (
+        "Features",
+        "terminal.integrated.scrollback",
+        "Terminal: Integrated: Scrollback",
+        "Controls the maximum amount of lines the terminal keeps in its buffer.",
+    ),
+    (
+        "Features",
+        "terminal.integrated.shellIntegration.enabled",
+        "Terminal: Integrated: Shell Integration",
+        "Determines whether or not shell integration command status dots are shown.",
+    ),
+    (
+        "Features",
+        "git.autofetch",
+        "Git: Autofetch",
+        "Periodically fetch changes from your remotes.",
+    ),
+    (
+        "Features",
+        "git.confirmSync",
+        "Git: Confirm Sync",
+        "Confirm before synchronizing Git repositories.",
+    ),
+    (
+        "Features",
+        "git.enableSmartCommit",
+        "Git: Enable Smart Commit",
+        "Commit all changes when there are no staged changes.",
+    ),
+    (
+        "Features",
+        "git.decorations.enabled",
+        "Git: Decorations Enabled",
+        "Controls whether Git contributes colors and badges to the Explorer and editor gutter.",
+    ),
+    (
+        "Features",
+        "debug.inlineValues",
+        "Debug: Inline Values",
+        "Show variable values inline in editor while debugging.",
+    ),
+    (
+        "Application",
+        "telemetry.telemetryLevel",
+        "Telemetry: Telemetry Level",
+        "Controls usage data sent to telemetry (off, crash, error, all).",
+    ),
+    (
+        "Security",
+        "security.workspace.trust.enabled",
+        "Security: Workspace Trust Enabled",
+        "Controls whether or not Workspace Trust is enabled within rust-code.",
+    ),
+    (
+        "Extensions",
+        "extensions.autoUpdate",
+        "Extensions: Auto Update",
+        "Controls automatic updating of extensions.",
+    ),
+    (
+        "Text Editor",
+        "editor.mouseWheelScrollSensitivity",
+        "Editor: Mouse Wheel Scroll Sensitivity",
+        "Multiplies the scroll distance of each mouse wheel event.",
+    ),
+    (
+        "Text Editor",
+        "editor.scrollBeyondLastColumn",
+        "Editor: Scroll Beyond Last Column",
+        "Number of extra columns available when horizontally scrolling.",
+    ),
+    (
+        "Text Editor",
+        "editor.stickyScroll.maxLineCount",
+        "Editor › Sticky Scroll: Max Line Count",
+        "Maximum number of nested scope headers shown while scrolling.",
+    ),
+    (
+        "Text Editor",
+        "editor.wrappingIndent",
+        "Editor: Wrapping Indent",
+        "Controls the indentation of wrapped lines.",
+    ),
+    (
+        "Text Editor",
+        "editor.autoClosingQuotes",
+        "Editor: Auto Closing Quotes",
+        "Controls whether the editor automatically closes quotes.",
+    ),
+    (
+        "Text Editor",
+        "editor.autoClosingDelete",
+        "Editor: Auto Closing Delete",
+        "Controls whether deleting an opening character removes its closing character.",
+    ),
+    (
+        "Text Editor",
+        "editor.autoClosingOvertype",
+        "Editor: Auto Closing Overtype",
+        "Controls whether typing a closing character moves over an existing one.",
+    ),
+    (
+        "Text Editor",
+        "editor.autoSurround",
+        "Editor: Auto Surround",
+        "Controls whether typing quotes or brackets surrounds a selection.",
+    ),
+    (
+        "Text Editor",
+        "editor.autoIndent",
+        "Editor: Auto Indent",
+        "Controls how the editor adjusts indentation after you press Enter.",
+    ),
+    (
+        "Text Editor",
+        "editor.semanticHighlighting.enabled",
+        "Editor › Semantic Highlighting: Enabled",
+        "Use semantic highlighting when provided by a language server.",
+    ),
+    (
+        "Text Editor",
+        "editor.cursorWidth",
+        "Editor: Cursor Width",
+        "Controls the width of the cursor in pixels.",
+    ),
+    (
+        "Workbench",
+        "workbench.editor.useModal",
+        "Workbench › Editor: Use Modal",
+        "Choose whether Settings and Keyboard Shortcuts open in a modal editor or in the active editor group.",
+    ),
+    (
+        "Features",
+        "search.exclude",
+        "Search: Exclude",
+        "Configure glob patterns to exclude from searches.",
+    ),
+    (
+        "Features",
+        "search.useIgnoreFiles",
+        "Search: Use Ignore Files",
+        "Exclude files ignored by your source control when searching.",
+    ),
+    (
+        "Features",
+        "files.associations",
+        "Files: Associations",
+        "Configure associations between file patterns and language identifiers.",
+    ),
+];
+pub(super) const CATEGORIES: &[&str] = &[
+    "Commonly Used",
+    "Text Editor",
+    "Workbench",
+    "Window",
+    "Chat",
+    "Features",
+    "Application",
+    "Security",
+    "Extensions",
+];
+pub(super) const COMMON: &[&str] = &[
+    "editor.fontSize",
+    "editor.formatOnSave",
+    "files.autoSave",
+    "editor.defaultFormatter",
+    "editor.fontFamily",
+    "editor.fontWeight",
+    "editor.lineHeight",
+    "editor.tabSize",
+    "editor.insertSpaces",
+    "editor.renderWhitespace",
+    "editor.wordWrap",
+    "editor.minimap.enabled",
+    "editor.cursorStyle",
+    "workbench.colorTheme",
+    "files.exclude",
+    "files.associations",
+];
+pub(super) fn subgroup(id: &str) -> &'static str {
+    match id {
+        "editor.fontSize" | "editor.fontFamily" | "editor.fontWeight" | "editor.lineHeight" => {
+            "Font"
+        }
+        "editor.cursorStyle" | "editor.cursorBlinking" | "editor.cursorWidth" => "Cursor",
+        "editor.formatOnSave" | "editor.defaultFormatter" => "Formatting",
+        "editor.minimap.enabled" | "editor.minimap.side" => "Minimap",
+        "editor.stickyScroll.enabled" | "editor.stickyScroll.maxLineCount" => "Sticky Scroll",
+        "editor.quickSuggestions"
+        | "editor.suggest.showWords"
+        | "editor.inlineSuggest.enabled"
+        | "editor.parameterHints.enabled"
+        | "editor.hover.enabled" => "Suggestions",
+        "workbench.colorTheme" => "Appearance",
+        "workbench.editor.showTabs"
+        | "workbench.editor.enablePreview"
+        | "workbench.editor.useModal" => "Editor Management",
+        "breadcrumbs.enabled" => "Breadcrumbs",
+        id if id.starts_with("diffEditor.") => "Diff Editor",
+        id if id.starts_with("files.") => "Files",
+        id if id.starts_with("terminal.") => "Terminal",
+        id if id.starts_with("explorer.") => "Explorer",
+        id if id.starts_with("search.") => "Search",
+        id if id.starts_with("git.") => "Git",
+        id if id.starts_with("debug.") => "Debug",
+        _ => "",
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Kind {
+    Toggle(bool),
+    Number(f64, f64, f64),
+    Select(&'static [&'static str]),
+    Text(&'static str),
+    Json,
+}
+
+pub(super) fn kind(id: &str) -> Kind {
+    use Kind::*;
+    match id {
+        "editor.fontSize" => Number(14., 6., 72.),
+        "editor.lineHeight" => Number(0., 0., 120.),
+        "editor.tabSize" => Number(4., 1., 16.),
+        "editor.cursorWidth" => Number(2., 1., 20.),
+        "files.autoSaveDelay" => Number(1000., 0., 3600000.),
+        "editor.wordWrapColumn" => Number(80., 1., 10000.),
+        "editor.scrollBeyondLastColumn" => Number(4., 0., 200.),
+        "editor.stickyScroll.maxLineCount" => Number(5., 1., 10.),
+        "editor.mouseWheelScrollSensitivity" => Number(1., 0.01, 100.),
+        "window.zoomLevel" => Number(0., -5., 8.),
+        "terminal.integrated.fontSize" => Number(14., 6., 64.),
+        "terminal.integrated.scrollback" => Number(1000., 0., 1000000.),
+        "editor.fontFamily" => Text("'Droid Sans Mono', 'monospace', monospace"),
+        "editor.fontWeight" => Text("normal"),
+        "files.exclude" | "files.associations" | "search.exclude" | "editor.rulers" => Json,
+        "editor.defaultFormatter" => Select(&["None", "LSP / Built-in"]),
+        "editor.renderLineHighlight" => Select(&["line", "all", "gutter", "none"]),
+        "editor.occurrencesHighlight" => Select(&["singleFile", "off"]),
+        "editor.renderWhitespace" => Select(&["selection", "none", "boundary", "trailing", "all"]),
+        "editor.wordWrap" => Select(&["off", "on", "wordWrapColumn", "bounded"]),
+        "editor.wrappingIndent" => Select(&["same", "none", "indent", "deepIndent"]),
+        "editor.lineNumbers" => Select(&["on", "off", "relative"]),
+        "editor.cursorStyle" => Select(&[
+            "line",
+            "block",
+            "underline",
+            "line-thin",
+            "block-outline",
+            "underline-thin",
+        ]),
+        "editor.cursorBlinking" => Select(&["blink", "smooth", "phase", "expand", "solid"]),
+        "editor.minimap.side" => Select(&["right", "left"]),
+        "editor.autoClosingBrackets" | "editor.autoClosingQuotes" => {
+            Select(&["languageDefined", "always", "beforeWhitespace", "never"])
+        }
+        "editor.autoClosingDelete" | "editor.autoClosingOvertype" => {
+            Select(&["auto", "always", "never"])
+        }
+        "editor.autoSurround" => Select(&["languageDefined", "quotes", "brackets", "never"]),
+        "editor.autoIndent" => Select(&["full", "none", "keep", "brackets", "advanced"]),
+        "workbench.sideBar.location" => Select(&["left", "right"]),
+        "workbench.activityBar.location" => Select(&["default", "hidden"]),
+        "workbench.editor.showTabs" => Select(&["multiple", "single", "none"]),
+        "workbench.editor.useModal" => Select(&["some", "none"]),
+        "workbench.startupEditor" => Select(&["welcomePage", "none", "newUntitledFile"]),
+        "window.menuBarVisibility" => Select(&["classic", "compact", "hidden"]),
+        "files.autoSave" => Select(&["off", "afterDelay", "onFocusChange", "onWindowChange"]),
+        "files.eol" => Select(&["auto", "LF", "CRLF"]),
+        "files.encoding" => Select(&[
+            "utf8",
+            "utf8bom",
+            "utf16le",
+            "utf16be",
+            "latin1",
+            "windows1252",
+        ]),
+        "explorer.sortOrder" => Select(&["default", "mixed", "filesFirst", "type", "modified"]),
+        "terminal.integrated.cursorStyle" => Select(&["block", "line", "underline"]),
+        "telemetry.telemetryLevel" => Select(&["off"]),
+        "workbench.colorTheme" => Select(&["2026 Dark"]),
+        "editor.formatOnSave"
+        | "editor.linkedEditing"
+        | "editor.smoothScrolling"
+        | "files.trimTrailingWhitespace"
+        | "files.insertFinalNewline"
+        | "files.trimFinalNewlines"
+        | "editor.guides.bracketPairs"
+        | "git.autofetch"
+        | "git.enableSmartCommit"
+        | "search.smartCase"
+        | "terminal.integrated.cursorBlinking"
+        | "debug.inlineValues"
+        | "diffEditor.hideUnchangedRegions.enabled"
+        | "extensions.autoUpdate" => Toggle(false),
+        _ => Toggle(true),
+    }
+}
+
+pub(super) fn display(id: &str, value: Option<&Value>) -> String {
+    if let Some(value) = value {
+        match value {
+            Value::String(text) if id == "files.eol" => {
+                return match text.as_str() {
+                    "\n" => "LF",
+                    "\r\n" => "CRLF",
+                    s => s,
+                }
+                .into();
+            }
+            Value::String(text) => return text.clone(),
+            Value::Bool(b) => return b.to_string(),
+            Value::Number(n) => return n.as_f64().unwrap_or_default().to_string(),
+            _ => {}
+        }
+    }
+    match kind(id) {
+        Kind::Toggle(b) => b.to_string(),
+        Kind::Select(items) => items[0].into(),
+        Kind::Text(text) => text.into(),
+        Kind::Number(default, ..) => default.to_string(),
+        Kind::Json => "Edit in settings.json".into(),
+    }
+}
+
+pub(super) fn parse(id: &str, text: &str) -> Result<Value, String> {
+    match kind(id) {
+        Kind::Number(_, min, max) => {
+            let value = text
+                .trim()
+                .parse::<f64>()
+                .map_err(|_| "Enter a number.".to_owned())?;
+            if !value.is_finite() || value < min || value > max {
+                return Err(format!("Enter a value between {min} and {max}."));
+            }
+            if value.fract() == 0. {
+                return Ok(json!(value as i64));
+            }
+            if !matches!(
+                id,
+                "editor.mouseWheelScrollSensitivity" | "editor.fontSize" | "editor.lineHeight"
+            ) {
+                return Err("Enter a whole number.".into());
+            }
+            Ok(json!(value))
+        }
+        Kind::Toggle(_) => match text {
+            "true" => Ok(json!(true)),
+            "false" => Ok(json!(false)),
+            _ => Err("Expected a checkbox value.".into()),
+        },
+        Kind::Select(_) if id == "files.eol" => Ok(json!(match text {
+            "LF" => "\n",
+            "CRLF" => "\r\n",
+            other => other,
+        })),
+        Kind::Select(_) if id == "editor.defaultFormatter" && text == "None" => Ok(Value::Null),
+        Kind::Text(_) | Kind::Select(_) => Ok(json!(text)),
+        Kind::Json => Err("Edit this property in settings.json.".into()),
+    }
+}
+
+pub(super) fn matches_filter(item: Item, query: &str, modified: bool) -> bool {
+    let (cat, id, name, desc) = item;
+    let id = id.to_ascii_lowercase();
+    let terms = format!("{name} {desc} {id}").to_lowercase();
+    let group = subgroup(item.1).to_ascii_lowercase();
+    query.split_whitespace().all(|word| {
+        let word = word.to_lowercase();
+        if word == "@modified" {
+            return modified;
+        }
+        if let Some(key) = word.strip_prefix("@id:") {
+            return key.is_empty() || key == id;
+        }
+        if let Some(key) = word.strip_prefix("@feature:") {
+            return cat.eq_ignore_ascii_case(key) || group.contains(key) || id.starts_with(key);
+        }
+        if let Some(key) = word.strip_prefix("@ext:") {
+            return id.starts_with(key) || id.starts_with(key.trim_start_matches("vscode."));
+        }
+        if let Some(key) = word.strip_prefix("@tag:") {
+            return match key {
+                "modified" => modified,
+                "usesonlineservices" => id.starts_with("chat.") || id == "git.autofetch",
+                "workspaceTrust" | "workspacetrust" => id.contains("trust"),
+                _ => terms.contains(key),
+            };
+        }
+        if word.starts_with("@lang:") {
+            return id.starts_with("editor.")
+                || id.starts_with("files.")
+                || id.starts_with("diffeditor.");
+        }
+        terms.contains(&word)
+    })
+}

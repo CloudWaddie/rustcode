@@ -185,3 +185,89 @@ test('diagnostic batches are independent and report changed URIs', async () => {
   receiveDiagnostics({...other,diagnostics:[]});
   assert.equal(v.languages.getDiagnostics().length,0);
 });
+test('file search uses each workspace root, explicit bases, exclusions and cancellation', async t => {
+  const {vscode:v,setWorkspaceFolders,applyConfiguration,compileGlob} = host('setWorkspaceFolders,applyConfiguration,compileGlob');
+  const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(),'search-'));
+  t.after(() => fs.rmSync(root,{force:true,recursive:true}));
+  const folders = ['app','app-second'].map(name=>({name,path:path.join(root,name)}));
+  setWorkspaceFolders(folders,path.join(root,'demo.code-workspace'));
+  const w = v.workspace;
+  assert.equal(w.name,'demo');
+  assert.equal(w.getWorkspaceFolder(v.Uri.file(path.join(root,'app-three'))),undefined);
+  assert.equal(w.getWorkspaceFolder(v.Uri.parse('test:'+w.workspaceFolders[0].uri.path)),undefined);
+  const uri = rel => v.Uri.file(path.join(root,rel));
+  for (const rel of ['app/.git/store.ts','app/src/sub/demo.js','app/src/a.ts','app/src/b.c','app-second/x.ts','app/build/lib.ts']) {
+    await w.fs.writeFile(uri(rel),Buffer.from(rel));
+  }
+  applyConfiguration({user:{'files.exclude':{'**/build':true}}});
+  const paths = async (...args) => (await w.findFiles(...args)).map(item=>w.asRelativePath(item).split(path.sep).join('/')).sort();
+  assert.deepEqual(await paths('**/*.{ts,js}'),['app-second/x.ts','app/src/a.ts','app/src/sub/demo.js']);
+  assert.deepEqual(await paths('**/*.ts',null),['app-second/x.ts','app/.git/store.ts','app/build/lib.ts','app/src/a.ts']);
+  assert.deepEqual(await paths(new v.RelativePattern(uri('app/src'),'[a-e].?s')),['app/src/a.ts']);
+  assert.deepEqual(await paths(new v.RelativePattern(w.workspaceFolders[0],'src/**/*'),
+    new v.RelativePattern(uri('app/src'),'sub/**')),['app/src/a.ts','app/src/b.c']);
+  assert.equal((await paths('**',null,2)).length,2);
+  const c = new v.CancellationTokenSource();
+  c.cancel();
+  assert.deepEqual(await paths('**/*',undefined,100,c.token),[]);
+  assert.equal(compileGlob('src/{**/test-?,[!b]}.js')('src/sub/test-7.js'),true);
+  assert.equal(compileGlob('src/[!b].js')('src/b.js'),false);
+  assert.equal(compileGlob('**/*[[]1[]].ts')('index[1].ts'),true);
+  assert.equal(compileGlob('*.rs')('src/lib.rs'),false);
+});
+
+test('workspace.fs distinguishes errors, handles overwrite flags and keeps URI schemes separate', async t => {
+  const {vscode:v} = host();
+  const temp = fs.mkdtempSync(path.join(require('node:os').tmpdir(),'workspace-'));
+  t.after(() => fs.rmSync(temp,{recursive:true,force:true}));
+  const files = v.workspace.fs;
+  const dir = v.Uri.file(temp);
+  const file = v.Uri.joinPath(dir,'a.txt'), other = v.Uri.joinPath(dir,'b.txt');
+  await files.writeFile(file,Buffer.from('original'));
+  await files.copy(file,other);
+  await files.writeFile(other,Buffer.from('changed'));
+  for (const op of ['copy','rename']) {
+    await assert.rejects(files[op](file,other),err => err instanceof v.FileSystemError && err.code === 'FileExists');
+    assert.equal(new TextDecoder().decode(await files.readFile(other)),'changed');
+  }
+  await files.rename(file,other,{overwrite:true});
+  assert.deepEqual(await files.readDirectory(dir),[['b.txt',v.FileType.File]]);
+  await assert.rejects(files.readFile(file),{code:'FileNotFound'});
+  const virtual = other.with({scheme:'example'});
+  await assert.rejects(files.readFile(virtual),{code:'Unavailable'});
+  const register = v.workspace.registerFileSystemProvider('example',{
+    readFile:async uri => Buffer.from('virtual'),
+    writeFile:() => assert.fail('read-only')
+  },{isReadonly:true});
+  assert.equal(files.isWritableFileSystem('example'),false);
+  const doc = await v.workspace.openTextDocument(virtual);
+  assert.equal(doc.getText(),'virtual');
+  await assert.rejects(files.writeFile(virtual,Buffer.from('no')),{code:'NoPermissions'});
+  assert.equal(new TextDecoder().decode(await files.readFile(other)),'original');
+  register.dispose();
+  assert.equal(files.isWritableFileSystem('example'),undefined);
+  await files.delete(other);
+  assert.deepEqual(await files.readDirectory(dir),[]);
+});
+
+test('watcher globs and ignore flags apply before file events while Explorer emits operations', () => {
+  const {vscode:v,dispatchFileEvents,dispatchFileOperation,applyConfiguration} =
+    host('dispatchFileEvents,dispatchFileOperation,applyConfiguration');
+  applyConfiguration({user:{'files.watcherExclude':{'**/skip/**':true}}});
+  const w = v.workspace;
+  const base = v.Uri.joinPath(w.workspaceFolders[0].uri,'src');
+  const watcher = w.createFileSystemWatcher(new v.RelativePattern(base,'**/*.ts'),false,true);
+  const events = [];
+  watcher.onDidCreate(uri => events.push('+'+w.asRelativePath(uri)));
+  watcher.onDidChange(() => events.push('change'));
+  watcher.onDidDelete(uri => events.push('-'+w.asRelativePath(uri)));
+  const src = path.join(base.fsPath,'a.ts');
+  dispatchFileEvents([['create',src],['create',path.join(base.fsPath,'skip','b.ts')],['create',src+'x'],
+    ['create',path.join(base.fsPath,'..','outside.ts')],['change',src],['delete',src]]);
+  watcher.dispose();
+  dispatchFileEvents([['create',src]]);
+  assert.deepEqual(events,['+'+path.join('src','a.ts'),'-'+path.join('src','a.ts')]);
+  w.onDidRenameFiles(({files}) => events.push(files[0].newUri.fsPath));
+  dispatchFileOperation({kind:'rename',files:[[src,src+'x']]});
+  assert.equal(events.at(-1),src+'x');
+});

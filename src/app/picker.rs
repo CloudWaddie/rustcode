@@ -1224,6 +1224,7 @@ impl VSCodeClone {
                     } else if let Err(e) = file_ops::create_entry(&self.workspace, &name, false) {
                         self.notify(format!("Cannot create file ({e})."));
                     } else {
+                        self.file_operation("create", None, &path);
                         self.refresh_files();
                         self.open_file(path);
                     }

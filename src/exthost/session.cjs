@@ -1,27 +1,4 @@
-vscode.workspace.fs = {
-  readFile(uri) { return fs.promises.readFile(uri.fsPath || uri.path).then((b) => new Uint8Array(b)); },
-  writeFile(uri, content) { return fs.promises.writeFile(uri.fsPath || uri.path, Buffer.from(content)); },
-  stat(uri) { return fs.promises.stat(uri.fsPath || uri.path).then((s) => ({ type: s.isDirectory() ? 2 : 1, ctime: s.ctimeMs, mtime: s.mtimeMs, size: s.size })); },
-  readDirectory(uri) { return fs.promises.readdir(uri.fsPath || uri.path, { withFileTypes: true }).then((d) => d.map((e) => [e.name, e.isDirectory() ? 2 : 1])); },
-  createDirectory(uri) { return fs.promises.mkdir(uri.fsPath || uri.path, { recursive: true }); },
-  delete(uri, opts) { return fs.promises.rm(uri.fsPath || uri.path, { recursive: !!(opts && opts.recursive), force: true }); }
-};
 vscode.workspace.onDidChangeConfiguration = configurationChanges.event;
-vscode.workspace.getWorkspaceFolder = (uri) => {
-  const file = uri?.fsPath;
-  if (!file) return undefined;
-  return vscode.workspace.workspaceFolders.filter(folder => {
-    const rel=path.relative(folder.uri.fsPath,file);
-    return rel !== '..' && !rel.startsWith('..'+path.sep) && !path.isAbsolute(rel);
-  }).sort((a,b)=>b.uri.fsPath.length-a.uri.fsPath.length)[0];
-};
-vscode.workspace.asRelativePath = (source, includeFolder = vscode.workspace.workspaceFolders.length > 1) => {
-  const uri = typeof source === 'string' ? Uri.file(source) : source;
-  const folder = vscode.workspace.getWorkspaceFolder(uri);
-  if (!folder) return uri?.fsPath || '';
-  const rel = path.relative(folder.uri.fsPath, uri.fsPath);
-  return includeFolder ? path.join(folder.name, rel) : rel;
-};
 vscode.languages.registerInlineCompletionItemProvider = (_sel, _prov) => makeDisposable(() => {});
 vscode.languages.registerCodeLensProvider = (_sel, _prov) => makeDisposable(() => {});
 vscode.languages.registerInlayHintsProvider = (_sel, _prov) => makeDisposable(() => {});
@@ -49,9 +26,7 @@ pendingLines.on('line', (line) => {
   try { message = JSON.parse(line); } catch (_) { return; }
   if (message.type === 'initialize') {
     applyConfiguration(message.configuration);
-    if (Array.isArray(message.folders) && message.folders.length) {
-      vscode.workspace.workspaceFolders = message.folders.map(({path:folder,name},index)=>({uri:Uri.file(folder),name,index}));
-    }
+    setWorkspaceFolders(message.folders, message.configuration?.workspaceFile);
     updateEditors(message.model || {});
     for (const event of message.diagnostics || []) receiveDiagnostics(event);
     activate(message.id);
@@ -245,15 +220,9 @@ pendingLines.on('line', (line) => {
     const doc = documents.get(message.file);
     if (doc) saveDocumentEmitter.fire(doc);
   }
-  if (message.type === 'fileSystemEvent') {
-    const uri = Uri.file(message.file || '');
-    for (const watcher of watchers) {
-      const kind = message.kind || 'change';
-      if (kind === 'create') watcher.createEmitter.fire(uri);
-      else if (kind === 'delete') watcher.deleteEmitter.fire(uri);
-      else watcher.changeEmitter.fire(uri);
-    }
-  }
+  if (message.type === 'fileEvents') dispatchFileEvents(message.events);
+  if (message.type === 'fileOperation') dispatchFileOperation(message);
+  if (message.type === 'workspaceFolders') setWorkspaceFolders(message.folders, message.workspaceFile);
   if (message.type === 'editResult') {
     const resolve = pendingEdits.get(message.id);
     pendingEdits.delete(message.id);

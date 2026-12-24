@@ -1,7 +1,9 @@
 //! Bridge between native workbench documents and the local extension API.
 //! A document is identified by URI. Views have independent selections and
 //! scroll positions even when two columns share the same text and version.
+mod files;
 use super::*;
+pub(super) use files::FileChanges;
 use serde_json::{Value, json};
 
 const MAX_DOCUMENT: usize = 2 * 1024 * 1024;
@@ -293,6 +295,7 @@ impl VSCodeClone {
         }
         let original = self.grid.loaded;
         match request["action"].as_str().unwrap_or_default() {
+            "trash" => self.extension_trash(file, request["recursive"] == true),
             "open" => {
                 if let Some(data) = self.extension_host.model.get(file) {
                     return Ok(data.clone());

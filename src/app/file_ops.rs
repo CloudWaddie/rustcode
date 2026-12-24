@@ -163,6 +163,7 @@ pub(super) fn trash(path: &Path) -> io::Result<()> {
 
 impl VSCodeClone {
     fn update_moved_paths(&mut self, from: &Path, to: &Path) {
+        self.file_operation("rename", Some(from), to);
         for tab in self.tabs.iter_mut().chain(self.grid.other_tabs_mut()) {
             if let Some(path) = tab.path.as_mut().filter(|p| p.starts_with(from)) {
                 relocate(path, from, to);
@@ -248,6 +249,8 @@ impl VSCodeClone {
                 if cut {
                     self.update_moved_paths(&source, &destination);
                     self.explorer_clipboard = None;
+                } else {
+                    self.file_operation("create", None, &destination);
                 }
                 self.refresh_files();
                 self.reveal_in_explorer(&destination);
@@ -299,41 +302,44 @@ impl VSCodeClone {
             || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter))
         {
             self.explorer.delete = None;
-            if !self.scope.mutable_entry(&path) {
-                self.notify("Choose an item inside the workspace.");
-                return;
+            if let Err(e) = self.move_entry_to_trash(&path) {
+                self.notify(e);
             }
-            if self
-                .tabs
-                .iter()
-                .chain(self.grid.other_tabs())
-                .any(|t| t.dirty() && t.path.as_ref().is_some_and(|p| p.starts_with(&path)))
-            {
-                self.notify("Save or close unsaved changes before deleting this item.");
-                return;
-            }
-            if let Err(e) = trash(&path) {
-                self.notify(format!("Could not move to Trash. {e}"));
-                return;
-            }
-            let original = self.grid.loaded;
-            for group in 0..self.grid.len() {
-                self.mount(group);
-                for index in (0..self.tabs.len()).rev() {
-                    if self.tabs[index]
-                        .path
-                        .as_ref()
-                        .is_some_and(|p| p.starts_with(&path))
-                    {
-                        self.remove_tab(index);
-                    }
+        }
+    }
+
+    pub(super) fn move_entry_to_trash(&mut self, path: &Path) -> Result<(), String> {
+        if !self.scope.mutable_entry(path) {
+            return Err("Choose an item inside the workspace.".into());
+        }
+        if self
+            .tabs
+            .iter()
+            .chain(self.grid.other_tabs())
+            .any(|t| t.dirty() && t.path.as_ref().is_some_and(|p| p.starts_with(path)))
+        {
+            return Err("Save or close unsaved changes before deleting this item.".into());
+        }
+        trash(path).map_err(|e| format!("Could not move to Trash. {e}"))?;
+        self.file_operation("delete", None, path);
+        let original = self.grid.loaded;
+        for group in 0..self.grid.len() {
+            self.mount(group);
+            for index in (0..self.tabs.len()).rev() {
+                if self.tabs[index]
+                    .path
+                    .as_ref()
+                    .is_some_and(|p| p.starts_with(path))
+                {
+                    self.remove_tab(index);
                 }
             }
-            self.mount(original);
-            self.expanded.retain(|p| !p.starts_with(&path));
-            self.explorer.selected = None;
-            self.refresh_files();
         }
+        self.mount(original);
+        self.expanded.retain(|p| !p.starts_with(path));
+        self.explorer.selected = None;
+        self.refresh_files();
+        Ok(())
     }
 }
 

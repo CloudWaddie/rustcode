@@ -494,6 +494,7 @@ impl VSCodeClone {
         self.extension_host.settings(
             json!({
                 "user": self.preferences.user,
+                "workspaceFile":self.scope.document,
                 "workspace":self.preferences.workspace.iter().filter(|(k,_)|allowed_folder_key(k,self.workspace_trusted)).map(|(k,v)|(k.clone(),v.clone())).collect::<Settings>(),
                 "defaults":defaults
             }),

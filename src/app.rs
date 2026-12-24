@@ -2870,8 +2870,11 @@ impl VSCodeClone {
             if self.workspace_tree_signature.is_some_and(|old| old != signature) {tree_changed = true;}
             self.workspace_tree_signature = Some(signature);
         }
-        for path in changed_paths {
-            self.extension_host.broadcast(&serde_json::json!({"type":"fileSystemEvent","kind":"change","file":path.to_string_lossy()}));
+        if self.fs_watcher.is_none() && !changed_paths.is_empty() && self.extension_host.running() {
+            changed_paths.sort();
+            changed_paths.dedup();
+            let events=changed_paths.iter().map(|path|("change",path)).collect::<Vec<_>>();
+            self.extension_host.broadcast(&serde_json::json!({"type":"fileEvents","events":events}));
         }
         if tree_changed { self.refresh_files(); }
     }
@@ -7432,10 +7435,12 @@ impl eframe::App for VSCodeClone {
             root_ui.ctx().send_viewport_cmd(ViewportCommand::Title(title));
         }
         let mut filesystem_changed = false;
-        let mut changed_paths: Vec<PathBuf> = Vec::new();
-        while let Ok(event) = self.fs_watch_rx.try_recv() {
+        let mut changed_paths = HashSet::new();
+        let mut changes=extension_api::FileChanges::default();
+        for event in self.fs_watch_rx.try_iter().take(8192) {
             if let Ok(event) = event {
                 if matches!(event.kind,notify::EventKind::Access(_)) {continue;}
+                if self.extension_host.running() {changes.record(&event);}
                 for path in &event.paths {
                     let relative = self.scope.relative(path);
                     if relative.starts_with(".git") && matches!(path.file_name().and_then(|n|n.to_str()),Some("HEAD"|"index"|"packed-refs"|"MERGE_HEAD")){
@@ -7443,11 +7448,12 @@ impl eframe::App for VSCodeClone {
                     }
                     if !relative.components().any(|component| matches!(component.as_os_str().to_str(), Some(".git" | "target" | "node_modules"))) {
                         filesystem_changed = true;
-                        if !changed_paths.contains(path) { changed_paths.push(path.clone()); }
+                        changed_paths.insert(path.clone());
                     }
                 }
             }
         }
+        changes.publish(&mut self.extension_host);
         for path in changed_paths {
             for tab in self.tabs.iter_mut().chain(self.grid.other_tabs_mut()) {
                 if tab.path.as_ref()==Some(&path) {

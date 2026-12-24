@@ -1,3 +1,4 @@
+mod activation;
 mod diagnostics;
 mod model;
 use crate::extensions::{Local, scan};
@@ -22,6 +23,10 @@ const HOST_SCRIPT: &str = concat!(
     include_str!("exthost/diagnostics.cjs"),
     "\n",
     include_str!("exthost/configuration.cjs"),
+    "\n",
+    include_str!("exthost/glob.cjs"),
+    "\n",
+    include_str!("exthost/workspace.cjs"),
     "\n",
     include_str!("exthost/testing.cjs"),
     "\n",
@@ -63,6 +68,7 @@ pub struct ExtensionHostManager {
     pub revision: u64,
     hosts: HashMap<String, HostProcess>,
     workspace: Option<PathBuf>,
+    scan: Option<activation::Scan>,
     profile: Option<PathBuf>,
     configuration: Value,
     folders: Value,
@@ -86,6 +92,7 @@ impl ExtensionHostManager {
             revision: 0,
             hosts: HashMap::new(),
             workspace: None,
+            scan: None,
             profile: crate::app::config_dir(),
             tx,
             rx,
@@ -100,10 +107,17 @@ impl ExtensionHostManager {
 
     pub fn set_workspace(&mut self, workspace: PathBuf) {
         self.workspace = Some(workspace);
+        self.scan_workspace();
     }
 
     pub fn settings(&mut self, configuration: Value, folders: Value) {
-        self.folders = folders;
+        if self.folders != folders
+            || self.configuration["workspaceFile"] != configuration["workspaceFile"]
+        {
+            self.folders = folders;
+            self.broadcast(&serde_json::json!({"type":"workspaceFolders","folders":self.folders,"workspaceFile":configuration["workspaceFile"]}));
+            self.scan_workspace();
+        }
         if configuration != self.configuration {
             self.configuration = configuration;
             self.broadcast(
@@ -325,6 +339,7 @@ impl ExtensionHostManager {
         }
     }
     pub fn poll(&mut self) -> Vec<HostEvent> {
+        self.activate_discovered();
         let mut events = Vec::new();
         while let Ok(event) = self.rx.try_recv() {
             if self
@@ -360,6 +375,7 @@ impl ExtensionHostManager {
     }
 
     pub fn shutdown(&mut self) {
+        self.scan = None;
         self.workspace = None;
         self.model = Default::default();
         self.diagnostics = Default::default();

@@ -385,6 +385,9 @@ impl VSCodeClone {
             match result {
                 Ok(path) => {
                     let rename = self.renaming_path.is_some();
+                    if !rename {
+                        self.file_operation("create", None, &path);
+                    }
                     self.end_name_edit();
                     ui.ctx().memory_mut(|m| m.stop_text_input());
                     self.refresh_files();

@@ -305,7 +305,7 @@ async function openDocument(target = {},options = {}) {
   const file = uri && documentKey(uri);
   if (documents.has(file)) return documents.get(file);
   if (uri && uri.scheme !== 'file' && uri.scheme !== 'untitled') {
-    const provider = contentProviders.get(uri.scheme);
+    const provider = contentProviders.get(uri.scheme) || (fileSystemProviders.has(uri.scheme) && virtualFileReader);
     if (!provider) throw new Error('No text provider for ' + uri.scheme);
     const text = await provider.provideTextDocumentContent(uri,new CancellationTokenSource().token);
     if (typeof text !== 'string') throw new Error('Cannot open ' + uri);

@@ -13,6 +13,12 @@ pub(super) struct Pseudoterminal {
 }
 
 impl Pseudoterminal {
+    pub(super) fn new(owner: String) -> Self {
+        Self {
+            owner,
+            input: Vec::new(),
+        }
+    }
     pub(super) fn queue(&mut self, bytes: Vec<u8>) -> bool {
         if self.input.len().saturating_add(bytes.len()) > 4 * 1024 * 1024 {
             return false;
@@ -23,7 +29,7 @@ impl Pseudoterminal {
 }
 
 impl Session {
-    fn metadata(&self) -> Value {
+    pub(super) fn metadata(&self) -> Value {
         let mut value = json!({
             "id":self.id, "name":self.label(),
             "ready":self.pending_start.is_none(),
@@ -138,10 +144,7 @@ impl VSCodeClone {
             }
         }
         if request["virtual"] == true {
-            session.virtual_pty = Some(Pseudoterminal {
-                owner: extension.to_string(),
-                input: vec![],
-            });
+            session.virtual_pty = Some(Pseudoterminal::new(extension.into()));
         } else {
             let integrate =
                 self.custom_setting("terminal.integrated.shellIntegration.enabled", true);
@@ -224,14 +227,29 @@ impl VSCodeClone {
             "write" if session.accepts_output(extension) => {
                 if let Some(text) = request["text"].as_str() {
                     session.feed(text.as_bytes());
+                    if let Some(task) = &mut session.task {
+                        let waiting = !task.parser.background_ready;
+                        task.parser
+                            .feed(text.as_bytes(), false, &mut self.task_diagnostics);
+                        if waiting && task.parser.background_ready {
+                            self.tasks.background_ready(session.id);
+                        }
+                    }
                 }
             }
             "rename" if session.accepts_output(extension) => {
                 session.renamed = request["name"].as_str().map(str::to_owned);
             }
+            "taskOpened" if session.task.is_some() && session.accepts_output(extension) => {
+                self.tasks.api.opened(session.id);
+            }
             "exit" if session.accepts_output(extension) => {
                 let code = request["code"].as_u64().and_then(|n| n.try_into().ok());
-                self.close_terminal_at(i, code, PROCESS);
+                if session.task.is_some() {
+                    self.finish_task_terminal(i, code.unwrap_or(0));
+                } else {
+                    self.close_terminal_at(i, code, PROCESS);
+                }
             }
             _ => {}
         }

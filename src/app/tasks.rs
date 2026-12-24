@@ -8,7 +8,9 @@ use std::collections::VecDeque;
 mod catalog;
 mod command;
 mod configure;
+mod extension;
 mod graph;
+pub(super) use extension::Spec;
 mod picker;
 mod problem;
 #[cfg(test)]
@@ -20,12 +22,14 @@ pub(super) use problem::Parser;
 struct Request {
     id: u64,
     graph: Graph,
+    catalog: Catalog,
     questions: VecDeque<Value>,
     answers: HashMap<String, String>,
 }
 #[derive(Default)]
 pub(super) struct State {
     catalog: Catalog,
+    pub(super) api: extension::Bridge,
     next: u64,
     jobs: Vec<Job>,
     results: VecDeque<(u64, bool)>,
@@ -51,6 +55,7 @@ impl State {
         self.next
     }
     fn complete(&mut self, id: u64, success: bool) {
+        self.api.end(id);
         self.results.push_front((id, success));
         self.results.truncate(50);
     }
@@ -79,6 +84,7 @@ impl State {
         }
     }
     pub fn cancel_prompt(&mut self) {
+        self.api.picker = None;
         if let Some(req) = self.prompt.take() {
             self.complete(req.id, false);
         }
@@ -89,6 +95,7 @@ impl State {
             self.complete(job.id, false);
         }
         self.catalog = Catalog::default();
+        self.api = extension::Bridge::default();
     }
     pub fn status(&self) -> String {
         self.jobs
@@ -104,17 +111,28 @@ impl VSCodeClone {
         if !self.workspace_trusted {
             return Err("Trust the workspace to run tasks.".into());
         }
-        self.tasks.catalog = Catalog::read_app(self);
-        let i = self.tasks.catalog.find(name, root).or_else(|error| {
+        if self.collect_task_providers("", None) {
+            let id = self.tasks.next_id();
+            self.tasks
+                .api
+                .launches
+                .push((id, name.to_string(), root.to_owned()));
+            return Ok(id);
+        }
+        self.run_named_task(name, root, None)
+    }
+    fn run_named_task(&mut self, name: &str, root: &Path, id: Option<u64>) -> Result<u64, String> {
+        let catalog = Catalog::read_app(self);
+        let i = catalog.find(name, root).or_else(|error| {
             if name == "cargo build" {
-                self.tasks.catalog.find("cargo: build", root)
-            } else if let Some(issue) = self.tasks.catalog.errors.first() {
+                catalog.find("cargo: build", root)
+            } else if let Some(issue) = catalog.errors.first() {
                 Err(issue.clone())
             } else {
                 Err(error)
             }
         })?;
-        self.request_task(i)
+        self.request_from_catalog(catalog, i, id)
     }
     pub(super) fn start_program(&mut self, invocation: Invocation) -> Result<u64, String> {
         if !self.workspace_trusted {
@@ -138,13 +156,21 @@ impl VSCodeClone {
         Ok(id)
     }
     fn request_task(&mut self, index: usize) -> Result<u64, String> {
+        self.request_from_catalog(self.tasks.catalog.clone(), index, None)
+    }
+    fn request_from_catalog(
+        &mut self,
+        catalog: Catalog,
+        index: usize,
+        requested_id: Option<u64>,
+    ) -> Result<u64, String> {
         if !self.workspace_trusted {
             return Err("Trust the workspace to run tasks.".into());
         }
-        self.tasks.cancel_prompt();
-        let task = self
-            .tasks
-            .catalog
+        if self.tasks.prompt.is_some() {
+            return Err("Finish the current task input first.".into());
+        }
+        let task = catalog
             .tasks
             .get(index)
             .ok_or("The selected task no longer exists.")?;
@@ -156,11 +182,19 @@ impl VSCodeClone {
         if self.tasks.jobs.iter().filter(|j| j.key == key).count() >= limit {
             return Err(format!("Task '{}' is already running.", task.label));
         }
-        let graph = Graph::prepare(&self.tasks.catalog, index)?;
+        let graph = Graph::prepare(&catalog, index)?;
         let mut ids = HashSet::new();
         let mut questions = VecDeque::new();
         for node in &graph.nodes {
-            let spec = &self.tasks.catalog.tasks[node.index];
+            let spec = &catalog.tasks[node.index];
+            if let Some(provider) = &spec.spec
+                && !self.extension_host.is_running(&provider.owner)
+            {
+                return Err(format!(
+                    "The provider for '{}' is no longer running.",
+                    spec.label
+                ));
+            }
             let raw = spec.raw.to_string();
             for input in &spec.inputs {
                 let name = text(&input["id"]);
@@ -179,13 +213,21 @@ impl VSCodeClone {
                 questions.push_back(input.clone());
             }
         }
-        let id = self.tasks.next_id();
-        self.next_input(Request {
+        let id = requested_id.unwrap_or_else(|| self.tasks.next_id());
+        let root = task.api_spec();
+        if let Err(e) = self.next_input(Request {
             id,
             graph,
+            catalog,
             questions,
             answers: HashMap::new(),
-        })?;
+        }) {
+            self.tasks.api.end(id);
+            return Err(e);
+        }
+        if self.tasks.prompt.as_ref().is_some_and(|req| req.id == id) {
+            self.tasks.api.begin(id, id, &root);
+        }
         Ok(id)
     }
     fn next_input(&mut self, req: Request) -> Result<(), String> {
@@ -216,14 +258,15 @@ impl VSCodeClone {
         }
         let mut calls = Vec::new();
         for node in &req.graph.nodes {
-            let task = &self.tasks.catalog.tasks[node.index];
+            let task = &req.catalog.tasks[node.index];
             let call = self.resolve_task_command(task, &req.answers)?;
             if let Some(inv) = &call {
                 Parser::new(&inv.matcher, &inv.root)?;
             }
             calls.push(call);
         }
-        let root = &self.tasks.catalog.tasks[req.graph.nodes.last().unwrap().index];
+        let root = &req.catalog.tasks[req.graph.nodes.last().unwrap().index];
+        self.tasks.api.begin(req.id, req.id, &root.api_spec());
         let key = root.key();
         let job = Job::new(req.id, root.label.clone(), key.clone(), req.graph, calls);
         self.tasks.recent.retain(|k| *k != key);
@@ -257,7 +300,12 @@ impl VSCodeClone {
             let ready = job.runnable();
             for i in ready.into_iter().take(available) {
                 let call = job.steps[i].invocation.take().unwrap();
-                match self.start_task_terminal(job.id, call) {
+                let execution = if i + 1 == job.steps.len() {
+                    job.id
+                } else {
+                    self.tasks.next_id()
+                };
+                match self.start_task_terminal(job.id, execution, call) {
                     Ok(terminal) => {
                         job.last = Some(terminal);
                         job.steps[i].status = Status::Running(terminal);
@@ -279,6 +327,17 @@ impl VSCodeClone {
         }
     }
     pub(super) fn cancel_task(&mut self, id: u64) {
+        if let Some(pos) = self
+            .tasks
+            .api
+            .launches
+            .iter()
+            .position(|(job, _, _)| *job == id)
+        {
+            self.tasks.api.launches.remove(pos);
+            self.tasks.complete(id, false);
+            return;
+        }
         if self.tasks.prompt.as_ref().is_some_and(|q| q.id == id) {
             self.command_palette = false;
             self.command_query.clear();

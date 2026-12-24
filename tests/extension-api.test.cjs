@@ -634,3 +634,95 @@ test('lazy code actions retain originals, check filters and invalidate late quer
   await resolveCodeAction({...resolve,requestId:5});
   assert.equal(sent.at(-1).action,null);
 });
+test('task providers keep folder scope, quoted arguments, metadata and cancellation independent', async () => {
+  const {vscode:v,sent,receiveTask,decodeTask,taskValue}=host('receiveTask,decodeTask,taskValue');
+  const scope=v.workspace.workspaceFolders[0];
+  const t=new v.Task({type:'demo',key:'n'},scope,'Sample','Example',new v.ShellExecution(
+    'sample',[{value:'one two',quoting:v.ShellQuoting.Strong}],{cwd:scope.uri,env:{MODE:'test'}}),'$sample');
+  t.group=v.TaskGroup.Build;
+  t.presentationOptions={reveal:v.TaskRevealKind.Never,panel:v.TaskPanelKind.Dedicated};
+  t.detail='Includes options';
+  const token=v.tasks.registerTaskProvider('demo',{
+    provideTasks(){return [t]},
+    resolveTask(task){task.execution=new v.ProcessExecution('tool',{cwd:scope.uri.fsPath});return task;}
+  });
+  const config={...taskValue(t),execution:undefined,origin:'local',name:'override'};
+  await receiveTask({type:'taskCollect',id:7,kind:'demo',configured:[config]});
+  const result=sent.at(-1);
+  assert.equal(result.type,'taskCatalog');
+  assert.equal(result.items.length,2);
+  const [built,configured]=result.items.map(decodeTask);
+  assert.equal(built.scope,scope);
+  assert.equal(built.group.id,'build');
+  assert.equal(built.presentationOptions.panel,2);
+  assert.equal(built.presentationOptions.reveal,3);
+  assert.equal(built.execution.options.cwd,scope.uri.fsPath);
+  assert.deepEqual(built.problemMatchers,['$sample']);
+  assert.deepEqual(built.execution.args,[{value:'one two',quoting:2}]);
+  assert.equal(configured.execution.process,'tool');
+  assert.equal(result.items[1].configured,'local');
+  token.dispose();
+  let cancelled=false;
+  v.tasks.registerTaskProvider('demo',{provideTasks(token){
+    return new Promise(resolve=>token.onCancellationRequested(()=>{cancelled=true;resolve([t])}));
+  }});
+  const pending=receiveTask({type:'taskCollect',id:9,kind:'demo'});
+  receiveTask({type:'taskCollectCancel',id:9});
+  await pending;
+  assert.ok(cancelled);
+  assert.ok(!sent.some(msg=>msg.type==='taskCatalog' && msg.id===9));
+});
+test('task promise and process events share one handle and expose the real exit status', async () => {
+  const {vscode:v,sent,receiveTask,taskValue}=host('receiveTask,taskValue');
+  const task=new v.Task({type:'test'},v.TaskScope.Workspace,'Run','Tests',new v.ProcessExecution('node',['script.js']),[]);
+  const rows=[];
+  v.tasks.onDidStartTask(({execution})=>rows.push(['start',execution,v.tasks.taskExecutions.length]));
+  v.tasks.onDidStartTaskProcess(({execution,processId})=>rows.push(['pid',execution,processId]));
+  v.tasks.onDidEndTaskProcess(({execution,exitCode})=>rows.push(['exit',execution,exitCode]));
+  v.tasks.onDidEndTask(({execution})=>rows.push(['end',execution,v.tasks.taskExecutions.length]));
+  const request=v.tasks.executeTask(task);
+  receiveTask({type:'taskResponse',id:sent.at(-1).id,execution:81});
+  const handle=await request;
+  assert.equal(handle.task,task);
+  assert.deepEqual(rows,[]);
+  receiveTask({type:'taskStart',id:81,task:taskValue(task)});
+  receiveTask({type:'taskProcess',id:81,pid:281});
+  handle.terminate();
+  assert.equal(sent.at(-1).execution,81);
+  receiveTask({type:'taskExit',id:81,code:7});
+  receiveTask({type:'taskEnd',id:81});
+  assert.deepEqual(rows,[['start',handle,1],['pid',handle,281],['exit',handle,7],['end',handle,0]]);
+  assert.equal(v.tasks.taskExecutions.length,0);
+  const bad=v.tasks.executeTask(task);
+  receiveTask({type:'taskResponse',id:sent.at(-1).id,error:'unknown provider'});
+  await assert.rejects(bad,/unknown provider/);
+  assert.deepEqual(await v.tasks.fetchTasks({version:'0.1.0'}),[]);
+});
+test('custom tasks distinguish host ownership and detach after the pseudoterminal exits', async () => {
+  const {vscode:v,sent,receiveTask,taskValue,decodeTask,terminalById}=host('receiveTask,taskValue,decodeTask,terminalById');
+  const written=new v.EventEmitter(),closed=new v.EventEmitter();
+  let opened=0,stopped=0;
+  const local=new v.Task({type:'custom'},v.TaskScope.Workspace,'Run','Provider',
+    new v.CustomExecution(async def=>({
+      onDidWrite:written.event,onDidClose:closed.event,
+      open(size){assert.equal(size.columns,80);assert.equal(def.target,'resolved');opened++},
+      close(){stopped++}
+    })));
+  const wire=taskValue(local);
+  const other=decodeTask({...wire,owner:'other.host'});
+  await assert.rejects(other.execution.callback(),/another extension/);
+  taskValue(other);
+  await receiveTask({type:'taskOpen',key:wire.execution.key,definition:{target:'resolved'},
+    terminal:{id:33,name:'Run',columns:80,rows:30,ready:true}});
+  assert.equal(opened,1);
+  assert.equal(sent.at(-1).action,'taskOpened');
+  written.fire('example');
+  assert.equal(sent.at(-1).text,'example');
+  closed.fire(7);
+  assert.equal(sent.at(-1).action,'exit');
+  assert.equal(sent.at(-1).code,7);
+  terminalById.get(33)._close(3);
+  written.fire('stale');
+  assert.equal(sent.at(-1).action,'exit');
+  assert.equal(stopped,0);
+});

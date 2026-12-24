@@ -14,6 +14,7 @@ pub(super) struct Task {
     pub raw: Value,
     pub definition: Value,
     pub inputs: Vec<Value>,
+    pub spec: Option<Spec>,
 }
 
 pub(super) fn text(value: &Value) -> &str {
@@ -46,7 +47,7 @@ fn read(file: &Path) -> Result<Option<Value>, String> {
         .map_err(|e| format!("Cannot parse {}. {e}", file.display()))?;
     Ok(doc.to_serde_value())
 }
-fn merge(base: &mut Value, extra: &Value) {
+pub(super) fn merge(base: &mut Value, extra: &Value) {
     if let (Value::Object(current), Value::Object(config)) = (&mut *base, extra) {
         for (name, value) in config {
             merge(current.entry(name).or_insert(Value::Null), value);
@@ -91,6 +92,12 @@ fn definition_label(raw: &Value) -> String {
             text(&raw["tsconfig"])
         ),
         kind @ ("gulp" | "grunt" | "jake") => format!("{kind}: {}", text(&raw["task"])),
+        kind if !matches!(kind, "" | "process" | "shell") => {
+            let label = ["target", "task", "name", "script"]
+                .iter()
+                .find_map(|k| raw[*k].as_str());
+            label.map_or_else(|| kind.to_owned(), |key| format!("{kind}: {key}"))
+        }
         _ => String::new(),
     }
 }
@@ -119,13 +126,18 @@ impl Task {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Catalog {
     pub tasks: Vec<Task>,
     pub errors: Vec<String>,
 }
 impl Catalog {
     pub fn read_app(app: &VSCodeClone) -> Self {
+        let mut cat = Self::local(app);
+        app.tasks.api.supplement(&app.scope, &mut cat);
+        cat
+    }
+    pub fn local(app: &VSCodeClone) -> Self {
         let mut cat = Self::default();
         for folder in &app.scope.folders {
             cat.add_folder(&folder.path, &folder.name);
@@ -189,6 +201,7 @@ impl Catalog {
             }
             let source = text(&raw["type"]).to_owned();
             self.tasks.push(Task {
+                spec: None,
                 file: path.into(),
                 root: root.into(),
                 folder: folder.into(),
@@ -213,6 +226,7 @@ impl Catalog {
                     "type":t.raw["type"],"script":t.raw["script"],"command":t.raw["command"],"tsconfig":t.raw["tsconfig"],"option":t.raw["option"]
                 }))==label))){return;}
             self.tasks.push(Task {
+                spec: None,
                 root: root.into(),
                 folder: folder.into(),
                 file: path.clone(),
@@ -270,11 +284,13 @@ impl Catalog {
     }
 
     pub fn find(&self, name: &str, root: &Path) -> Result<usize, String> {
-        let mut matches = self
-            .tasks
-            .iter()
-            .enumerate()
-            .filter(|(_, t)| t.label == name || t.raw["identifier"] == name);
+        let mut matches = self.tasks.iter().enumerate().filter(|(_, t)| {
+            t.label == name
+                || t.raw["identifier"] == name
+                || t.spec
+                    .as_ref()
+                    .is_some_and(|spec| spec.data["name"] == name)
+        });
         if let Some((i, _)) = matches.clone().find(|(_, t)| t.root == root) {
             return Ok(i);
         }

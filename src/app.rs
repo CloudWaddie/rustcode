@@ -7153,6 +7153,7 @@ impl eframe::App for VSCodeClone {
                     }
                 }
                 "outputLog" => self.output_event(ctx, &event.value),
+                "taskProvider"|"taskCatalog"|"taskRequest" => self.task_event(&event.extension,&event.value),
                 "terminalRequest" => self.extension_terminal_request(ctx, &event.extension,&event.value),
                 "clipboardWrite" => {
                     let text = event.value.get("text").and_then(serde_json::Value::as_str).unwrap_or_default();
@@ -7404,6 +7405,7 @@ impl eframe::App for VSCodeClone {
         self.sync_split_editor_documents();
         self.synchronize_markdown(ctx);
         self.sync_extension_editor_state();
+        self.poll_task_providers(ctx);
         self.sync_extension_terminals();
         if self.last_file_watch.elapsed() > std::time::Duration::from_millis(1500) {
             self.refresh_trust();

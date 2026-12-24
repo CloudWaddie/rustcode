@@ -251,14 +251,6 @@ const vscode = {
       return makeDisposable(() => { change?.dispose(); contentProviders.delete(scheme); });
     }
   },
-  tasks: {
-    registerTaskProvider(type, provider) {
-      taskProviders.set(type, provider);
-      return makeDisposable(() => taskProviders.delete(type));
-    },
-    fetchTasks() { return Promise.resolve([]); },
-    executeTask(task) { return Promise.resolve({ task, terminate() {} }); }
-  },
   languages: {},
   debug: { registerDebugConfigurationProvider() { return makeDisposable(() => {}); }, registerDebugAdapterDescriptorFactory() { return makeDisposable(() => {}); } },
   env: { machineId: 'rust-code', sessionId: String(process.pid), language: 'en', uiKind: 1, appName: 'rust-code', shell: process.env.SHELL || '', openExternal(uri) { send({ type: 'openExternal', uri: uri && uri.toString ? uri.toString() : String(uri || '') }); return Promise.resolve(true); }, clipboard: { writeText(text) { send({ type: 'clipboardWrite', text: String(text) }); return Promise.resolve(); }, readText() { const id = nextClipboardId++; send({ type: 'clipboardRead', id }); return new Promise((resolve) => pendingClipboardReads.set(id, resolve)); } } },

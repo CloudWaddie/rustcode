@@ -381,6 +381,12 @@ impl VSCodeClone {
         self.editor_focus_request = false;
         self.chat_focus_request = false;
     }
+    pub(super) fn collecting_tasks(&self) -> bool {
+        self.command_palette && matches!(self.picker.mode, Mode::Tasks(tasks::Pick::Collecting))
+    }
+    pub(super) fn task_picker_open(&self) -> bool {
+        self.command_palette && matches!(self.picker.mode, Mode::Tasks(_))
+    }
     pub(super) fn show_task_picker(&mut self, mode: tasks::Pick, initial: &str) {
         self.show_picker(initial);
         self.picker.mode = Mode::Tasks(mode);

@@ -406,7 +406,12 @@ impl VSCodeClone {
         self.extension_host.broadcast(&serde_json::json!({
             "type":"terminalClosed","id":removed.id,"code":code,"reason":reason
         }));
-        if removed.task.is_some() && removed.process.is_some() {
+        if removed
+            .task
+            .as_ref()
+            .is_some_and(|task| task.exit.is_none())
+        {
+            self.tasks.api.exit(removed.id, None);
             self.tasks.finished(removed.id, 130);
         }
         let group = removed.group;

@@ -41,6 +41,8 @@ const HOST_SCRIPT: &str = concat!(
     "\n",
     include_str!("exthost/terminal.cjs"),
     "\n",
+    include_str!("exthost/tasks.cjs"),
+    "\n",
     include_str!("exthost/testing.cjs"),
     "\n",
     include_str!("exthost/session.cjs")
@@ -85,6 +87,7 @@ pub struct ExtensionHostManager {
     commands: commands::Commands,
     profile: Option<PathBuf>,
     terminals: Value,
+    pub task_snapshot: Value,
     configuration: Value,
     folders: Value,
     tx: Sender<HostEvent>,
@@ -100,6 +103,7 @@ impl ExtensionHostManager {
             diagnostics: Default::default(),
             generation: 0,
             terminals: Value::Null,
+            task_snapshot:Value::Null,
             configuration: Value::Null,
             folders: Value::Null,
             catalog: Vec::new(),
@@ -256,7 +260,7 @@ impl ExtensionHostManager {
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
         let _=input.try_send(serde_json::json!({
-            "type":"initialize","id":info.id,"terminals":self.terminals,"extensions":self.extension_catalog(),"configuration":self.configuration,"folders":self.folders,"model":self.model.snapshot(),"diagnostics":self.diagnostics.snapshot(&info.id)
+            "type":"initialize","id":info.id,"terminals":self.terminals,"tasks":self.task_snapshot,"extensions":self.extension_catalog(),"configuration":self.configuration,"folders":self.folders,"model":self.model.snapshot(),"diagnostics":self.diagnostics.snapshot(&info.id)
         }).to_string());
         if let Some(stderr) = child.stderr.take() {
             let tx = self.tx.clone();
@@ -391,6 +395,7 @@ impl ExtensionHostManager {
         self.workspace = None;
         self.model = Default::default();
         self.terminals = Value::Null;
+        self.task_snapshot=Value::Null;
         self.diagnostics = Default::default();
         for host in self.hosts.values_mut() {
             let _ = host.child.kill();
@@ -507,6 +512,12 @@ fn info(local: &Local) -> ExtensionInfo {
             if !activation_events.contains(&event) {
                 activation_events.push(event);
             }
+        }
+    }
+    for item in json["contributes"]["taskDefinitions"].as_array().into_iter().flatten() {
+        if let Some(id)=item["type"].as_str() {
+            let event=format!("onTaskType:{id}");
+            if !activation_events.contains(&event){activation_events.push(event);}
         }
     }
     let tree_views = json

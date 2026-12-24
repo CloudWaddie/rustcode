@@ -13,6 +13,7 @@ pub(in crate::app) struct Invocation {
     pub env: BTreeMap<String, Option<String>>,
     pub presentation: Value,
     pub matcher: Value,
+    pub spec: Option<Spec>,
 }
 impl Invocation {
     pub fn launch(
@@ -43,6 +44,7 @@ impl Invocation {
             env,
             presentation: json!({"panel":"dedicated"}),
             matcher: json!([]),
+            spec: None,
         }
     }
 }
@@ -171,7 +173,14 @@ pub(super) fn build(
             return Err(format!("Invalid argument for '{}'.", task.label));
         }
     }
-    let kind = text(&raw["type"]);
+    let mut spec = task.api_spec();
+    spec.resolve(resolve);
+    let kind = if task.spec.is_some() {
+        text(&spec.data["execution"]["kind"])
+    } else {
+        text(&raw["type"])
+    };
+
     let mut shell_task = kind == "shell" || kind.is_empty();
     match kind {
         "npm" => {
@@ -235,6 +244,7 @@ pub(super) fn build(
             }
             shell_task = cfg!(windows);
         }
+        "custom" if spec.custom().is_some() => program = task.label.clone(),
         "" | "shell" | "process" => {}
         _ => return Err(format!("No task provider is available for '{kind}'.")),
     }
@@ -290,6 +300,7 @@ pub(super) fn build(
         env,
         presentation: raw["presentation"].clone(),
         matcher,
+        spec: Some(spec),
         display: if private { task.label.clone() } else { display },
     }))
 }

@@ -35,6 +35,7 @@ impl VSCodeClone {
     pub(in crate::app) fn start_task_terminal(
         &mut self,
         job: u64,
+        execution: u64,
         call: tasks::Invocation,
     ) -> Result<u64, String> {
         if !self.workspace_trusted {
@@ -67,8 +68,21 @@ impl VSCodeClone {
             .map(|s| s.size)
             .unwrap_or_default();
         let parser = tasks::Parser::new(&call.matcher, &call.root)?;
-        let process = process::Process::task(&profile, size, &call)
-            .map_err(|e| format!("{} ({e})", call.command))?;
+        let custom = call
+            .spec
+            .as_ref()
+            .and_then(|spec| spec.custom().map(|key| (spec, key)));
+        let process = if let Some((spec, _)) = custom {
+            if !self.extension_host.is_running(&spec.owner) {
+                return Err("This task provider is no longer running.".into());
+            }
+            None
+        } else {
+            Some(
+                process::Process::task(&profile, size, &call)
+                    .map_err(|e| format!("{} ({e})", call.command))?,
+            )
+        };
         let id = self.terminals.next_id();
         let index = reuse.unwrap_or(self.terminals.count());
         let mut session = if let Some(i) = reuse {
@@ -104,7 +118,10 @@ impl VSCodeClone {
             }
             session.feed(line.as_bytes());
         }
-        session.process = Some(process);
+        session.process = process;
+        session.renamed = None;
+        session.virtual_pty =
+            custom.map(|(spec, _)| extension::Pseudoterminal::new(spec.owner.clone()));
         session.task = Some(Run {
             job,
             label: call.label,
@@ -121,6 +138,17 @@ impl VSCodeClone {
                 .to_string(),
             problem_count: self.task_diagnostics.values().map(Vec::len).sum(),
         });
+        if let Some(spec) = &call.spec {
+            self.tasks.api.begin(execution, job, spec);
+            if let Some((_, key)) = custom {
+                self.tasks.api.custom(spec, key, session.metadata());
+            }
+            self.tasks.api.process(
+                execution,
+                id,
+                session.process.as_ref().and_then(process::Process::id),
+            );
+        }
         self.terminals.sessions.insert(index, session);
         self.terminal_explicitly_closed = false;
         if show {
@@ -146,6 +174,8 @@ impl VSCodeClone {
             return;
         };
         session.process = None;
+        session.virtual_pty = None;
+        self.tasks.api.exit(session.id, Some(code));
         task.parser.feed(b"", true, &mut self.task_diagnostics);
         task.exit = Some(code);
         self.tasks.finished(session.id, code);

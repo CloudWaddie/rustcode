@@ -4,7 +4,8 @@ use super::*;
 pub(in crate::app) enum Pick {
     Run,
     All,
-    Provider(&'static str),
+    Provider(usize),
+    Collecting,
     Build,
     Test,
     Configure,
@@ -58,6 +59,7 @@ impl State {
     pub fn hint(&self, mode: Pick) -> &str {
         match mode {
             Pick::Run | Pick::All | Pick::Provider(_) => "Select the task to run",
+            Pick::Collecting => "Detecting tasks...",
             Pick::Build => "Select the build task to run",
             Pick::Test => "Select the test task to run",
             Pick::Configure => "Select a task to configure",
@@ -77,6 +79,9 @@ impl State {
 
     pub fn choices(&self, mode: Pick, q: &str, multi: bool) -> Vec<Choice> {
         let matches = |s: &str| fuzzy_score(q, s).is_some();
+        if mode == Pick::Collecting {
+            return vec![];
+        }
         if mode == Pick::Input {
             let Some(question) = self.prompt.as_ref().and_then(|r| r.questions.front()) else {
                 return vec![];
@@ -117,7 +122,7 @@ impl State {
             return rows;
         }
         let mut rows = Vec::new();
-        let mut providers = HashSet::new();
+        let mut providers = std::collections::BTreeMap::new();
         for (index, t) in self.catalog.tasks.iter().enumerate() {
             if t.raw["hide"] == true && mode != Pick::Configure {
                 continue;
@@ -137,9 +142,17 @@ impl State {
             match mode {
                 Pick::Build if t.group() != "build" => continue,
                 Pick::Test if t.group() != "test" => continue,
-                Pick::Provider(name) if name != provider => continue,
+                Pick::Provider(i)
+                    if self
+                        .catalog
+                        .tasks
+                        .get(i)
+                        .is_none_or(|entry| entry.provider() != provider) =>
+                {
+                    continue;
+                }
                 Pick::Run if provider != "configured" && recent.is_none() && pinned.is_none() => {
-                    providers.insert(provider);
+                    providers.insert(provider, index);
                     continue;
                 }
                 _ => {}
@@ -195,11 +208,11 @@ impl State {
         }
         if mode == Pick::Run {
             let mut first = true;
-            for provider in ["cargo", "grunt", "gulp", "jake", "npm", "typescript"] {
-                if !providers.contains(provider) || !matches(provider) {
+            for (&provider, &index) in &providers {
+                if !matches(provider) {
                     continue;
                 }
-                let mut row = Choice::new(provider, Action::More(Pick::Provider(provider)));
+                let mut row = Choice::new(provider, Action::More(Pick::Provider(index)));
                 row.folder = true;
                 if first {
                     row.group = "contributed".into();
@@ -268,6 +281,16 @@ impl VSCodeClone {
             "run-task" if self.custom_setting("task.quickOpen.showAll", false) => Pick::All,
             _ => Pick::Run,
         };
+        if !matches!(mode, Pick::Show | Pick::Stop | Pick::Restart)
+            && self.collect_task_providers("", None)
+        {
+            self.tasks.api.picker = Some(mode);
+            self.show_task_picker(Pick::Collecting, "");
+            return;
+        }
+        self.open_task_list(mode);
+    }
+    pub(super) fn open_task_list(&mut self, mode: Pick) {
         let running = matches!(mode, Pick::Show | Pick::Stop | Pick::Restart);
         if running {
             if !self.tasks.running() {

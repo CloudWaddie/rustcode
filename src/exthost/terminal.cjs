@@ -52,8 +52,12 @@ class ExtensionTerminal {
     terminalById.set(this._id, this);
     this._update(data, true);
     openedTerminal.fire(this);
-    if (this._pty && !this._disposed) {
-      const pty = this._pty;
+    if (this._pty) this._attach(this._pty);
+    for (const callback of this._queue.splice(0)) callback(this._id);
+  }
+  _attach(pty) {
+    if (!this._disposed) {
+      this._pty=pty;
       const listen = (event, receive) => {
         if (event) this._events.push(event.call(pty, value => {
           if (!this._disposed) receive(value);
@@ -65,11 +69,12 @@ class ExtensionTerminal {
         listen(pty.onDidClose, code => {
           this._request('exit', {code});
           this._disposed = true;
+          this._pty = undefined;
+          for (const event of this._events.splice(0)) event?.dispose?.();
         });
         pty.open(this._size);
       } catch (error) { reportError(error); this.dispose(); }
     }
-    for (const callback of this._queue.splice(0)) callback(this._id);
   }
   _update(data, first = false) {
     this._name = data.name;

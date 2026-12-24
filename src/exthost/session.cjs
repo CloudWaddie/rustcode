@@ -50,12 +50,14 @@ function receiveMessage(line) {
     updateEditors(message.model || {});
     for (const event of message.diagnostics || []) receiveDiagnostics(event);
     if (message.terminals) receiveTerminal(message.terminals);
+    for (const task of message.tasks || []) receiveTask({type:'taskStart',...task});
     currentExtension = message.id;
     setExtensionCatalog(message.extensions || []);
     activation = Promise.resolve().then(() => activate(message.id));
     activation.catch(reportError);
     return;
   }
+  if (message.type.startsWith('task')) return receiveTask(message);
   if (message.type.startsWith('terminal')) return receiveTerminal(message);
   if (message.type === 'configuration') applyConfiguration(message.configuration);
   if (message.type === 'configurationResult') {

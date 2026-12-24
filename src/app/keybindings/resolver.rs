@@ -175,6 +175,8 @@ fn decide(
                     | "editor.action.peekDefinition"
                     | "workbench.action.files.copyPathOfActiveFile"
                     | "copyRelativeFilePath"
+                    | "workbench.action.terminal.resizePaneLeft"
+                    | "workbench.action.terminal.resizePaneRight"
                     | "workbench.action.terminal.split"
             )
         {
@@ -210,6 +212,10 @@ impl VSCodeClone {
                 tab.is_some_and(|t| {
                     t.notebook_editor() && t.notebook.as_ref().is_some_and(|v| v.editing())
                 }),
+            ),
+            (
+                "terminalSplitTerminalActive",
+                self.terminals.split_active(self.active_terminal),
             ),
             ("inlineSuggestionVisible", ghost),
             ("cursorBeforeGhostText", ghost),
@@ -349,6 +355,14 @@ pub(in crate::app) fn palette_action(command: &str) -> Option<&'static str> {
         return Some(entry.2);
     }
     Some(match command {
+        "workbench.action.terminal.focusNextPane" => "terminal-pane-next",
+        "workbench.action.terminal.focusPreviousPane" => "terminal-pane-prev",
+        "workbench.action.terminal.resizePaneLeft" => "terminal-resize-left",
+        "workbench.action.terminal.resizePaneRight" => "terminal-resize-right",
+        "workbench.action.terminal.join" => "terminal-join",
+        "workbench.action.terminal.unsplit" => "terminal-unsplit",
+        "workbench.action.terminal.killAll" => "terminal-kill-all",
+        "workbench.action.terminal.rename" => "terminal-rename",
         "editor.action.inlineSuggest.commit" => "inline-accept",
         "editor.action.inlineSuggest.acceptNextWord" => "inline-word",
         "editor.action.inlineSuggest.trigger" => "inline-trigger",

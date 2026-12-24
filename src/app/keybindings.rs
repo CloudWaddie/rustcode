@@ -95,6 +95,12 @@ fn system_rows() -> &'static [Row] {
                         "notebookEditorFocused && !notebookCellEditorFocused"
                     }
                     "workbench.action.toggleSidebarVisibility" => "!layoutMode",
+                    "workbench.action.terminal.focusNextPane"
+                    | "workbench.action.terminal.focusPreviousPane"
+                    | "workbench.action.terminal.resizePaneLeft"
+                    | "workbench.action.terminal.resizePaneRight" => {
+                        "terminalFocus && terminalSplitTerminalActive"
+                    }
                     "workbench.action.terminal.focusNext"
                     | "workbench.action.terminal.focusPrevious" => "terminalFocus",
                     "workbench.action.nextEditor" | "workbench.action.previousEditor" => {

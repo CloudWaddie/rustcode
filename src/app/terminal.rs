@@ -10,6 +10,7 @@ use emulator::term::{Config, Osc52, Term, TermMode, cell::Flags};
 use emulator::vte::ansi::{Color, NamedColor, Processor, Rgb};
 use std::sync::mpsc;
 
+mod arrange;
 mod extension;
 mod find;
 mod input;
@@ -230,7 +231,9 @@ pub(super) struct Deck {
     anchor: Pos2,
     tabs_offset: f32,
     list_width: Option<f32>,
-    split_ratios: HashMap<u64, f32>,
+    split_ratios: HashMap<u64, Vec<f32>>,
+    group_width: f32,
+    last_active: HashMap<u64, u64>,
     rename: Option<(u64, String, bool)>,
     reveal: bool,
     next_poll: usize,
@@ -375,6 +378,7 @@ impl VSCodeClone {
         if index >= self.terminals.count() {
             return;
         }
+        self.terminals.remember(index);
         self.active_terminal = index;
         self.terminal_focused = true;
         self.explorer.focused = false;
@@ -409,6 +413,7 @@ impl VSCodeClone {
         drop(removed);
         if !self.terminals.sessions.iter().any(|s| s.group == group) {
             self.terminals.split_ratios.remove(&group);
+            self.terminals.last_active.remove(&group);
         }
         let count = self.terminals.count();
         if count == 0 {

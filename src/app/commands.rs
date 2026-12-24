@@ -355,8 +355,40 @@ pub(super) const COMMANDS: &[(&str, &str, &str)] = &[
     ("Tasks: Run Test Task", "test-task", ""),
     ("Terminal: Clear", "terminal-clear", ""),
     ("Terminal: Create New Terminal", "terminal", ""),
-    ("Terminal: Focus Next Terminal", "terminal-next", ""),
-    ("Terminal: Focus Previous Terminal", "terminal-previous", ""),
+    (
+        "Terminal: Focus Next Terminal in Terminal Group",
+        "terminal-pane-next",
+        "alt+right",
+    ),
+    (
+        "Terminal: Focus Previous Terminal in Terminal Group",
+        "terminal-pane-prev",
+        "alt+left",
+    ),
+    (
+        "Terminal: Resize Terminal Left",
+        "terminal-resize-left",
+        "ctrl+shift+left",
+    ),
+    (
+        "Terminal: Resize Terminal Right",
+        "terminal-resize-right",
+        "ctrl+shift+right",
+    ),
+    ("Terminal: Join Terminals...", "terminal-join", ""),
+    ("Terminal: Unsplit Terminal", "terminal-unsplit", ""),
+    ("Terminal: Kill All Terminals", "terminal-kill-all", ""),
+    ("Terminal: Rename...", "terminal-rename", ""),
+    (
+        "Terminal: Focus Next Terminal Group",
+        "terminal-next",
+        "Ctrl+PageDown",
+    ),
+    (
+        "Terminal: Focus Previous Terminal Group",
+        "terminal-previous",
+        "Ctrl+PageUp",
+    ),
     (
         "Terminal: Kill the Active Terminal Instance",
         "terminal-kill",
@@ -645,22 +677,17 @@ impl VSCodeClone {
                 self.bottom_tab = 3;
                 self.create_terminal();
             }
-            "terminal-next" => {
-                self.panel_visible = true;
-                self.bottom_tab = 3;
-                let count = self.terminals.count();
-                if count > 1 {
-                    self.switch_terminal((self.active_terminal + 1) % count);
-                }
+            "terminal-next" | "terminal-previous" => {
+                self.step_terminal(ui.ctx(), action == "terminal-next", false)
             }
-            "terminal-previous" => {
-                self.panel_visible = true;
-                self.bottom_tab = 3;
-                let count = self.terminals.count();
-                if count > 1 {
-                    self.switch_terminal((self.active_terminal + count - 1) % count);
-                }
-            }
+            "terminal-pane-next"
+            | "terminal-pane-prev"
+            | "terminal-resize-left"
+            | "terminal-resize-right"
+            | "terminal-join"
+            | "terminal-unsplit"
+            | "terminal-kill-all"
+            | "terminal-rename" => self.arrange_terminal(ui.ctx(), action),
             "terminal-kill" => {
                 self.kill_active_terminal();
             }

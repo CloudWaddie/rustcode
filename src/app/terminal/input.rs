@@ -264,6 +264,7 @@ impl VSCodeClone {
         }
         let mut encoded = Vec::new();
         for (i, event) in captured.iter().enumerate() {
+            let has_splits = self.terminals.split_active(self.active_terminal);
             let Some(session) = self.terminals.sessions.get_mut(self.active_terminal) else {
                 break;
             };
@@ -301,14 +302,25 @@ impl VSCodeClone {
                             break;
                         }
                         Key::PageUp | Key::PageDown if ctrl => {
-                            let n = self.terminals.count();
-                            if n > 1 {
-                                self.switch_terminal(
-                                    (self.active_terminal
-                                        + if *key == Key::PageUp { n - 1 } else { 1 })
-                                        % n,
-                                );
+                            if !encoded.is_empty() {
+                                session.write(std::mem::take(&mut encoded));
                             }
+                            self.step_terminal(ctx, *key == Key::PageDown, false);
+                        }
+                        Key::ArrowLeft | Key::ArrowUp | Key::ArrowDown | Key::ArrowRight
+                            if m.alt
+                                && !m.shift
+                                && (cfg!(target_os = "macos") == ctrl)
+                                && has_splits =>
+                        {
+                            if !encoded.is_empty() {
+                                session.write(std::mem::take(&mut encoded));
+                            }
+                            self.step_terminal(
+                                ctx,
+                                matches!(*key, Key::ArrowRight | Key::ArrowDown),
+                                true,
+                            );
                         }
                         Key::PageUp | Key::PageDown if m.shift => {
                             session.term.scroll_display(if *key == Key::PageUp {

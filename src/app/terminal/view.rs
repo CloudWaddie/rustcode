@@ -5,6 +5,7 @@ use screen::{Display, Geometry};
 pub(super) enum Menu {
     Terminal,
     Profiles,
+    Join,
     Recent,
     Paste(u64, String),
 }
@@ -136,13 +137,13 @@ impl VSCodeClone {
         let integrate = self.custom_setting("terminal.integrated.shellIntegration.enabled", true);
         let copy_on_select = self.custom_setting("terminal.integrated.copyOnSelection", false);
         let pane_id = self.terminals.sessions[group.start].group;
-        let ratio = self
+        self.terminals.group_width = body.width();
+        let positions = self
             .terminals
-            .split_ratios
-            .get(&pane_id)
-            .copied()
-            .unwrap_or(0.5);
-        let split = (body.left() + body.width() * ratio).round();
+            .boundaries(pane_id, panes, body.width())
+            .into_iter()
+            .map(|pct| (body.left() + pct * body.width()).round())
+            .collect::<Vec<_>>();
         let use_split = panes > 1 && body.width() / panes as f32 >= 64.;
         let mut menu = None;
         let mut activate = None;
@@ -154,17 +155,8 @@ impl VSCodeClone {
             }
             let mut rect = body;
             if use_split {
-                if panes == 2 {
-                    if i == 0 {
-                        rect.max.x = split;
-                    } else {
-                        rect.min.x = split;
-                    }
-                } else {
-                    let width = body.width() / panes as f32;
-                    rect.min.x = (body.left() + i as f32 * width).round();
-                    rect.max.x = (body.left() + (i + 1) as f32 * width).round();
-                }
+                rect.min.x = positions[i];
+                rect.max.x = positions[i + 1];
             }
             if !rect.is_positive() {
                 continue;
@@ -216,23 +208,19 @@ impl VSCodeClone {
             }
         }
         if use_split {
-            if panes == 2 {
+            for (i, &x) in positions.iter().enumerate().take(panes).skip(1) {
                 let sash = Rect::from_center_size(
-                    Pos2::new(split, body.center().y),
+                    Pos2::new(x, body.center().y),
                     Vec2::new(5., body.height()),
                 );
-                if let Some(pos) = grip(ui, ui.scope_id().with(("terminal-sash", pane_id)), sash) {
-                    let width = (pos - body.left()).clamp(64., body.width() - 64.);
-                    self.terminals
-                        .split_ratios
-                        .insert(pane_id, width / body.width());
-                }
-            } else {
-                for i in 1..panes {
-                    let x = body.left() + body.width() * i as f32 / panes as f32;
-                    ui.painter().line_segment(
-                        [Pos2::new(x, body.top()), Pos2::new(x, body.bottom())],
-                        Stroke::new(1., BORDER()),
+                if let Some(pos) = grip(ui, ui.scope_id().with(("terminal-sash", pane_id, i)), sash)
+                {
+                    self.terminals.resize_boundary(
+                        pane_id,
+                        i,
+                        pos - body.left(),
+                        body.width(),
+                        panes,
                     );
                 }
             }
@@ -470,6 +458,24 @@ impl VSCodeClone {
         let current = self.terminals.sessions.get(self.active_terminal);
         let mut entries: Vec<(String, String, &str, bool)> = Vec::new();
         match menu {
+            Menu::Join => {
+                if let Some(active) = current {
+                    for (i, s) in self
+                        .terminals
+                        .sessions
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, s)| s.group != active.group)
+                    {
+                        entries.push((
+                            format!("{}: {}", i + 1, s.label()),
+                            s.id.to_string(),
+                            "",
+                            true,
+                        ));
+                    }
+                }
+            }
             Menu::Profiles => {
                 for profile in available_terminal_profiles() {
                     entries.push((terminal_shell_name(&profile), profile, "", true));
@@ -502,6 +508,19 @@ impl VSCodeClone {
                 entries.extend(
                     [
                         ("Split Terminal", "split", "Ctrl+Shift+5", true),
+                        (
+                            "Unsplit Terminal",
+                            "unsplit",
+                            "",
+                            self.terminals.split_active(self.active_terminal),
+                        ),
+                        (
+                            "Join Terminals…",
+                            "join",
+                            "",
+                            self.terminals.members(self.active_terminal).len()
+                                < self.terminals.count(),
+                        ),
                         ("Kill Terminal", "kill", "", true),
                         ("", "sep", "", true),
                         ("Copy", "copy", "Ctrl+Shift+C", has_selection),
@@ -543,6 +562,11 @@ impl VSCodeClone {
             return;
         }
         match menu {
+            Menu::Join => {
+                if let Ok(id) = action.parse() {
+                    self.join_terminal(id);
+                }
+            }
             Menu::Profiles => self.create_terminal_with_shell(action.to_owned()),
             Menu::Paste(id, text) => match action {
                 "paste" => self.send_confirmed_paste(id, &text),
@@ -565,6 +589,8 @@ impl VSCodeClone {
             Menu::Terminal => match action {
                 "split" => self.split_terminal(),
                 "kill" => self.kill_active_terminal(),
+                "unsplit" => self.arrange_terminal(ui.ctx(), "terminal-unsplit"),
+                "join" => self.arrange_terminal(ui.ctx(), "terminal-join"),
                 "copy" => {
                     self.copy_terminal_selection(ui.ctx());
                 }

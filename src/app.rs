@@ -3182,8 +3182,9 @@ impl VSCodeClone {
                 "workbench.action.terminal.clear" => self.clear_terminal(),
                 "workbench.action.terminal.restart" => self.restart_terminal(),
                 "workbench.action.terminal.kill" => self.kill_active_terminal(),
-                "workbench.action.terminal.focusNext" => { let count = self.terminals.count(); if count > 1 { self.switch_terminal((self.active_terminal + 1) % count); } }
-                "workbench.action.terminal.focusPrevious" => { let count = self.terminals.count(); if count > 1 { self.switch_terminal((self.active_terminal + count - 1) % count); } }
+                "workbench.action.terminal.focusNext" => self.step_terminal(ctx,true,false),
+                "workbench.action.terminal.focusPrevious" => self.step_terminal(ctx,false,false),
+                id if id.starts_with("workbench.action.terminal.") && let Some(action)=keybindings::palette_action(id) => self.arrange_terminal(ctx,action),
                 "workbench.action.terminal.split" => self.split_terminal(),
                 "workbench.action.toggleStatusbarVisibility" => { let enabled = !self.custom_setting("workbench.statusBar.visible", true); self.custom_settings.insert("workbench.statusBar.visible".into(), enabled); self.save_user_settings(); }
                 "workbench.action.zoomIn" => { self.zoom_level = (self.zoom_level + 1).min(8); self.save_user_settings(); }

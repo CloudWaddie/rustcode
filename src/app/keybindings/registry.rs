@@ -2,6 +2,46 @@
 //! the default bindings document and the keyboard resolver.
 pub(super) const DEFAULTS: &[(&str, &str, &str)] = &[
     (
+        "workbench.action.terminal.focusNextPane",
+        "Terminal: Focus Next Terminal in Terminal Group",
+        "alt+right",
+    ),
+    (
+        "workbench.action.terminal.focusPreviousPane",
+        "Terminal: Focus Previous Terminal in Terminal Group",
+        "alt+left",
+    ),
+    (
+        "workbench.action.terminal.resizePaneLeft",
+        "Terminal: Resize Terminal Left",
+        "ctrl+shift+left",
+    ),
+    (
+        "workbench.action.terminal.resizePaneRight",
+        "Terminal: Resize Terminal Right",
+        "ctrl+shift+right",
+    ),
+    (
+        "workbench.action.terminal.join",
+        "Terminal: Join Terminals...",
+        "",
+    ),
+    (
+        "workbench.action.terminal.unsplit",
+        "Terminal: Unsplit Terminal",
+        "",
+    ),
+    (
+        "workbench.action.terminal.killAll",
+        "Terminal: Kill All Terminals",
+        "",
+    ),
+    (
+        "workbench.action.terminal.rename",
+        "Terminal: Rename...",
+        "",
+    ),
+    (
         "editor.action.inlineSuggest.commit",
         "Accept Inline Suggestion",
         "tab",
@@ -507,12 +547,12 @@ pub(super) const DEFAULTS: &[(&str, &str, &str)] = &[
     ),
     (
         "workbench.action.terminal.focusNext",
-        "Terminal: Focus Next Terminal",
+        "Terminal: Focus Next Terminal Group",
         "ctrl+pagedown",
     ),
     (
         "workbench.action.terminal.focusPrevious",
-        "Terminal: Focus Previous Terminal",
+        "Terminal: Focus Previous Terminal Group",
         "ctrl+pageup",
     ),
     (

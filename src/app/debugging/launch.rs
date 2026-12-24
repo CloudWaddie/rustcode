@@ -461,9 +461,6 @@ impl VSCodeClone {
             return None;
         }
         for info in &self.extension_host.infos {
-            if self.extension_installed.get(&info.id) == Some(&false) {
-                continue;
-            }
             let Some(manifest) = fs::read(info.root.join("package.json"))
                 .ok()
                 .and_then(|data| serde_json::from_slice::<Value>(&data).ok())

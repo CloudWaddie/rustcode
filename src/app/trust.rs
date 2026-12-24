@@ -195,6 +195,9 @@ impl VSCodeClone {
             } else {
                 self.stop_debugging();
                 self.revoke_testing();
+                for info in self.extension_host.infos.clone() {
+                    self.drop_extension_contributions(&info.id);
+                }
                 self.extension_host.shutdown();
                 self.stop_language_servers();
                 self.stop_terminals();

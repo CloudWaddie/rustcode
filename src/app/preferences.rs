@@ -128,7 +128,10 @@ fn patch_scope(
 fn allowed_folder_key(key: &str, trusted: bool) -> bool {
     if matches!(
         key,
-        "workbench.recentWorkspaces" | "extensions.installed" | "rustCode.customSettings"
+        "rustCode.extensionAutoUpdate"
+            | "workbench.recentWorkspaces"
+            | "extensions.installed"
+            | "rustCode.customSettings"
     ) || ["security.", "update.", "telemetry.", "sync."]
         .iter()
         .any(|p| key.starts_with(p))
@@ -401,19 +404,50 @@ impl VSCodeClone {
         self.custom_settings.clear();
         self.string_settings.clear();
         self.extension_installed.clear();
+        self.gallery.auto = self
+            .preferences
+            .user
+            .get("rustCode.extensionAutoUpdate")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
         self.load_settings_value(&Value::Object(merged));
         self.configure_extension_host();
         self.preferences.previous = self.snapshot_settings();
     }
 
     pub(super) fn configure_extension_host(&mut self) {
+        let mut enabled = self.extension_installed.clone();
+        enabled.extend(self.gallery.workspace.clone());
+        let before = self
+            .extension_host
+            .infos
+            .iter()
+            .map(|i| i.id.clone())
+            .collect::<Vec<_>>();
         self.extension_host.configure(
-            self.extension_installed
+            enabled
                 .iter()
                 .filter(|(_, enabled)| !**enabled)
                 .map(|(id, _)| id.to_ascii_lowercase())
                 .collect(),
         );
+        let revision = (self.extension_host.revision, self.workspace_trusted);
+        if self.gallery.contributions != Some(revision) {
+            self.gallery.contributions = Some(revision);
+            for id in before {
+                if !self.extension_host.infos.iter().any(|item| item.id == id) {
+                    self.drop_extension_contributions(&id);
+                }
+            }
+            crate::textmate::reload(
+                self.extension_host.active_packages(),
+                self.scope
+                    .folders
+                    .iter()
+                    .filter(|_| self.workspace_trusted)
+                    .map(|f| f.path.as_path()),
+            );
+        }
         let folders: Vec<_> = self
             .scope
             .folders
@@ -421,15 +455,7 @@ impl VSCodeClone {
             .map(|f| json!({"path":f.path,"name":f.name}))
             .collect();
         let mut defaults = self.preferences.defaults.clone();
-        for package in &self.extension_host.catalog {
-            if !self
-                .extension_host
-                .infos
-                .iter()
-                .any(|info| info.id == package.id)
-            {
-                continue;
-            }
+        for package in self.extension_host.active_packages() {
             let settings = &package.manifest["contributes"]["configuration"];
             let groups = settings
                 .as_array()
@@ -450,7 +476,7 @@ impl VSCodeClone {
         self.extension_host.settings(
             json!({
                 "user": self.preferences.user,
-                "workspace":self.preferences.workspace,
+                "workspace":self.preferences.workspace.iter().filter(|(k,_)|allowed_folder_key(k,self.workspace_trusted)).map(|(k,v)|(k.clone(),v.clone())).collect::<Settings>(),
                 "defaults":defaults
             }),
             Value::Array(folders),
@@ -494,7 +520,7 @@ impl VSCodeClone {
         }
         let tab = self.tabs.get(self.active_tab)?;
         let language = picker::language_id(&Self::language_for(tab))?;
-        self.preferences.languages.get(language)?.get(id)
+        self.preferences.languages.get(&language)?.get(id)
     }
 
     pub(super) fn explorer_exclusions(&self) -> Vec<String> {

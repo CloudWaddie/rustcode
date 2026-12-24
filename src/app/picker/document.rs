@@ -32,7 +32,7 @@ pub(super) enum Action {
     Trim,
     Encoding(FileEncoding, bool),
     DetectLanguage,
-    Language(&'static str, &'static str),
+    Language(String, String),
     ConfigureLanguage,
     SearchExtensions,
     InsertSnippet(String),
@@ -75,24 +75,27 @@ pub(in crate::app) fn extension(id: &str) -> &str {
     }
 }
 
-pub(in crate::app) fn language_label(id: &str) -> Option<&'static str> {
+pub(in crate::app) fn language_label(id: &str) -> Option<String> {
     LANGUAGES
         .iter()
         .find(|(_, key)| *key == id)
-        .map(|&(name, _)| name)
+        .map(|&(name, _)| name.to_owned())
+        .or_else(|| crate::textmate::label(id))
 }
 
-pub(in crate::app) fn language_id(name: &str) -> Option<&'static str> {
+pub(in crate::app) fn language_id(name: &str) -> Option<String> {
     LANGUAGES
         .iter()
         .find(|(label, _)| *label == name)
-        .map(|&(_, id)| id)
+        .map(|&(_, id)| id.to_owned())
+        .or_else(|| crate::textmate::language_id(name))
 }
 
 impl VSCodeClone {
     pub(in crate::app) fn show_document_picker(&mut self, mode: DocumentPicker) {
         if self.tabs.get(self.active_tab).is_none_or(|t| {
             t.welcome
+                || t.extension_ui.is_some()
                 || t.keybindings_ui
                 || t.settings_ui
                 || (t.image.is_some() && !matches!(mode, ImageZoom | ReopenEditor))
@@ -343,7 +346,15 @@ impl VSCodeClone {
                         );
                     }
                 }
-                for (i, &(name, id)) in LANGUAGES.iter().enumerate() {
+                let additions = crate::textmate::languages();
+                let mut languages = LANGUAGES.to_vec();
+                for (name, id) in &additions {
+                    if !languages.iter().any(|(_, key)| *key == id) {
+                        languages.push((name, id));
+                    }
+                }
+                languages.sort_by_cached_key(|(name, _)| name.to_lowercase());
+                for (i, &(name, id)) in languages.iter().enumerate() {
                     let extra = if name == current {
                         " - Current Language"
                     } else {
@@ -353,7 +364,7 @@ impl VSCodeClone {
                         name,
                         &format!("({id}){extra}"),
                         if i == 0 { "languages (identifier)" } else { "" },
-                        Action::Language(name, id),
+                        Action::Language(name.into(), id.into()),
                         false,
                     );
                 }
@@ -446,17 +457,18 @@ impl VSCodeClone {
                     else {
                         return;
                     };
-                    if let Err(err) = self.associate_language(&ext, id) {
+                    if let Err(err) = self.associate_language(&ext, &id) {
                         self.notify(err);
                         return;
                     }
                 }
-                self.tabs[self.active_tab].language_override = Some(label.into());
+                self.tabs[self.active_tab].language_override = Some(label);
+                self.activate_language_ids(&[&id]);
             }
             Action::ConfigureLanguage => {
                 let lang = Self::language_for(tab);
-                let id = language_id(&lang).unwrap_or("plaintext");
-                if let Err(err) = self.configure_language(id) {
+                let id = language_id(&lang).unwrap_or_else(|| "plaintext".to_owned());
+                if let Err(err) = self.configure_language(&id) {
                     self.notify(err);
                 }
             }

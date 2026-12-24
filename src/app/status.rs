@@ -456,6 +456,7 @@ impl VSCodeClone {
             !t.welcome
                 && !t.settings_ui
                 && !t.keybindings_ui
+                && t.extension_ui.is_none()
                 && t.image.is_none()
                 && t.markdown_mode == tabs::MarkdownMode::Source
                 && t.webview_html.is_none()

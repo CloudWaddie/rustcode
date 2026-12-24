@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 #[cfg(test)]
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
@@ -47,6 +47,7 @@ pub struct ExtensionHostManager {
     pub infos: Vec<ExtensionInfo>,
     pub catalog: Vec<Local>,
     disabled: HashSet<String>,
+    pub revision: u64,
     hosts: HashMap<String, HostProcess>,
     workspace: Option<PathBuf>,
     profile: Option<PathBuf>,
@@ -66,6 +67,7 @@ impl ExtensionHostManager {
             catalog: Vec::new(),
             disabled: HashSet::new(),
             infos: Vec::new(),
+            revision: 0,
             hosts: HashMap::new(),
             workspace: None,
             profile: crate::app::config_dir(),
@@ -95,10 +97,21 @@ impl ExtensionHostManager {
     }
     pub fn refresh(&mut self) {
         self.catalog = scan(&self.root);
-        self.configure(self.disabled.clone());
+        self.rebuild();
     }
     pub fn configure(&mut self, disabled: HashSet<String>) {
-        self.disabled = disabled;
+        if disabled != self.disabled {
+            self.disabled = disabled;
+            self.rebuild();
+        }
+    }
+    pub fn active_packages(&self) -> impl Iterator<Item = &Local> {
+        self.catalog
+            .iter()
+            .filter(|local| self.infos.iter().any(|info| info.id == local.id))
+    }
+    fn rebuild(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
         self.infos = if crate::cli::config().disable_extensions {
             vec![]
         } else {
@@ -336,7 +349,7 @@ impl Drop for ExtensionHostManager {
 }
 
 #[cfg(test)]
-pub fn scan_extensions(root: &Path) -> Vec<ExtensionInfo> {
+pub fn scan_extensions(root: &std::path::Path) -> Vec<ExtensionInfo> {
     scan(root).iter().map(info).collect()
 }
 fn info(local: &Local) -> ExtensionInfo {
@@ -400,7 +413,7 @@ fn info(local: &Local) -> ExtensionInfo {
                 .collect()
         })
         .unwrap_or_default();
-    let activation_events = json
+    let mut activation_events: Vec<String> = json
         .get("activationEvents")
         .and_then(Value::as_array)
         .map(|events| {
@@ -411,6 +424,20 @@ fn info(local: &Local) -> ExtensionInfo {
                 .collect()
         })
         .unwrap_or_default();
+    // Language contributions imply onLanguage since VS Code 1.74.
+    // Registered commands and views already activate on first use.
+    for item in json["contributes"]["languages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        if let Some(id) = item["id"].as_str() {
+            let event = format!("onLanguage:{id}");
+            if !activation_events.contains(&event) {
+                activation_events.push(event);
+            }
+        }
+    }
     let tree_views = json
         .get("contributes")
         .and_then(|value| value.get("views"))

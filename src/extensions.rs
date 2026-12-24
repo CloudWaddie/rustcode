@@ -154,7 +154,11 @@ impl Local {
             .and_then(|s| serde_json::from_str::<Value>(&s).ok())
         {
             let mut budget = MANIFEST_LIMIT as usize;
-            translate(&mut manifest, &nls, &mut budget);
+            for key in ["displayName", "description", "contributes"] {
+                if let Some(field) = manifest.get_mut(key) {
+                    translate(field, &nls, &mut budget);
+                }
+            }
         }
         let registry = resource(&root, ".rustcode-source.json")
             .and_then(|p| read_small(&p, 1024))

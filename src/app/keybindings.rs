@@ -71,6 +71,7 @@ fn system_rows() -> &'static [Row] {
             .chain(
                 groups::COMMANDS
                     .iter()
+                    .chain(gallery::COMMANDS)
                     .map(|&(id, title, _, key)| (id, title, key)),
             )
             .map(|(id, title, key)| {
@@ -123,7 +124,11 @@ pub(super) fn command_id(action: &str, title: &str) -> String {
     if let Some(id) = action.strip_prefix("extension-command:") {
         return id.into();
     }
-    if let Some(entry) = groups::COMMANDS.iter().find(|entry| entry.2 == action) {
+    if let Some(entry) = groups::COMMANDS
+        .iter()
+        .chain(gallery::COMMANDS)
+        .find(|entry| entry.2 == action)
+    {
         return entry.0.into();
     }
     match action {
@@ -437,14 +442,6 @@ impl VSCodeClone {
             }
         }
         for info in &self.extension_host.infos {
-            if !self
-                .extension_installed
-                .get(&info.id)
-                .copied()
-                .unwrap_or(true)
-            {
-                continue;
-            }
             for (key, id, when) in &info.keybindings {
                 defaults.push(Row {
                     id: id.clone(),

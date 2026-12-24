@@ -1,8 +1,8 @@
 use egui::Color32;
 use regex::Regex;
 use serde_json::Value;
-use std::collections::HashMap;
-use std::path::Path;
+mod registry;
+pub use registry::*;
 
 #[derive(Clone, Debug)]
 pub struct TmRule {
@@ -21,8 +21,15 @@ impl TextMateGrammar {
     pub fn from_json(text: &str) -> Option<Self> {
         let val: Value = serde_json::from_str(text).ok()?;
         let scope_name = val.get("scopeName").and_then(Value::as_str)?.to_string();
-        let file_types = val.get("fileTypes").and_then(Value::as_array)
-            .map(|a| a.iter().filter_map(Value::as_str).map(|s| s.trim_start_matches('.').to_lowercase()).collect())
+        let file_types = val
+            .get("fileTypes")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(|s| s.trim_start_matches('.').to_lowercase())
+                    .collect()
+            })
             .unwrap_or_default();
         let mut rules = Vec::new();
         let repo = val.get("repository").and_then(Value::as_object);
@@ -30,7 +37,11 @@ impl TextMateGrammar {
         if let Some(patterns) = val.get("patterns").and_then(Value::as_array) {
             Self::collect_patterns(patterns, repo, &mut visited, &mut rules);
         }
-        Some(Self { scope_name, file_types, rules })
+        Some(Self {
+            scope_name,
+            file_types,
+            rules,
+        })
     }
 
     fn collect_patterns(
@@ -40,7 +51,9 @@ impl TextMateGrammar {
         out: &mut Vec<TmRule>,
     ) {
         for pat in patterns {
-            if out.len() >= 128 { return; }
+            if out.len() >= 128 || visited.len() >= 128 {
+                return;
+            }
             if let Some(inc) = pat.get("include").and_then(Value::as_str) {
                 if let Some(key) = inc.strip_prefix('#') {
                     if visited.insert(key.to_string()) {
@@ -71,16 +84,30 @@ impl TextMateGrammar {
     }
 
     fn push_rule(pattern: &str, name: Option<&str>, out: &mut Vec<TmRule>) {
-        let Some(scope) = name else { return; };
-        if let Ok(re) = Regex::new(pattern) {
-            out.push(TmRule { regex: re, scope: scope.to_string() });
+        let Some(scope) = name else {
+            return;
+        };
+        if pattern.len() <= 8192
+            && scope.len() <= 256
+            && let Ok(re) = regex::RegexBuilder::new(pattern)
+                .size_limit(512 * 1024)
+                .build()
+        {
+            out.push(TmRule {
+                regex: re,
+                scope: scope.to_string(),
+            });
         }
     }
 
     pub fn tokenize_line(&self, line: &str) -> Vec<(usize, usize, String)> {
         let mut spans: Vec<(usize, usize, String)> = Vec::new();
         for rule in &self.rules {
-            for m in rule.regex.find_iter(line) {
+            for m in rule
+                .regex
+                .find_iter(line)
+                .take(4096usize.saturating_sub(spans.len()))
+            {
                 if m.start() < m.end() {
                     spans.push((m.start(), m.end(), rule.scope.clone()));
                 }
@@ -112,7 +139,10 @@ pub fn scope_color(scope: &str) -> Color32 {
         crate::theme::SYN_NUMBER()
     } else if scope.starts_with("entity.name.function") || scope.starts_with("support.function") {
         crate::theme::SYN_FUNCTION()
-    } else if scope.starts_with("entity.name.type") || scope.starts_with("entity.name.class") || scope.starts_with("support.type") {
+    } else if scope.starts_with("entity.name.type")
+        || scope.starts_with("entity.name.class")
+        || scope.starts_with("support.type")
+    {
         crate::theme::SYN_TYPE()
     } else if scope.starts_with("variable") {
         crate::theme::SYN_VARIABLE()
@@ -123,65 +153,26 @@ pub fn scope_color(scope: &str) -> Color32 {
     }
 }
 
-pub struct TextMateRegistry {
-    by_ext: HashMap<String, TextMateGrammar>,
-}
-
-impl TextMateRegistry {
-    pub fn new() -> Self {
-        Self { by_ext: HashMap::new() }
-    }
-
-    pub fn load_from_dir(&mut self, dir: &Path) {
-        let Ok(entries) = std::fs::read_dir(dir) else { return; };
-        for entry in entries.flatten() {
-            let p = entry.path();
-            if p.is_dir() {
-                self.load_from_dir(&p);
-            } else if p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with(".tmLanguage.json")) {
-                if let Ok(text) = std::fs::read_to_string(&p) {
-                    if let Some(grammar) = TextMateGrammar::from_json(&text) {
-                        for ext in &grammar.file_types {
-                            self.by_ext.insert(ext.clone(), grammar.clone());
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    pub fn for_extension(&self, ext: &str) -> Option<&TextMateGrammar> {
-        self.by_ext.get(&ext.to_lowercase())
-    }
-}
-
-static GLOBAL_TM: std::sync::OnceLock<std::sync::RwLock<TextMateRegistry>> = std::sync::OnceLock::new();
-
-pub fn global_registry() -> &'static std::sync::RwLock<TextMateRegistry> {
-    GLOBAL_TM.get_or_init(|| std::sync::RwLock::new(TextMateRegistry::new()))
-}
-
-pub fn load_workspace_grammars(workspace: &Path, extensions_dir: Option<&Path>) {
-    if let Ok(mut reg) = global_registry().write() {
-        reg.load_from_dir(&workspace.join(".vscode").join("grammars"));
-        if let Some(ext_dir) = extensions_dir {
-            reg.load_from_dir(ext_dir);
-        }
-    }
-}
-
 pub fn tokenize_with_global(text: &str, ext: &str) -> Option<Vec<(usize, usize, Color32)>> {
-    let reg = global_registry().read().ok()?;
-    let grammar = reg.for_extension(ext)?;
-    let mut out = Vec::new();
-    let mut offset = 0usize;
-    for line in text.split_inclusive('\n') {
-        for (s, e, scope) in grammar.tokenize_line(line) {
-            out.push((offset + s, offset + e, scope_color(&scope)));
+    registry::with_grammar(ext, |grammar| {
+        let mut out = Vec::new();
+        let mut offset = 0usize;
+        let start = std::time::Instant::now();
+        for line in text.split_inclusive('\n') {
+            if out.len() > 32768 || start.elapsed() > std::time::Duration::from_millis(80) {
+                break;
+            }
+            if line.len() > 8192 {
+                offset += line.len();
+                continue;
+            }
+            for (s, e, scope) in grammar.tokenize_line(line) {
+                out.push((offset + s, offset + e, scope_color(&scope)));
+            }
+            offset += line.len();
         }
-        offset += line.len();
-    }
-    Some(out)
+        out
+    })
 }
 
 #[cfg(test)]
@@ -208,9 +199,21 @@ mod tests {
         }"##;
         let g = TextMateGrammar::from_json(json).expect("parse grammar");
         let tokens = g.tokenize_line("if x == 42 return \"ok\" // done");
-        assert!(tokens.iter().any(|(_, _, s)| s.starts_with("keyword.control")));
-        assert!(tokens.iter().any(|(_, _, s)| s.starts_with("constant.numeric")));
-        assert!(tokens.iter().any(|(_, _, s)| s.starts_with("string.quoted")));
+        assert!(
+            tokens
+                .iter()
+                .any(|(_, _, s)| s.starts_with("keyword.control"))
+        );
+        assert!(
+            tokens
+                .iter()
+                .any(|(_, _, s)| s.starts_with("constant.numeric"))
+        );
+        assert!(
+            tokens
+                .iter()
+                .any(|(_, _, s)| s.starts_with("string.quoted"))
+        );
         assert!(tokens.iter().any(|(_, _, s)| s.starts_with("comment.line")));
     }
 }

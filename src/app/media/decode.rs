@@ -125,6 +125,9 @@ fn animation<'a>(decoder: impl AnimationDecoder<'a>, size: (u32, u32)) -> Result
 }
 
 fn svg(data: &[u8]) -> Result<Decoded> {
+    render_svg(data, None)
+}
+fn render_svg(data: &[u8], thumbnail: Option<u32>) -> Result<Decoded> {
     use resvg::{tiny_skia, usvg};
     let mut opts = usvg::Options {
         font_family: "DejaVu Sans".into(),
@@ -149,11 +152,14 @@ fn svg(data: &[u8]) -> Result<Decoded> {
     let tree = usvg::Tree::from_str(text, &opts).map_err(|e| e.to_string())?;
     let size = tree.size().to_int_size();
     let (w, h) = (size.width(), size.height());
+    let scale = thumbnail.map_or(1., |n| n as f32 / w.max(h).max(1) as f32);
+    let w = (w as f32 * scale).round().max(1.) as u32;
+    let h = (h as f32 * scale).round().max(1.) as u32;
     check_size((w, h))?;
     let mut pixmap = tiny_skia::Pixmap::new(w, h).ok_or("Invalid SVG size.")?;
     resvg::render(
         &tree,
-        tiny_skia::Transform::identity(),
+        tiny_skia::Transform::from_scale(scale, scale),
         &mut pixmap.as_mut(),
     );
     Ok(Decoded::single(egui::ColorImage::from_rgba_premultiplied(
@@ -162,6 +168,26 @@ fn svg(data: &[u8]) -> Result<Decoded> {
     )))
 }
 
+pub(in crate::app) fn thumbnail(data: &[u8]) -> Result<Arc<egui::ColorImage>> {
+    if std::str::from_utf8(data).is_ok_and(|s| s.contains("<svg")) {
+        return Ok(render_svg(data, Some(128))?.frames[0].pixels.clone());
+    }
+    let mut reader = ImageReader::new(Cursor::new(data))
+        .with_guessed_format()
+        .map_err(|e| e.to_string())?;
+    let mut limit = limits();
+    limit.max_alloc = Some(64 * 1024 * 1024);
+    limit.max_image_width = Some(4096);
+    limit.max_image_height = Some(4096);
+    reader.limits(limit);
+    let img = reader.decode().map_err(|e| e.to_string())?;
+    let img = if img.width().max(img.height()) > 128 {
+        img.thumbnail(128, 128)
+    } else {
+        img
+    };
+    Ok(Arc::new(rgba(img.into_rgba8())))
+}
 fn raster(data: &[u8]) -> Result<Decoded> {
     let input = Cursor::new(data);
     match image::guess_format(data).map_err(|e| e.to_string())? {

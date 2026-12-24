@@ -513,6 +513,7 @@ impl VSCodeClone {
             return;
         }
         match name {
+            "install-vsix" => self.install_package_file(ctx, path),
             "open" | "preview" | "open-side" => {
                 self.open_tree_row(ctx, path, name == "preview", name == "open-side")
             }
@@ -664,6 +665,12 @@ impl VSCodeClone {
             ("", "sep", "", false),
         ]);
         if path.is_file() {
+            if path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("vsix"))
+            {
+                items.push(("Install Extension VSIX", "install-vsix", "", true));
+            }
             if self.explorer.compare.as_ref().is_some_and(|p| p != &path) {
                 items.push(("Compare with Selected", "diff", "", true));
             }
@@ -1038,7 +1045,7 @@ impl VSCodeClone {
         let start = (self.explorer.scroll / ROW) as usize;
         let paint_guides = self.custom_setting("workbench.tree.renderIndentGuides", true)
             && ui.rect_contains_pointer(port);
-        let show_git=self.custom_setting("git.decorations.enabled",true);
+        let show_git = self.custom_setting("git.decorations.enabled", true);
         let mut click = None;
         let offset = port.top() - self.explorer.scroll.round();
         for (i, row) in rows
@@ -1060,9 +1067,17 @@ impl VSCodeClone {
                 continue;
             }
             let selected = self.explorer.selected.as_ref() == Some(&row.path);
-            let response = ui.interact(bounds, ui.scope_id().with(&row.path), if row.is_dir{Sense::click()}else{Sense::click_and_drag()});
-            if !row.is_dir && (response.dragged()||response.drag_stopped()) {
-                self.grid.drag.source=Some(groups::Source::Files(vec![row.path.clone()]));
+            let response = ui.interact(
+                bounds,
+                ui.scope_id().with(&row.path),
+                if row.is_dir {
+                    Sense::click()
+                } else {
+                    Sense::click_and_drag()
+                },
+            );
+            if !row.is_dir && (response.dragged() || response.drag_stopped()) {
+                self.grid.drag.source = Some(groups::Source::Files(vec![row.path.clone()]));
             }
             if selected {
                 let active = self.explorer.focused;
@@ -1128,7 +1143,7 @@ impl VSCodeClone {
                     color,
                 );
                 if show_git {
-                    if let Some((glyph,color))=self.scm.decoration(&row.path){
+                    if let Some((glyph, color)) = self.scm.decoration(&row.path) {
                         p.text(
                             bounds.right_center() - Vec2::new(10., 1.),
                             Align2::RIGHT_CENTER,

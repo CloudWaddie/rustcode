@@ -322,8 +322,13 @@ pendingLines.on('line', (line) => {
   if (message.type === 'shutdown') shutdown();
 
 });
-let extension, context;
+let extension, context, exiting = false;
+pendingLines.on('close', shutdown);
 async function shutdown() {
+  if (exiting) return;
+  exiting = true;
+  const timeout = setTimeout(() => process.exit(0), 1000);
+  timeout.unref();
   try {
     await extension?.deactivate?.();
     for (const item of context?.subscriptions || []) await item?.dispose?.();

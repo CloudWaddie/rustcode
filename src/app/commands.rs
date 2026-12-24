@@ -142,11 +142,6 @@ pub(super) const COMMANDS: &[(&str, &str, &str)] = &[
     ("Developer: Open Process Explorer", "process-explorer", ""),
     ("Developer: Reload Window", "reload", "Ctrl+Shift+R"),
     ("Developer: Show Logs...", "show-logs", ""),
-    (
-        "Developer: Show Running Extensions",
-        "running-extensions",
-        "",
-    ),
     ("Developer: Startup Performance", "startup-performance", ""),
     ("Developer: Toggle Screencast Mode", "screencast-mode", ""),
     ("Edit: Trim Trailing Whitespace", "trim-whitespace", ""),
@@ -488,6 +483,10 @@ pub(super) const COMMANDS: &[(&str, &str, &str)] = &[
 
 impl VSCodeClone {
     pub(super) fn run_command(&mut self, ui: &mut Ui, action: &str) {
+        if gallery::COMMANDS.iter().any(|entry| entry.2 == action) {
+            self.extension_action(ui.ctx(), action);
+            return;
+        }
         if let Some(command) = action.strip_prefix("extension-command:") {
             if !self.workspace_trusted {
                 self.trust_dialog_open = true;
@@ -689,26 +688,6 @@ impl VSCodeClone {
                     "Screencast Mode disabled"
                 });
             }
-            "running-extensions" => {
-                let mut out = String::from("# Running Extensions\n\n");
-                if self.extension_host.infos.is_empty() {
-                    out.push_str("No extensions currently installed.\nInstall extensions from the Extensions sidebar (Ctrl+Shift+X).\n");
-                } else {
-                    for info in &self.extension_host.infos {
-                        out.push_str(&format!(
-                            "- **{}** ({} commands, {} views) — Node Extension Host\n",
-                            info.id,
-                            info.commands.len(),
-                            info.tree_views.len()
-                        ));
-                    }
-                }
-                let mut tab = EditorTab::untitled(self.tabs.len() + 1);
-                tab.title = "Running Extensions".into();
-                tab.content = out;
-                self.tabs.push(tab);
-                self.active_tab = self.tabs.len() - 1;
-            }
             "hex-editor" => {
                 if let Some(path) = self.tabs.get(self.active_tab).and_then(|t| t.path.clone()) {
                     if let Ok(bytes) = fs::read(&path) {
@@ -866,10 +845,7 @@ impl VSCodeClone {
             "run-task" | "build-task" | "test-task" | "default-build" | "default-test"
             | "configure-tasks" | "rerun-task" | "show-task" | "restart-task" | "stop-task"
             | "tasks-build" => self.task_action(action),
-            "extensions" => {
-                self.activity = Activity::Extensions;
-                self.sidebar_visible = true;
-            }
+            "extensions" => self.focus_extensions(),
             "settings" => self.open_settings(),
             "settings-json" => self.open_user_settings_json(),
             "keybindings" => self.open_keybindings(),

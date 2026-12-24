@@ -222,7 +222,7 @@ impl Flow<'_> {
         let mut image_height = 0_f32;
         for Span { text, style, image } in spans {
             let mut format = TextFormat {
-                font_id: if heading.is_some() || header || style.strong {
+                font_id: if (heading.is_some() && !self.opts.embedded) || header || style.strong {
                     bold(size)
                 } else {
                     font(size)
@@ -303,8 +303,16 @@ impl Flow<'_> {
             "sh" | "shell" | "console" => "bash",
             lang => picker::document::extension(lang),
         };
-        let size = self.opts.size;
-        let line = size * 1.357143;
+        let size = if self.opts.embedded {
+            14.
+        } else {
+            self.opts.size
+        };
+        let line = if self.opts.embedded {
+            21.
+        } else {
+            size * 1.357143
+        };
         let mut job = if text.len() < 256 * 1024 && !extension.is_empty() {
             syntax::preview_job(text, extension, size, line)
         } else {
@@ -319,12 +327,14 @@ impl Flow<'_> {
         job.round_output_to_gui = false;
         let galley = self.p.layout_job(job);
         let height = 2. * padding + line * galley.rows.len().max(1) as f32 + 1.;
-        self.plan.fill(
-            Rect::from_min_size(Pos2::new(x, self.y), Vec2::new(width, height)),
-            self.code_bg,
-            self.code_border,
-            3,
-        );
+        if !self.opts.embedded {
+            self.plan.fill(
+                Rect::from_min_size(Pos2::new(x, self.y), Vec2::new(width, height)),
+                self.code_bg,
+                self.code_border,
+                3,
+            );
+        }
         let pos = Pos2::new(x + padding, self.y + padding - 2.);
         let mut source = block.line + 1;
         for row in &galley.rows {
@@ -460,6 +470,15 @@ impl Flow<'_> {
         } else {
             0.
         };
+        let margin = if self.opts.embedded && margin > 0. {
+            if prev.is_some_and(|b| matches!(b.kind, Kind::Heading(..))) {
+                16.
+            } else {
+                14.
+            }
+        } else {
+            margin
+        };
         self.y += margin;
         let left =
             ((block.indent as f32 * 40.) + (block.quote as f32 * 15.)).min((total - 32.).max(0.));
@@ -500,7 +519,9 @@ impl Flow<'_> {
                     false,
                 );
                 let height = inline.height;
-                let dy = if block.quote > 0 {
+                let dy = if self.opts.embedded && heading == Some(1) {
+                    -3.
+                } else if block.quote > 0 {
                     -2.
                 } else if block.indent > 0 || heading == Some(3) {
                     -1.
@@ -513,8 +534,15 @@ impl Flow<'_> {
                     self.plan
                         .headings
                         .insert(slug.clone(), (start - 14.).max(0.));
-                    if *n <= 2 {
-                        self.y += self.opts.size * if *n == 1 { 0.6 } else { 0.45 };
+                    if *n == 1 || *n == 2 && !self.opts.embedded {
+                        self.y += self.opts.size
+                            * if self.opts.embedded {
+                                0.675
+                            } else if *n == 1 {
+                                0.6
+                            } else {
+                                0.45
+                            };
                         self.plan.divider(x, self.y, width, self.line);
                         self.y += 1.;
                     }
@@ -558,13 +586,13 @@ pub(super) fn layout(
         opts,
         assets,
         plan: Plan::default(),
-        y: 14.,
+        y: if opts.embedded { 25. } else { 14. },
         code_bg: mix(EDITOR_BG(), FG(), 0.106),
         code_border: mix(EDITOR_BG(), FG(), 0.142),
         line: mix(EDITOR_BG(), FG(), 0.247),
     };
     flow.plan.anchor(0, 0.);
-    let inset = 52_f32.min((width - 60.).max(0.) * 0.5);
+    let inset = (if opts.embedded { 20_f32 } else { 52_f32 }).min((width - 60.).max(0.) * 0.5);
     for (i, block) in doc.blocks.iter().enumerate() {
         flow.block(
             block,
@@ -573,7 +601,12 @@ pub(super) fn layout(
             (width - 2. * inset).max(1.),
         );
     }
-    flow.plan.height = flow.y + (height - 16.).max(64.);
+    flow.plan.height = flow.y
+        + if opts.embedded {
+            92.
+        } else {
+            (height - 16.).max(64.)
+        };
     flow.plan.anchor(doc.lines, flow.plan.height);
     flow.plan
 }

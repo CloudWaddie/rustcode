@@ -10,6 +10,7 @@ mod indentation;
 mod encoding;
 mod matching;
 mod media;
+mod gallery;
 mod markdown;
 mod multicursor;
 mod find;
@@ -66,7 +67,6 @@ use notify::Watcher;
 
 const CODE_ICON_PNG: &[u8] = include_bytes!("../assets/code-32.png");
 
-type MarketplaceExtension = (String, String, String, String, f64, f64, bool, String, String);
 
 fn codicon_markup(text: &str) -> String {
     fn icon(name: &str) -> Option<char> {
@@ -109,99 +109,6 @@ fn codicon_markup(text: &str) -> String {
     }
     out.push_str(rest);
     out
-}
-
-fn marketplace_search(query: &str) -> Result<Vec<MarketplaceExtension>, String> {
-    let popular = query.trim().is_empty();
-    let criteria = if popular {
-        serde_json::json!([{"filterType": 8, "value": "Microsoft.VisualStudio.Code"}])
-    } else {
-        serde_json::json!([{"filterType": 10, "value": query}])
-    };
-    let body = serde_json::json!({
-        "filters": [{"criteria": criteria, "pageNumber": 1, "pageSize": 20, "sortBy": if popular { 4 } else { 0 }, "sortOrder": 0}],
-        "assetTypes": [],
-        "flags": 914
-    });
-    let response = ureq::post("https://marketplace.visualstudio.com/_apis/public/gallery/extensionquery")
-        .set("Content-Type", "application/json")
-        .set("Accept", "application/json;api-version=3.0-preview.1")
-        .set("User-Agent", "rust-code")
-        .send_bytes(&serde_json::to_vec(&body).map_err(|error| error.to_string())?)
-        .map_err(|error| error.to_string())?;
-    let text = response.into_string().map_err(|error| error.to_string())?;
-    let value = serde_json::from_str::<serde_json::Value>(&text).map_err(|error| error.to_string())?;
-    let mut extensions = Vec::new();
-    for extension in value.get("results").and_then(|results| results.as_array().and_then(|items| items.first())).and_then(|result| result.get("extensions")).and_then(serde_json::Value::as_array).into_iter().flatten() {
-        let name = extension.get("displayName").or_else(|| extension.get("extensionName")).and_then(serde_json::Value::as_str).unwrap_or("Extension");
-        let extension_name = extension.get("extensionName").and_then(serde_json::Value::as_str).unwrap_or("");
-        let publisher = extension.get("publisher").and_then(|publisher| publisher.get("publisherName")).and_then(serde_json::Value::as_str).unwrap_or("");
-        let description = extension.get("shortDescription").and_then(serde_json::Value::as_str).unwrap_or("Visual Studio Code extension");
-        let download = extension.get("versions").and_then(|versions| versions.as_array().and_then(|items| items.first()))
-            .and_then(|version| version.get("files")).and_then(serde_json::Value::as_array)
-            .and_then(|files| files.iter().find(|file| file.get("assetType").and_then(serde_json::Value::as_str) == Some("Microsoft.VisualStudio.Services.VSIXPackage")))
-            .and_then(|file| file.get("source")).and_then(serde_json::Value::as_str).unwrap_or("");
-        if !extension_name.is_empty() && !publisher.is_empty() {
-            let stat = |key: &str| extension.get("statistics").and_then(serde_json::Value::as_array).and_then(|stats| stats.iter().find(|stat| stat.get("statisticName").and_then(serde_json::Value::as_str) == Some(key))).and_then(|stat| stat.get("value")).and_then(serde_json::Value::as_f64).unwrap_or(0.0);
-            let verified = extension.get("publisher").and_then(|publisher| publisher.get("flags")).and_then(serde_json::Value::as_str).is_some_and(|flags| flags.contains("verified"));
-            let publisher_display = extension.get("publisher").and_then(|publisher| publisher.get("displayName")).and_then(serde_json::Value::as_str).unwrap_or(publisher);
-            let icon = extension.get("versions").and_then(|versions| versions.as_array().and_then(|items| items.first()))
-                .and_then(|version| version.get("files")).and_then(serde_json::Value::as_array)
-                .and_then(|files| files.iter().find(|file| file.get("assetType").and_then(serde_json::Value::as_str) == Some("Microsoft.VisualStudio.Services.Icons.Default")))
-                .and_then(|file| file.get("source")).and_then(serde_json::Value::as_str).unwrap_or("");
-            extensions.push((name.to_string(), format!("{publisher}.{extension_name}"), description.to_string(), download.to_string(), stat("install"), stat("averagerating"), verified, icon.to_string(), publisher_display.to_string()));
-        }
-    }
-    Ok(extensions)
-}
-
-fn installed_extension_metadata() -> Vec<MarketplaceExtension> {
-    let mut out = Vec::new();
-    let Some(root) = extensions_dir() else { return out; };
-    let Ok(entries) = fs::read_dir(root) else { return out; };
-    for entry in entries.flatten() {
-        let manifest = entry.path().join("extension/package.json");
-        let Ok(text) = fs::read_to_string(manifest) else { continue; };
-        let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) else { continue; };
-        let name = json.get("name").and_then(serde_json::Value::as_str).unwrap_or_default();
-        let publisher = json.get("publisher").and_then(serde_json::Value::as_str).unwrap_or_default();
-        if name.is_empty() || publisher.is_empty() { continue; }
-        let display = json.get("displayName").and_then(serde_json::Value::as_str).unwrap_or(name).to_string();
-        let description = json.get("description").and_then(serde_json::Value::as_str).unwrap_or("Installed extension").to_string();
-        out.push((display, format!("{publisher}.{name}"), description, String::new(), 0.0, 0.0, false, String::new(), publisher.to_string()));
-    }
-    out.sort_by(|a, b| a.0.cmp(&b.0));
-    out
-}
-
-fn install_extension_vsix(id: &str, url: &str) -> Result<(), String> {
-    let response = ureq::get(url).set("User-Agent", "rust-code").call().map_err(|error| error.to_string())?;
-    let mut bytes = Vec::new();
-    let mut reader = response.into_reader();
-    let mut limited = std::io::Read::take(&mut reader, 96 * 1024 * 1024);
-    std::io::Read::read_to_end(&mut limited, &mut bytes).map_err(|error| error.to_string())?;
-    if bytes.len() < 100 { return Err("downloaded extension package is empty".into()); }
-    let safe_id: String = id.chars().map(|ch| if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_') { ch } else { '_' }).collect();
-    let Some(root) = extensions_dir() else { return Err("extension directory unavailable".into()); };
-    let package_dir = root.join(&safe_id);
-    fs::create_dir_all(&package_dir).map_err(|error| error.to_string())?;
-    let package = root.join(format!("{safe_id}.vsix"));
-    fs::write(&package, bytes).map_err(|error| error.to_string())?;
-    #[cfg(windows)]
-    let output = crate::quiet_command("tar")
-        .arg("-xf").arg(&package)
-        .arg("-C").arg(&package_dir)
-        .output()
-        .map_err(|error| error.to_string())?;
-    #[cfg(not(windows))]
-    let output = crate::quiet_command("unzip")
-        .arg("-qo").arg(&package)
-        .arg("-d").arg(&package_dir)
-        .output()
-        .map_err(|error| error.to_string())?;
-    if !output.status.success() { return Err(String::from_utf8_lossy(&output.stderr).trim().to_string()); }
-    if !package_dir.join("extension/package.json").is_file() { return Err("extension package did not contain extension/package.json".into()); }
-    Ok(())
 }
 
 static EDITOR_FONT_SIZE_BITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(14.0f32.to_bits());
@@ -981,6 +888,7 @@ struct EditorTab {
     image: Option<media::ImageView>,
     diff_original: Option<diff::State>,
     multi_diff: Option<diff::Multi>,
+    extension_ui: Option<Box<gallery::Editor>>,
     webview_html: Option<(String, String, String)>,
 }
 
@@ -1024,6 +932,7 @@ impl EditorTab {
             image: None,
             diff_original: None,
             multi_diff: None,
+            extension_ui: None,
             webview_html: None,
         }
     }
@@ -1087,6 +996,7 @@ impl EditorTab {
             image: image_data,
             diff_original: None,
             multi_diff: None,
+            extension_ui: None,
             webview_html: None,
         }
     }
@@ -1130,6 +1040,7 @@ impl EditorTab {
             image: None,
             diff_original: None,
             multi_diff: None,
+            extension_ui: None,
             webview_html: None,
         }
     }
@@ -1173,6 +1084,7 @@ impl EditorTab {
             image: None,
             diff_original: None,
             multi_diff: None,
+            extension_ui: None,
             webview_html: None,
         }
     }
@@ -1216,6 +1128,7 @@ impl EditorTab {
             image: None,
             diff_original: None,
             multi_diff: None,
+            extension_ui: None,
             webview_html: None,
         }
     }
@@ -1549,17 +1462,9 @@ pub struct VSCodeClone {
     recent_commands: Vec<String>,
     extensions_query: String,
     extension_installed: HashMap<String, bool>,
-    extension_results: Vec<MarketplaceExtension>,
+    gallery: gallery::State,
     theme_picker: bool,
     theme_before_picker: String,
-    extension_search_rx: Option<std::sync::mpsc::Receiver<Result<Vec<MarketplaceExtension>, String>>>,
-    extension_icon_pending: HashMap<String, std::sync::mpsc::Receiver<Result<Vec<u8>, String>>>,
-    extension_icon_bytes: HashMap<String, Vec<u8>>,
-    extension_icon_textures: HashMap<String, egui::TextureHandle>,
-    extensions_scroll: f32,
-    extension_search_query: String,
-    extension_installing: HashSet<String>,
-    extension_install_rx: Option<(String, std::sync::mpsc::Receiver<Result<(), String>>)>,
     extension_host: ExtensionHostManager,
     extension_editor_state: Option<(PathBuf, u64)>,
     extension_input_box: Option<(String, u64, String, String)>,
@@ -1754,9 +1659,6 @@ pub struct VSCodeClone {
     hierarchy_items: Vec<(String, PathBuf, usize, String)>,
     testing: testing::State,
     notebook_scroll: f32,
-    extension_detail_tab: usize,
-    active_extension_detail: Option<(String, String, String, String)>,
-    disabled_extensions: HashSet<String>,
     copilot_config: crate::copilot::CopilotConfig,
     copilot_settings_open: bool,
     copilot_device_code: Option<(String, String)>,
@@ -1975,15 +1877,7 @@ impl VSCodeClone {
             recent_commands: Vec::new(),
             extensions_query: String::new(),
             extension_installed: HashMap::new(),
-            extension_results: Vec::new(),
-            extension_icon_pending: HashMap::new(),
-            extension_icon_bytes: HashMap::new(),
-            extension_icon_textures: HashMap::new(),
-            extensions_scroll: 0.0,
-            extension_search_rx: None,
-            extension_search_query: String::new(),
-            extension_installing: HashSet::new(),
-            extension_install_rx: None,
+            gallery: gallery::State::default(),
             extension_host: ExtensionHostManager::new(extensions_dir().unwrap_or_default()),
             extension_editor_state: None,
             extension_input_box: None,
@@ -2181,9 +2075,6 @@ impl VSCodeClone {
             hierarchy_items: Vec::new(),
             testing: Default::default(),
             notebook_scroll: 0.0,
-            extension_detail_tab: 0,
-            active_extension_detail: None,
-            disabled_extensions: HashSet::new(),
             copilot_config: crate::copilot::CopilotConfig::load(config_dir()),
             copilot_settings_open: false,
             copilot_device_code: None,
@@ -2275,8 +2166,7 @@ impl VSCodeClone {
         if app.inspect_setting(true,None,"files.exclude").0.is_some() || app.string_settings.contains_key("explorer.sortOrder"){
             app.refresh_files();
         }
-        let ext_dir=extensions_dir().filter(|_|!crate::cli::config().disable_extensions);
-        crate::textmate::load_workspace_grammars(&app.workspace, ext_dir.as_deref());
+        app.watch_extensions();
         app.remember_workspace();
         app.activate_workspace_services();
         let startup = app.str_setting("workbench.startupEditor","welcomePage");
@@ -2303,8 +2193,7 @@ impl VSCodeClone {
         if !self.workspace_trusted || crate::cli::config().disable_extensions || self.scope.is_empty() {return;}
         self.extension_host.set_workspace(self.workspace.clone());
         for info in self.extension_host.infos.clone() {
-            let enabled = self.extension_installed.get(&info.id).copied().unwrap_or(true);
-            if enabled && (info.activation_events.is_empty() || info.activation_events.iter().any(|event| event == "*" || event == "onStartupFinished")) {
+            if info.executable && (info.activation_events.iter().any(|event| event == "*" || event == "onStartupFinished")) {
                 self.extension_host.start(&info);
             }
         }
@@ -2390,6 +2279,7 @@ impl VSCodeClone {
         self.recent_commands = value.get("recentCommands").and_then(serde_json::Value::as_array)
             .into_iter().flatten().filter_map(serde_json::Value::as_str).take(10).map(String::from).collect();
         self.centered_layout = value.get("centeredLayout").and_then(serde_json::Value::as_bool).unwrap_or(false);
+        self.gallery.workspace=serde_json::from_value(value["extensionsWorkspace"].clone()).unwrap_or_default();
         self.restore_groups(&value);
         self.untitled_count = self.tabs.iter().chain(self.grid.other_tabs())
             .filter_map(|t| t.title.strip_prefix("Untitled-")?.parse::<usize>().ok()).max().unwrap_or(0);
@@ -2453,7 +2343,7 @@ impl VSCodeClone {
         let breakpoint_conditions = self.breakpoint_conditions.iter().flat_map(|(path, conditions)| {
             conditions.iter().map(|(line, condition)| serde_json::json!({"path": path.to_string_lossy(), "line": line, "condition": condition})).collect::<Vec<_>>()
         }).collect::<Vec<_>>();
-        let value = serde_json::json!({
+        let mut value = serde_json::json!({
             "version": 2,
             "recentCommands": self.recent_commands,
             "expanded": self.expanded,
@@ -2496,6 +2386,7 @@ impl VSCodeClone {
             "watchExpressions": self.watch_expressions,
             "runSections": self.run_section_expanded,
         });
+        value["extensionsWorkspace"]=serde_json::json!(self.gallery.workspace);
         serde_json::to_vec_pretty(&value).is_ok_and(|data|crate::storage::write_private(&file,&data).is_ok())
     }
 
@@ -2597,7 +2488,7 @@ impl VSCodeClone {
         let hash = hasher.finish();
         if self.extension_editor_state.as_ref() == Some(&(path.clone(), hash)) { return; }
         self.extension_editor_state = Some((path.clone(), hash));
-        let language = path_lsp_language(&path).unwrap_or("plaintext");
+        let language = picker::language_id(&Self::language_for(tab)).unwrap_or_else(||Self::extension_language(&path));
         let selection_start = self.editor_selection_start.min(self.editor_selection_end);
         let selection_end = self.editor_selection_start.max(self.editor_selection_end);
         let (selection_start_line, selection_start_character) = line_utf16_col_at_char(&tab.content, selection_start);
@@ -2632,13 +2523,13 @@ impl VSCodeClone {
     }
 
     fn activate_extension_tree_view(&mut self, info: &crate::exthost::ExtensionInfo, _view_id: &str) {
-        if self.workspace_trusted && self.extension_installed.get(&info.id)!=Some(&false) {
+        if self.workspace_trusted {
             self.extension_host.start(info);
         }
     }
 
     fn request_extension_rename(&mut self, path: &Path, line: usize, character: usize, new_name: &str) -> bool {
-        let language = path_lsp_language(path).unwrap_or("plaintext").to_string();
+        let language = Self::extension_language(path);
         let providers: Vec<(String, u64)> = self.extension_rename_providers.iter()
             .filter(|(_, _, languages)| languages.iter().any(|item| item == "*" || item == &language))
             .map(|(extension, provider, _)| (extension.clone(), *provider))
@@ -2666,7 +2557,7 @@ impl VSCodeClone {
     }
 
     fn request_extension_references(&mut self, path: &Path, line: usize, character: usize) -> bool {
-        let language = path_lsp_language(path).unwrap_or("plaintext").to_string();
+        let language = Self::extension_language(path);
         let providers: Vec<(String, u64)> = self.extension_reference_providers.iter()
             .filter(|(_, _, languages)| languages.iter().any(|item| item == "*" || item == &language))
             .map(|(extension, provider, _)| (extension.clone(), *provider))
@@ -2694,7 +2585,7 @@ impl VSCodeClone {
     }
 
     fn request_extension_definition(&mut self, path: &Path, line: usize, character: usize) -> bool {
-        let language = path_lsp_language(path).unwrap_or("plaintext").to_string();
+        let language = Self::extension_language(path);
         let providers: Vec<(String, u64)> = self.extension_definition_providers.iter()
             .filter(|(_, _, languages)| languages.iter().any(|item| item == "*" || item == &language))
             .map(|(extension, provider, _)| (extension.clone(), *provider))
@@ -2722,7 +2613,7 @@ impl VSCodeClone {
 
     fn request_extension_document_symbols(&mut self, path: &Path) {
         let Some(tab) = self.tabs.get(self.active_tab).filter(|tab| tab.path.as_ref() == Some(&path.to_path_buf())) else { return; };
-        let language = path_lsp_language(path).unwrap_or("plaintext").to_string();
+        let language = Self::extension_language(path);
         let providers: Vec<(String, u64)> = self.extension_document_symbol_providers.iter()
             .filter(|(_, _, languages)| languages.iter().any(|item| item == "*" || item == &language))
             .map(|(extension, provider, _)| (extension.clone(), *provider))
@@ -2748,6 +2639,16 @@ impl VSCodeClone {
         }
     }
 
+    fn extension_language(path:&Path)->String {
+        let ext=crate::textmate::file_extension(path).or_else(|| path.extension()?.to_str().map(str::to_ascii_lowercase)).unwrap_or_default();
+        if let Some(id)=crate::textmate::language_name(&ext).and_then(|name|crate::textmate::language_id(&name)){return id;}
+        match ext.as_str(){
+            "js"|"mjs"|"cjs"=>"javascript","jsx"=>"javascriptreact","tsx"=>"typescriptreact",
+            "jsonc"=>"jsonc","less"=>"less","scss"=>"scss",
+            _=>path_lsp_language(path).unwrap_or("plaintext")
+        }.into()
+    }
+
     fn activate_language_extensions(&mut self, path: &Path) {
         if !self.workspace_trusted || self.scope.root(path).is_none() || crate::cli::config().disable_extensions {return;}
         let lower = path.file_name().map(|name| name.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
@@ -2764,11 +2665,16 @@ impl VSCodeClone {
         if lower.ends_with(".less") { languages.push("less"); }
         if lower.ends_with(".json") || lower.ends_with(".jsonc") { languages.push("json"); }
         if lower.ends_with(".md") || lower.ends_with(".markdown") { languages.push("markdown"); }
-        if languages.is_empty() { return; }
+        let id=Self::extension_language(path);
+        languages.push(&id);
+        self.activate_language_ids(&languages);
+    }
+
+    fn activate_language_ids(&mut self,languages:&[&str]) {
+        if !self.workspace_trusted || crate::cli::config().disable_extensions {return;}
         for info in self.extension_host.infos.clone() {
-            if !self.extension_installed.get(&info.id).copied().unwrap_or(true) { continue; }
             let activate = info.activation_events.iter().any(|event| {
-                event == "onLanguage:*" || event.strip_prefix("onLanguage:").is_some_and(|language| languages.contains(&language))
+                event == "onLanguage" || event == "onLanguage:*" || event.strip_prefix("onLanguage:").is_some_and(|language| languages.contains(&language))
             });
             if activate { self.extension_host.start(&info); }
         }
@@ -2785,7 +2691,6 @@ impl VSCodeClone {
 
     fn open_here(&mut self, path: PathBuf, preview: bool) {
         self.terminal_focused=false;
-        self.active_extension_detail=None;
         let preview = preview && self.custom_setting("workbench.editor.enablePreview", true);
         self.activate_language_extensions(&path);
         self.record_navigation();
@@ -2989,55 +2894,6 @@ impl VSCodeClone {
                 }
             }
         }
-    }
-
-    fn draw_extension_detail_editor(&mut self, ui: &mut Ui, rect: Rect) {
-        let Some((id, name, version, desc)) = self.active_extension_detail.clone() else { return; };
-        let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
-        p.rect_filled(rect, CornerRadius::ZERO, EDITOR_BG());
-        let hdr = Rect::from_min_size(rect.min, Vec2::new(rect.width(), 116.0));
-        p.rect_filled(hdr, CornerRadius::ZERO, BG());
-        p.line_segment([hdr.left_bottom(), hdr.right_bottom()], Stroke::new(1.0, BORDER()));
-        let icon_box = Rect::from_min_size(Pos2::new(hdr.left() + 28.0, hdr.top() + 20.0), Vec2::splat(68.0));
-        p.rect_filled(icon_box, CornerRadius::same(8), PANEL_ALT());
-        p.text(icon_box.center(), Align2::CENTER_CENTER, icons::EXTENSIONS.to_string(), font(32.0), ACCENT());
-        p.text(Pos2::new(icon_box.right() + 18.0, hdr.top() + 30.0), Align2::LEFT_CENTER, &name, bold(20.0), FG());
-        p.text(Pos2::new(icon_box.right() + 18.0, hdr.top() + 52.0), Align2::LEFT_CENTER, format!("{id}   v{version}"), font(11.5), FG_DIM());
-        p.text(Pos2::new(icon_box.right() + 18.0, hdr.top() + 72.0), Align2::LEFT_CENTER, &desc, font(12.0), FG());
-        let close_r = Rect::from_center_size(Pos2::new(hdr.right() - 20.0, hdr.top() + 20.0), Vec2::splat(22.0));
-        if Self::draw_icon_button_sized(ui, close_r, icons::CLOSE, "ext-detail-close", false, 12.0) {
-            self.active_extension_detail = None;
-            return;
-        }
-        let disabled = self.disabled_extensions.contains(&id);
-        let toggle_r = Rect::from_min_size(Pos2::new(icon_box.right() + 18.0, hdr.top() + 86.0), Vec2::new(82.0, 22.0));
-        if Self::text_button(ui, toggle_r, if disabled { "Enable" } else { "Disable" }, "ext-detail-toggle", true) {
-            if disabled { self.disabled_extensions.remove(&id); } else { self.disabled_extensions.insert(id.clone()); }
-        }
-        // Tabs: Details | Feature Contributions | Changelog
-        let tab_bar = Rect::from_min_size(Pos2::new(rect.left(), hdr.bottom()), Vec2::new(rect.width(), 30.0));
-        p.line_segment([tab_bar.left_bottom(), tab_bar.right_bottom()], Stroke::new(1.0, BORDER()));
-        let tabs = ["Details", "Feature Contributions", "Changelog"];
-        let mut tx = tab_bar.left() + 28.0;
-        for (i, label) in tabs.iter().enumerate() {
-            let tw = label.len() as f32 * 7.2 + 20.0;
-            let tr = Rect::from_min_size(Pos2::new(tx, tab_bar.top()), Vec2::new(tw, 30.0));
-            let active = self.extension_detail_tab == i;
-            p.text(tr.center(), Align2::CENTER_CENTER, *label, font(12.0), if active { FG() } else { FG_DIM() });
-            if active {
-                p.line_segment([tr.left_bottom() - Vec2::new(0.0, 1.0), tr.right_bottom() - Vec2::new(0.0, 1.0)], Stroke::new(2.0, ACCENT()));
-            }
-            if Self::hover_response(ui, tr, &format!("ext-detail-tab-{i}")).clicked() { self.extension_detail_tab = i; }
-            tx += tw + 8.0;
-        }
-        let body = Rect::from_min_max(Pos2::new(rect.left() + 28.0, tab_bar.bottom() + 16.0), Pos2::new(rect.right() - 28.0, rect.bottom() - 16.0));
-        let content_txt = match self.extension_detail_tab {
-            0 => format!("{name} ({id})\n\n{desc}\n\nVersion: {version}\nStatus: {}", if disabled { "Disabled" } else { "Enabled" }),
-            1 => format!("Contributed Commands, Views, Languages, and Settings for {id}."),
-            _ => format!("## {version}\n- Installed and active in rust-code Extension Host."),
-        };
-        let galley = ui.fonts_mut(|f| f.layout(content_txt, font(12.5), FG(), body.width()));
-        p.galley(body.min, galley, FG());
     }
 
     fn move_tab(&mut self, from: usize, to: usize) {
@@ -3651,7 +3507,7 @@ impl VSCodeClone {
                 "workbench.view.search" => self.show_search(false),
                 "workbench.view.scm" => { self.focus_source_control(ctx); }
                 "workbench.view.debug" => { self.activity = Activity::Run; self.sidebar_visible = true; }
-                "workbench.view.extensions" => { self.activity = Activity::Extensions; self.sidebar_visible = true; }
+                "workbench.view.extensions" => self.focus_extensions(),
                 "workbench.action.openSettings" => settings = true,
                 "workbench.action.openGlobalKeybindings" => keybindings = true,
                 "workbench.action.newWindow" => new_window = true,
@@ -3777,7 +3633,7 @@ impl VSCodeClone {
         if let Some(replacing)=workspace_search {self.show_search(replacing);}
         if new_file {self.new_untitled();}
         if explorer {self.focus_explorer(ctx);}
-        if extensions { self.activity = Activity::Extensions; self.sidebar_visible = true; }
+        if extensions { self.focus_extensions(); }
         if source_control { self.focus_source_control(ctx); }
         if run_view { self.activity = Activity::Run; self.sidebar_visible = true; }
         if terminal_toggle { self.toggle_terminal_panel(ctx); }
@@ -3944,6 +3800,7 @@ impl VSCodeClone {
         self.draw_color_picker(ui, rect);
         self.draw_breadcrumb_file_menu(ui, rect);
         self.draw_tab_menu(ui, rect);
+        self.draw_gallery_overlay(ui, rect);
         self.draw_folder_dialog(ui, rect);
         self.draw_about_dialog(ui, rect);
         self.draw_confirm_close(ui, rect);
@@ -4076,6 +3933,7 @@ impl VSCodeClone {
                     self.activity = *activity;
                     self.sidebar_visible = true;
                 }
+                if self.sidebar_visible && self.activity==Activity::Extensions {self.focus_extensions();}
                 if self.sidebar_visible && self.activity==Activity::Testing {self.testing_action(ui.ctx(),"testing-view");}
                 if self.sidebar_visible && self.activity==Activity::SourceControl {self.scm.focus_message();}
                 if self.sidebar_visible && self.activity==Activity::Search {self.show_search(false);}
@@ -4293,286 +4151,6 @@ impl VSCodeClone {
         if let Err(err)=self.compare_files(&left,&right,title){self.notify(err);}
     }
 
-    fn draw_extensions_sidebar(&mut self, ui: &mut Ui, rect: Rect) {
-        let p = ui.painter().clone();
-        p.text(Pos2::new(rect.left() + 16.0, rect.top() + 18.0), Align2::LEFT_CENTER, "Extensions", bold(12.5), FG());
-        let input = Rect::from_min_size(Pos2::new(rect.left() + 16.0, rect.top() + 38.0), Vec2::new(rect.width() - 32.0, 25.0));
-        p.rect_filled(input, CornerRadius::same(3), PANEL_ALT());
-        ui.scope_builder(UiBuilder::new().max_rect(input.shrink2(Vec2::new(8.0, 3.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
-            ui.add(egui::TextEdit::singleline(&mut self.extensions_query).frame(Frame::NONE).margin(Margin::ZERO).font(font(13.0)).text_color(FG()).hint_text("Search Extensions in Marketplace").desired_width(input.width()));
-        });
-        p.rect_stroke(input, CornerRadius::same(3), Stroke::new(1.0, INPUT_BORDER()), StrokeKind::Inside);
-        let filter_r = Rect::from_center_size(Pos2::new(input.right() - 14.0, input.center().y), Vec2::splat(20.0));
-        if Self::draw_icon_button_sized(ui, filter_r, icons::FILTER, "ext-filter-btn", false, 12.0) {
-            self.extensions_query = if self.extensions_query.trim() == "@installed" { "@popular".into() } else { "@installed".into() };
-        }
-        let refresh_r = Rect::from_center_size(Pos2::new(rect.right() - 38.0, rect.top() + 18.0), Vec2::splat(22.0));
-        if Self::draw_icon_button_sized(ui, refresh_r, icons::REFRESH, "ext-refresh-btn", false, 13.0) {
-            self.extension_results.clear();
-            self.extension_search_query.clear();
-            self.extension_host.refresh();
-        }
-        p.text(Pos2::new(rect.right() - 18.0, rect.top() + 18.0), Align2::CENTER_CENTER, icons::MORE_ACTIONS.to_string(), font(13.0), FG());
-        if let Some((installing_id, rx)) = &self.extension_install_rx {
-            if let Ok(result) = rx.try_recv() {
-                let installing_id = installing_id.clone();
-                self.extension_installing.remove(&installing_id);
-                self.extension_install_rx = None;
-                match result {
-                    Ok(()) => {
-                        self.extension_installed.insert(installing_id.clone(), true);
-                        self.extension_host.refresh();
-                        if let Some(info) = self.extension_host.infos.iter().find(|info| info.id == installing_id).cloned() {
-                            if info.activation_events.is_empty() || info.activation_events.iter().any(|event| event == "*" || event == "onStartupFinished") { self.extension_host.start(&info); }
-                        }
-                        self.save_user_settings();
-                        self.notify(format!("{installing_id} installed"));
-                    }
-                    Err(error) => self.notify(format!("Extension install failed: {error}")),
-                }
-            }
-        }
-        let query_text = self.extensions_query.trim().to_string();
-        if let Some(rx) = &self.extension_search_rx {
-            if let Ok(result) = rx.try_recv() {
-                if let Ok(results) = result { self.extension_results = results; }
-                self.extension_search_rx = None;
-            }
-        }
-        if query_text.chars().count() >= 2 && query_text != self.extension_search_query && self.extension_search_rx.is_none() {
-            let (tx, rx) = std::sync::mpsc::channel();
-            let query = query_text.clone();
-            std::thread::spawn(move || { let _ = tx.send(marketplace_search(&query)); });
-            self.extension_search_rx = Some(rx);
-            self.extension_search_query = query_text.clone();
-        }
-        let mut items: Vec<(MarketplaceExtension, bool)> = vec![
-            (("Rust Analyzer".into(), "rust-lang.rust-analyzer".into(), "Rust language support".into(), String::new(), 0.0, 0.0, false, String::new(), "rust-lang".into()), true),
-        ];
-        for installed in installed_extension_metadata() {
-            if !items.iter().any(|(item, _)| item.1 == installed.1) {
-                items.push((installed, true));
-            }
-        }
-        if query_text.chars().count() >= 2 && !self.extension_results.is_empty() {
-            items = self.extension_results.iter().map(|extension| (extension.clone(), extension.1 == "rust-lang.rust-analyzer")).collect();
-        } else if query_text.is_empty() {
-            if self.activity == Activity::Extensions && self.sidebar_visible && self.extension_results.is_empty() && self.extension_search_rx.is_none() && self.extension_search_query != "@popular" {
-                let (tx, rx) = std::sync::mpsc::channel();
-                std::thread::spawn(move || { let _ = tx.send(marketplace_search("")); });
-                self.extension_search_rx = Some(rx);
-                self.extension_search_query = "@popular".into();
-            }
-            if self.extension_search_query == "@popular" && !self.extension_results.is_empty() {
-                for extension in self.extension_results.clone() {
-                    if !items.iter().any(|(item, _)| item.1 == extension.1) {
-                        items.push((extension, false));
-                    }
-                }
-            }
-        }
-        let query = self.extensions_query.to_lowercase();
-        let scroll = self.extensions_scroll;
-        let content_height = rect.height() - 78.0;
-        let mut total_height = 0.0f32;
-        let installed_count = items.iter().filter(|(_, default)| true).count();
-        let mut sections: Vec<(&str, Vec<(MarketplaceExtension, bool)>)> = Vec::new();
-        let query_lower = query_text.to_lowercase();
-        if query_text.is_empty() {
-            let installed_items: Vec<(MarketplaceExtension, bool)> = items.iter().filter(|(extension, default)| *self.extension_installed.get(extension.1.as_str()).unwrap_or(default)).cloned().collect();
-            let popular_items: Vec<(MarketplaceExtension, bool)> = items.iter().filter(|(extension, default)| !*self.extension_installed.get(extension.1.as_str()).unwrap_or(default)).cloned().collect();
-            if !installed_items.is_empty() { sections.push(("Installed", installed_items)); }
-            if !popular_items.is_empty() { sections.push(("Popular", popular_items)); }
-        } else if query_lower == "@installed" || query_lower == "@enabled" {
-            let installed_items: Vec<(MarketplaceExtension, bool)> = items.iter().filter(|(extension, default)| *self.extension_installed.get(extension.1.as_str()).unwrap_or(default)).cloned().collect();
-            sections.push(("Installed", installed_items));
-        } else if query_lower == "@disabled" {
-            let disabled_items: Vec<(MarketplaceExtension, bool)> = items.iter().filter(|(extension, default)| !*self.extension_installed.get(extension.1.as_str()).unwrap_or(default)).cloned().collect();
-            sections.push(("Disabled", disabled_items));
-        } else if query_lower == "@popular" {
-            sections.push(("Popular", items));
-        } else {
-            sections.push(("", items));
-        }
-        let _ = installed_count;
-        // drain completed icon downloads
-        let pending_ids: Vec<String> = self.extension_icon_pending.keys().cloned().collect();
-        for icon_id in pending_ids {
-            if let Some(rx) = self.extension_icon_pending.get(&icon_id) {
-                if let Ok(result) = rx.try_recv() {
-                    if let Ok(bytes) = result { self.extension_icon_bytes.insert(icon_id.clone(), bytes); }
-                    self.extension_icon_pending.remove(&icon_id);
-                }
-            }
-        }
-        let list_rect = Rect::from_min_max(Pos2::new(rect.left(), rect.top() + 72.0), rect.max);
-        let p = ui.painter().with_clip_rect(list_rect.intersect(ui.clip_rect()));
-        let mut y = list_rect.top() + 2.0 - scroll;
-        for (section, section_items) in sections {
-            let mut collapsed = false;
-            if !section.is_empty() {
-                collapsed = self.extensions_collapsed.contains(section);
-                let hdr = Rect::from_min_size(Pos2::new(rect.left(), y), Vec2::new(rect.width(), 22.0));
-                if hdr.bottom() > list_rect.top() && hdr.top() < list_rect.bottom() {
-                    let hdr_resp = Self::hover_response(ui, hdr, &format!("ext-sec-{section}"));
-                    Self::paint_hover(ui, &hdr_resp, hdr, 0, 0x0e);
-                    if hdr_resp.clicked() {
-                        if collapsed { self.extensions_collapsed.remove(section); } else { self.extensions_collapsed.insert(section.to_string()); }
-                    }
-                    let chev = if collapsed { icons::CHEVRON_RIGHT } else { icons::CHEVRON_DOWN };
-                    p.text(Pos2::new(rect.left() + 14.0, hdr.center().y), Align2::CENTER_CENTER, chev.to_string(), font(11.0), FG());
-                    p.text(Pos2::new(rect.left() + 24.0, hdr.center().y), Align2::LEFT_CENTER, section.to_uppercase(), bold(10.5), FG());
-                    // Count badge pill (VS Code extensionsViewlet.css)
-                    let badge_txt = section_items.len().to_string();
-                    let bw = (badge_txt.len() as f32 * 6.5 + 10.0).max(18.0);
-                    let br = Rect::from_center_size(Pos2::new(rect.right() - 18.0 - bw * 0.5, hdr.center().y), Vec2::new(bw, 15.0));
-                    p.rect_filled(br, CornerRadius::same(8), Color32::from_rgb(0x3a, 0x3d, 0x41));
-                    p.text(br.center(), Align2::CENTER_CENTER, badge_txt, font(9.5), FG());
-                }
-                y += 24.0;
-                total_height += 24.0;
-            }
-            if collapsed { continue; }
-            for (extension, default_installed) in section_items {
-                let (name, id, description, download_url, installs, rating, verified, icon_url, publisher_display) = extension.clone();
-                total_height += 56.0;
-                let row = Rect::from_min_size(Pos2::new(rect.left() + 7.0, y), Vec2::new(rect.width() - 14.0, 52.0));
-                y += 56.0;
-                if row.bottom() < rect.top() + 70.0 || row.top() > rect.bottom() { continue; }
-                let installed = *self.extension_installed.get(id.as_str()).unwrap_or(&default_installed);
-                if query_text.chars().count() < 2 && !query.is_empty() && !name.to_lowercase().contains(&query) && !id.to_lowercase().contains(&query) { continue; }
-                let response = Self::hover_response(ui, row, &format!("extension-{id}"));
-                Self::paint_hover(ui, &response, row, 4, 0x12);
-                let icon_rect = Rect::from_min_size(row.left_top() + Vec2::new(10.0, 10.0), Vec2::splat(32.0));
-                let texture = self.extension_icon_textures.get(&id).cloned();
-                if texture.is_none() && !icon_url.is_empty() && !self.extension_icon_pending.contains_key(&id) {
-                    if let Some(bytes) = self.extension_icon_bytes.get(&id).cloned() {
-                        if let Ok(image) = image::load_from_memory(&bytes) {
-                            let rgba = image.to_rgba8();
-                            let size = [rgba.width() as usize, rgba.height() as usize];
-                            let handle = ui.ctx().load_texture(format!("ext-{id}"), egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()), egui::TextureOptions::LINEAR);
-                            self.extension_icon_textures.insert(id.clone(), handle);
-                        }
-                    } else {
-                        let (tx, rx) = std::sync::mpsc::channel();
-                        let url = icon_url.clone();
-                        std::thread::spawn(move || {
-                            let result = ureq::get(&url).set("User-Agent", "rust-code").call().map_err(|error| error.to_string()).and_then(|response| {
-                                let mut bytes = Vec::new();
-                                std::io::Read::read_to_end(&mut std::io::Read::take(&mut response.into_reader(), 2 * 1024 * 1024), &mut bytes).map_err(|error| error.to_string())?;
-                                Ok(bytes)
-                            });
-                            let _ = tx.send(result);
-                        });
-                        self.extension_icon_pending.insert(id.clone(), rx);
-                    }
-                }
-                if let Some(texture) = texture {
-                    p.image(texture.id(), icon_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
-                } else {
-                    p.rect_filled(icon_rect, CornerRadius::same(5), Color32::from_rgb(0x2f, 0x79, 0xa5));
-                    p.text(icon_rect.center(), Align2::CENTER_CENTER, icons::EXTENSIONS.to_string(), font(16.0), Color32::WHITE);
-                }
-                let name_width = ui.fonts_mut(|fonts| fonts.layout_no_wrap(name.clone(), font(13.0), FG()).size().x);
-                let max_name_width = row.width() - 53.0 - 70.0;
-                let display_name = if name_width > max_name_width {
-                    let mut truncated = name.clone();
-                    while truncated.len() > 3 && ui.fonts_mut(|fonts| fonts.layout_no_wrap(format!("{truncated}..."), font(13.0), FG()).size().x) > max_name_width { truncated.pop(); }
-                    format!("{truncated}...")
-                } else { name.clone() };
-                p.text(row.left_top() + Vec2::new(53.0, 11.0), Align2::LEFT_CENTER, display_name, font(13.0), FG());
-                let desc_width_max = row.width() - 53.0 - 70.0;
-                let mut desc = description.clone();
-                while desc.len() > 3 && ui.fonts_mut(|fonts| fonts.layout_no_wrap(format!("{desc}..."), font(10.0), FG_DIM()).size().x) > desc_width_max { desc.pop(); }
-                if desc != description { desc = format!("{desc}..."); }
-                p.text(row.left_top() + Vec2::new(53.0, 25.0), Align2::LEFT_CENTER, desc, font(10.0), FG_DIM());
-                let mut stats = String::new();
-                if installs > 0.0 {
-                    let formatted = if installs >= 1_000_000.0 { format!("{:.1}M", installs / 1_000_000.0) } else if installs >= 1_000.0 { format!("{:.0}K", installs / 1_000.0) } else { format!("{}", installs as u64) };
-                    stats = formatted;
-                }
-                if rating > 0.0 {
-                    if stats.is_empty() { stats = format!("\u{2605} {:.1}", rating); } else { stats = format!("{stats}  \u{2605} {:.1}", rating); }
-                }
-                if !stats.is_empty() {
-                    p.text(Pos2::new(row.right() - 8.0, row.top() + 11.0), Align2::RIGHT_CENTER, stats, font(9.0), FG_DIM());
-                }
-                let publisher_label = if verified { format!("{} {}", icons::VERIFIED, publisher_display) } else { publisher_display.clone() };
-                p.text(row.left_top() + Vec2::new(53.0, 40.0), Align2::LEFT_CENTER, publisher_label, font(9.5), if verified { Color32::from_rgb(0x48, 0xa0, 0xc7) } else { FG_DIM() });
-                let safe_id: String = id.chars().map(|ch| if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_') { ch } else { '_' }).collect();
-                let extension_dir = extensions_dir().map(|path|path.join(&safe_id));
-                let can_uninstall = installed && extension_dir.as_ref().is_some_and(|path| path.exists());
-                let action = if installed { if can_uninstall { "Uninstall" } else { "Disable" } } else { "Install" };
-                let action_rect = Rect::from_min_size(Pos2::new(row.right() - 66.0, row.top() + 28.0), Vec2::new(55.0, 19.0));
-                let is_installing = self.extension_installing.contains(id.as_str());
-                let mut clicked_action = false;
-                if is_installing {
-                    p.text(action_rect.center(), Align2::CENTER_CENTER, "Installing", font(9.5), FG_DIM());
-                } else if Self::text_button(ui, action_rect, action, &format!("extension-action-{id}"), !installed) {
-                    clicked_action = true;
-                }
-                if clicked_action {
-                    if installed {
-                        if can_uninstall {
-                            if let Some(path) = extension_dir { let _ = fs::remove_dir_all(path); }
-                            if let Some(root) = extensions_dir() {let _=fs::remove_file(root.join(format!("{safe_id}.vsix")));}
-                            self.notify(format!("{} uninstalled", name));
-                        } else {
-                            self.notify(format!("{} disabled", name));
-                        }
-                        self.extension_host.stop(&id);
-                        self.extension_installed.insert(id.to_string(), false);
-                        self.save_user_settings();
-                        if id == "rust-lang.rust-analyzer" {
-                            self.stop_language_server("rust");
-                        }
-                    } else if !download_url.is_empty() {
-                        let (tx, rx) = std::sync::mpsc::channel();
-                        let extension_id = id.clone();
-                        let url = download_url.clone();
-                        std::thread::spawn(move || { let _ = tx.send(install_extension_vsix(&extension_id, &url)); });
-                        self.extension_installing.insert(id.clone());
-                        self.extension_install_rx = Some((id.clone(), rx));
-                        self.notify(format!("Installing {name}"));
-                    } else {
-                        self.extension_installed.insert(id.to_string(), true);
-                        self.notify(format!("{} installed", name));
-                        self.save_user_settings();
-                    }
-                    if id == "rust-lang.rust-analyzer" && !installed {
-                        self.lsp_failed_languages.remove("rust");
-                    }
-                }
-                let clicked_details = response.clicked() && !clicked_action && ui.input(|input| input.pointer.interact_pos()).is_none_or(|pos| !action_rect.contains(pos));
-                if clicked_details {
-                    let title = format!("Extension: {name}");
-                    if let Some(index) = self.tabs.iter().position(|tab| tab.title == title) {
-                        self.active_tab = index;
-                    } else {
-                        self.untitled_count += 1;
-                        let mut tab = EditorTab::untitled(self.untitled_count);
-                        tab.title = title;
-                        tab.content = format!("# {name}\n\n`{id}`\n\n{description}\n\n**Status:** {}\n\n**Marketplace:** https://marketplace.visualstudio.com/items?itemName={id}\n", if installed { "Installed" } else { "Not installed" });
-                        tab.saved = tab.content.clone();
-                        tab.language_override = Some("Markdown".into());
-                        tab.read_only = true;
-                        self.tabs.push(tab);
-                        self.active_tab = self.tabs.len() - 1;
-                    }
-                }
-            }
-        }
-        let clip = Rect::from_min_max(Pos2::new(rect.left(), rect.top() + 70.0), rect.max);
-        let _ = clip;
-        if rect.contains(ui.input(|input| input.pointer.hover_pos()).unwrap_or_default()) {
-            let delta = ui.input(|input| input.smooth_scroll_delta.y);
-            if delta != 0.0 {
-                let max_scroll = (total_height - content_height).max(0.0);
-                self.extensions_scroll = (self.extensions_scroll - delta).clamp(0.0, max_scroll);
-            }
-        }
-    }
-
     fn draw_simple_sidebar(&mut self, ui: &mut Ui, rect: Rect, title: &str, body: &str) {
         let p = ui.painter().clone();
         p.text(Pos2::new(rect.left() + 16.0, rect.top() + 18.0), Align2::LEFT_CENTER, title, bold(12.5), FG());
@@ -4612,7 +4190,7 @@ impl VSCodeClone {
         let editor_body=Rect::from_min_max(Pos2::new(rect.left()+1.,crumb_rect.bottom().max(rect.top()+1.)),rect.max-Vec2::splat(1.));
         if !editor_body.is_positive(){return;}
         let mut source_rect=None;
-        if self.active_extension_detail.is_some() {
+        if self.tabs.get(self.active_tab).is_some_and(|t| t.extension_ui.is_some()) {
             self.draw_extension_detail_editor(ui, editor_body);
         } else if self.tabs.get(self.active_tab).is_some_and(|tab| tab.webview_html.is_some()) {
             self.draw_webview_tab(ui, editor_body);
@@ -5752,7 +5330,7 @@ impl VSCodeClone {
                                         }
                                     }
                                     if hover_lines.is_none() && self.extension_hover_position.as_ref() != Some(&key) {
-                                        let language = path_lsp_language(&path).unwrap_or("plaintext").to_string();
+                                        let language = Self::extension_language(&path);
                                         let providers: Vec<(String, u64)> = self.extension_hover_providers.iter()
                                             .filter(|(_, _, languages)| languages.iter().any(|language_pattern| language_pattern == "*" || language_pattern == &language))
                                             .map(|(extension, provider, _)| (extension.clone(), *provider))
@@ -6073,7 +5651,7 @@ impl VSCodeClone {
                 }
             }
         }
-        let language = path_lsp_language(&path).unwrap_or("plaintext").to_string();
+        let language = Self::extension_language(&path);
         let providers: Vec<(String, u64)> = self.extension_code_action_providers.iter()
             .filter(|(_, _, languages)| languages.iter().any(|item| item == "*" || item == &language))
             .map(|(extension, provider, _)| (extension.clone(), *provider))
@@ -6176,7 +5754,7 @@ impl VSCodeClone {
             "lua" => "Lua",
             "php" | "phtml" => "PHP",
             "diff" | "patch" => "Diff",
-            _ => "Plain Text",
+            ext => return crate::textmate::language_name(ext).unwrap_or_else(||"Plain Text".to_owned()),
         }.to_string()
     }
 
@@ -6209,7 +5787,7 @@ impl VSCodeClone {
                 "TypeScript React" => "tsx",
                 "JSON with Comments" => "jsonc",
                 "Diff" => "diff",
-                _ => "txt",
+                _ => return crate::textmate::custom_extension(language).unwrap_or_else(||"txt".into()),
             }.to_string();
         }
         let Some(path)=tab.path.as_deref() else {return String::new();};
@@ -6219,7 +5797,7 @@ impl VSCodeClone {
             return "jsonc".into();
         }
         let ext = path.extension().map(|ext|ext.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-        if ext=="markdown" { "md".into() } else { ext }
+        if ext=="markdown" { "md".into() } else { crate::textmate::file_extension(path).unwrap_or(ext) }
     }
 
     fn open_symbol_rename(&mut self) {
@@ -6445,7 +6023,6 @@ impl VSCodeClone {
 
     fn draw_extension_tree_views(&mut self, ui: &mut Ui, rect: Rect, p: &egui::Painter, y: &mut f32) {
         let views: Vec<(crate::exthost::ExtensionInfo, String, String)> = self.extension_host.infos.iter()
-            .filter(|info| self.extension_installed.get(&info.id).copied().unwrap_or(true))
             .flat_map(|info| info.tree_views.iter().map(|(view_id, name, _)| (info.clone(), view_id.clone(), name.clone())).collect::<Vec<_>>())
             .collect();
         for (info, view_id, name) in views {
@@ -6653,7 +6230,7 @@ impl VSCodeClone {
     fn format_active_document(&mut self) {
         if !self.tabs.get(self.active_tab).is_some_and(EditorTab::editable){return;}
         let (tab_size,insert_spaces)=self.indentation();
-        if let Some((path, language, content)) = self.tabs.get(self.active_tab).and_then(|tab| tab.path.clone().and_then(|path| path_lsp_language(&path).map(|language| (path, language.to_string(), tab.content.clone())))) {
+        if let Some((path, language, content)) = self.tabs.get(self.active_tab).and_then(|tab| tab.path.clone().map(|path| {let language=picker::language_id(&Self::language_for(tab)).unwrap_or_else(||Self::extension_language(&path));(path, language, tab.content.clone())})) {
             if let Some((extension, provider_id)) = self.extension_format_providers.iter()
                 .filter(|(_, _, languages)| languages.iter().any(|language_pattern| language_pattern == "*" || language_pattern == &language))
                 .map(|(extension, provider, _)| (extension.clone(), *provider))
@@ -8090,12 +7667,6 @@ impl eframe::App for VSCodeClone {
                 root_ui.ctx().send_viewport_cmd(ViewportCommand::Fullscreen(target));
             }
         }
-        if self.activity==Activity::Extensions && self.extension_results.is_empty() && self.extension_search_rx.is_none() && self.extension_search_query != "@popular" {
-            let (tx, rx) = std::sync::mpsc::channel();
-            std::thread::spawn(move || { let _ = tx.send(marketplace_search("")); });
-            self.extension_search_rx = Some(rx);
-            self.extension_search_query = "@popular".into();
-        }
         {
             let workspace_name = &self.workspace_name;
             let (tab_name, dirty) = self.tabs.get(self.active_tab).map(|tab| (tab.title.clone(), tab.content != tab.saved)).unwrap_or_default();
@@ -8158,6 +7729,7 @@ impl eframe::App for VSCodeClone {
         self.record_editor_frame(false);
         let typing=ctx.input(|i| i.events.iter().any(|e|matches!(e,egui::Event::Text(_) | egui::Event::Key {key:Key::Backspace | Key::Delete | Key::Enter,pressed:true,..})));
         self.poll_chat(ctx);
+        self.poll_gallery(ctx);
         if self.rename_symbol_open {
             // The inline rename widget handles its own text and selection keys.
         } else if self.settings.is_open() {
@@ -8167,12 +7739,12 @@ impl eframe::App for VSCodeClone {
         } else if self.layout_picker.is_some() {
             self.layout_keys(ctx);
         } else {
-            if self.scm.modal() || self.scm.menu_open() {
-                // Reserve input for the Git prompt or context menu.
+            if self.scm.modal() || self.scm.menu_open() || self.gallery.modal() {
+                // Keep editor and workbench shortcuts out of the active overlay.
             } else if self.open_menu.is_some() {
                 self.menu_keys(ctx);
             } else if !self.command_palette && !self.trust_dialog_open && self.confirm_close.is_none() && self.tab_menu.is_none()
-                && !self.navigation_keys(ctx)
+                && !self.extensions_keys(ctx) && !self.navigation_keys(ctx)
                 && self.editor_context_menu.is_none() && self.breadcrumb_file_menu.is_none()
                 && !self.testing_keys(ctx) && !self.scm_keys(ctx) && !self.panel_keys(ctx) && !self.search_keys(ctx) && !self.chat_keys(ctx) && !self.find_keys(ctx)
                 && !self.menu_keys(ctx) && !self.explorer_keys(ctx) {self.handle_keys(ctx);}
@@ -8190,7 +7762,8 @@ impl eframe::App for VSCodeClone {
         for event in self.extension_host.poll() {
             let kind = event.value.get("type").and_then(serde_json::Value::as_str).unwrap_or("");
             match kind {
-                "testTree"|"testInvalidated"|"testEvent"|"hostExited"=>self.test_event(&event.extension,&event.value),
+                "hostExited" => self.drop_extension_contributions(&event.extension),
+                "testTree"|"testInvalidated"|"testEvent"=>self.test_event(&event.extension,&event.value),
                 "message" => {
                     let message = event.value.get("message").and_then(serde_json::Value::as_str).unwrap_or("Extension message").to_string();
                     let items = event.value.get("items").and_then(serde_json::Value::as_array).map(|items| items.iter().filter_map(|item| item.as_str().map(str::to_string)).collect::<Vec<_>>()).unwrap_or_default();

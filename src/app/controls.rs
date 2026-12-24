@@ -245,6 +245,8 @@ pub(super) fn context_menu<'a>(
         "settings-filters" => 250.,
         "setting-options" => 320.,
         "panel-popup" => 162.,
+        "ext-menu" => 271.,
+        "ext-manage" => 400.,
         "test-menu" => 226.,
         "test-filter-menu" => 286.,
         "scm-file" => 267.,

@@ -200,7 +200,6 @@ impl VSCodeClone {
         self.explorer.focused = false;
         self.editor_focus_request = true;
         self.suggest.close();
-        self.active_extension_detail = None;
     }
     pub(in crate::app) fn prune_groups(&mut self) {
         self.mount(self.focused_editor_group);

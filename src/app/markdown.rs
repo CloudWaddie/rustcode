@@ -21,6 +21,7 @@ struct Options {
     front: String,
     ppp: f32,
     palette: Palette,
+    embedded: bool,
 }
 impl Options {
     fn line_height(&self) -> f32 {
@@ -164,7 +165,7 @@ impl State {
             .cache
             .get_or_insert_with(|| {
                 let doc = self.model.as_deref().unwrap();
-                let plan = layout::layout(
+                let mut plan = layout::layout(
                     p,
                     doc,
                     &options,
@@ -172,6 +173,9 @@ impl State {
                     (size.x - controls::browser_scroll::WIDTH).max(1.),
                     size.y,
                 );
+                if options.embedded && plan.height <= size.y {
+                    plan = layout::layout(p, doc, &options, &self.assets, size.x, size.y);
+                }
                 self.size = size;
                 self.options = Some(options);
                 Rc::new(plan)

@@ -154,6 +154,7 @@ impl VSCodeClone {
             front: self.str_setting("markdown.preview.frontMatter", "table"),
             ppp: ui.ctx().pixels_per_point(),
             palette: current_palette(),
+            embedded: false,
         };
         let double_click =
             self.custom_setting("markdown.preview.doubleClickToSwitchToEditor", false);
@@ -351,5 +352,128 @@ impl VSCodeClone {
             "source" => self.markdown_reveal(None),
             _ => {}
         }
+    }
+}
+/// Use the same read-only renderer in extension details and notebook cells.
+/// Return local links to the caller so it can choose the right editor.
+impl State {
+    pub(in crate::app) fn document(
+        &mut self,
+        ui: &mut Ui,
+        id: egui::Id,
+        mut port: Rect,
+        text: &str,
+        root: Option<&Path>,
+        focus: bool,
+    ) -> Option<PathBuf> {
+        if port.width() < 20. || port.height() < 10. {
+            return None;
+        }
+        let options = Options {
+            size: 13.,
+            height: 22. / 13.,
+            breaks: false,
+            linkify: true,
+            typographer: false,
+            front: "hide".into(),
+            ppp: ui.ctx().pixels_per_point(),
+            palette: current_palette(),
+            embedded: true,
+        };
+        let base = links::Base {
+            file: None,
+            root: root.map(Path::to_owned),
+        };
+        let plan = self.prepare(ui.painter(), text, base, options, port.size());
+        let limit = (plan.height - port.height()).max(0.);
+        if limit > 0. {
+            port.max.x -= browser_scroll::WIDTH;
+        }
+        let response = ui.interact(port, id, Sense::click_and_drag());
+        if response.clicked() || response.drag_started() || focus {
+            response.request_focus();
+        }
+        self.scroll_input(ui, response.has_focus(), port, limit);
+        browser_scroll::bar(
+            ui,
+            id.with("scroll"),
+            port,
+            plan.height,
+            &mut self.scroll,
+            true,
+        );
+        let origin = port.min - Vec2::new(0., self.scroll.round());
+        let point = |pos: Pos2| pos - origin.to_vec2();
+        let target = response
+            .hover_pos()
+            .map(point)
+            .and_then(|pos| plan.links.iter().find(|h| h.rect.contains(pos)));
+        if response.drag_started()
+            && let Some(pos) = ui.input(|i| i.pointer.press_origin())
+        {
+            let at = plan.position(point(pos));
+            self.selection = Some((at, at));
+        }
+        if response.dragged()
+            && let Some((a, _)) = self.selection
+            && let Some(pos) = response.interact_pointer_pos()
+        {
+            self.selection = Some((a, plan.position(point(pos))));
+        }
+        let p = ui.painter().with_clip_rect(port.intersect(ui.clip_rect()));
+        paint(
+            &p,
+            origin,
+            &plan,
+            self,
+            target.map(|t| t.url.as_str()),
+            None,
+        );
+        if limit > 0. && port.height() > 90. && port.width() > 100. {
+            let center = port.right_bottom() - Vec2::new(42., 40.);
+            let resp = ui
+                .interact(
+                    Rect::from_center_size(center, Vec2::splat(32.)),
+                    id.with("top"),
+                    Sense::click(),
+                )
+                .on_hover_text("Scroll to Top");
+            p.circle_filled(
+                center,
+                16.,
+                if resp.hovered() { HOVER() } else { EDITOR_BG() },
+            );
+            p.text(
+                center,
+                Align2::CENTER_CENTER,
+                icons::CHEVRON_UP.to_string(),
+                font(18.),
+                FG(),
+            );
+            if resp.clicked() {
+                self.scroll = 0.;
+            }
+        }
+        if response.clicked() {
+            self.selection = None;
+        }
+        if let Some(target) = target {
+            let clicked = response.clicked();
+            response
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(&target.url);
+            if clicked {
+                match self.base.resolve(&target.url) {
+                    Some(links::Target::Anchor(hash)) => self.fragment = Some(hash),
+                    Some(links::Target::External(url)) => {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(url))
+                    }
+                    Some(links::Target::File(path, _)) => return Some(path),
+                    None => {}
+                }
+                ui.ctx().request_repaint();
+            }
+        }
+        None
     }
 }

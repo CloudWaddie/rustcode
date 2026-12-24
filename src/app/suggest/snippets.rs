@@ -171,7 +171,9 @@ impl VSCodeClone {
         let Some(tab) = self.tabs.get(self.active_tab) else {
             return;
         };
-        let language = picker::language_id(&Self::language_for(tab)).unwrap_or("plaintext");
+        let language =
+            picker::language_id(&Self::language_for(tab)).unwrap_or_else(|| "plaintext".to_owned());
+        let language = language.as_str();
         let root = tab
             .path
             .as_ref()
@@ -195,16 +197,8 @@ impl VSCodeClone {
             rows.extend(from_dir(&dir.join(".vscode"), language, true));
         }
         if self.workspace_trusted && !crate::cli::config().disable_extensions {
-            for extension in &self.extension_host.infos {
-                if self.extension_installed.get(&extension.id) == Some(&false) {
-                    continue;
-                }
-                let Ok(raw) = fs::read_to_string(extension.root.join("package.json")) else {
-                    continue;
-                };
-                let Ok(package) = serde_json::from_str::<Value>(&raw) else {
-                    continue;
-                };
+            for extension in self.extension_host.active_packages() {
+                let package = &extension.manifest;
                 let Some(snippets) = package
                     .pointer("/contributes/snippets")
                     .and_then(Value::as_array)

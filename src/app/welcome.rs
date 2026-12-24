@@ -72,7 +72,6 @@ impl VSCodeClone {
         tab.disk_format = (tab.crlf, tab.encoding);
         self.tabs.push(tab);
         self.select_tab(self.tabs.len() - 1);
-        self.active_extension_detail = None;
     }
 
     pub(super) fn show_welcome(&mut self) {
@@ -82,7 +81,6 @@ impl VSCodeClone {
             self.tabs.push(EditorTab::welcome());
             self.select_tab(self.tabs.len() - 1);
         }
-        self.active_extension_detail = None;
         self.welcome_start = Some(None);
     }
 

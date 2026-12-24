@@ -177,8 +177,9 @@ impl VSCodeClone {
         else {
             return;
         };
-        let language = path_lsp_language(path).unwrap_or("plaintext");
-        let active = self.lsp_language.as_deref() == Some(language);
+        let language = picker::language_id(&Self::language_for(tab))
+            .unwrap_or_else(|| Self::extension_language(path));
+        let active = self.lsp.is_some() && self.lsp_language.as_deref() == path_lsp_language(path);
         if !session.sent {
             let line = session.position.0;
             let before = &tab.content[..session.cursor];
@@ -195,7 +196,9 @@ impl VSCodeClone {
                 .extension_completion_providers
                 .iter()
                 .filter(|(_, _, languages)| {
-                    languages.iter().any(|lang| lang == "*" || lang == language)
+                    languages
+                        .iter()
+                        .any(|lang| lang == "*" || lang == &language)
                 })
                 .collect();
             if !providers.is_empty() {

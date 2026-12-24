@@ -491,13 +491,10 @@ impl VSCodeClone {
             }
             add(label, action, keys);
         }
-        for &(_, label, action, keys) in groups::COMMANDS {
+        for &(_, label, action, keys) in groups::COMMANDS.iter().chain(gallery::COMMANDS) {
             add(label, action, keys);
         }
         for info in &self.extension_host.infos {
-            if self.extension_installed.get(&info.id) == Some(&false) {
-                continue;
-            }
             for (cmd, label) in &info.commands {
                 add(label, &format!("extension-command:{cmd}"), "");
             }
@@ -1403,7 +1400,7 @@ impl VSCodeClone {
                 }
                 Target::Folder(_) => Some((icons::FOLDER, dim, font(16.))),
                 Target::Task(_) if item.folder => Some((icons::FOLDER, dim, font(16.))),
-                Target::Document(document::Action::Language(_, id)) => {
+                Target::Document(document::Action::Language(_, ref id)) => {
                     let (glyph, color) =
                         self.workbench_file_icon(&format!("file.{}", document::extension(id)));
                     Some((glyph, color, seti_font(18.)))

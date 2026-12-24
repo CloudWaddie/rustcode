@@ -404,6 +404,8 @@ impl VSCodeClone {
             } else {
                 let (icon, color, face) = if tab.multi_diff.is_some() {
                     ('\u{ec23}', FG(), font(16.))
+                } else if tab.extension_ui.is_some() {
+                    (icons::EXTENSIONS, FG(), font(14.))
                 } else if tab.trust_ui {
                     (icons::SHIELD, FG_DIM(), font(16.))
                 } else if tab.markdown_mode != MarkdownMode::Source {

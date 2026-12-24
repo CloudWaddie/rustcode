@@ -162,7 +162,10 @@ fn decide(
         // Most single-stroke defaults are handled in the workbench and editor
         // to preserve focus-sensitive behavior (terminal, snippets and IME).
         if chord
-            || groups::COMMANDS.iter().any(|entry| entry.0 == r.id)
+            || groups::COMMANDS
+                .iter()
+                .chain(gallery::COMMANDS)
+                .any(|entry| entry.0 == r.id)
             || matches!(
                 r.id.as_str(),
                 "editor.action.addCursorsToLineEnds"
@@ -213,7 +216,10 @@ impl VSCodeClone {
         if let Some(t) = tab {
             context.insert(
                 "editorLangId".into(),
-                Value::String(Self::language_for(t).to_lowercase()),
+                Value::String(
+                    picker::language_id(&Self::language_for(t))
+                        .unwrap_or_else(|| "plaintext".to_owned()),
+                ),
             );
         }
         keybinding_when_matches(
@@ -254,13 +260,7 @@ impl VSCodeClone {
         self.bindings.reload();
         let mut extensions = vec![];
         for info in &self.extension_host.infos {
-            if !self.workspace_trusted
-                || !self
-                    .extension_installed
-                    .get(&info.id)
-                    .copied()
-                    .unwrap_or(true)
-            {
+            if !self.workspace_trusted {
                 continue;
             }
             for (key, id, when) in &info.keybindings {
@@ -356,10 +356,18 @@ impl VSCodeClone {
 }
 
 pub(in crate::app) fn palette_action(command: &str) -> Option<&'static str> {
-    if let Some(entry) = groups::COMMANDS.iter().find(|entry| entry.0 == command) {
+    if let Some(entry) = groups::COMMANDS
+        .iter()
+        .chain(gallery::COMMANDS)
+        .find(|entry| entry.0 == command)
+    {
         return Some(entry.2);
     }
     Some(match command {
+        "workbench.extensions.installExtension" => "ext-install",
+        "workbench.extensions.action.focusExtensionsView" | "workbench.view.extensions" => {
+            "extensions"
+        }
         "workbench.action.compareEditor.nextChange" => "diff-next",
         "workbench.action.compareEditor.previousChange" => "diff-prev",
         "editor.action.diffReview.next" => "diff-review",

@@ -136,7 +136,7 @@ impl VSCodeClone {
         if self.lsp_failed_languages.contains(language)
             || self.lsp_startup.contains_key(language)
             || (language == "rust"
-                && self.extension_installed.get("rust-lang.rust-analyzer") == Some(&false))
+                && !self.extension_enabled("rust-lang.rust-analyzer"))
         {
             return;
         }

@@ -17,6 +17,7 @@ pub(super) struct Cache(Rc<RefCell<Option<Cached>>>);
 
 #[derive(PartialEq)]
 struct Style {
+    grammars: u64,
     palette: Palette,
     font: FontId,
     height: f32,
@@ -52,13 +53,18 @@ impl Cache {
         self.0
             .borrow()
             .as_ref()
-            .filter(|item| item.extension == ext && item.snapshot.job.text == text)
+            .filter(|item| {
+                item.extension == ext
+                    && item.style.grammars == crate::textmate::revision()
+                    && item.snapshot.job.text == text
+            })
             .map(|item| item.snapshot.clone())
     }
 
     pub fn get(&self, text: &str, ext: &str, colorize: bool) -> Rc<Snapshot> {
         let mut entry = self.0.borrow_mut();
         let style = Style {
+            grammars: crate::textmate::revision(),
             palette: current_palette(),
             font: editor_mono(),
             height: editor_line_height(),
@@ -524,6 +530,7 @@ pub(super) fn preview_job(text: &str, extension: &str, size: f32, height: f32) -
         text,
         extension,
         &Style {
+            grammars: crate::textmate::revision(),
             palette,
             font: mono(size),
             height,
@@ -539,6 +546,7 @@ pub(super) fn highlight_job(text: &str, extension: &str) -> LayoutJob {
         text,
         extension,
         &Style {
+            grammars: crate::textmate::revision(),
             palette: current_palette(),
             font: editor_mono(),
             height: editor_line_height(),

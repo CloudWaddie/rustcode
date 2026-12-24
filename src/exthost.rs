@@ -238,7 +238,7 @@ const vscode = {
         if (!activeEditor) return undefined;
         const operations = [];
         const result = callback(activeEditor, createEditBuilder(operations), ...args);
-        if (operations.length) send({ type: 'editActive', id: nextEditId++, operations });
+        if (operations.length) send({ type: 'editActive', id: nextEditId++, file: activeEditor.document.fileName, operations });
         return result;
       });
     },
@@ -352,8 +352,9 @@ const vscode = {
       };
     },
     applyEdit(edit) {
-      send({ type: 'workspaceEdit', entries: edit && typeof edit.entries === 'function' ? edit.entries() : [] });
-      return Promise.resolve(true);
+      const id = nextEditId++;
+      send({ type: 'workspaceEdit', id, entries: edit && typeof edit.entries === 'function' ? edit.entries() : [] });
+      return new Promise((resolve) => pendingEdits.set(id, resolve));
     },
     createFileSystemWatcher(globPattern) {
       const createEm = new EventEmitter();
@@ -656,7 +657,7 @@ pendingLines.on('line', (line) => {
       edit(callback) {
         const id = nextEditId++;
         const operations = applyEditOperations(callback);
-        send({ type: 'editActive', id, operations });
+        send({ type: 'editActive', id, file, operations });
         return new Promise((resolve) => pendingEdits.set(id, resolve));
       }
     };
@@ -951,6 +952,8 @@ impl ExtensionHostManager {
         manager
     }
 
+    pub fn running(&self)->bool { !self.hosts.is_empty() }
+
     pub fn set_workspace(&mut self, workspace: PathBuf) {
         self.workspace = Some(workspace);
     }
@@ -1028,6 +1031,7 @@ impl ExtensionHostManager {
         if let Some(mut host) = self.hosts.remove(id) {
             let _ = writeln!(host.stdin, "{}", serde_json::json!({"type":"shutdown"}));
             let _ = host.child.kill();
+            let _ = host.child.wait();
         }
     }
 
@@ -1055,11 +1059,14 @@ impl ExtensionHostManager {
     }
 
     pub fn shutdown(&mut self) {
+        self.workspace=None;
         for host in self.hosts.values_mut() {
             let _ = writeln!(host.stdin, "{}", serde_json::json!({"type":"shutdown"}));
             let _ = host.child.kill();
+            let _ = host.child.wait();
         }
         self.hosts.clear();
+        (self.tx,self.rx)=channel();
     }
 }
 

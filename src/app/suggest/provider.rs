@@ -189,7 +189,7 @@ impl VSCodeClone {
                 .encode_utf16()
                 .count();
             if active && let Some(lsp) = self.lsp.as_mut() {
-                session.lsp_request = lsp.completion(path, line, column);
+                session.lsp_request = lsp.completion(path, line, session.position.1);
             }
             let providers: Vec<_> = self
                 .extension_completion_providers

@@ -19,7 +19,50 @@ struct Snapshot {
     format: Format,
 }
 
+// Weak members let closed documents release even a very large undo log.
+// A group stays linked only while every document is at the same change.
+type Group = Rc<[std::rc::Weak<RefCell<Log>>]>;
+pub(super) fn group_edits(histories: &[History]) {
+    let group: Group = histories
+        .iter()
+        .map(|history| Rc::downgrade(&history.0))
+        .collect();
+    for history in histories {
+        if let Some(change) = history.0.borrow_mut().past.back_mut() {
+            change.group = Some(group.clone());
+        }
+    }
+}
+impl History {
+    fn group(&self, redo: bool) -> Option<Group> {
+        let log = self.0.borrow();
+        if redo {
+            log.future.last()
+        } else {
+            log.past.back()
+        }?
+        .group
+        .clone()
+    }
+
+    fn linked(&self, redo: bool) -> Option<Group> {
+        let group = self.group(redo)?;
+        for member in group.iter() {
+            let history = History(member.upgrade()?);
+            if !Rc::ptr_eq(&group, &history.group(redo)?) {
+                return None;
+            }
+        }
+        Some(group)
+    }
+
+    fn same(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 struct Change {
+    group: Option<Group>,
     offset: usize,
     removed: String,
     inserted: String,
@@ -141,6 +184,7 @@ impl Change {
             suffix -= 1;
         }
         Self {
+            group: None,
             offset: prefix,
             removed: old.text[prefix..a.len() - suffix].to_string(),
             inserted: new[prefix..b.len() - suffix].to_string(),
@@ -392,7 +436,55 @@ impl VSCodeClone {
         }
     }
 
+    fn step_linked_documents(&mut self, redo: bool) {
+        let Some(tab) = self.tabs.get(self.active_tab).filter(|t| t.editable()) else {
+            return;
+        };
+        tab.finish_edit();
+        let Some(group) = tab.history.linked(redo) else {
+            return;
+        };
+        let mut peers = Vec::new();
+        for member in group.iter() {
+            let Some(history) = member.upgrade().map(History) else {
+                return;
+            };
+            if history.same(&tab.history) {
+                continue;
+            }
+            let Some(peer) = self
+                .tabs
+                .iter()
+                .chain(&self.right_tabs)
+                .find(|p| p.editable() && p.history.same(&history))
+            else {
+                return;
+            };
+            if !history.0.borrow().latest.as_ref().is_some_and(|last| {
+                last.text == peer.content && last.format == (peer.crlf, peer.encoding)
+            }) {
+                return;
+            }
+            peers.push(history);
+        }
+        for history in peers {
+            let mut views = self
+                .tabs
+                .iter_mut()
+                .chain(&mut self.right_tabs)
+                .filter(|p| p.editable() && p.history.same(&history));
+            if let Some(peer) = views.next()
+                && peer.undo_edit(redo)
+            {
+                for view in views {
+                    peer.update_copy(view);
+                }
+            }
+        }
+    }
+
     pub(super) fn step_history(&mut self, redo: bool) {
+        self.step_linked_documents(redo);
         if let Some(tab) = self.tabs.get_mut(self.active_tab).filter(|t| t.editable()) {
             if tab.undo_edit(redo) {
                 self.last_edit_at = Some(Instant::now());
@@ -411,6 +503,31 @@ impl VSCodeClone {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn workspace_undo_links_only_unmodified_participants() {
+        let mut one = EditorTab::untitled(1);
+        let mut two = EditorTab::untitled(2);
+        for tab in [&mut one, &mut two] {
+            tab.finish_edit();
+            tab.content.push_str("rename");
+            tab.finish_edit();
+        }
+        group_edits(&[one.history.clone(), two.history.clone()]);
+        assert!(one.history.linked(false).is_some());
+        two.content.push('!');
+        two.finish_edit();
+        assert!(one.history.linked(false).is_none());
+        assert!(two.undo_edit(false));
+        assert!(one.history.linked(false).is_some());
+        assert!(one.undo_edit(false));
+        assert!(two.undo_edit(false));
+        assert!(one.history.linked(true).is_some());
+        drop(two);
+        assert!(one.history.linked(true).is_none());
+        assert!(one.undo_edit(true));
+        assert_eq!(one.content, "rename");
+    }
+
     #[test]
     fn undo_and_redo_restore_all_ranges_during_grouped_edits() {
         let mut tab = EditorTab::untitled(1);

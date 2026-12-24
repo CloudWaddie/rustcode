@@ -2,6 +2,7 @@
 use super::*;
 
 pub(super) const COMMANDS: &[(&str, &str, &str)] = &[
+    ("Developer: Restart Language Server", "lsp-restart", ""),
     ("Diff Editor: Go to Next Change", "diff-next", "Alt+F5"),
     (
         "Diff Editor: Go to Previous Change",
@@ -727,6 +728,7 @@ impl VSCodeClone {
                 self.bottom_tab = 3;
                 self.clear_terminal();
             }
+            "lsp-restart" => self.restart_active_server(),
             "terminal-restart" => {
                 self.panel_visible = true;
                 self.bottom_tab = 3;

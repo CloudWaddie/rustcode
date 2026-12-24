@@ -195,13 +195,7 @@ impl VSCodeClone {
             } else {
                 self.stop_debugging();
                 self.extension_host.shutdown();
-                self.lsp = None;
-                self.lsp_startup = None;
-                self.lsp_language = None;
-                self.lsp_startup_language = None;
-                self.lsp_suspended.clear();
-                self.lsp_versions.clear();
-                self.clear_lsp_session_state();
+                self.stop_language_servers();
                 self.stop_terminals();
                 if self.bottom_tab == 3 {
                     self.panel_visible = false;

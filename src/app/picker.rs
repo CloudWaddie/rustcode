@@ -77,7 +77,7 @@ impl Address {
             .count();
         (line, col)
     }
-    fn from_lsp(line: usize, col: usize) -> Self {
+    pub(super) fn from_lsp(line: usize, col: usize) -> Self {
         Self {
             line: line as i64 + 1,
             column: col as i64 + 1,
@@ -391,6 +391,9 @@ impl VSCodeClone {
             let (line, col) = at.resolve(&tab.content);
             tab.cursor_line = line;
             tab.cursor_col = col;
+            // A queued selection from a background edit must not override
+            // an explicit navigation, even when copying a view to a split.
+            tab.selection_request = None;
             tab.multi.clear();
             tab.restore_position = true;
             if !tab.folded_lines.is_empty() {

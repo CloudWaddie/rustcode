@@ -94,16 +94,6 @@ impl VSCodeClone {
         self.visible_menu_count = visible;
     }
 
-    pub(super) fn show_picker(&mut self, prefix: &str) {
-        self.open_menu = None;
-        self.layout_picker = None;
-        self.command_query = prefix.to_string();
-        self.command_selected = 0;
-        self.command_palette = true;
-        self.theme_picker = false;
-        self.palette_open_time = None;
-    }
-
     pub(super) fn draw_titlebar(&mut self, ui: &mut Ui, rect: Rect) {
         let p = ui.painter().clone();
         let focused = ui.input(|i| i.viewport().focused.unwrap_or(true));

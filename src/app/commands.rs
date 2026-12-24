@@ -1,0 +1,855 @@
+//! Command Palette registry. Keep each displayed command tied to an executable action.
+use super::*;
+
+pub(super) const COMMANDS: &[(&str, &str, &str)] = &[
+    ("Accounts: Manage Accounts", "accounts", ""),
+    ("Add Cursor Above", "add-cursor-above", "Shift+Alt+↑"),
+    ("Add Cursor Below", "add-cursor-below", "Shift+Alt+↓"),
+    ("Add Cursors to Bottom", "add-cursors-bottom", ""),
+    (
+        "Add Cursors to Line Ends",
+        "add-cursors-line-ends",
+        "Shift+Alt+I",
+    ),
+    ("Add Cursors to Top", "add-cursors-top", ""),
+    ("Add Function Breakpoint", "add-function-breakpoint", ""),
+    ("Add Line Comment", "toggle-comment", "Ctrl+K Ctrl+C"),
+    ("Bookmarks: Clear All", "bookmark-clear", ""),
+    ("Bookmarks: Jump to Next", "bookmark-next", ""),
+    ("Bookmarks: Toggle", "bookmark-toggle", ""),
+    ("Change Language Mode", "language-mode", "Ctrl+K M"),
+    ("Chat: Open Chat", "focus-chat", "Ctrl+Alt+I"),
+    (
+        "Cloud Changes: Resume Latest Changes",
+        "cloud-changes-resume",
+        "",
+    ),
+    (
+        "Cloud Changes: Store Working Changes",
+        "cloud-changes-store",
+        "",
+    ),
+    (
+        "Codespaces: Connect to GitHub Codespace",
+        "remote-window",
+        "",
+    ),
+    ("Comments: Add Comment on Current Line", "comment-add", ""),
+    ("Convert Indentation to Spaces", "indentation-spaces", ""),
+    ("Convert Indentation to Tabs", "indentation-tabs", ""),
+    (
+        "Copilot: Configure AI Model / Sign In",
+        "copilot-config",
+        "",
+    ),
+    ("Copy GitHub Permalink", "copy-github-permalink", ""),
+    ("Copy Line Down", "copy-line-down", "Shift+Alt+↓"),
+    ("Copy Line Up", "copy-line-up", "Shift+Alt+↑"),
+    ("Delete Line", "delete-line", "Ctrl+Shift+K"),
+    ("Dev Containers: Reopen in Container", "remote-window", ""),
+    ("Developer: Open Process Explorer", "process-explorer", ""),
+    ("Developer: Reload Window", "reload", "Ctrl+Shift+R"),
+    ("Developer: Show Logs...", "show-logs", ""),
+    (
+        "Developer: Show Running Extensions",
+        "running-extensions",
+        "",
+    ),
+    ("Developer: Startup Performance", "startup-performance", ""),
+    ("Developer: Toggle Screencast Mode", "screencast-mode", ""),
+    ("Edit: Trim Trailing Whitespace", "trim-whitespace", ""),
+    ("Editor Inline Chat: Start (Ctrl+I)", "inline-chat", ""),
+    ("File: Close Editor", "close", "Ctrl+W"),
+    ("File: Copy Path of Active File", "copy-path", "Ctrl+Alt+C"),
+    (
+        "File: Copy Relative Path of Active File",
+        "relative-path",
+        "Ctrl+Shift+Alt+C",
+    ),
+    ("File: New File...", "new-file", ""),
+    ("File: New Text File", "new", "Ctrl+N"),
+    ("File: Open File...", "open-file", "Ctrl+O"),
+    ("File: Open Folder...", "open-folder", ""),
+    ("File: Open Recent...", "recent", "Ctrl+R"),
+    ("File: Reopen Closed Editor", "reopen-closed", ""),
+    ("File: Reveal Active File in Explorer View", "reveal", ""),
+    ("File: Revert File", "revert", ""),
+    ("File: Save", "save", "Ctrl+S"),
+    ("File: Save All", "save-all", "Ctrl+K S"),
+    ("File: Save As...", "save-as", "Ctrl+Shift+S"),
+    ("Find", "find", "Ctrl+F"),
+    ("Fold All", "fold-all", ""),
+    ("Format Document", "format-document", "Ctrl+Shift+I"),
+    ("Git: Abort Rebase", "git-rebase-abort", ""),
+    ("Git: Checkout to...", "git-checkout", ""),
+    (
+        "Git: Cherry-Pick Previous Commit (HEAD~1)",
+        "git-cherry-pick",
+        "",
+    ),
+    ("Git: Continue Rebase", "git-rebase-continue", ""),
+    ("Git: Open Changes", "git-open-changes", ""),
+    ("Git: Pop Stash", "git-pop-stash", ""),
+    (
+        "Git: Rebase Current Branch onto main",
+        "git-rebase-main",
+        "",
+    ),
+    (
+        "Git: Show Commit Graph (git log --graph)",
+        "git-log-graph",
+        "",
+    ),
+    ("Git: Stage All Changes", "git-stage-all", ""),
+    ("Git: Stash", "git-stash", ""),
+    ("Git: Unstage All Changes", "git-unstage-all", ""),
+    (
+        "Git: Update Submodules (--init --recursive)",
+        "git-submodule-update",
+        "",
+    ),
+    (
+        "Git: View All Changes (Multi-Diff Editor)",
+        "multi-diff-editor",
+        "",
+    ),
+    ("Go to Definition", "go-definition", "F12"),
+    ("Go to File...", "quick-open", "Ctrl+P"),
+    ("Go to Implementation", "go-implementation", "Ctrl+F12"),
+    ("Go to Line/Column...", "go-line", "Ctrl+G"),
+    ("Go to Symbol in Editor...", "go-symbol", "Ctrl+Shift+O"),
+    (
+        "Go to Symbol in Workspace...",
+        "go-workspace-symbol",
+        "Ctrl+T",
+    ),
+    ("Go to Type Definition", "go-type-definition", ""),
+    ("Help: About", "about", ""),
+    ("Help: Report Issue...", "report-issue", ""),
+    ("Help: Welcome", "welcome", ""),
+    (
+        "Interactive Window: Create Interactive Window",
+        "interactive-window",
+        "",
+    ),
+    ("Local History: Find Entry to Restore", "local-history", ""),
+    (
+        "Local History: Restore Latest Snapshot",
+        "local-history-restore",
+        "",
+    ),
+    ("Markdown: Open Preview", "markdown-preview", "Ctrl+Shift+V"),
+    ("Markdown: Open Preview to the Side", "md-side", "Ctrl+K V"),
+    ("MCP: List Servers", "mcp-list", ""),
+    (
+        "MCP: Open Workspace Configuration (.vscode/mcp.json)",
+        "mcp-open-config",
+        "",
+    ),
+    ("Merge Editor: Open 3-Way Merge Editor", "merge-editor", ""),
+    ("Move Line Down", "move-line-down", "Alt+↓"),
+    ("Move Line Up", "move-line-up", "Alt+↑"),
+    ("Peek Definition", "peek-definition", "Alt+F12"),
+    ("Preferences: Color Theme", "select-theme", "Ctrl+K Ctrl+T"),
+    (
+        "Preferences: Open Default Keyboard Shortcuts (JSON)",
+        "default-keybindings-json",
+        "",
+    ),
+    (
+        "Preferences: Open Keyboard Shortcuts",
+        "keybindings",
+        "Ctrl+K Ctrl+S",
+    ),
+    (
+        "Preferences: Open Keyboard Shortcuts (JSON)",
+        "keybindings-json",
+        "",
+    ),
+    ("Preferences: Open Settings", "settings", "Ctrl+,"),
+    (
+        "Preferences: Open User Settings (JSON)",
+        "settings-json",
+        "",
+    ),
+    (
+        "Preferences: Open Workspace Settings (JSON)",
+        "workspace-json",
+        "",
+    ),
+    ("Profiles: Switch Profile...", "profiles", ""),
+    (
+        "References: Find All References",
+        "find-references",
+        "Shift+Alt+F12",
+    ),
+    ("References: Show Call Hierarchy", "call-hierarchy", ""),
+    ("References: Show Type Hierarchy", "type-hierarchy", ""),
+    ("Remote-SSH: Connect to Host...", "remote-window", ""),
+    ("Rename Symbol", "rename-symbol", "F2"),
+    ("Reopen Editor With...", "reopen-with", ""),
+    ("Replace", "replace", "Ctrl+H"),
+    (
+        "Run: Run Without Debugging",
+        "run-without-debugging",
+        "Ctrl+F5",
+    ),
+    ("Run: Start Debugging", "start-debugging", "F5"),
+    ("Search Editor: Open New Search Editor", "search-editor", ""),
+    ("Search: Find in Files", "search", "Ctrl+Shift+F"),
+    ("Search: Replace in Files", "replace-files", "Ctrl+Shift+H"),
+    ("Selection: Select Line", "select-line", ""),
+    ("Settings Sync: Pull from Cloud", "sync-pull", ""),
+    ("Settings Sync: Sync Now", "sync-push", ""),
+    ("Snippets: Configure User Snippets", "user-snippets", ""),
+    ("Tasks: Run Build Task", "build-task", "Ctrl+Shift+B"),
+    ("Tasks: Run First Configured Task", "tasks-build", ""),
+    ("Tasks: Run Task...", "run-task", ""),
+    ("Tasks: Run Test Task", "test-task", ""),
+    ("Terminal: Clear", "terminal-clear", ""),
+    ("Terminal: Create New Terminal", "terminal", ""),
+    ("Terminal: Focus Next Terminal", "terminal-next", ""),
+    ("Terminal: Focus Previous Terminal", "terminal-previous", ""),
+    (
+        "Terminal: Kill the Active Terminal Instance",
+        "terminal-kill",
+        "",
+    ),
+    (
+        "Terminal: Open New External Terminal",
+        "external-terminal",
+        "",
+    ),
+    ("Terminal: Restart", "terminal-restart", ""),
+    ("Terminal: Select Default Profile", "terminal-profile", ""),
+    ("Terminal: Split Terminal", "terminal-split", ""),
+    ("Testing: Focus on Test Explorer View", "testing-view", ""),
+    ("Testing: Run All Tests", "testing-run-all", ""),
+    ("Toggle Line Comment", "toggle-comment", "Ctrl+/"),
+    ("Unfold All", "unfold-all", ""),
+    ("View: Close All Editors", "close-all", ""),
+    ("View: Close Editors to the Right", "close-right", ""),
+    ("View: Close Other Editors", "close-others", ""),
+    ("View: Close Saved Editors", "close-saved", "Ctrl+K U"),
+    ("View: Customize Layout...", "customize-layout", ""),
+    ("View: Focus Explorer", "explorer", "Ctrl+Shift+E"),
+    ("View: Focus Extensions", "extensions", "Ctrl+Shift+X"),
+    ("View: Focus Run and Debug", "run", "Ctrl+Shift+D"),
+    ("View: Focus Search", "search", "Ctrl+Shift+F"),
+    (
+        "View: Focus Source Control",
+        "source-control",
+        "Ctrl+Shift+G",
+    ),
+    ("View: Join All Editor Groups", "join-groups", ""),
+    ("View: Keep Editor", "keep-open", "Ctrl+K Enter"),
+    ("View: Navigate Back", "navigate-back", "Alt+←"),
+    ("View: Navigate Forward", "navigate-forward", "Alt+→"),
+    ("View: Open Active File in Hex Editor", "hex-editor", ""),
+    ("View: Open View...", "view-picker", ""),
+    ("View: Pin Editor", "pin", "Ctrl+K Shift+Enter"),
+    ("View: Reset View Locations", "reset-layout", ""),
+    ("View: Reset Zoom", "zoom-reset", ""),
+    ("View: Split Editor", "split-editor", "Ctrl+\\"),
+    ("View: Split Editor Down", "split-editor-down", ""),
+    ("View: Split Editor Right", "split-editor-right", ""),
+    ("View: Toggle Activity Bar Visibility", "activity-bar", ""),
+    ("View: Toggle Breadcrumbs", "breadcrumbs", ""),
+    ("View: Toggle Centered Layout", "toggle-centered", ""),
+    ("View: Toggle Chat", "chat", ""),
+    (
+        "View: Toggle Editor Group Layout",
+        "toggle-editor-layout",
+        "",
+    ),
+    ("View: Toggle Full Screen", "fullscreen", "F11"),
+    (
+        "View: Toggle Locked Scrolling Across Editors",
+        "toggle-scroll-lock",
+        "",
+    ),
+    ("View: Toggle Minimap", "minimap", ""),
+    ("View: Toggle Panel", "panel", "Ctrl+J"),
+    ("View: Toggle Primary Side Bar", "sidebar", "Ctrl+B"),
+    ("View: Toggle Render Whitespace", "whitespace", ""),
+    (
+        "View: Toggle Secondary Side Bar Visibility",
+        "chat",
+        "Ctrl+Alt+B",
+    ),
+    ("View: Toggle Status Bar Visibility", "toggle-statusbar", ""),
+    ("View: Toggle Terminal", "terminal-toggle", "Ctrl+`"),
+    ("View: Toggle Word Wrap", "word-wrap", "Alt+Z"),
+    ("View: Toggle Zen Mode", "toggle-zen", "Ctrl+K Z"),
+    ("View: Zoom In", "zoom-in", "Ctrl+="),
+    ("View: Zoom Out", "zoom-out", "Ctrl+-"),
+    ("Welcome: Open Walkthrough...", "open-walkthrough", ""),
+    (
+        "Workspaces: Add Folder to Workspace...",
+        "add-workspace-folder",
+        "",
+    ),
+    ("Workspaces: Manage Workspace Trust", "trust", ""),
+    (
+        "Workspaces: Open Workspace from File...",
+        "open-workspace",
+        "",
+    ),
+    ("Workspaces: Save Workspace As...", "save-workspace", ""),
+];
+
+impl VSCodeClone {
+    pub(super) fn run_command(&mut self, ui: &mut Ui, action: &str) {
+        if let Some(command) = action.strip_prefix("extension-command:") {
+            if !self.workspace_trusted {
+                self.trust_dialog_open = true;
+                return;
+            }
+            if !self.extension_host.execute_command(command) {
+                self.notify(format!("Extension command unavailable: {command}"));
+            }
+            return;
+        }
+        if !self.workspace_trusted
+            && (action.starts_with("git-")
+                || matches!(
+                    action,
+                    "tasks-build"
+                        | "build-task"
+                        | "testing-run-all"
+                        | "run-without-debugging"
+                        | "start-debugging"
+                        | "mcp-list"
+                ))
+        {
+            self.trust_dialog_open = true;
+            return;
+        }
+        match action {
+            "accounts" => {
+                self.accounts_menu_open = true;
+                self.mark_popup_open(ui.ctx());
+            }
+            "new-file" => self.show_new_file(),
+            "go-line" => self.show_picker(":"),
+            "go-symbol" => self.show_picker("@"),
+            "go-workspace-symbol" => self.show_picker("#"),
+            "recent" => self.show_recent(),
+            "workspace-json" => self.open_settings_json(true),
+            "join-groups" => self.editor_split = false,
+            "terminal-toggle" => self.toggle_terminal_panel(),
+            "breadcrumbs" => {
+                let key = "breadcrumbs.enabled";
+                self.custom_settings
+                    .insert(key.into(), !self.custom_setting(key, true));
+                self.save_user_settings();
+            }
+            "activity-bar" => {
+                self.apply_layout_action(customize::LayoutAction::ActivityBar, ui.ctx())
+            }
+            "reset-layout" => self.reset_layout(),
+            "view-picker" => self.show_picker(">View: "),
+            "reopen-with" => self.reopen_menu(ui.ctx(), ui.max_rect()),
+            "pin" => self.pin_tab(self.active_tab),
+            "keep-open" => {
+                if let Some(t) = self.tabs.get_mut(self.active_tab) {
+                    t.preview = false;
+                }
+            }
+            "close-saved" => {
+                self.close_queue = self
+                    .tabs
+                    .iter()
+                    .chain(&self.right_tabs)
+                    .filter(|t| !t.pinned && !t.dirty())
+                    .map(|t| t.view_id)
+                    .collect();
+                self.continue_closing();
+            }
+            "navigate-back" => self.navigate_history(-1),
+            "navigate-forward" => self.navigate_history(1),
+            "whitespace" => {
+                self.render_whitespace = !self.render_whitespace;
+                self.save_user_settings();
+            }
+            "replace-files" => {
+                self.activity = Activity::Search;
+                self.sidebar_visible = true;
+                self.search_replace_open = true;
+                self.search_focus = true;
+            }
+            "replace" => {
+                self.find_visible = true;
+                self.find_replace_open = true;
+                self.find_needs_focus = true;
+            }
+            "md-side" => self.toggle_markdown_preview(true),
+            "focus-chat" => self.focus_chat(),
+            "trust" => self.trust_dialog_open = true,
+            "reload" => {
+                self.load_user_settings();
+                self.watch_workspace_files();
+                self.refresh_files();
+            }
+            "copy-path" | "relative-path" | "reveal" => {
+                if let Some(path) = self.tabs.get(self.active_tab).and_then(|t| t.path.clone()) {
+                    if action == "reveal" {
+                        self.reveal_in_explorer(&path);
+                        self.focus_explorer(ui.ctx());
+                    } else {
+                        let to_copy = if action == "relative-path" {
+                            path.strip_prefix(&self.workspace).unwrap_or(&path)
+                        } else {
+                            &path
+                        };
+                        ui.ctx().copy_text(to_copy.display().to_string());
+                    }
+                }
+            }
+            "save" => self.save_active(),
+            "save-all" => self.save_all(),
+            "save-as" => self.open_save_as_picker(),
+            "toggle-comment" => self.toggle_active_line_comment(),
+            "delete-line" => self.delete_active_line(),
+            "copy-line-down" => self.copy_active_line(1),
+            "copy-line-up" => self.copy_active_line(-1),
+            "move-line-down" => self.move_active_line(1),
+            "move-line-up" => self.move_active_line(-1),
+            "split-editor" => self.split_active_editor(),
+            "new" => self.new_untitled(),
+            "open-file" => self.open_file_picker(),
+            "open-folder" => self.open_folder_picker(),
+            "customize-layout" => self.toggle_layout_picker(ui.ctx()),
+            "sidebar" => self.sidebar_visible = !self.sidebar_visible,
+            "panel" => self.panel_visible = !self.panel_visible,
+            "chat" => self.chat_visible = !self.chat_visible,
+            "close" => {
+                let ix = self.active_tab;
+                self.close_tab(ix);
+            }
+            "close-all" => self.close_all_editors(),
+            "close-others" => self.close_other_tabs(),
+            "close-right" => self.close_tabs_to_right(),
+            "terminal" => {
+                self.panel_visible = true;
+                self.bottom_tab = 3;
+                self.create_terminal();
+            }
+            "terminal-next" => {
+                self.panel_visible = true;
+                self.bottom_tab = 3;
+                let count = self.terminal_sessions.len().max(self.active_terminal + 1);
+                if count > 1 {
+                    self.switch_terminal((self.active_terminal + 1) % count);
+                }
+            }
+            "terminal-previous" => {
+                self.panel_visible = true;
+                self.bottom_tab = 3;
+                let count = self.terminal_sessions.len().max(self.active_terminal + 1);
+                if count > 1 {
+                    self.switch_terminal((self.active_terminal + count - 1) % count);
+                }
+            }
+            "terminal-kill" => {
+                self.kill_active_terminal();
+            }
+            "git-checkout" => self.open_git_branch_picker(),
+            "merge-editor" => {
+                self.merge_editor_open = true;
+            }
+            "sync-push" => self.run_settings_sync_push(),
+            "sync-pull" => self.run_settings_sync_pull(),
+            "profiles" => {
+                self.load_profiles_list();
+                self.profile_picker_open = true;
+                self.profile_new_name.clear();
+            }
+            "remote-window" => {
+                self.load_ssh_hosts();
+                self.remote_menu_open = true;
+            }
+            "inline-chat" => {
+                self.inline_chat_open = true;
+                self.inline_chat_input.clear();
+            }
+            "copilot-config" => {
+                self.chat_visible = true;
+                self.copilot_settings_open = true;
+            }
+            "testing-view" => {
+                self.activity = Activity::Testing;
+                self.sidebar_visible = true;
+                self.discover_workspace_tests();
+            }
+            "testing-run-all" => {
+                self.activity = Activity::Testing;
+                self.sidebar_visible = true;
+                self.run_discovered_tests(None);
+            }
+            "tasks-build" => self.run_vscode_tasks_json(),
+            "call-hierarchy" => self.open_hierarchy("call"),
+            "type-hierarchy" => self.open_hierarchy("type"),
+            "user-snippets" => self.open_user_snippets_file(),
+            "terminal-profile" => {
+                self.terminal_profile_menu = true;
+            }
+            "screencast-mode" => {
+                self.screencast_mode = !self.screencast_mode;
+                self.notify(if self.screencast_mode {
+                    "Screencast Mode enabled"
+                } else {
+                    "Screencast Mode disabled"
+                });
+            }
+            "running-extensions" => {
+                let mut out = String::from("# Running Extensions\n\n");
+                if self.extension_host.infos.is_empty() {
+                    out.push_str("No extensions currently installed.\nInstall extensions from the Extensions sidebar (Ctrl+Shift+X).\n");
+                } else {
+                    for info in &self.extension_host.infos {
+                        out.push_str(&format!(
+                            "- **{}** ({} commands, {} views) — Node Extension Host\n",
+                            info.id,
+                            info.commands.len(),
+                            info.tree_views.len()
+                        ));
+                    }
+                }
+                let mut tab = EditorTab::untitled(self.tabs.len() + 1);
+                tab.title = "Running Extensions".into();
+                tab.content = out;
+                self.tabs.push(tab);
+                self.active_tab = self.tabs.len() - 1;
+            }
+            "hex-editor" => {
+                if let Some(path) = self.tabs.get(self.active_tab).and_then(|t| t.path.clone()) {
+                    if let Ok(bytes) = fs::read(&path) {
+                        let mut dump = String::new();
+                        for (i, chunk) in bytes.chunks(16).take(512).enumerate() {
+                            let hex: Vec<String> =
+                                chunk.iter().map(|b| format!("{b:02x}")).collect();
+                            let ascii: String = chunk
+                                .iter()
+                                .map(|&b| {
+                                    if b.is_ascii_graphic() || b == b' ' {
+                                        b as char
+                                    } else {
+                                        '.'
+                                    }
+                                })
+                                .collect();
+                            dump.push_str(&format!(
+                                "{:08x}: {:<47}  |{}|\n",
+                                i * 16,
+                                hex.join(" "),
+                                ascii
+                            ));
+                        }
+                        let mut tab = EditorTab::untitled(self.tabs.len() + 1);
+                        tab.title = format!(
+                            "{} (Hex)",
+                            path.file_name().and_then(|n| n.to_str()).unwrap_or("file")
+                        );
+                        tab.content = dump;
+                        self.tabs.push(tab);
+                        self.active_tab = self.tabs.len() - 1;
+                    }
+                } else {
+                    self.notify("Open a file first to inspect in Hex Editor");
+                }
+            }
+            "add-workspace-folder" => self.add_folder_to_workspace(),
+            "save-workspace" => self.save_workspace_as(),
+            "open-workspace" => self.open_workspace_file(),
+            "search-editor" => self.open_search_editor(),
+            "process-explorer" => self.open_process_explorer(),
+            "startup-performance" => self.open_startup_performance(),
+            "local-history" => self.open_local_history_for_active(),
+            "local-history-restore" => self.restore_latest_local_history_for_active(),
+            "mcp-list" => self.open_mcp_servers_view(),
+            "mcp-open-config" => self.open_mcp_workspace_config(),
+            "multi-diff-editor" => self.open_multi_diff_editor(),
+            "report-issue" => self.open_issue_reporter(),
+            "external-terminal" => self.open_external_terminal(),
+            "default-keybindings-json" => self.open_default_keybindings_json(),
+            "copy-github-permalink" => self.copy_github_permalink(),
+            "cloud-changes-store" => self.store_cloud_changes(),
+            "cloud-changes-resume" => self.resume_cloud_changes(),
+            "interactive-window" => self.open_interactive_window(),
+            "open-walkthrough" => self.open_walkthrough_tab(),
+            "toggle-scroll-lock" => {
+                self.scroll_locked = !self.scroll_locked;
+                self.notify(if self.scroll_locked {
+                    "Locked Scrolling Across Editors: Enabled"
+                } else {
+                    "Locked Scrolling Across Editors: Disabled"
+                });
+            }
+            "split-editor-down" => {
+                self.split_active_editor();
+                self.editor_split_horizontal = true;
+                self.notify("Split Editor Down");
+            }
+            "split-editor-right" => {
+                self.split_active_editor();
+                self.editor_split_horizontal = false;
+                self.notify("Split Editor Right");
+            }
+            "toggle-editor-layout" => {
+                if !self.editor_split {
+                    self.split_active_editor();
+                }
+                self.editor_split_horizontal = !self.editor_split_horizontal;
+                self.notify(if self.editor_split_horizontal {
+                    "Editor Group Layout: Horizontal (Top/Bottom)"
+                } else {
+                    "Editor Group Layout: Vertical (Side-by-Side)"
+                });
+            }
+            "git-rebase-main" => {
+                let out = crate::quiet_command("git")
+                    .args(["rebase", "main"])
+                    .current_dir(&self.workspace)
+                    .output();
+                let ok = out.as_ref().is_ok_and(|o| o.status.success());
+                self.notify(if ok {
+                    "Rebased current branch onto main"
+                } else {
+                    "Git rebase onto main had conflicts or failed — check Source Control"
+                });
+            }
+            "git-rebase-abort" => {
+                let _ = crate::quiet_command("git")
+                    .args(["rebase", "--abort"])
+                    .current_dir(&self.workspace)
+                    .output();
+                self.notify("Git rebase aborted");
+            }
+            "git-rebase-continue" => {
+                let _ = crate::quiet_command("git")
+                    .args(["rebase", "--continue"])
+                    .current_dir(&self.workspace)
+                    .output();
+                self.notify("Git rebase continued");
+            }
+            "git-cherry-pick" => {
+                let out = crate::quiet_command("git")
+                    .args(["cherry-pick", "HEAD~1"])
+                    .current_dir(&self.workspace)
+                    .output();
+                let ok = out.as_ref().is_ok_and(|o| o.status.success());
+                self.notify(if ok {
+                    "Cherry-picked HEAD~1"
+                } else {
+                    "Git cherry-pick failed or conflicted"
+                });
+            }
+            "git-submodule-update" => {
+                let _ = crate::quiet_command("git")
+                    .args(["submodule", "update", "--init", "--recursive"])
+                    .current_dir(&self.workspace)
+                    .output();
+                self.notify("Updated Git submodules (--init --recursive)");
+            }
+            "git-log-graph" => {
+                let txt = crate::quiet_command("git")
+                    .args(["log", "--graph", "--oneline", "--decorate", "-n", "60"])
+                    .current_dir(&self.workspace)
+                    .output()
+                    .ok()
+                    .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+                    .unwrap_or_else(|| "No Git history found.".into());
+                let mut tab = EditorTab::untitled(self.tabs.len() + 1);
+                tab.title = "Git Commit Graph".into();
+                tab.content = txt;
+                self.tabs.push(tab);
+                self.active_tab = self.tabs.len() - 1;
+            }
+            "show-logs" => {
+                self.panel_visible = true;
+                self.bottom_tab = 1;
+                self.notify("Opened Output / Developer Logs panel");
+            }
+            "bookmark-toggle" => self.toggle_bookmark_at_cursor(),
+            "bookmark-next" => self.jump_next_bookmark(),
+            "bookmark-clear" => {
+                self.bookmarks.clear();
+                self.notify("Cleared all bookmarks");
+            }
+            "comment-add" => {
+                if let Some(tab) = self.tabs.get(self.active_tab) {
+                    if let Some(path) = tab.path.clone() {
+                        self.comment_editor_open = Some((path, tab.cursor_line));
+                        self.comment_draft.clear();
+                    } else {
+                        self.notify("Save or open a file to add review comments");
+                    }
+                }
+            }
+            "terminal-clear" => {
+                self.panel_visible = true;
+                self.bottom_tab = 3;
+                if let Ok(mut parser) = self.terminal_parser.lock() {
+                    parser.process(b"\x1b[2J\x1b[H");
+                }
+                self.terminal_write_bytes(b"\x0c");
+            }
+            "terminal-restart" => {
+                self.panel_visible = true;
+                self.bottom_tab = 3;
+                self.restart_terminal();
+            }
+            "terminal-split" => {
+                self.panel_visible = true;
+                self.bottom_tab = 3;
+                self.terminal_split = !self.terminal_split;
+            }
+            "toggle-statusbar" => {
+                let enabled = !self.custom_setting("workbench.statusBar.visible", true);
+                self.custom_settings
+                    .insert("workbench.statusBar.visible".into(), enabled);
+                self.save_user_settings();
+            }
+            "zoom-in" => {
+                self.zoom_level = (self.zoom_level + 1).min(8);
+                self.save_user_settings();
+            }
+            "zoom-out" => {
+                self.zoom_level = (self.zoom_level - 1).max(-5);
+                self.save_user_settings();
+            }
+            "zoom-reset" => {
+                self.zoom_level = 0;
+                self.save_user_settings();
+            }
+            "fullscreen" => ui.ctx().send_viewport_cmd(ViewportCommand::Fullscreen(
+                !ui.input(|i| i.viewport().fullscreen.unwrap_or(false)),
+            )),
+            "about" => self.about_open = true,
+            "explorer" => self.focus_explorer(ui.ctx()),
+            "search" => {
+                self.activity = Activity::Search;
+                self.sidebar_visible = true;
+                self.search_focus = true;
+            }
+            "source-control" => {
+                self.activity = Activity::SourceControl;
+                self.sidebar_visible = true;
+            }
+            "run" => {
+                self.activity = Activity::Run;
+                self.sidebar_visible = true;
+            }
+            "start-debugging" => self.start_debugging(),
+            "run-without-debugging" => self.run_without_debugging(),
+            "run-task" => {
+                self.task_picker_open = true;
+                self.task_picker_selected = 0;
+            }
+            "build-task" => self.run_build_task(),
+            "test-task" => self.run_test_task(),
+            "extensions" => {
+                self.activity = Activity::Extensions;
+                self.sidebar_visible = true;
+            }
+            "settings" => self.open_settings(),
+            "settings-json" => self.open_user_settings_json(),
+            "keybindings" => self.open_keybindings(),
+            "keybindings-json" => self.open_user_keybindings_json(),
+            "language-mode" => self.language_menu_open = true,
+            "format-document" => self.format_active_document(),
+            "trim-whitespace" => self.trim_trailing_whitespace(),
+            "indentation-spaces" => self.convert_indentation(true),
+            "indentation-tabs" => self.convert_indentation(false),
+            "reopen-closed" => {
+                if let Some(path) = self.closed_files.pop().filter(|path| path.is_file()) {
+                    self.open_file(path);
+                }
+            }
+            "word-wrap" => {
+                self.word_wrap = !self.word_wrap;
+                self.save_user_settings();
+            }
+            "minimap" => {
+                self.minimap_enabled = !self.minimap_enabled;
+                self.save_user_settings();
+            }
+            "select-line" => self.select_line_pending = true,
+            "add-cursor-above" => self.add_cursor_direction(-1),
+            "add-cursor-below" => self.add_cursor_direction(1),
+            "add-cursors-bottom" => self.add_cursors_to_top_bottom(true),
+            "add-cursors-top" => self.add_cursors_to_top_bottom(false),
+            "add-cursors-line-ends" => self.add_cursors_to_line_ends(),
+            "add-function-breakpoint" => {
+                self.activity = Activity::Run;
+                self.sidebar_visible = true;
+                self.function_breakpoint_input_open = true;
+            }
+            "fold-all" => self.fold_all_regions(),
+            "unfold-all" => self.unfold_all_regions(),
+            "toggle-zen" => self.toggle_zen_mode(),
+            "toggle-centered" => self.toggle_centered_layout(),
+            "go-definition" => self.go_to_definition(),
+            "go-implementation" => self.go_to_implementation(),
+            "go-type-definition" => self.go_to_type_definition(),
+            "peek-definition" => self.peek_definition_at_cursor(),
+            "find-references" => self.find_references(),
+            "rename-symbol" => self.open_symbol_rename(),
+            "git-open-changes" => {
+                if let Some(path) = self
+                    .tabs
+                    .get(self.active_tab)
+                    .and_then(|tab| tab.path.clone())
+                {
+                    self.open_working_tree_diff(path);
+                }
+            }
+            "git-stage-all" => {
+                let _ = crate::quiet_command("git")
+                    .args(["add", "-A"])
+                    .current_dir(&self.workspace)
+                    .output();
+                self.git_status_dirty = true;
+            }
+            "git-unstage-all" => {
+                let _ = crate::quiet_command("git")
+                    .arg("reset")
+                    .current_dir(&self.workspace)
+                    .output();
+                self.git_status_dirty = true;
+            }
+            "git-stash" => {
+                let _ = crate::quiet_command("git")
+                    .args(["stash", "push", "-u"])
+                    .current_dir(&self.workspace)
+                    .output();
+                self.git_status_dirty = true;
+                self.notify("Stashed changes");
+            }
+            "git-pop-stash" => {
+                let _ = crate::quiet_command("git")
+                    .args(["stash", "pop"])
+                    .current_dir(&self.workspace)
+                    .output();
+                self.git_status_dirty = true;
+                self.notify("Popped stash");
+            }
+            "markdown-preview" => self.toggle_markdown_preview(false),
+            "find" => {
+                self.find_visible = true;
+                self.find_needs_focus = true;
+            }
+            "welcome" => self.show_welcome(),
+            "select-theme" => self.show_themes(),
+            "quick-open" => self.show_picker(""),
+            "revert" => {
+                if let Some(tab) = self.tabs.get_mut(self.active_tab).filter(|t| t.editable()) {
+                    tab.content = tab.saved.clone();
+                    (tab.crlf, tab.encoding) = tab.disk_format;
+                }
+            }
+            _ => self.notify(format!("Command unavailable: {action}")),
+        }
+    }
+}

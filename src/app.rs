@@ -9,6 +9,8 @@ mod file_ops;
 mod editor_layout;
 mod tabs;
 mod editor_menus;
+mod commands;
+mod picker;
 mod customize;
 mod titlebar;
 mod session;
@@ -2002,7 +2004,7 @@ pub struct VSCodeClone {
     close_queue: Vec<u64>,
     editor_context_menu: Option<Pos2>,
     hover_stable_since: Option<((usize, usize), std::time::Instant)>,
-    palette_open_time: Option<std::time::Instant>,
+    picker: picker::Picker,
     confirm_replace_all: bool,
     confirm_discard: Option<PathBuf>,
     confirm_git_sync: bool,
@@ -2266,7 +2268,6 @@ pub struct VSCodeClone {
     settings_auto_save_menu_open: bool,
     auto_save_delay: u64,
     editor_focused_before: bool,
-    palette_open_before: bool,
     window_focused_before: bool,
     format_on_save: bool,
     tab_size: usize,
@@ -2654,7 +2655,7 @@ impl VSCodeClone {
             close_queue: Vec::new(),
             editor_context_menu: None,
             hover_stable_since: None,
-            palette_open_time: None,
+            picker: picker::Picker::default(),
             confirm_replace_all: false,
             confirm_discard: None,
             confirm_git_sync: false,
@@ -2920,7 +2921,6 @@ impl VSCodeClone {
             settings_auto_save_menu_open: false,
             auto_save_delay: 1000,
             editor_focused_before: false,
-            palette_open_before: false,
             window_focused_before: false,
             format_on_save: false,
             tab_size: 4,
@@ -3197,7 +3197,7 @@ impl VSCodeClone {
         }
         self.info_visible = value.get("infoVisible").and_then(serde_json::Value::as_bool).unwrap_or(true);
         self.recent_commands = value.get("recentCommands").and_then(serde_json::Value::as_array)
-            .into_iter().flatten().filter_map(serde_json::Value::as_str).take(6).map(String::from).collect();
+            .into_iter().flatten().filter_map(serde_json::Value::as_str).take(10).map(String::from).collect();
         self.editor_split_horizontal = value.get("editorSplitHorizontal").and_then(serde_json::Value::as_bool).unwrap_or(false);
         self.editor_split_ratio = value.get("editorSplitRatio").and_then(serde_json::Value::as_f64).unwrap_or(0.5).clamp(0.15, 0.85) as f32;
         self.centered_layout = value.get("centeredLayout").and_then(serde_json::Value::as_bool).unwrap_or(false);
@@ -3671,15 +3671,24 @@ impl VSCodeClone {
     }
 
     fn open_editor(&mut self, path: PathBuf, preview: bool) {
-        let side = self.groups_swapped as usize;
-        if self.editor_split && self.group_locked[side] && !self.group_locked[1-side]
-            && !self.tabs.iter().any(|t|t.path.as_ref()==Some(&path)) {
+        if self.redirect_to_unlocked_group(&path) {
+            let side = self.groups_swapped as usize;
             self.swap_editor_groups();
             self.focused_editor_group=1-side;
-            self.open_editor(path,preview);
+            self.open_here(path,preview);
             self.swap_editor_groups();
-            return;
+        } else {
+            self.open_here(path, preview);
         }
+    }
+
+    fn redirect_to_unlocked_group(&self, path: &Path) -> bool {
+        let side = self.groups_swapped as usize;
+        self.editor_split && self.group_locked[side] && !self.group_locked[1-side]
+            && !self.tabs.iter().any(|t|t.path.as_deref()==Some(path))
+    }
+
+    fn open_here(&mut self, path: PathBuf, preview: bool) {
         self.terminal_focused=false;
         self.active_extension_detail=None;
         let preview = preview && self.custom_setting("workbench.editor.enablePreview", true);
@@ -4741,6 +4750,10 @@ impl VSCodeClone {
             self.ctrl_k_at = None;
         }
         if self.ctrl_k_at.is_some() {
+            if ctx.input_mut(|i|i.consume_key(egui::Modifiers::CTRL, Key::T)){
+                self.ctrl_k_at=None;
+                self.show_themes();return;
+            }
             let shifted = ctx.input(|i| i.modifiers.shift);
             let modifiers = if shifted { egui::Modifiers::SHIFT } else { egui::Modifiers::NONE };
             if ctx.input_mut(|i|i.consume_key(modifiers, Key::Enter)) {
@@ -5097,11 +5110,7 @@ impl VSCodeClone {
                         self.ctrl_k_at = None;
                         swallow_chord_text = true;
                     }
-                    if *key == Key::R && modifiers.ctrl && self.ctrl_k_at.is_none() {
-                        self.command_palette = true;
-                        self.command_query.clear();
-                        self.command_selected = 0;
-                    }
+                    if *key == Key::R && modifiers.ctrl && self.ctrl_k_at.is_none() {self.show_recent();}
                     if *key == Key::R && modifiers.ctrl && self.ctrl_k_at.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2)) {
                         self.watch_workspace_files();
                         self.refresh_files();
@@ -5435,16 +5444,8 @@ impl VSCodeClone {
         if reopen_closed {
             if let Some(path) = self.closed_files.pop().filter(|path| path.is_file()) { self.open_file(path); }
         }
-        if workspace_symbols {
-            self.command_palette = true;
-            self.command_query = "#".into();
-            self.command_selected = 0;
-        }
-        if document_symbols {
-            self.command_palette = true;
-            self.command_query = "@".into();
-            self.command_selected = 0;
-        }
+        if workspace_symbols {self.show_picker("#");}
+        if document_symbols {self.show_picker("@");}
         if markdown_preview {
             self.toggle_markdown_preview(false);
         }
@@ -5457,11 +5458,7 @@ impl VSCodeClone {
             _ => {}
         }
         if breakpoint_toggle { self.toggle_breakpoint(); }
-        if palette {
-            self.command_palette = !self.command_palette;
-            self.command_selected = 0;
-            self.command_query = if palette_command_mode { ">".into() } else { String::new() };
-        }
+        if palette { self.show_picker(if palette_command_mode {">"} else {""}); }
         if let Some(menu) = menu_mnemonic { self.open_menu = Some(menu); self.mark_popup_open(ctx); }
         if self.open_menu.is_some() {
             let menu_order = ["File", "Edit", "Selection", "View", "Go", "Run", "..."];
@@ -5543,7 +5540,7 @@ impl VSCodeClone {
         }
         if let Some(direction) = move_line { self.move_active_line(direction); }
         if settings { self.open_settings(); }
-        if go_line { self.command_palette = true; self.command_query = ":".into(); self.command_selected = 0; }
+        if go_line {self.show_picker(":");}
         if let Some(index) = tab_number {
             if index == 1 && !self.editor_split {self.split_active_editor();}
             if index == 0 || (index == 1 && self.editor_split) {
@@ -5643,7 +5640,6 @@ impl VSCodeClone {
         if status_visible { self.draw_statusbar(ui, Rect::from_min_max(Pos2::new(rect.left(), status_y), rect.max)); }
         self.draw_debug_toolbar(ui, content);
         self.draw_menu_overlay(ui, rect);
-        self.draw_command_palette(ui, rect);
         self.draw_ctrl_tab_switcher(ui, rect);
         self.draw_editor_context_menu(ui, rect);
         self.draw_confirm_replace_all(ui, rect);
@@ -5692,6 +5688,7 @@ impl VSCodeClone {
         self.draw_extension_ui_requests(ui, rect);
         self.draw_notifications(ui, rect);
         self.draw_notification_center(ui, rect);
+        self.draw_command_palette(ui, rect);
         self.draw_layout_picker(ui, rect);
     }
 
@@ -9021,11 +9018,7 @@ impl VSCodeClone {
                 p.text(theme_rect.left_center() + Vec2::new(9.0, 0.0), Align2::LEFT_CENTER, crate::theme::current_theme_name("2026 Dark"), font(11.0), FG());
                 p.text(theme_rect.right_center() + Vec2::new(-13.0, 0.0), Align2::CENTER_CENTER, icons::CHEVRON_DOWN.to_string(), font(10.0), FG_DIM());
                 if theme_response.clicked() {
-                    self.theme_picker = true;
-                    self.theme_before_picker = crate::theme::current_theme_name("2026 Dark");
-                    self.command_palette = true;
-                    self.command_query.clear();
-                    self.command_selected = 0;
+                    self.show_themes();
                 }
             } else if id == "editor.defaultFormatter" {
                 let fmt_rect = Rect::from_min_size(Pos2::new(row.left(), ctrl_top), Vec2::new(240.0, 23.0));
@@ -9966,6 +9959,7 @@ impl VSCodeClone {
             } else { target }
         });
         let completion_context = self.tabs.get(self.active_tab).and_then(|tab| {
+            if !focused_group || self.command_palette || self.tab_menu.is_some() || self.editor_context_menu.is_some() || self.breadcrumb_file_menu.is_some() || self.find_needs_focus || self.chat_focus_request || !self.editor_focused {return None;}
             if tab.welcome || tab.settings_ui || tab.keybindings_ui { return None; }
             let extension = Self::syntax_extension_for(tab);
             let cursor_byte = byte_index_at(&tab.content, tab.cursor_line, tab.cursor_col);
@@ -11658,6 +11652,7 @@ impl VSCodeClone {
                         if symbols.len() >= 30 { break; }
                     }
                     self.lsp_workspace_symbols = symbols;
+                    self.picker.dirty = true;
                     self.lsp_workspace_symbol_query = query;
                     self.lsp_workspace_symbol_request = None;
                 }
@@ -11679,6 +11674,7 @@ impl VSCodeClone {
                     }
                     symbols.sort_by_key(|(line, _, _, _)| *line);
                     self.lsp_symbols.insert(path.clone(), symbols);
+                    self.picker.dirty = true;
                     self.lsp_symbols_requested.insert(path, hash);
                     self.lsp_symbols_request = None;
                 }
@@ -13484,7 +13480,7 @@ impl VSCodeClone {
                 "Save" => self.save_active(),
                 "Save All" => self.save_all(),
                 "Save As..." => self.open_save_as_picker(),
-                "Command Palette..." => { self.command_palette = true; self.command_query = ">".into(); self.command_selected = 0; }
+                "Command Palette..." => self.show_picker(">"),
                 "Toggle Side Bar" => self.sidebar_visible = !self.sidebar_visible,
                 "Explorer" => { self.activity = Activity::Explorer; self.sidebar_visible = true; }
                 "Search" => { self.activity = Activity::Search; self.sidebar_visible = true; }
@@ -13570,8 +13566,8 @@ impl VSCodeClone {
                 }
                 "Open File..." => self.open_file_picker(),
                 "Open Folder..." => self.open_folder_picker(),
-                "Open Recent..." => { self.command_palette = true; self.command_query.clear(); self.command_selected = 0; }
-                "New File..." => self.new_explorer_entry(false),
+                "Open Recent..." => self.show_recent(),
+                "New File..." => self.show_new_file(),
                 "Settings" => self.open_settings(),
                 "About" => self.about_open = true,
                 "Keyboard Shortcuts" => self.open_keybindings(),
@@ -13606,13 +13602,13 @@ impl VSCodeClone {
                 "Paste" => self.editor_paste(),
                 "Back" => self.navigate_history(-1),
                 "Forward" => self.navigate_history(1),
-                "Go to File..." => { self.command_palette = true; self.command_query.clear(); self.command_selected = 0; }
-                "Go to Symbol in Editor..." => { self.command_palette = true; self.command_query = "@".into(); self.command_selected = 0; }
-                "Go to Symbol in Workspace..." => { self.command_palette = true; self.command_query = "#".into(); self.command_selected = 0; }
+                "Go to File..." => self.show_picker(""),
+                "Go to Symbol in Editor..." => self.show_picker("@"),
+                "Go to Symbol in Workspace..." => self.show_picker("#"),
                 "Go to Definition" => self.go_to_definition(),
                 "Go to References" => self.find_references(),
                 "Go to Declaration" | "Go to Type Definition" | "Go to Implementations" => self.go_to_definition(),
-                "Go to Line/Column..." => { self.command_palette = true; self.command_query = ":".into(); self.command_selected = 0; }
+                "Go to Line/Column..." => self.show_picker(":"),
                 "Go to Bracket" => self.go_to_bracket(),
                 "Next Problem" => self.go_to_problem_marker(false),
                 "Previous Problem" => self.go_to_problem_marker(true),
@@ -13634,8 +13630,8 @@ impl VSCodeClone {
                 "New Breakpoint" | "Install Additional Debuggers..." => { }
                 "Toggle Breakpoint" => self.toggle_breakpoint(),
                 "Settings" => self.open_settings(),
-                "Keyboard Shortcuts" => { self.command_palette = true; self.command_query = ">Preferences: Open Keyboard Shortcuts".into(); self.command_selected = 0; }
-                "Color Theme" => { self.command_palette = true; self.command_query = ">Preferences: Color Theme".into(); self.command_selected = 0; self.theme_picker = true; }
+                "Keyboard Shortcuts" => self.open_keybindings(),
+                "Color Theme" => self.show_themes(),
                 "User Snippets" | "File Icon Theme" | "Settings Sync" | "Copy Link" | "Default" | "Editor Group 1" => { }
                 "Toggle Zen Mode" => self.zen_mode = !self.zen_mode,
                 "Toggle Menu Bar" => self.apply_layout_action(customize::LayoutAction::Menu, ui.ctx()),
@@ -16449,882 +16445,6 @@ impl VSCodeClone {
         }
     }
 
-    fn draw_command_palette(&mut self, ui: &mut Ui, root: Rect) {
-        if !self.command_palette { self.palette_open_time = None; return; }
-        if self.palette_open_time.is_none() { self.palette_open_time = Some(std::time::Instant::now()); }
-        let elapsed = self.palette_open_time.map(|at| at.elapsed().as_secs_f32()).unwrap_or(1.0);
-        let palette_t = (elapsed / 0.14).clamp(0.0, 1.0);
-        if palette_t < 1.0 { ui.ctx().request_repaint_after(std::time::Duration::from_millis(16)); }
-        let slide_offset = (1.0 - palette_t) * -22.0;
-        let root = root.translate(Vec2::new(0.0, slide_offset));
-        let enter_pressed = ui.input(|i| i.key_pressed(Key::Enter));
-        let arrow_down_pressed = ui.input(|i| i.key_pressed(Key::ArrowDown));
-        let arrow_up_pressed = ui.input(|i| i.key_pressed(Key::ArrowUp));
-        if self.theme_picker {
-            let width = 590.0_f32.min(root.width() - 120.0);
-            let x = root.center().x - width / 2.0;
-            let y = root.top() + 5.0;
-            let query = self.command_query.to_lowercase();
-            let themes: Vec<&str> = crate::theme::BUILTIN_THEMES.iter().map(|(name, _)| *name).filter(|name| query.is_empty() || fuzzy_score(&query, name).is_some()).collect();
-            if arrow_down_pressed { self.command_selected = (self.command_selected + 1).min(themes.len().saturating_sub(1)); }
-            if arrow_up_pressed { self.command_selected = self.command_selected.saturating_sub(1); }
-            if let Some(name) = themes.get(self.command_selected) {
-                crate::theme::apply_theme(name);
-            }
-            if enter_pressed {
-                if let Some(name) = themes.get(self.command_selected) {
-                    crate::theme::apply_theme(name);
-                    self.save_user_settings();
-                }
-                self.theme_picker = false;
-                self.command_palette = false;
-                self.command_query.clear();
-                return;
-            }
-            let rows = themes.len().min(12) as f32 * 22.0 + 6.0;
-            let panel_rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(width, 30.0 + rows + 4.0));
-            let p = ui.painter().clone();
-            p.rect_filled(panel_rect, CornerRadius::same(6), PANEL_ALT());
-            p.rect_stroke(panel_rect, CornerRadius::same(6), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
-            let input = Rect::from_min_size(Pos2::new(x + 6.0, y + 4.0), Vec2::new(width - 12.0, 25.0));
-            p.rect_filled(input, CornerRadius::same(2), BG());
-            p.rect_stroke(input, CornerRadius::same(2), Stroke::new(1.0, ACCENT()), StrokeKind::Inside);
-            ui.scope_builder(UiBuilder::new().max_rect(input.shrink2(Vec2::new(8.0, 3.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
-                ui.add(egui::TextEdit::singleline(&mut self.command_query).frame(Frame::NONE).margin(Margin::ZERO).font(font(11.5)).text_color(FG()).hint_text("Select Color Theme (Up/Down Keys to Preview)").desired_width(input.width()));
-            });
-            let mut row_y = y + 34.0;
-            for (index, name) in themes.iter().take(12).enumerate() {
-                let row = Rect::from_min_size(Pos2::new(x + 4.0, row_y), Vec2::new(width - 8.0, 21.0));
-                if index == self.command_selected {
-                    p.rect_filled(row, CornerRadius::same(3), ACTIVE());
-                }
-                let response = ui.interact(row, ui.scope_id().with(("theme-row", index)), egui::Sense::click());
-                if response.hovered() { p.rect_filled(row, CornerRadius::same(3), HOVER()); }
-                p.text(row.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, *name, font(11.5), if crate::theme::current_theme_name("") == *name { FG_BRIGHT() } else { FG() });
-                if response.clicked() {
-                    crate::theme::apply_theme(name);
-                    self.save_user_settings();
-                    self.theme_picker = false;
-                    self.command_palette = false;
-                    self.command_query.clear();
-                    return;
-                }
-                row_y += 22.0;
-            }
-            return;
-        }
-        let width = 600.0_f32.min(root.width() - 120.0);
-        let x = root.center().x - width / 2.0;
-        let y = root.top() + 6.0;
-        let command_mode = self.command_query.starts_with('>');
-        let query = if command_mode { self.command_query.trim_start_matches('>').trim_start().to_string() } else { self.command_query.clone() };
-        let mut entries: Vec<(String, String)> = Vec::new();
-        let mut recent_cmd_count: usize = 0;
-        if command_mode {
-            let mut all_cmds: Vec<(String, String)> = [
-                ("Accounts: Manage Accounts", "noop"),
-                ("Accounts: Manage Extension Account Preferences...", "noop"),
-                ("Accounts: Manage Trusted Extensions For Account", "noop"),
-                ("Accounts: Manage Trusted MCP Servers For Account", "noop"),
-                ("Add Cursor Above", "add-cursor-above"),
-                ("Add Cursor Below", "add-cursor-below"),
-                ("Add Cursors to Bottom", "add-cursors-bottom"),
-                ("Add Cursors to Line Ends", "add-cursors-line-ends"),
-                ("Add Cursors to Top", "add-cursors-top"),
-                ("Add Data Breakpoint at Address", "noop"),
-                ("Add Function Breakpoint", "add-function-breakpoint"),
-                ("Add Line Comment", "toggle-comment"),
-                ("Toggle Line Comment", "toggle-comment"),
-                ("Delete Line", "delete-line"),
-                ("Copy Line Down", "copy-line-down"),
-                ("Copy Line Up", "copy-line-up"),
-                ("Move Line Down", "move-line-down"),
-                ("Move Line Up", "move-line-up"),
-                ("File: Save", "save"),
-                ("File: Save All", "save-all"),
-                ("File: Save As...", "save-as"),
-                ("File: New File", "new"),
-                ("File: Open File...", "open-file"),
-                ("File: Open Folder...", "open-folder"),
-                ("File: Close Editor", "close"),
-                ("View: Close All Editors", "close-all"),
-                ("View: Close Other Editors", "close-others"),
-                ("View: Close Editors to the Right", "close-right"),
-                ("File: Revert File", "revert"),
-                ("View: Customize Layout...", "customize-layout"),
-                ("View: Toggle Primary Side Bar", "sidebar"),
-                ("View: Toggle Panel", "panel"),
-                ("View: Toggle Chat", "chat"),
-                ("View: Split Editor", "split-editor"),
-                ("View: Focus Explorer", "explorer"),
-                ("View: Focus Search", "search"),
-                ("View: Focus Source Control", "source-control"),
-                ("View: Focus Run and Debug", "run"),
-                ("Run: Start Debugging", "start-debugging"),
-                ("Run: Run Without Debugging", "run-without-debugging"),
-                ("Tasks: Run Task...", "run-task"),
-                ("Tasks: Run Build Task", "build-task"),
-                ("Tasks: Run Test Task", "test-task"),
-                ("View: Focus Extensions", "extensions"),
-                ("Format Document", "format-document"),
-                ("Edit: Trim Trailing Whitespace", "trim-whitespace"),
-                ("Convert Indentation to Spaces", "indentation-spaces"),
-                ("Convert Indentation to Tabs", "indentation-tabs"),
-                ("File: Reopen Closed Editor", "reopen-closed"),
-                ("View: Toggle Word Wrap", "word-wrap"),
-                ("View: Toggle Minimap", "minimap"),
-                ("Selection: Select Line", "select-line"),
-                ("Fold All", "fold-all"),
-                ("Unfold All", "unfold-all"),
-                ("View: Toggle Status Bar Visibility", "toggle-statusbar"),
-                ("View: Zoom In", "zoom-in"),
-                ("View: Zoom Out", "zoom-out"),
-                ("View: Reset Zoom", "zoom-reset"),
-                ("View: Toggle Full Screen", "fullscreen"),
-                ("Help: About", "about"),
-                ("View: Toggle Zen Mode", "toggle-zen"),
-                ("View: Toggle Centered Layout", "toggle-centered"),
-                ("Go to Definition", "go-definition"),
-                ("Go to Implementation", "go-implementation"),
-                ("Go to Type Definition", "go-type-definition"),
-                ("Peek Definition", "peek-definition"),
-                ("References: Find All References", "find-references"),
-                ("Rename Symbol", "rename-symbol"),
-                ("Preferences: Color Theme", "select-theme"),
-                ("Preferences: Open Settings", "settings"),
-                ("Preferences: Open User Settings (JSON)", "settings-json"),
-                ("Preferences: Open Keyboard Shortcuts", "keybindings"),
-                ("Preferences: Open Keyboard Shortcuts (JSON)", "keybindings-json"),
-                ("Change Language Mode", "language-mode"),
-                ("Terminal: Create New Terminal", "terminal"),
-                ("Terminal: Focus Next Terminal", "terminal-next"),
-                ("Terminal: Focus Previous Terminal", "terminal-previous"),
-                ("Terminal: Kill the Active Terminal Instance", "terminal-kill"),
-                ("Terminal: Clear", "terminal-clear"),
-                ("Terminal: Restart", "terminal-restart"),
-                ("Terminal: Split Terminal", "terminal-split"),
-                ("Git: Open Changes", "git-open-changes"),
-                ("Git: Stage All Changes", "git-stage-all"),
-                ("Git: Unstage All Changes", "git-unstage-all"),
-                ("Git: Stash", "git-stash"),
-                ("Git: Pop Stash", "git-pop-stash"),
-                ("Git: Checkout to...", "git-checkout"),
-                ("Merge Editor: Open 3-Way Merge Editor", "merge-editor"),
-                ("Settings Sync: Sync Now", "sync-push"),
-                ("Settings Sync: Pull from Cloud", "sync-pull"),
-                ("Profiles: Switch Profile...", "profiles"),
-                ("Remote-SSH: Connect to Host...", "remote-window"),
-                ("Codespaces: Connect to GitHub Codespace", "remote-window"),
-                ("Dev Containers: Reopen in Container", "remote-window"),
-                ("Editor Inline Chat: Start (Ctrl+I)", "inline-chat"),
-                ("Copilot: Configure AI Model / Sign In", "copilot-config"),
-                ("Testing: Focus on Test Explorer View", "testing-view"),
-                ("Testing: Run All Tests", "testing-run-all"),
-                ("Tasks: Run Build Task", "tasks-build"),
-                ("References: Show Call Hierarchy", "call-hierarchy"),
-                ("References: Show Type Hierarchy", "type-hierarchy"),
-                ("Snippets: Configure User Snippets", "user-snippets"),
-                ("Terminal: Select Default Profile", "terminal-profile"),
-                ("Developer: Toggle Screencast Mode", "screencast-mode"),
-                ("Developer: Show Running Extensions", "running-extensions"),
-                ("Developer: Open Process Explorer", "process-explorer"),
-                ("Developer: Startup Performance", "startup-performance"),
-                ("Local History: Find Entry to Restore", "local-history"),
-                ("Local History: Restore Latest Snapshot", "local-history-restore"),
-                ("MCP: List Servers", "mcp-list"),
-                ("MCP: Open Workspace Configuration (.vscode/mcp.json)", "mcp-open-config"),
-                ("Git: View All Changes (Multi-Diff Editor)", "multi-diff-editor"),
-                ("Help: Report Issue...", "report-issue"),
-                ("Terminal: Open New External Terminal", "external-terminal"),
-                ("Preferences: Open Default Keyboard Shortcuts (JSON)", "default-keybindings-json"),
-                ("Copy GitHub Permalink", "copy-github-permalink"),
-                ("Cloud Changes: Store Working Changes", "cloud-changes-store"),
-                ("Cloud Changes: Resume Latest Changes", "cloud-changes-resume"),
-                ("Interactive Window: Create Interactive Window", "interactive-window"),
-                ("Welcome: Open Walkthrough...", "open-walkthrough"),
-                ("View: Toggle Locked Scrolling Across Editors", "toggle-scroll-lock"),
-            ("View: Split Editor Down", "split-editor-down"),
-            ("View: Split Editor Right", "split-editor-right"),
-            ("View: Toggle Editor Group Layout (Vertical/Horizontal)", "toggle-editor-layout"),
-            ("Git: Rebase Current Branch onto main", "git-rebase-main"),
-            ("Git: Abort Rebase", "git-rebase-abort"),
-            ("Git: Continue Rebase", "git-rebase-continue"),
-            ("Git: Cherry-Pick Previous Commit (HEAD~1)", "git-cherry-pick"),
-            ("Git: Update Submodules (--init --recursive)", "git-submodule-update"),
-            ("Git: Show Commit Graph (git log --graph)", "git-log-graph"),
-                ("Developer: Show Logs...", "show-logs"),
-                ("Search Editor: Open New Search Editor", "search-editor"),
-                ("Bookmarks: Toggle", "bookmark-toggle"),
-                ("Bookmarks: Jump to Next", "bookmark-next"),
-                ("Bookmarks: Clear All", "bookmark-clear"),
-                ("Comments: Add Comment on Current Line", "comment-add"),
-                ("View: Open Active File in Hex Editor", "hex-editor"),
-                ("Workspaces: Add Folder to Workspace...", "add-workspace-folder"),
-                ("Workspaces: Save Workspace As...", "save-workspace"),
-                ("Workspaces: Open Workspace from File...", "open-workspace"),
-                ("Markdown: Open Preview", "markdown-preview"),
-                ("Find", "find"),
-                ("Go to File...", "quick-open"),
-                ("Help: Welcome", "welcome"),
-            ].into_iter().map(|(l, a)| (l.to_string(), a.to_string())).collect();
-            for info in self.extension_host.infos.clone() {
-                if !self.extension_installed.get(&info.id).copied().unwrap_or(true) { continue; }
-                for (command, title) in info.commands {
-                    all_cmds.push((title, format!("extension-command:{command}")));
-                }
-            }
-            if query.is_empty() && !self.recent_commands.is_empty() {
-                for recent_action in &self.recent_commands {
-                    if let Some(item) = all_cmds.iter().find(|(_, a)| a == recent_action) {
-                        if !entries.iter().any(|(_, a)| a == recent_action) {
-                            entries.push(item.clone());
-                        }
-                    }
-                }
-                recent_cmd_count = entries.len();
-            }
-            for (label, action) in all_cmds {
-                if query.is_empty() && entries.iter().any(|(_, a)| a == &action) { continue; }
-                if fuzzy_score(&query, &label).is_some() {
-                    entries.push((label, action));
-                }
-            }
-        } else if query.starts_with('@') {
-            let symbol_filter = query.trim_start_matches('@').trim().to_lowercase();
-            let extension_symbol_path = self.tabs.get(self.active_tab).and_then(|tab| tab.path.clone());
-            if let Some(path) = extension_symbol_path { self.request_extension_document_symbols(&path); }
-            if let Some(tab) = self.tabs.get(self.active_tab) {
-                if let Some(path) = tab.path.clone() {
-                    if path_lsp_language(&path).is_some() {
-                        let hash = self.lsp_versions.get(&path).map(|(_, hash)| *hash).unwrap_or(0);
-                        if hash != 0 && self.lsp_symbols_request.is_none() && self.lsp_symbols_requested.get(&path) != Some(&hash) {
-                            if let Some(lsp) = &mut self.lsp {
-                                if let Some(id) = lsp.document_symbols(&path) {
-                                    self.lsp_symbols_request = Some((id, path.clone(), hash));
-                                }
-                            }
-                        }
-                        if let Some(symbols) = self.lsp_symbols.get(&path) {
-                            let mut stack: Vec<(usize, String)> = Vec::new();
-                            for (line, name, kind, depth) in symbols {
-                                while stack.last().is_some_and(|(d, _)| *d >= *depth) { stack.pop(); }
-                                let parent = stack.last().map(|(_, parent_name)| parent_name.clone()).unwrap_or_default();
-                                if symbol_filter.is_empty() || fuzzy_score(&symbol_filter, name).is_some() {
-                                    entries.push((format!("sym:{kind}:{name}\t{parent}"), format!("symbol:{line}:0:{}", path.display())));
-                                }
-                                stack.push((*depth, name.clone()));
-                            }
-                        }
-                    }
-                    if entries.is_empty() {
-                        for (line, text) in tab.content.lines().enumerate() {
-                            let trimmed = text.trim_start();
-                            let symbol_name = |prefixes: &[&str]| prefixes.iter().find_map(|prefix| trimmed.strip_prefix(prefix)).map(|name| name.chars().take_while(|ch| ch.is_alphanumeric() || *ch == '_').collect::<String>());
-                            let parsed: Option<(u32, String)> = if trimmed.starts_with('#') { Some((14, trimmed.trim_start_matches('#').trim().to_string())) }
-                                else if let Some(name) = symbol_name(&["fn ", "pub fn ", "def ", "function ", "export function "]) { Some((12, name)) }
-                                else if let Some(name) = symbol_name(&["struct ", "pub struct ", "class ", "impl "]) { Some((23, name)) }
-                                else if let Some(name) = symbol_name(&["enum ", "pub enum "]) { Some((10, name)) }
-                                else if let Some(name) = symbol_name(&["trait ", "pub trait "]) { Some((11, name)) }
-                                else if trimmed.starts_with("const ") || trimmed.starts_with("let ") { trimmed.split_whitespace().nth(1).map(|name| (13, name.chars().take_while(|ch| ch.is_alphanumeric() || *ch == '_').collect())) }
-                                else { None };
-                            if let Some((kind, name)) = parsed.filter(|(_, name)| !name.is_empty() && (symbol_filter.is_empty() || name.to_lowercase().contains(&symbol_filter))) {
-                                entries.push((format!("sym:{kind}:{name}\t"), format!("symbol:{line}:0:{}", path.display())));
-                            }
-                        }
-                    }
-                }
-            }
-        } else if query.starts_with('#') {
-            let symbol_query = query.trim_start_matches('#').trim().to_string();
-            if self.lsp_workspace_symbol_query != symbol_query && self.lsp_workspace_symbol_request.is_none() {
-                if let Some(lsp) = &mut self.lsp {
-                    if let Some(id) = lsp.workspace_symbols(&symbol_query) {
-                        self.lsp_workspace_symbol_request = Some((id, symbol_query.clone()));
-                    }
-                }
-            }
-            for (name, path, line, col, kind) in &self.lsp_workspace_symbols {
-                let relative = path.strip_prefix(&self.workspace).unwrap_or(path).to_string_lossy();
-                entries.push((format!("sym:{kind}:{name}\t{relative}"), format!("symbol:{line}:{col}:{}", path.display())));
-            }
-            if entries.is_empty() && self.lsp_workspace_symbol_request.is_none() {
-                let query_lower = symbol_query.to_lowercase();
-                for path in self.workspace_files() {
-                    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-                    if !matches!(ext, "rs" | "py" | "js" | "ts" | "c" | "cpp" | "h" | "go" | "java" | "md") { continue; }
-                    let Ok(content) = fs::read_to_string(&path) else { continue; };
-                    for (index, text) in content.lines().enumerate() {
-                        let trimmed = text.trim_start();
-                        let parsed: Option<(&str, u32)> = if ext == "md" && trimmed.starts_with("# ") { Some((trimmed, 14)) }
-                            else if let Some(rest) = trimmed.strip_prefix("fn ").or_else(|| trimmed.strip_prefix("pub fn ")) { rest.split(|c: char| !c.is_alphanumeric() && c != '_').next().map(|n| (n, 12)) }
-                            else if let Some(rest) = trimmed.strip_prefix("struct ").or_else(|| trimmed.strip_prefix("pub struct ")) { rest.split(|c: char| !c.is_alphanumeric() && c != '_').next().map(|n| (n, 23)) }
-                            else if let Some(rest) = trimmed.strip_prefix("def ") { rest.split(|c: char| !c.is_alphanumeric() && c != '_').next().map(|n| (n, 12)) }
-                            else if let Some(rest) = trimmed.strip_prefix("class ") { rest.split(|c: char| !c.is_alphanumeric() && c != '_').next().map(|n| (n, 5)) }
-                            else { None };
-                        if let Some((name, kind)) = parsed {
-                            if !name.is_empty() && (query_lower.is_empty() || name.to_lowercase().contains(&query_lower)) {
-                                let relative = path.strip_prefix(&self.workspace).unwrap_or(&path).to_string_lossy();
-                                entries.push((format!("sym:{kind}:{name}\t{relative}"), format!("symbol:{index}:0:{}", path.display())));
-                            }
-                        }
-                    }
-                }
-            }
-        } else if !query.starts_with(':') {
-            let mut paths = Vec::new();
-            if query.is_empty() {
-                // VS Code Quick Open shows recently opened editors when empty
-                if let Some(active_path) = self.tabs.get(self.active_tab).and_then(|t| t.path.clone()) {
-                    if active_path.is_file() { paths.push(active_path); }
-                }
-                for tab in &self.tabs {
-                    if let Some(path) = &tab.path {
-                        if path.is_file() && !paths.contains(path) { paths.push(path.clone()); }
-                    }
-                }
-                for path in &self.recent_files {
-                    if path.starts_with(&self.workspace) && path.is_file() && !paths.contains(path) { paths.push(path.clone()); }
-                }
-                if paths.is_empty() {
-                    for path in self.workspace_files().into_iter().take(8) {
-                        if !paths.contains(&path) { paths.push(path); }
-                    }
-                }
-            } else {
-                for path in self.workspace_files() {
-                    if !paths.contains(&path) { paths.push(path); }
-                }
-            }
-            for path in paths {
-                let relative = path.strip_prefix(&self.workspace).unwrap_or(&path).to_string_lossy().to_string();
-                if fuzzy_score(&query, &relative).is_some() {
-                    entries.push((relative, format!("file:{}", path.display())));
-                }
-            }
-        }
-        let lowered_query = query.to_lowercase();
-        let mut filtered: Vec<_> = entries.iter().filter(|(label, _)| !command_mode || fuzzy_score(&lowered_query, label).is_some()).collect();
-        if !lowered_query.is_empty() && (command_mode || (!query.starts_with('@') && !query.starts_with('#') && !query.starts_with(':'))) {
-            filtered.sort_by_key(|(label, _)| fuzzy_score(&lowered_query, label).unwrap_or(usize::MAX));
-        }
-        if self.command_selected >= filtered.len() { self.command_selected = filtered.len().saturating_sub(1); }
-        let row_h = 22.0;
-        let visible_count = filtered.len().min(15);
-        let sep_extra = if command_mode && query.is_empty() && recent_cmd_count > 0 && recent_cmd_count < visible_count { 5.0 } else { 0.0 };
-        let height = 38.0 + visible_count as f32 * row_h + sep_extra + 6.0;
-        let rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(width, height));
-        let p = ui.painter().clone();
-        // Drop shadow matching VS Code quick-input-widget
-        p.rect_filled(rect.expand(2.0).translate(Vec2::new(0.0, 4.0)), CornerRadius::same(7), Color32::from_black_alpha(90));
-        p.rect_filled(rect, CornerRadius::same(6), PANEL_ALT());
-        p.rect_stroke(rect, CornerRadius::same(6), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
-        let input_rect = Rect::from_min_size(Pos2::new(rect.left() + 6.0, rect.top() + 6.0), Vec2::new(rect.width() - 12.0, 26.0));
-        p.rect_filled(input_rect, CornerRadius::same(2), BG());
-        ui.scope_builder(UiBuilder::new().max_rect(input_rect.shrink2(Vec2::new(7.0, 2.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
-            let out = ui.add(egui::TextEdit::singleline(&mut self.command_query).frame(Frame::NONE).margin(Margin::ZERO).font(font(13.0)).text_color(FG()).hint_text(if command_mode { "Type a command or search" } else { "Search files by name (append : to go to line or @ to go to symbol)" }).desired_width(input_rect.width() - 14.0));
-            out.request_focus();
-        });
-        p.rect_stroke(input_rect, CornerRadius::same(2), Stroke::new(1.0, ACCENT()), StrokeKind::Inside);
-        if query.starts_with('@') {
-            p.text(input_rect.right_center() + Vec2::new(-10.0, 0.0), Align2::RIGHT_CENTER, format!("symbols ({})", filtered.len()), font(10.5), FG_DIM());
-        }
-        let mut run = None;
-        let mut open_to_side = false;
-        let mut remove_recent: Option<PathBuf> = None;
-        let mut cur_y = rect.top() + 38.0;
-        for (i, (label, action)) in filtered.iter().take(15).enumerate() {
-            let is_other_header = command_mode && query.is_empty() && recent_cmd_count > 0 && i == recent_cmd_count;
-            if is_other_header {
-                p.line_segment([Pos2::new(rect.left() + 6.0, cur_y + 2.0), Pos2::new(rect.right() - 6.0, cur_y + 2.0)], Stroke::new(1.0, BORDER()));
-                cur_y += 5.0;
-            }
-            let rr = Rect::from_min_size(Pos2::new(rect.left() + 4.0, cur_y), Vec2::new(rect.width() - 8.0, row_h));
-            cur_y += row_h;
-            let selected = i == self.command_selected;
-            if selected { p.rect_filled(rr, CornerRadius::same(3), BUTTON()); }
-            let mut row_action_handled = false;
-            let fg_main = if selected { Color32::WHITE } else { FG() };
-            let fg_dim = if selected { Color32::from_white_alpha(200) } else { FG_DIM() };
-            let mut drew_custom = false;
-            if let Some(file_path) = action.strip_prefix("file:") {
-                let path_buf = PathBuf::from(file_path);
-                let name = path_buf.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                let (icon, color) = file_icon(&name);
-                p.text(rr.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, icon.to_string(), seti_font(12.0), color);
-                let text_x = 26.0;
-                let parent = path_buf.parent().map(|parent| parent.strip_prefix(&self.workspace).unwrap_or(parent).to_string_lossy().to_string()).unwrap_or_default();
-                p.text(rr.left_center() + Vec2::new(text_x, 0.0), Align2::LEFT_CENTER, name.clone(), font(12.5), fg_main);
-                let name_w = ui.fonts_mut(|f| f.layout_no_wrap(name, font(12.5), fg_main).size().x);
-                if !parent.is_empty() && parent != "." {
-                    p.text(rr.left_center() + Vec2::new(text_x + name_w + 7.0, 0.0), Align2::LEFT_CENTER, parent, font(11.0), fg_dim);
-                }
-                if query.is_empty() && i == 0 {
-                    let right_offset = if selected { -46.0 } else { -10.0 };
-                    p.text(rr.right_center() + Vec2::new(right_offset, 0.0), Align2::RIGHT_CENTER, "recently opened", font(10.5), fg_dim);
-                }
-                if selected {
-                    let split_r = Rect::from_center_size(rr.right_center() + Vec2::new(-28.0, 0.0), Vec2::splat(16.0));
-                    let split_resp = Self::hover_response(ui, split_r, &format!("palette-split-{i}"));
-                    Self::paint_hover(ui, &split_resp, split_r, 3, 0x24);
-                    p.text(split_r.center(), Align2::CENTER_CENTER, icons::SPLIT_HORIZONTAL.to_string(), font(11.5), fg_dim);
-                    if split_resp.clicked() {
-                        open_to_side = true;
-                        run = Some((*action).to_string());
-                        row_action_handled = true;
-                    }
-                    let close_r = Rect::from_center_size(rr.right_center() + Vec2::new(-12.0, 0.0), Vec2::splat(16.0));
-                    let close_resp = Self::hover_response(ui, close_r, &format!("palette-close-{i}"));
-                    Self::paint_hover(ui, &close_resp, close_r, 3, 0x24);
-                    p.text(close_r.center(), Align2::CENTER_CENTER, icons::CLOSE.to_string(), font(11.5), fg_dim);
-                    if close_resp.clicked() {
-                        remove_recent = Some(path_buf.clone());
-                        row_action_handled = true;
-                    }
-                }
-                drew_custom = true;
-            } else if let Some(sym_rest) = label.strip_prefix("sym:") {
-                if let Some((kind_str, name_and_desc)) = sym_rest.split_once(':') {
-                    let kind: u32 = kind_str.parse().unwrap_or(13);
-                    let (sym_name, sym_desc) = name_and_desc.split_once('\t').unwrap_or((name_and_desc, ""));
-                    let (icon, icon_color) = match kind {
-                        5 | 23 => (icons::SYMBOL_STRUCT, Color32::from_rgb(0xee, 0x9d, 0x28)),
-                        6 | 9 | 12 => (icons::SYMBOL_METHOD, Color32::from_rgb(0xb1, 0x80, 0xd7)),
-                        10 => (icons::SYMBOL_ENUM, Color32::from_rgb(0xee, 0x9d, 0x28)),
-                        11 => (icons::SYMBOL_INTERFACE, Color32::from_rgb(0x75, 0xbe, 0xff)),
-                        14 => (icons::SYMBOL_CONSTANT, Color32::from_rgb(0x75, 0xbe, 0xff)),
-                        8 => (icons::SYMBOL_FIELD, Color32::from_rgb(0x75, 0xbe, 0xff)),
-                        22 => (icons::SYMBOL_ENUM_MEMBER, Color32::from_rgb(0x75, 0xbe, 0xff)),
-                        _ => (icons::SYMBOL_VARIABLE, Color32::from_rgb(0x75, 0xbe, 0xff)),
-                    };
-                    p.text(rr.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, icon.to_string(), font(12.5), if selected { Color32::WHITE } else { icon_color });
-                    let text_x = 26.0;
-                    p.text(rr.left_center() + Vec2::new(text_x, 0.0), Align2::LEFT_CENTER, sym_name, font(12.5), fg_main);
-                    if !sym_desc.is_empty() {
-                        let name_w = ui.fonts_mut(|f| f.layout_no_wrap(sym_name.to_string(), font(12.5), fg_main).size().x);
-                        p.text(rr.left_center() + Vec2::new(text_x + name_w + 7.0, 0.0), Align2::LEFT_CENTER, sym_desc, font(11.0), fg_dim);
-                    }
-                    if selected {
-                        let split_r = Rect::from_center_size(rr.right_center() + Vec2::new(-12.0, 0.0), Vec2::splat(16.0));
-                        let split_resp = Self::hover_response(ui, split_r, &format!("palette-sym-split-{i}"));
-                        Self::paint_hover(ui, &split_resp, split_r, 3, 0x24);
-                        p.text(split_r.center(), Align2::CENTER_CENTER, icons::SPLIT_HORIZONTAL.to_string(), font(11.5), fg_dim);
-                        if split_resp.clicked() {
-                            open_to_side = true;
-                            run = Some((*action).to_string());
-                            row_action_handled = true;
-                        }
-                    }
-                    drew_custom = true;
-                }
-            }
-            let response = Self::hover_response(ui, rr, &format!("palette-{i}"));
-            if response.hovered() && !selected { Self::paint_hover(ui, &response, rr, 3, 0x10); }
-            if !drew_custom {
-                p.text(rr.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, label.clone(), font(12.5), fg_main);
-            }
-            if command_mode && query.is_empty() && recent_cmd_count > 0 && i == 0 {
-                p.text(rr.right_center() + Vec2::new(-10.0, 0.0), Align2::RIGHT_CENTER, "recently used", font(10.0), fg_dim);
-            } else if is_other_header {
-                p.text(rr.right_center() + Vec2::new(-10.0, 0.0), Align2::RIGHT_CENTER, "other commands", font(10.0), fg_dim);
-            } else {
-                let keybinding = match label.as_str() {
-                    "Add Cursor Above" => "Shift + Alt + UpArrow",
-                    "Add Cursor Below" => "Shift + Alt + DownArrow",
-                    "Add Cursors to Line Ends" => "Shift + Alt + I",
-                    "Add Line Comment" => "Ctrl + K  Ctrl + C",
-                    "Toggle Line Comment" => "Ctrl + /",
-                    "Delete Line" => "Ctrl + Shift + K",
-                    "Copy Line Down" => "Shift + Alt + DownArrow",
-                    "Copy Line Up" => "Shift + Alt + UpArrow",
-                    "Move Line Down" => "Alt + DownArrow",
-                    "Move Line Up" => "Alt + UpArrow",
-                    "File: Save" => "Ctrl + S",
-                    "File: Save All" => "Ctrl + K  S",
-                    "File: Save As..." => "Ctrl + Shift + S",
-                    "File: New File" => "Ctrl + N",
-                    "File: Open File..." => "Ctrl + O",
-                    "File: Close Editor" => "Ctrl + W",
-                    "View: Toggle Primary Side Bar" => "Ctrl + B",
-                    "View: Toggle Panel" => "Ctrl + J",
-                    "View: Split Editor" => "Ctrl + \\",
-                    "View: Focus Explorer" => "Ctrl + Shift + E",
-                    "View: Focus Search" => "Ctrl + Shift + F",
-                    "View: Focus Source Control" => "Ctrl + Shift + G",
-                    "View: Focus Run and Debug" => "Ctrl + Shift + D",
-                    "View: Focus Extensions" => "Ctrl + Shift + X",
-                    "Run: Start Debugging" => "F5",
-                    "Run: Run Without Debugging" => "Ctrl + F5",
-                    "Tasks: Run Build Task" => "Ctrl + Shift + B",
-                    "Format Document" => "Ctrl + Shift + I",
-                    "View: Toggle Word Wrap" => "Alt + Z",
-                    "View: Toggle Zen Mode" => "Ctrl + K  Z",
-                    "View: Toggle Full Screen" => "F11",
-                    "View: Zoom In" => "Ctrl + =",
-                    "View: Zoom Out" => "Ctrl + -",
-                    "Go to Definition" => "F12",
-                    "Go to Implementation" => "Ctrl + F12",
-                    "Peek Definition" => "Alt + F12",
-                    "References: Find All References" => "Shift + Alt + F12",
-                    "Rename Symbol" => "F2",
-                    "Preferences: Color Theme" => "Ctrl + K  Ctrl + T",
-                    "Preferences: Open Settings" => "Ctrl + ,",
-                    "Preferences: Open Keyboard Shortcuts" => "Ctrl + K  Ctrl + S",
-                    "Change Language Mode" => "Ctrl + K  M",
-                    "Markdown: Open Preview" => "Ctrl + Shift + V",
-                    "Find" => "Ctrl + F",
-                    "Go to File..." => "Ctrl + P",
-                    _ => "",
-                };
-                if !keybinding.is_empty() {
-                    let key_font = font(9.5);
-                    let mut tokens: Vec<(String, bool, f32)> = Vec::new();
-                    let mut total_w = 0.0;
-                    for (ci, chord) in keybinding.split("  ").enumerate() {
-                        if ci > 0 {
-                            tokens.push(("".into(), false, 6.0));
-                            total_w += 6.0;
-                        }
-                        for (pi, part) in chord.split(" + ").enumerate() {
-                            if pi > 0 {
-                                let pw = 9.0;
-                                tokens.push(("+".into(), false, pw));
-                                total_w += pw;
-                            }
-                            let w = ui.fonts_mut(|f| f.layout_no_wrap(part.to_string(), key_font.clone(), fg_dim).size().x) + 8.0;
-                            tokens.push((part.to_string(), true, w));
-                            total_w += w;
-                        }
-                    }
-                    let mut cap_x = rr.right() - 10.0 - total_w;
-                    for (text, is_cap, w) in tokens {
-                        if is_cap {
-                            let cap_rect = Rect::from_min_size(Pos2::new(cap_x, rr.center().y - 7.5), Vec2::new(w, 15.0));
-                            p.rect_filled(cap_rect, CornerRadius::same(3), if selected { Color32::from_white_alpha(28) } else { Color32::from_rgb(0x2d, 0x2e, 0x30) });
-                            p.rect_stroke(cap_rect, CornerRadius::same(3), Stroke::new(1.0, if selected { Color32::from_white_alpha(48) } else { Color32::from_rgb(0x45, 0x46, 0x48) }), StrokeKind::Inside);
-                            p.text(cap_rect.center(), Align2::CENTER_CENTER, text, key_font.clone(), fg_dim);
-                        } else if !text.is_empty() {
-                            p.text(Pos2::new(cap_x + w * 0.5, rr.center().y), Align2::CENTER_CENTER, text, key_font.clone(), fg_dim);
-                        }
-                        cap_x += w;
-                    }
-                }
-            }
-            if !row_action_handled && response.clicked() { run = Some((*action).to_string()); }
-        }
-        if let Some(path) = remove_recent {
-            self.recent_files.retain(|p| p != &path);
-            if let Some(tab_idx) = self.tabs.iter().position(|t| t.path.as_ref() == Some(&path)) {
-                self.close_tab(tab_idx);
-            }
-            return;
-        }
-        if arrow_down_pressed { self.command_selected = (self.command_selected + 1).min(filtered.len().saturating_sub(1)); }
-        if arrow_up_pressed { self.command_selected = self.command_selected.saturating_sub(1); }
-        if enter_pressed {
-            if query.starts_with(':') {
-                if let Ok(line) = query.trim_start_matches(':').trim().parse::<usize>() {
-                    if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-                        let max_line = tab.content.lines().count().saturating_sub(1);
-                        tab.cursor_line = line.saturating_sub(1).min(max_line);
-                        tab.cursor_col = 0;
-                        self.editor_scroll_target = Some((tab.cursor_line as f32 * editor_line_height() - 95.0).max(0.0));
-                    }
-                }
-                self.command_palette = false;
-                self.command_query.clear();
-                return;
-            }
-            if let Some((_, action)) = filtered.get(self.command_selected) { run = Some((*action).to_string()); }
-        }
-        if let Some(action) = run {
-            if command_mode && !action.starts_with("file:") && !action.starts_with("symbol:") && !action.starts_with("workspace:") && action != "noop" {
-                self.recent_commands.retain(|a| a != &action);
-                self.recent_commands.insert(0, action.clone());
-                self.recent_commands.truncate(6);
-            }
-            if let Some(symbol) = action.strip_prefix("symbol:") {
-                let mut parts = symbol.splitn(3, ':');
-                let line = parts.next().and_then(|part| part.parse::<usize>().ok()).unwrap_or(0);
-                let col = parts.next().and_then(|part| part.parse::<usize>().ok()).unwrap_or(0);
-                if let Some(path) = parts.next() {
-                    self.open_file(PathBuf::from(path));
-                    if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-                        tab.cursor_line = line;
-                        tab.cursor_col = col;
-                    }
-                    self.editor_scroll_target = Some((line as f32 * editor_line_height() - 95.0).max(0.0));
-                }
-            } else if let Some(path) = action.strip_prefix("workspace:") {
-                self.pending_workspace = Some(PathBuf::from(path));
-            } else if let Some(path) = action.strip_prefix("file:") {
-                if open_to_side {self.open_to_side(PathBuf::from(path));}
-                else {self.open_file(PathBuf::from(path));}
-            } else if let Some(command) = action.strip_prefix("extension-command:") {
-                if !self.extension_host.execute_command(command) { self.notify(format!("Extension command unavailable: {command}")); }
-            } else {
-            match action.as_str() {
-                "save" => self.save_active(),
-                "save-all" => self.save_all(),
-                "save-as" => self.open_save_as_picker(),
-                "toggle-comment" => self.toggle_active_line_comment(),
-                "delete-line" => self.delete_active_line(),
-                "copy-line-down" => self.copy_active_line(1),
-                "copy-line-up" => self.copy_active_line(-1),
-                "move-line-down" => self.move_active_line(1),
-                "move-line-up" => self.move_active_line(-1),
-                "split-editor" => self.split_active_editor(),
-                "new" => self.new_untitled(),
-                "open-file" => self.open_file_picker(),
-                "open-folder" => self.open_folder_picker(),
-                "customize-layout" => self.toggle_layout_picker(ui.ctx()),
-                "sidebar" => self.sidebar_visible = !self.sidebar_visible,
-                "panel" => self.panel_visible = !self.panel_visible,
-                "chat" => self.chat_visible = !self.chat_visible,
-                "close" => { let ix = self.active_tab; self.close_tab(ix); }
-                "close-all" => self.close_all_editors(),
-                "close-others" => self.close_other_tabs(),
-                "close-right" => self.close_tabs_to_right(),
-                "terminal" => { self.panel_visible = true; self.bottom_tab = 3; self.create_terminal(); }
-                "terminal-next" => {
-                    self.panel_visible = true; self.bottom_tab = 3;
-                    let count = self.terminal_sessions.len().max(self.active_terminal + 1);
-                    if count > 1 { self.switch_terminal((self.active_terminal + 1) % count); }
-                }
-                "terminal-previous" => {
-                    self.panel_visible = true; self.bottom_tab = 3;
-                    let count = self.terminal_sessions.len().max(self.active_terminal + 1);
-                    if count > 1 { self.switch_terminal((self.active_terminal + count - 1) % count); }
-                }
-                "terminal-kill" => { self.kill_active_terminal(); }
-                "git-checkout" => self.open_git_branch_picker(),
-                "merge-editor" => { self.merge_editor_open = true; }
-                "sync-push" => self.run_settings_sync_push(),
-                "sync-pull" => self.run_settings_sync_pull(),
-                "profiles" => { self.load_profiles_list(); self.profile_picker_open = true; self.profile_new_name.clear(); }
-                "remote-window" => { self.load_ssh_hosts(); self.remote_menu_open = true; }
-                "inline-chat" => { self.inline_chat_open = true; self.inline_chat_input.clear(); }
-                "copilot-config" => { self.chat_visible = true; self.copilot_settings_open = true; }
-                "testing-view" => { self.activity = Activity::Testing; self.sidebar_visible = true; self.discover_workspace_tests(); }
-                "testing-run-all" => { self.activity = Activity::Testing; self.sidebar_visible = true; self.run_discovered_tests(None); }
-                "tasks-build" => self.run_vscode_tasks_json(),
-                "call-hierarchy" => self.open_hierarchy("call"),
-                "type-hierarchy" => self.open_hierarchy("type"),
-                "user-snippets" => self.open_user_snippets_file(),
-                "terminal-profile" => { self.terminal_profile_menu = true; }
-                "screencast-mode" => {
-                    self.screencast_mode = !self.screencast_mode;
-                    self.notify(if self.screencast_mode { "Screencast Mode enabled" } else { "Screencast Mode disabled" });
-                }
-                "running-extensions" => {
-                    let mut out = String::from("# Running Extensions\n\n");
-                    if self.extension_host.infos.is_empty() {
-                        out.push_str("No extensions currently installed.\nInstall extensions from the Extensions sidebar (Ctrl+Shift+X).\n");
-                    } else {
-                        for info in &self.extension_host.infos {
-                            out.push_str(&format!("- **{}** ({} commands, {} views) — Node Extension Host\n", info.id, info.commands.len(), info.tree_views.len()));
-                        }
-                    }
-                    let mut tab = EditorTab::untitled(self.tabs.len() + 1);
-                    tab.title = "Running Extensions".into();
-                    tab.content = out;
-                    self.tabs.push(tab);
-                    self.active_tab = self.tabs.len() - 1;
-                }
-                "hex-editor" => {
-                    if let Some(path) = self.tabs.get(self.active_tab).and_then(|t| t.path.clone()) {
-                        if let Ok(bytes) = fs::read(&path) {
-                            let mut dump = String::new();
-                            for (i, chunk) in bytes.chunks(16).take(512).enumerate() {
-                                let hex: Vec<String> = chunk.iter().map(|b| format!("{b:02x}")).collect();
-                                let ascii: String = chunk.iter().map(|&b| if b.is_ascii_graphic() || b == b' ' { b as char } else { '.' }).collect();
-                                dump.push_str(&format!("{:08x}: {:<47}  |{}|\n", i * 16, hex.join(" "), ascii));
-                            }
-                            let mut tab = EditorTab::untitled(self.tabs.len() + 1);
-                            tab.title = format!("{} (Hex)", path.file_name().and_then(|n| n.to_str()).unwrap_or("file"));
-                            tab.content = dump;
-                            self.tabs.push(tab);
-                            self.active_tab = self.tabs.len() - 1;
-                        }
-                    } else {
-                        self.notify("Open a file first to inspect in Hex Editor");
-                    }
-                }
-                "add-workspace-folder" => self.add_folder_to_workspace(),
-                "save-workspace" => self.save_workspace_as(),
-                "open-workspace" => self.open_workspace_file(),
-                "search-editor" => self.open_search_editor(),
-                "process-explorer" => self.open_process_explorer(),
-                "startup-performance" => self.open_startup_performance(),
-                "local-history" => self.open_local_history_for_active(),
-                "local-history-restore" => self.restore_latest_local_history_for_active(),
-                "mcp-list" => self.open_mcp_servers_view(),
-                "mcp-open-config" => self.open_mcp_workspace_config(),
-                "multi-diff-editor" => self.open_multi_diff_editor(),
-                "report-issue" => self.open_issue_reporter(),
-                "external-terminal" => self.open_external_terminal(),
-                "default-keybindings-json" => self.open_default_keybindings_json(),
-                "copy-github-permalink" => self.copy_github_permalink(),
-                "cloud-changes-store" => self.store_cloud_changes(),
-                "cloud-changes-resume" => self.resume_cloud_changes(),
-                "interactive-window" => self.open_interactive_window(),
-                "open-walkthrough" => self.open_walkthrough_tab(),
-                "toggle-scroll-lock" => {
-                    self.scroll_locked = !self.scroll_locked;
-                    self.notify(if self.scroll_locked { "Locked Scrolling Across Editors: Enabled" } else { "Locked Scrolling Across Editors: Disabled" });
-                }
-                "split-editor-down" => {
-                    self.split_active_editor();
-                    self.editor_split_horizontal = true;
-                    self.notify("Split Editor Down");
-                }
-                "split-editor-right" => {
-                    self.split_active_editor();
-                    self.editor_split_horizontal = false;
-                    self.notify("Split Editor Right");
-                }
-                "toggle-editor-layout" => {
-                    if !self.editor_split {self.split_active_editor();}
-                    self.editor_split_horizontal = !self.editor_split_horizontal;
-                    self.notify(if self.editor_split_horizontal { "Editor Group Layout: Horizontal (Top/Bottom)" } else { "Editor Group Layout: Vertical (Side-by-Side)" });
-                }
-                "git-rebase-main" => {
-                    let out = crate::quiet_command("git").args(["rebase", "main"]).current_dir(&self.workspace).output();
-                    let ok = out.as_ref().is_ok_and(|o| o.status.success());
-                    self.notify(if ok { "Rebased current branch onto main" } else { "Git rebase onto main had conflicts or failed — check Source Control" });
-                }
-                "git-rebase-abort" => {
-                    let _ = crate::quiet_command("git").args(["rebase", "--abort"]).current_dir(&self.workspace).output();
-                    self.notify("Git rebase aborted");
-                }
-                "git-rebase-continue" => {
-                    let _ = crate::quiet_command("git").args(["rebase", "--continue"]).current_dir(&self.workspace).output();
-                    self.notify("Git rebase continued");
-                }
-                "git-cherry-pick" => {
-                    let out = crate::quiet_command("git").args(["cherry-pick", "HEAD~1"]).current_dir(&self.workspace).output();
-                    let ok = out.as_ref().is_ok_and(|o| o.status.success());
-                    self.notify(if ok { "Cherry-picked HEAD~1" } else { "Git cherry-pick failed or conflicted" });
-                }
-                "git-submodule-update" => {
-                    let _ = crate::quiet_command("git").args(["submodule", "update", "--init", "--recursive"]).current_dir(&self.workspace).output();
-                    self.notify("Updated Git submodules (--init --recursive)");
-                }
-                "git-log-graph" => {
-                    let txt = crate::quiet_command("git")
-                        .args(["log", "--graph", "--oneline", "--decorate", "-n", "60"])
-                        .current_dir(&self.workspace)
-                        .output()
-                        .ok()
-                        .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
-                        .unwrap_or_else(|| "No Git history found.".into());
-                    let mut tab = EditorTab::untitled(self.tabs.len() + 1);
-                    tab.title = "Git Commit Graph".into();
-                    tab.content = txt;
-                    self.tabs.push(tab);
-                    self.active_tab = self.tabs.len() - 1;
-                }
-                "show-logs" => {
-                    self.panel_visible = true;
-                    self.bottom_tab = 1;
-                    self.notify("Opened Output / Developer Logs panel");
-                }
-                "bookmark-toggle" => self.toggle_bookmark_at_cursor(),
-                "bookmark-next" => self.jump_next_bookmark(),
-                "bookmark-clear" => { self.bookmarks.clear(); self.notify("Cleared all bookmarks"); }
-                "comment-add" => {
-                    if let Some(tab) = self.tabs.get(self.active_tab) {
-                        if let Some(path) = tab.path.clone() {
-                            self.comment_editor_open = Some((path, tab.cursor_line));
-                            self.comment_draft.clear();
-                        } else {
-                            self.notify("Save or open a file to add review comments");
-                        }
-                    }
-                }
-                "terminal-clear" => {
-                    self.panel_visible = true; self.bottom_tab = 3;
-                    if let Ok(mut parser) = self.terminal_parser.lock() { parser.process(b"\x1b[2J\x1b[H"); }
-                    self.terminal_write_bytes(b"\x0c");
-                }
-                "terminal-restart" => { self.panel_visible = true; self.bottom_tab = 3; self.restart_terminal(); }
-                "terminal-split" => { self.panel_visible = true; self.bottom_tab = 3; self.terminal_split = !self.terminal_split; }
-                "toggle-statusbar" => {
-                    let enabled = !self.custom_setting("workbench.statusBar.visible", true);
-                    self.custom_settings.insert("workbench.statusBar.visible".into(), enabled);
-                    self.save_user_settings();
-                }
-                "zoom-in" => { self.zoom_level = (self.zoom_level + 1).min(8); self.save_user_settings(); }
-                "zoom-out" => { self.zoom_level = (self.zoom_level - 1).max(-5); self.save_user_settings(); }
-                "zoom-reset" => { self.zoom_level = 0; self.save_user_settings(); }
-                "fullscreen" => ui.ctx().send_viewport_cmd(ViewportCommand::Fullscreen(!ui.input(|i| i.viewport().fullscreen.unwrap_or(false)))),
-                "about" => self.about_open = true,
-                "explorer" => { self.activity = Activity::Explorer; self.sidebar_visible = true; }
-                "search" => { self.activity = Activity::Search; self.sidebar_visible = true; }
-                "source-control" => { self.activity = Activity::SourceControl; self.sidebar_visible = true; }
-                "run" => { self.activity = Activity::Run; self.sidebar_visible = true; }
-                "start-debugging" => self.start_debugging(),
-                "run-without-debugging" => self.run_without_debugging(),
-                "run-task" => { self.task_picker_open = true; self.task_picker_selected = 0; },
-                "build-task" => self.run_build_task(),
-                "test-task" => self.run_test_task(),
-                "extensions" => { self.activity = Activity::Extensions; self.sidebar_visible = true; }
-                "settings" => self.open_settings(),
-                "settings-json" => self.open_user_settings_json(),
-                "keybindings" => self.open_keybindings(),
-                "keybindings-json" => self.open_user_keybindings_json(),
-                "language-mode" => self.language_menu_open = true,
-                "format-document" => self.format_active_document(),
-                "trim-whitespace" => self.trim_trailing_whitespace(),
-                "indentation-spaces" => self.convert_indentation(true),
-                "indentation-tabs" => self.convert_indentation(false),
-                "reopen-closed" => {
-                    if let Some(path) = self.closed_files.pop().filter(|path| path.is_file()) { self.open_file(path); }
-                }
-                "word-wrap" => { self.word_wrap = !self.word_wrap; self.save_user_settings(); }
-                "minimap" => { self.minimap_enabled = !self.minimap_enabled; self.save_user_settings(); }
-                "select-line" => self.select_line_pending = true,
-                "add-cursor-above" => self.add_cursor_direction(-1),
-                "add-cursor-below" => self.add_cursor_direction(1),
-                "add-cursors-bottom" => self.add_cursors_to_top_bottom(true),
-                "add-cursors-top" => self.add_cursors_to_top_bottom(false),
-                "add-cursors-line-ends" => self.add_cursors_to_line_ends(),
-                "add-function-breakpoint" => {
-                    self.activity = Activity::Run;
-                    self.sidebar_visible = true;
-                    self.function_breakpoint_input_open = true;
-                }
-                "fold-all" => self.fold_all_regions(),
-                "unfold-all" => self.unfold_all_regions(),
-                "toggle-zen" => self.toggle_zen_mode(),
-                "toggle-centered" => self.toggle_centered_layout(),
-                "go-definition" => self.go_to_definition(),
-                "go-implementation" => self.go_to_implementation(),
-                "go-type-definition" => self.go_to_type_definition(),
-                "peek-definition" => self.peek_definition_at_cursor(),
-                "find-references" => self.find_references(),
-                "rename-symbol" => self.open_symbol_rename(),
-                "git-open-changes" => {
-                    if let Some(path) = self.tabs.get(self.active_tab).and_then(|tab| tab.path.clone()) { self.open_working_tree_diff(path); }
-                }
-                "git-stage-all" => { let _ = crate::quiet_command("git").args(["add", "-A"]).current_dir(&self.workspace).output(); self.git_status_dirty = true; }
-                "git-unstage-all" => { let _ = crate::quiet_command("git").arg("reset").current_dir(&self.workspace).output(); self.git_status_dirty = true; }
-                "git-stash" => { let _ = crate::quiet_command("git").args(["stash", "push", "-u"]).current_dir(&self.workspace).output(); self.git_status_dirty = true; self.notify("Stashed changes"); }
-                "git-pop-stash" => { let _ = crate::quiet_command("git").args(["stash", "pop"]).current_dir(&self.workspace).output(); self.git_status_dirty = true; self.notify("Popped stash"); }
-                "markdown-preview" => self.toggle_markdown_preview(false),
-                "find" => { self.find_visible = true; self.find_needs_focus = true; }
-                "welcome" => self.show_welcome(),
-                "select-theme" => { self.theme_picker = true; self.theme_before_picker = crate::theme::current_theme_name("2026 Dark"); self.command_palette = true; self.command_query.clear(); self.command_selected = 0; return; }
-                "quick-open" => { self.command_palette = true; self.command_query.clear(); self.command_selected = 0; return; }
-                "revert" => {
-                    if let Some(tab) = self.tabs.get_mut(self.active_tab) { tab.content = tab.saved.clone(); }
-                }
-                _ => {}
-            }
-            }
-            self.command_palette = false;
-            self.command_query.clear();
-        }
-    }
 }
 
 fn hex_color_spans(line: &str) -> Vec<(usize, usize, Color32)> {
@@ -17659,7 +16779,7 @@ impl eframe::App for VSCodeClone {
         if self.layout_picker.is_some() {
             self.layout_keys(ctx);
         } else {
-            if !self.trust_dialog_open && self.confirm_close.is_none() && self.tab_menu.is_none() && self.editor_context_menu.is_none() && self.breadcrumb_file_menu.is_none() && !self.chat_keys(ctx) && !self.explorer_keys(ctx) {self.handle_keys(ctx);}
+            if !self.command_palette && !self.trust_dialog_open && self.confirm_close.is_none() && self.tab_menu.is_none() && self.editor_context_menu.is_none() && self.breadcrumb_file_menu.is_none() && !self.chat_keys(ctx) && !self.explorer_keys(ctx) {self.handle_keys(ctx);}
         }
         self.poll_terminal();
         self.poll_lsp();
@@ -17946,6 +17066,7 @@ impl eframe::App for VSCodeClone {
                                 let mut hasher = std::collections::hash_map::DefaultHasher::new();
                                 self.tabs.iter().find(|tab| tab.path.as_ref() == Some(&path)).map(|tab| tab.content.hash(&mut hasher));
                                 self.lsp_symbols.insert(path.clone(), symbols);
+                                self.picker.dirty = true;
                                 self.extension_document_symbol_requested.insert(path, hasher.finish());
                             }
                             self.extension_document_symbol_request = None;
@@ -18102,8 +17223,6 @@ impl eframe::App for VSCodeClone {
         let delayed_save = self.auto_save_mode == "afterDelay" && self.last_edit_at.is_some_and(|at| at.elapsed() >= std::time::Duration::from_millis(self.auto_save_delay));
         let focus_save = (self.auto_save_mode == "onFocusChange" && focus_lost) || (self.auto_save_mode == "onWindowChange" && window_focus_lost);
         if delayed_save || focus_save {self.save_dirty(true);}
-        if self.palette_open_before && !self.command_palette && self.active_tab < self.tabs.len() { self.editor_focus_request = true; }
-        self.palette_open_before = self.command_palette;
         self.editor_focused_before = self.editor_focused;
         self.window_focused_before = window_focused;
         if self.groups_swapped { self.swap_editor_groups(); }

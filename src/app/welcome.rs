@@ -191,7 +191,7 @@ impl VSCodeClone {
             );
             if resp.clicked() {
                 match index {
-                    0 => self.new_untitled(),
+                    0 => self.show_new_file(),
                     1 => self.open_file_picker(),
                     2 => self.open_folder_picker(),
                     _ => {

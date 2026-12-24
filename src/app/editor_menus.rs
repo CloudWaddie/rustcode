@@ -22,6 +22,18 @@ pub(super) struct TabMenu {
 const LINE: MenuItem<'static> = ("", "sep", "", false);
 
 impl VSCodeClone {
+    pub(super) fn reopen_menu(&mut self, ctx: &egui::Context, root: Rect) {
+        self.open_tab_menu(
+            ctx,
+            self.active_tab,
+            Pos2::new(root.center().x - 120., root.top() + 54.),
+            false,
+        );
+        if let Some(menu) = &mut self.tab_menu {
+            menu.kind = Kind::Reopen;
+        }
+    }
+
     pub(super) fn open_tab_menu(
         &mut self,
         ctx: &egui::Context,

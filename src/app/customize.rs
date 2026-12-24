@@ -206,7 +206,7 @@ impl VSCodeClone {
         ctx.request_repaint();
     }
 
-    fn reset_layout(&mut self) {
+    pub(super) fn reset_layout(&mut self) {
         for action in [
             Position("left"),
             PanelAlign("center"),

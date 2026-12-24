@@ -85,6 +85,43 @@ impl VSCodeClone {
         self.last_edit_at = Some(std::time::Instant::now());
         self.editor_focus_request = true;
     }
+    fn index_block(&mut self, index: usize) {
+        let Some(tab) = self.tabs.get(self.active_tab) else {
+            return;
+        };
+        let (Some(file), Some(state)) = (tab.path.clone(), tab.diff_original.as_ref()) else {
+            return;
+        };
+        if state.compared.as_ref() != tab.content {
+            self.notify("The comparison changed. Select the change again.");
+            return;
+        }
+        let Some(change) = state.script.changes.get(index) else {
+            return;
+        };
+        let (stage, base, replacement) = match &state.source {
+            Source::Staged => (
+                false,
+                state.compared.clone(),
+                change.revert(&state.left, &tab.content),
+            ),
+            Source::Index => {
+                let reverse = engine::Change {
+                    old: change.new.clone(),
+                    new: change.old.clone(),
+                };
+                (
+                    true,
+                    state.left.clone(),
+                    reverse.revert(&tab.content, &state.left),
+                )
+            }
+            _ => return,
+        };
+        if let Some(text) = replacement {
+            self.git_patch(file, stage, base, text);
+        }
+    }
     pub(super) fn comparison_controls(&mut self, ui: &mut Ui, frame: &Frame) {
         let Some(tab) = self.tabs.get_mut(self.active_tab) else {
             return;
@@ -190,6 +227,9 @@ impl VSCodeClone {
             );
         }
         let mut revert = None;
+        let mut patch = None;
+        let git = matches!(state.source, Source::Index | Source::Staged);
+        let staged = matches!(state.source, Source::Staged);
         for (i, span) in frame.alignment.spans.iter().enumerate() {
             let c = &frame.script.changes[i];
             for (left, count, removed) in [
@@ -222,7 +262,7 @@ impl VSCodeClone {
             }
             let a = origin + span.start as f32 * h;
             let b = origin + span.end as f32 * h;
-            if !editable || b < frame.rect.top() || a > frame.rect.bottom() {
+            if !(editable || staged) || b < frame.rect.top() || a > frame.rect.bottom() {
                 continue;
             }
             let current =
@@ -242,33 +282,58 @@ impl VSCodeClone {
                 0,
                 mix(EDITOR_BG(), FG(), 0.12),
             );
-            let button = Rect::from_center_size(Pos2::new(x, y), Vec2::new(20., 18.));
-            let resp = ui
-                .interact(button, id.with(("revert", i)), Sense::click())
-                .on_hover_text("Revert Block");
-            p.rect_filled(
-                button,
-                3,
-                if resp.hovered() {
-                    HOVER()
-                } else {
-                    mix(EDITOR_BG(), FG(), 0.12)
-                },
-            );
-            p.text(
-                button.center(),
-                Align2::CENTER_CENTER,
-                if frame.left.is_some() {
-                    icons::ARROW_RIGHT
-                } else {
-                    icons::DISCARD
-                }
-                .to_string(),
-                font(16.),
-                FG(),
-            );
-            if resp.clicked() {
+            let shift = if git && editable { 9. } else { 0. };
+            let mut button = |center: f32, glyph: char, title: &str| {
+                let rect = Rect::from_center_size(Pos2::new(x, center), Vec2::new(20., 18.));
+                let response = ui
+                    .interact(rect, id.with((title, i)), Sense::click())
+                    .on_hover_text(title);
+                p.rect_filled(
+                    rect,
+                    3,
+                    if response.hovered() {
+                        HOVER()
+                    } else {
+                        mix(EDITOR_BG(), FG(), 0.12)
+                    },
+                );
+                p.text(
+                    rect.center(),
+                    Align2::CENTER_CENTER,
+                    glyph.to_string(),
+                    font(16.),
+                    FG(),
+                );
+                response.clicked()
+            };
+            let mid = y
+                .max(frame.rect.top() + 9. + shift)
+                .min(frame.rect.bottom() - 9. - shift);
+            if editable
+                && button(
+                    mid - shift,
+                    if frame.left.is_some() {
+                        icons::ARROW_RIGHT
+                    } else {
+                        icons::DISCARD
+                    },
+                    "Revert Block",
+                )
+            {
                 revert = Some(i);
+            }
+            if git
+                && button(
+                    mid + shift,
+                    if staged { '\u{eb3b}' } else { icons::ADD },
+                    if staged {
+                        "Unstage Change"
+                    } else {
+                        "Stage Change"
+                    },
+                )
+            {
+                patch = Some(i);
             }
         }
         for (i, _) in frame
@@ -320,6 +385,10 @@ impl VSCodeClone {
             &mut offset.y,
             true,
         );
+        if let Some(index) = patch {
+            self.index_block(index);
+            ui.ctx().request_repaint();
+        }
         if let Some(index) = revert {
             self.revert_change(index);
             ui.ctx().request_repaint();
@@ -335,6 +404,9 @@ impl VSCodeClone {
         else {
             return Vec::new();
         };
+        if state.snapshot() {
+            return vec![(icons::GO_TO_FILE, "Open File", "diff-open")];
+        }
         let mut items = vec![
             (icons::MAP, "Toggle Collapse Unchanged Regions", "diff-fold"),
             (
@@ -503,6 +575,9 @@ impl VSCodeClone {
         let Some(state) = tab.diff_original.as_mut() else {
             return;
         };
+        if state.snapshot() {
+            return;
+        }
         let mut action = None;
         let mut copy = None;
         let review = state.review.is_some();

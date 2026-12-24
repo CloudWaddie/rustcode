@@ -162,35 +162,15 @@ impl VSCodeClone {
     }
 
     fn tab_badge(&self, index: usize) -> (String, Option<Color32>) {
-        let tab_path = &self.tabs[index].path;
-        let (tab_git_letter, tab_git_color) = tab_path
-            .as_ref()
-            .and_then(|path| {
-                let relative = path
-                    .strip_prefix(&self.workspace)
-                    .unwrap_or(path)
-                    .to_string_lossy()
-                    .to_string();
-                self.git_status_cache.lines().find_map(|line| {
-                    let path_text = line.get(3..).unwrap_or("").trim();
-                    if path_text != relative {
-                        return None;
-                    }
-                    let x_status = line.chars().next().unwrap_or(' ');
-                    let y_status = line.chars().nth(1).unwrap_or(' ');
-                    if x_status == '?' || y_status == '?' {
-                        Some(('U', Color32::from_rgb(0x73, 0xc9, 0x91)))
-                    } else if x_status == 'A' {
-                        Some(('A', Color32::from_rgb(0x73, 0xc9, 0x91)))
-                    } else if x_status == 'D' || y_status == 'D' {
-                        Some(('D', Color32::from_rgb(0xf4, 0x87, 0x71)))
-                    } else {
-                        Some(('M', Color32::from_rgb(0xe2, 0xc0, 0x8d)))
-                    }
-                })
-            })
-            .map(|(ch, c)| (Some(ch), Some(c)))
-            .unwrap_or((None, None));
+        let tab=&self.tabs[index];
+        if tab.read_only && tab.diff_original.is_some(){
+            return (icons::LOCK.to_string(),if tab.title.ends_with("(Deleted)"){Some(ERROR())}else{None});
+        }
+        let tab_path = &tab.path;
+        let (tab_git_letter, tab_git_color)=tab_path.as_ref()
+            .filter(|_|self.custom_setting("git.decorations.enabled",true))
+            .and_then(|path|self.scm.decoration(path))
+            .map_or((None,None),|(c,color)|(Some(c),Some(color)));
         let (tab_problem_count, tab_problem_color) = tab_path
             .as_ref()
             .map(|path| {
@@ -285,9 +265,6 @@ impl VSCodeClone {
         let mut slots = Vec::with_capacity(self.tabs.len());
         let mut x = 0.;
         let mut selected = (0., 0.);
-        if self.git_status_dirty {
-            self.git_status();
-        }
         let descriptions = descriptions(
             &self.scope,
             &self.tabs,
@@ -406,7 +383,7 @@ impl VSCodeClone {
                 } else if tab.keybindings_ui {
                     (icons::KEYBOARD, FG_DIM(), font(16.))
                 } else {
-                    let (icon, color) = self.workbench_file_icon(&tab.title);
+                    let (icon, color) = self.workbench_file_icon(tab.path.as_deref().and_then(Path::file_name).and_then(|name|name.to_str()).unwrap_or(&tab.title));
                     (icon, color, seti_font(18.))
                 };
                 painter.text(
@@ -710,7 +687,7 @@ impl VSCodeClone {
         );
         let open_siblings = file.clicked().then(|| (fh.left_bottom(), tab.path.clone()));
         x += file_w;
-        if tab.diff_original.is_none()
+        if !tab.comparison()
             && self.str_setting("breadcrumbs.symbolPath", "on") != "off"
             && x + 28. < port.right()
         {

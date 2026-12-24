@@ -152,7 +152,7 @@ impl VSCodeClone {
                 pos.x -= 313.;
                 let preview = self.custom_setting("workbench.editor.enablePreview", true);
                 let mut actions = Vec::new();
-                if tab.diff_original.is_some() {
+                if tab.comparison() {
                     actions.extend([
                         ("Diff View", "diff-view", ">", true),
                         (
@@ -201,7 +201,7 @@ impl VSCodeClone {
                     LINE,
                     ("Configure Editors", "configure", "", true),
                 ]);
-                if tab.diff_original.is_none() {
+                if !tab.comparison() {
                     actions.extend([LINE, ("Reopen Editor With", "reopen", ">", file)]);
                 }
                 ("group-actions", actions)

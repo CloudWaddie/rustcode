@@ -214,7 +214,7 @@ impl VSCodeClone {
             self.trust_dialog_open = false;
             self.open_trust_editor();
         }
-        if self.settings.is_open() || has_menu || self.trust_dialog_open {
+        if self.settings.is_open() || has_menu || self.trust_dialog_open || self.scm.modal() || self.scm.menu_open() {
             let input = ui.input_mut(|i| {
                 let original = i.clone();
                 i.events.clear();
@@ -237,6 +237,10 @@ impl VSCodeClone {
         }
         if self.trust.terminal {
             self.draw_terminal_trust(ui, root);
+            return;
+        }
+        if self.scm.modal() || self.scm.menu_open() {
+            self.draw_scm_overlay(ui,root);
             return;
         }
         self.draw_menu_overlay(ui, root);

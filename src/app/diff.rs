@@ -13,6 +13,8 @@ pub(super) enum Source {
     Index,
     Staged,
     Revision(String),
+    Commit(String),
+    Snapshot(String),
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -68,6 +70,9 @@ impl State {
             initial: true,
         }
     }
+    pub(super) fn snapshot(&self) -> bool {
+        matches!(self.source, Source::Snapshot(_))
+    }
     pub(super) fn path(&self) -> Option<&Path> {
         if let Source::File(path) = &self.source {
             Some(path)
@@ -106,6 +111,56 @@ impl State {
             .clone()
     }
 }
+impl EditorTab {
+    pub(super) fn tracked_comparison(&self) -> Option<bool> {
+        match &self.diff_original.as_ref()?.source {
+            Source::Staged => Some(true),
+            Source::Index => Some(false),
+            _ => None,
+        }
+    }
+    pub(super) fn refresh_comparison(&mut self, index: &str, head: Option<&String>) {
+        let Some(staged) = self.tracked_comparison() else {
+            return;
+        };
+        let Some(state) = self.diff_original.as_mut() else {
+            return;
+        };
+        let before = if staged {
+            let Some(text) = head else {
+                return;
+            };
+            text.as_str()
+        } else {
+            index
+        };
+        if state.left.as_ref() == before && (!staged || self.content == index) {
+            return;
+        }
+        if staged {
+            debug_assert!(self.read_only);
+            self.content = index.to_owned();
+            self.saved.clone_from(&self.content);
+            self.cursor_line = self
+                .cursor_line
+                .min(editor_line_count(&self.content).saturating_sub(1));
+            self.cursor_col = 0;
+            self.restore_position = true;
+        }
+        state.left = before.into();
+        state.script = Default::default();
+        state.left_selection = None;
+        state.review = None;
+        state.layout = None;
+        state.highlights.clear();
+    }
+    pub(super) fn comparison(&self) -> bool {
+        self.diff_original
+            .as_ref()
+            .is_some_and(|state| !state.snapshot())
+    }
+}
+
 mod actions;
 mod paint;
 mod review;
@@ -148,4 +203,20 @@ impl VSCodeClone {
         self.comparison_controls(ui, &frame);
         Some(frame.right)
     }
+}
+pub(super) use files::git_text;
+
+/// Gutter marks and the diff viewer use the same alignment. Line numbers
+/// for additions/changes are one based. A deletion is anchored at the gap.
+pub(super) fn gutter_changes(index: &str, current: &str) -> Vec<(usize, char)> {
+    let mut out = Vec::new();
+    for change in Script::new(index, current, false).changes {
+        if change.new.is_empty() {
+            out.push((change.new.start.saturating_sub(1), '-'));
+        } else {
+            let code = if change.old.is_empty() { '+' } else { '~' };
+            out.extend(change.new.map(|i| (i + 1, code)));
+        }
+    }
+    out
 }

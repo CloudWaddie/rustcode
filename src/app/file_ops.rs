@@ -132,7 +132,7 @@ fn relocate(path: &mut PathBuf, from: &Path, to: &Path) {
     }
 }
 
-fn trash(path: &Path) -> io::Result<()> {
+pub(super) fn trash(path: &Path) -> io::Result<()> {
     #[cfg(all(unix, not(target_os = "macos")))]
     let output = crate::quiet_command("gio")
         .args(["trash", "--"])

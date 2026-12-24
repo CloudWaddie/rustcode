@@ -243,6 +243,9 @@ pub(super) fn context_menu<'a>(
         "settings-filters" => 250.,
         "setting-options" => 320.,
         "panel-popup" => 162.,
+        "scm-file" => 267.,
+        "scm-commit" => 225.,
+        "scm-view" => 194.,
         _ => 205.0_f32,
     };
     let mut height = 0.0_f32;

@@ -27,7 +27,7 @@ pub(super) struct Explorer {
 
 // Lay out whole runs of like-coloured text so links may wrap within the
 // paragraph without leaving a rectangular hit target over surrounding text.
-fn prompt(
+pub(super) fn prompt(
     ui: &mut Ui,
     left: f32,
     top: f32,
@@ -1038,24 +1038,7 @@ impl VSCodeClone {
         let start = (self.explorer.scroll / ROW) as usize;
         let paint_guides = self.custom_setting("workbench.tree.renderIndentGuides", true)
             && ui.rect_contains_pointer(port);
-        let status = self.git_status();
-        let badges: HashMap<&str, (char, Color32)> = status
-            .lines()
-            .filter_map(|line| {
-                let file = line.get(3..)?.trim();
-                let code = line.get(..2)?;
-                let decoration = if code.contains('?') {
-                    ('U', SUCCESS())
-                } else if code.contains('A') {
-                    ('A', SUCCESS())
-                } else if code.contains('D') {
-                    ('D', ERROR())
-                } else {
-                    ('M', WARNING())
-                };
-                Some((file, decoration))
-            })
-            .collect();
+        let show_git=self.custom_setting("git.decorations.enabled",true);
         let mut click = None;
         let offset = port.top() - self.explorer.scroll.round();
         for (i, row) in rows
@@ -1141,14 +1124,8 @@ impl VSCodeClone {
                     seti_font(18.),
                     color,
                 );
-                if !badges.is_empty() {
-                    let relative = row
-                        .path
-                        .strip_prefix(&self.workspace)
-                        .unwrap_or(&row.path)
-                        .to_string_lossy()
-                        .replace('\\', "/");
-                    if let Some(&(glyph, color)) = badges.get(relative.as_str()) {
+                if show_git {
+                    if let Some((glyph,color))=self.scm.decoration(&row.path){
                         p.text(
                             bounds.right_center() - Vec2::new(10., 1.),
                             Align2::RIGHT_CENTER,

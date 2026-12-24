@@ -175,32 +175,29 @@ pub(super) const COMMANDS: &[(&str, &str, &str)] = &[
     ("Format Document", "format-document", "Ctrl+Shift+I"),
     ("Git: Abort Rebase", "git-rebase-abort", ""),
     ("Git: Checkout to...", "git-checkout", ""),
-    (
-        "Git: Cherry-Pick Previous Commit (HEAD~1)",
-        "git-cherry-pick",
-        "",
-    ),
+    ("Git: Cherry Pick...", "git-cherry-pick", ""),
+    ("Git: Create Branch...", "git-create-branch", ""),
+    ("Git: Merge...", "git-merge", ""),
+    ("Git: Discard Changes", "git-discard", ""),
+    ("Git: Publish Branch...", "git-publish", ""),
+    ("Git: Stage Changes", "git-stage", ""),
+    ("Git: Unstage Changes", "git-unstage", ""),
+    ("Git: Commit (Amend)", "git-amend", ""),
     ("Git: Continue Rebase", "git-rebase-continue", ""),
     ("Git: Open Changes", "git-open-changes", ""),
     ("Git: Pop Stash", "git-pop-stash", ""),
-    (
-        "Git: Rebase Current Branch onto main",
-        "git-rebase-main",
-        "",
-    ),
-    (
-        "Git: Show Commit Graph (git log --graph)",
-        "git-log-graph",
-        "",
-    ),
+    ("Git: Rebase Branch...", "git-rebase", ""),
+    ("Git: Show Commit Graph", "git-log-graph", ""),
+    ("Git: Commit", "git-commit", ""),
+    ("Git: Commit All", "git-commit-all", ""),
+    ("Git: Fetch", "git-fetch", ""),
+    ("Git: Pull", "git-pull", ""),
+    ("Git: Push", "git-push", ""),
+    ("Git: Sync", "git-sync", ""),
     ("Git: Stage All Changes", "git-stage-all", ""),
     ("Git: Stash", "git-stash", ""),
     ("Git: Unstage All Changes", "git-unstage-all", ""),
-    (
-        "Git: Update Submodules (--init --recursive)",
-        "git-submodule-update",
-        "",
-    ),
+    ("Git: Update Submodules", "git-submodule-update", ""),
     (
         "Git: View All Changes (Multi-Diff Editor)",
         "multi-diff-editor",
@@ -708,65 +705,6 @@ impl VSCodeClone {
                     "Editor Group Layout: Vertical (Side-by-Side)"
                 });
             }
-            "git-rebase-main" => {
-                let out = crate::quiet_command("git")
-                    .args(["rebase", "main"])
-                    .current_dir(&self.workspace)
-                    .output();
-                let ok = out.as_ref().is_ok_and(|o| o.status.success());
-                self.notify(if ok {
-                    "Rebased current branch onto main"
-                } else {
-                    "Git rebase onto main had conflicts or failed — check Source Control"
-                });
-            }
-            "git-rebase-abort" => {
-                let _ = crate::quiet_command("git")
-                    .args(["rebase", "--abort"])
-                    .current_dir(&self.workspace)
-                    .output();
-                self.notify("Git rebase aborted");
-            }
-            "git-rebase-continue" => {
-                let _ = crate::quiet_command("git")
-                    .args(["rebase", "--continue"])
-                    .current_dir(&self.workspace)
-                    .output();
-                self.notify("Git rebase continued");
-            }
-            "git-cherry-pick" => {
-                let out = crate::quiet_command("git")
-                    .args(["cherry-pick", "HEAD~1"])
-                    .current_dir(&self.workspace)
-                    .output();
-                let ok = out.as_ref().is_ok_and(|o| o.status.success());
-                self.notify(if ok {
-                    "Cherry-picked HEAD~1"
-                } else {
-                    "Git cherry-pick failed or conflicted"
-                });
-            }
-            "git-submodule-update" => {
-                let _ = crate::quiet_command("git")
-                    .args(["submodule", "update", "--init", "--recursive"])
-                    .current_dir(&self.workspace)
-                    .output();
-                self.notify("Updated Git submodules (--init --recursive)");
-            }
-            "git-log-graph" => {
-                let txt = crate::quiet_command("git")
-                    .args(["log", "--graph", "--oneline", "--decorate", "-n", "60"])
-                    .current_dir(&self.workspace)
-                    .output()
-                    .ok()
-                    .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
-                    .unwrap_or_else(|| "No Git history found.".into());
-                let mut tab = EditorTab::untitled(self.tabs.len() + 1);
-                tab.title = "Git Commit Graph".into();
-                tab.content = txt;
-                self.tabs.push(tab);
-                self.active_tab = self.tabs.len() - 1;
-            }
             "show-logs" => {
                 self.focus_panel(ui.ctx(), 1);
                 self.show_all_output();
@@ -826,10 +764,7 @@ impl VSCodeClone {
             "about" => self.about_open = true,
             "explorer" => self.focus_explorer(ui.ctx()),
             "search" => self.show_search(false),
-            "source-control" => {
-                self.activity = Activity::SourceControl;
-                self.sidebar_visible = true;
-            }
+            "source-control" => self.focus_source_control(ui.ctx()),
             "run" => {
                 self.activity = Activity::Run;
                 self.sidebar_visible = true;
@@ -909,36 +844,7 @@ impl VSCodeClone {
                     self.open_working_tree_diff(path);
                 }
             }
-            "git-stage-all" => {
-                let _ = crate::quiet_command("git")
-                    .args(["add", "-A"])
-                    .current_dir(&self.workspace)
-                    .output();
-                self.git_status_dirty = true;
-            }
-            "git-unstage-all" => {
-                let _ = crate::quiet_command("git")
-                    .arg("reset")
-                    .current_dir(&self.workspace)
-                    .output();
-                self.git_status_dirty = true;
-            }
-            "git-stash" => {
-                let _ = crate::quiet_command("git")
-                    .args(["stash", "push", "-u"])
-                    .current_dir(&self.workspace)
-                    .output();
-                self.git_status_dirty = true;
-                self.notify("Stashed changes");
-            }
-            "git-pop-stash" => {
-                let _ = crate::quiet_command("git")
-                    .args(["stash", "pop"])
-                    .current_dir(&self.workspace)
-                    .output();
-                self.git_status_dirty = true;
-                self.notify("Popped stash");
-            }
+            action if action.starts_with("git-") => self.scm_command(&action[4..]),
             "markdown-preview" => self.toggle_markdown_preview(false),
             "find" => self.begin_find(false),
             "welcome" => self.show_welcome(),

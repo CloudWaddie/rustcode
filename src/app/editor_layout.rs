@@ -407,16 +407,11 @@ impl VSCodeClone {
                     );
                 }
             }
-            if let Some(relative) = path
-                .strip_prefix(&self.workspace)
-                .ok()
-                .map(|p| p.to_path_buf())
-            {
-                if let Some(diff) = self.git_diff_cache.get(&relative) {
+            if let Some(diff)=self.git_diff_cache.get(&path) {
                     for (line, kind) in diff {
                         let color = match *kind {
-                            'a' => Color32::from_rgb(0x58, 0x73, 0x41),
-                            'm' => Color32::from_rgb(0x1b, 0x81, 0xa8),
+                            '+' => Color32::from_rgb(0x58, 0x73, 0x41),
+                            '~' => Color32::from_rgb(0x1b, 0x81, 0xa8),
                             _ => Color32::from_rgb(0x9c, 0x6a, 0x30),
                         };
                         p.rect_filled(
@@ -428,7 +423,6 @@ impl VSCodeClone {
                             color,
                         );
                     }
-                }
             }
         }
     }

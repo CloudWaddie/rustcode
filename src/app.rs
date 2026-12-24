@@ -21,6 +21,7 @@ mod search;
 use encoding::{FileEncoding,decode_file_text,encode_file_text,encoding_from_state_name,encoding_state_name};
 mod documents;
 mod diff;
+mod scm;
 mod groups;
 mod explorer;
 mod file_ops;
@@ -1522,8 +1523,6 @@ pub struct VSCodeClone {
     hover_stable_since: Option<((usize, usize), std::time::Instant)>,
     picker: picker::Picker,
     search: search::Search,
-    confirm_discard: Option<PathBuf>,
-    confirm_git_sync: bool,
     notifications: Vec<(String, std::time::Instant)>,
     extension_notifications: Vec<(String, u64, String, Vec<String>, std::time::Instant)>,
     extension_progress: HashMap<u64, (String, String, String)>,
@@ -1606,16 +1605,7 @@ pub struct VSCodeClone {
     navigation_index: isize,
     navigating_history: bool,
     bottom_tab: usize,
-    git_status_cache: String,
-    git_branch_cache: String,
-    git_ahead: usize,
-    git_merging: bool,
-    git_incoming_commits: Vec<(String, String)>,
-    git_outgoing_commits: Vec<(String, String)>,
-    git_graph_cache: Vec<(String, String, String)>,
-    git_graph_expanded: bool,
-    git_has_upstream: bool,
-    git_behind: usize,
+    scm: scm::State,
     last_git_fetch: Option<std::time::Instant>,
     git_diff_cache: HashMap<PathBuf, Vec<(usize, char)>>,
     image_textures: HashMap<PathBuf, egui::TextureHandle>,
@@ -1634,9 +1624,6 @@ pub struct VSCodeClone {
     tab_mru: Vec<usize>,
     ctrl_tab_switcher: bool,
     ctrl_tab_selected: usize,
-    git_commit_message: String,
-    new_branch_name: String,
-    branch_menu_open: bool,
     debug_console_input: String,
     git_status_dirty: bool,
     blame: status::Blame,
@@ -1782,9 +1769,6 @@ pub struct VSCodeClone {
     extension_detail_tab: usize,
     active_extension_detail: Option<(String, String, String, String)>,
     disabled_extensions: HashSet<String>,
-    git_branch_picker_open: bool,
-    git_branch_query: String,
-    git_branches: Vec<String>,
     debug_toolbar_offset: Vec2,
     copilot_config: crate::copilot::CopilotConfig,
     copilot_settings_open: bool,
@@ -2027,8 +2011,6 @@ impl VSCodeClone {
             hover_stable_since: None,
             picker: picker::Picker::default(),
             search: search::Search::default(),
-            confirm_discard: None,
-            confirm_git_sync: false,
             notifications: Vec::new(),
             extension_notifications: Vec::new(),
             extension_progress: HashMap::new(),
@@ -2111,16 +2093,7 @@ impl VSCodeClone {
             navigation_index: -1,
             navigating_history: false,
             bottom_tab: 3,
-            git_status_cache: String::new(),
-            git_branch_cache: String::new(),
-            git_ahead: 0,
-            git_merging: false,
-            git_incoming_commits: Vec::new(),
-            git_outgoing_commits: Vec::new(),
-            git_graph_cache: Vec::new(),
-            git_graph_expanded: true,
-            git_has_upstream: false,
-            git_behind: 0,
+            scm: scm::State::default(),
             last_git_fetch: None,
             git_diff_cache: HashMap::new(),
             image_textures: HashMap::new(),
@@ -2139,9 +2112,6 @@ impl VSCodeClone {
             tab_mru: Vec::new(),
             ctrl_tab_switcher: false,
             ctrl_tab_selected: 0,
-            git_commit_message: String::new(),
-            new_branch_name: String::new(),
-            branch_menu_open: false,
             debug_console_input: String::new(),
             git_status_dirty: true,
             blame: status::Blame::default(),
@@ -2289,9 +2259,6 @@ impl VSCodeClone {
             extension_detail_tab: 0,
             active_extension_detail: None,
             disabled_extensions: HashSet::new(),
-            git_branch_picker_open: false,
-            git_branch_query: String::new(),
-            git_branches: Vec::new(),
             debug_toolbar_offset: Vec2::ZERO,
             copilot_config: crate::copilot::CopilotConfig::load(config_dir()),
             copilot_settings_open: false,
@@ -3759,7 +3726,6 @@ impl VSCodeClone {
                     if *key == Key::Escape {
                         if self.editor_context_menu.is_some() { self.editor_context_menu = None; consumed_escape = true; }
                         else if self.open_menu.is_some() { self.open_menu = None; consumed_escape = true; }
-                        else if self.branch_menu_open { self.branch_menu_open = false; consumed_escape = true; }
                         self.editor_menu = None; self.tab_menu = None; self.explorer_menu = None;
                     }
                     if *key == Key::Escape && !consumed_escape && self.command_palette {
@@ -3886,7 +3852,7 @@ impl VSCodeClone {
                 "workbench.action.debug.run" => run_without_debug = true,
                 "workbench.view.explorer" => { self.activity = Activity::Explorer; self.sidebar_visible = true; }
                 "workbench.view.search" => self.show_search(false),
-                "workbench.view.scm" => { self.activity = Activity::SourceControl; self.sidebar_visible = true; }
+                "workbench.view.scm" => { self.focus_source_control(ctx); }
                 "workbench.view.debug" => { self.activity = Activity::Run; self.sidebar_visible = true; }
                 "workbench.view.extensions" => { self.activity = Activity::Extensions; self.sidebar_visible = true; }
                 "workbench.action.openSettings" => settings = true,
@@ -3895,10 +3861,10 @@ impl VSCodeClone {
                 "workbench.action.quit" | "workbench.action.closeWindow" =>ctx.send_viewport_cmd(ViewportCommand::Close),
                 "workbench.action.newUntitledFile" | "workbench.action.files.newUntitledFile" => new_file = true,
                 "workbench.action.reopenClosedEditor" => reopen_closed = true,
-                "git.stageAll" => { let _ = crate::quiet_command("git").args(["add", "-A"]).current_dir(&self.workspace).output(); self.git_status_dirty = true; }
-                "git.unstageAll" => { let _ = crate::quiet_command("git").arg("reset").current_dir(&self.workspace).output(); self.git_status_dirty = true; }
-                "git.stash" => { let _ = crate::quiet_command("git").args(["stash", "push", "-u"]).current_dir(&self.workspace).output(); self.git_status_dirty = true; }
-                "git.stashPop" => { let _ = crate::quiet_command("git").args(["stash", "pop"]).current_dir(&self.workspace).output(); self.git_status_dirty = true; }
+                "git.stageAll" => self.scm_command("stage-all"),
+                "git.unstageAll" => self.scm_command("unstage-all"),
+                "git.stash" => self.scm_command("stash"),
+                "git.stashPop" => self.scm_command("pop-stash"),
                 "workbench.action.replaceInFiles" => workspace_search=Some(true),
                 "workbench.action.problems.focus" => bottom_panel_tab=Some(0),
                 "workbench.action.output.toggleOutput" => bottom_panel_tab=Some(1),
@@ -4013,7 +3979,7 @@ impl VSCodeClone {
         if new_file {self.new_untitled();}
         if explorer {self.focus_explorer(ctx);}
         if extensions { self.activity = Activity::Extensions; self.sidebar_visible = true; }
-        if source_control { self.activity = Activity::SourceControl; self.sidebar_visible = true; }
+        if source_control { self.focus_source_control(ctx); }
         if run_view { self.activity = Activity::Run; self.sidebar_visible = true; }
         if terminal_toggle { self.toggle_terminal_panel(ctx); }
         if let Some(tab) = bottom_panel_tab { self.toggle_panel_tab(ctx,tab); }
@@ -4155,13 +4121,10 @@ impl VSCodeClone {
         self.draw_ctrl_tab_switcher(ui, rect);
         self.draw_editor_context_menu(ui, rect);
         self.draw_confirm_replace_all(ui, rect);
-        self.draw_confirm_discard(ui, rect);
-        self.draw_confirm_git_sync(ui, rect);
         self.draw_breakpoint_condition_dialog(ui, rect);
         ui.ctx().animate_bool(ui.scope_id().with("folder-dialog"), self.folder_dialog_open);
         ui.ctx().animate_bool(ui.scope_id().with("about-dialog"), self.about_open);
         ui.ctx().animate_bool(ui.scope_id().with("trust-dialog"), self.trust_dialog_open);
-        ui.ctx().animate_bool(ui.scope_id().with("git-sync-dialog"), self.confirm_git_sync);
         ui.ctx().animate_bool(ui.scope_id().with("breakpoint-condition-dialog"), self.breakpoint_condition_edit.is_some());
         self.draw_explorer_menu(ui, rect);
         self.draw_chat_menu(ui, rect);
@@ -4172,7 +4135,6 @@ impl VSCodeClone {
         self.draw_peek_references(ui, rect);
         self.draw_marker_navigation_widget(ui, rect);
         self.draw_hierarchy_panel(ui, rect);
-        self.draw_git_branch_picker(ui, rect);
         self.draw_floating_debug_toolbar(ui, rect);
         self.draw_accounts_menu(ui, rect);
         self.draw_remote_menu(ui, rect);
@@ -4369,11 +4331,11 @@ impl VSCodeClone {
             Self::paint_hover(ui, &response, r.shrink(2.0), 7, 0x10);
             p.text(r.center() + Vec2::new(0.0, 0.5), Align2::CENTER_CENTER, icon.to_string(), font(24.0), if active { FG_BRIGHT() } else { FG_DIM() });
             if *activity == Activity::SourceControl {
-                let change_count = self.git_status().lines().count();
+                let change_count = self.scm.count();
                 if change_count > 0 {
-                    let badge = Rect::from_center_size(Pos2::new(r.right() - 7.0, r.bottom() - 7.0), Vec2::new(16.0, 14.0));
-                    p.rect_filled(badge, CornerRadius::same(7), ACCENT());
-                    p.text(badge.center() + Vec2::new(0.0, -0.5), Align2::CENTER_CENTER, change_count.min(99).to_string(), font(8.5), Color32::WHITE);
+                    let badge = Rect::from_center_size(Pos2::new(r.right() - 11., r.bottom() - 10.), Vec2::new(if change_count>9{21.}else{16.}, 16.));
+                    p.rect_filled(badge, CornerRadius::same(8), BADGE());
+                    p.text(badge.center() + Vec2::new(0.0, -0.5), Align2::CENTER_CENTER, change_count.min(99).to_string(), font(10.5), Color32::WHITE);
                 }
             }
             if response.clicked() {
@@ -4383,6 +4345,7 @@ impl VSCodeClone {
                     self.activity = *activity;
                     self.sidebar_visible = true;
                 }
+                if self.sidebar_visible && self.activity==Activity::SourceControl {self.scm.focus_message();}
                 if self.sidebar_visible && self.activity==Activity::Search {self.show_search(false);}
                 if self.sidebar_visible && self.activity==Activity::Explorer {self.focus_explorer(ui.ctx());}
                 else {self.explorer.focused=false;}
@@ -5793,339 +5756,6 @@ impl VSCodeClone {
         if let Err(err)=self.compare_files(&left,&right,title){self.notify(err);}
     }
 
-    fn git_status(&mut self) -> String {
-        if self.scope.is_empty() || !self.workspace_trusted {
-            self.git_status_dirty=false;
-            return String::new();
-        }
-        if self.git_status_dirty {
-            let output = crate::quiet_command("git")
-                .arg("-C")
-                .arg(&self.workspace)
-                .args(["status", "--short"])
-                .output();
-            self.git_status_cache = match output {
-                Ok(output) if output.status.success() => String::from_utf8_lossy(&output.stdout).to_string(),
-                _ => String::new(),
-            };
-            self.git_branch_cache = crate::quiet_command("git")
-                .arg("-C").arg(&self.workspace)
-                .args(["branch", "--show-current"])
-                .output()
-                .ok()
-                .filter(|output| output.status.success())
-                .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
-                .unwrap_or_default();
-            self.git_merging = self.workspace.join(".git/MERGE_HEAD").exists();
-            if self.git_merging && self.git_commit_message.trim().is_empty() {
-                if let Ok(msg) = fs::read_to_string(self.workspace.join(".git/MERGE_MSG")) {
-                    self.git_commit_message = msg.lines().next().unwrap_or("").to_string();
-                }
-            }
-            self.git_has_upstream = crate::quiet_command("git")
-                .arg("-C").arg(&self.workspace)
-                .args(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"])
-                .output()
-                .is_ok_and(|output| output.status.success());
-            let counts = crate::quiet_command("git")
-                .arg("-C").arg(&self.workspace)
-                .args(["rev-list", "--left-right", "--count", "@{upstream}...HEAD"])
-                .output()
-                .ok()
-                .filter(|output| output.status.success())
-                .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
-                .unwrap_or_default();
-            let mut parts = counts.split_whitespace();
-            self.git_behind = parts.next().and_then(|value| value.parse().ok()).unwrap_or(0);
-            self.git_ahead = parts.next().and_then(|value| value.parse().ok()).unwrap_or(0);
-            let log_commits = |range: &str| -> Vec<(String, String)> {
-                crate::quiet_command("git")
-                    .arg("-C").arg(&self.workspace)
-                    .args(["log", "--format=%h%x00%s", "-n", "8", range])
-                    .output()
-                    .ok()
-                    .filter(|output| output.status.success())
-                    .map(|output| String::from_utf8_lossy(&output.stdout).lines().filter_map(|line| line.split_once('\0').map(|(hash, subject)| (hash.to_string(), subject.to_string()))).collect())
-                    .unwrap_or_default()
-            };
-            self.git_graph_cache.clear();
-            self.git_outgoing_commits = if self.git_has_upstream && self.git_ahead > 0 { log_commits("@{upstream}..HEAD") } else { Vec::new() };
-            self.git_incoming_commits = if self.git_has_upstream && self.git_behind > 0 { log_commits("HEAD..@{upstream}") } else { Vec::new() };
-            self.git_diff_cache.clear();
-            if let Ok(diff_output) = crate::quiet_command("git")
-                .arg("-C").arg(&self.workspace)
-                .args(["diff", "--unified=0", "--"])
-                .output()
-            {
-                let diff = String::from_utf8_lossy(&diff_output.stdout);
-                let mut current_path: Option<PathBuf> = None;
-                for line in diff.lines() {
-                    if let Some(path) = line.strip_prefix("+++ b/") {
-                        current_path = Some(PathBuf::from(path));
-                    } else if line.starts_with("@@") {
-                        let Some(path) = current_path.clone() else { continue; };
-                        let Some((_, added)) = line.split_once('+') else { continue; };
-                        let added_spec = added.split_whitespace().next().unwrap_or("");
-                        let mut parts = added_spec.split(',');
-                        let start = parts.next().and_then(|value| value.parse::<usize>().ok()).unwrap_or(0);
-                        let count = parts.next().and_then(|value| value.parse::<usize>().ok()).unwrap_or(1);
-                        let deleted = line.split_once('-').and_then(|(_, spec)| spec.split_whitespace().next()).unwrap_or("0");
-                        let old_count = deleted.split(',').nth(1).and_then(|value| value.parse::<usize>().ok()).unwrap_or(1);
-                        if count == 0 {
-                            self.git_diff_cache.entry(path).or_default().push((start.saturating_sub(1), '-'));
-                        } else {
-                            let marker = if old_count == 0 { '+' } else { '~' };
-                            for changed in start..start + count { self.git_diff_cache.entry(path.clone()).or_default().push((changed, marker)); }
-                        }
-                    }
-                }
-            }
-            self.git_status_dirty = false;
-        }
-        self.git_status_cache.clone()
-    }
-
-    fn draw_source_control_sidebar(&mut self, ui: &mut Ui, rect: Rect) {
-        let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
-        p.text(Pos2::new(rect.left() + 16.0, rect.top() + 18.0), Align2::LEFT_CENTER, "Source Control", font(11.5), FG());
-        let refresh_r = Rect::from_center_size(Pos2::new(rect.right() - 40.0, rect.top() + 18.0), Vec2::splat(20.0));
-        if Self::draw_icon_button_sized(ui, refresh_r, icons::REFRESH, "scm-refresh", false, 12.0) {
-            self.git_status_dirty = true;
-        }
-        let more_r = Rect::from_center_size(Pos2::new(rect.right() - 18.0, rect.top() + 18.0), Vec2::splat(20.0));
-        Self::draw_icon_button_sized(ui, more_r, icons::ELLIPSIS, "scm-more", false, 12.0);
-        let status = self.git_status();
-        if !self.workspace_trusted || self.scope.is_empty(){
-            let no_folder=self.scope.is_empty();
-            let button=Rect::from_min_size(rect.min+Vec2::new(20.,50.),Vec2::new(rect.width()-40.,26.));
-            if Self::text_button(ui,button,if no_folder{"Open Folder"}else{"Manage Workspace Trust"},"scm-open",true){
-                if no_folder {self.open_folder_picker()}else{self.trust_dialog_open=true;}
-            }
-            if Self::text_button(ui,button.translate(Vec2::new(0.,38.)),"Clone Repository","scm-clone",true){self.show_clone();}
-            return;
-        }
-        let is_git_repo = self.workspace.join(".git").exists() || !self.git_branch_cache.is_empty();
-        if !is_git_repo && status.trim().is_empty() {
-            p.text(Pos2::new(rect.left() + 16.0, rect.top() + 56.0), Align2::LEFT_CENTER, "No source control providers registered.", font(12.0), FG_DIM());
-            return;
-        }
-        let branch_button = Rect::from_min_size(Pos2::new(rect.left() + 14.0, rect.top() + 36.0), Vec2::new(rect.width() - 28.0, 22.0));
-        let branch_response = Self::hover_response(ui, branch_button, "source-control-branch");
-        p.rect_filled(branch_button, CornerRadius::same(2), BG());
-        p.rect_stroke(branch_button, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER()), StrokeKind::Inside);
-        Self::paint_hover(ui, &branch_response, branch_button, 2, 0x10);
-        p.text(branch_button.left_center() + Vec2::new(9.0, 0.0), Align2::LEFT_CENTER, format!("{} {}", icons::SOURCE_CONTROL, self.git_branch_cache), font(10.5), FG());
-        p.text(branch_button.right_center() + Vec2::new(-9.0, 0.0), Align2::CENTER_CENTER, icons::CHEVRON_DOWN.to_string(), font(9.0), FG_DIM());
-        if branch_response.clicked() { self.branch_menu_open = !self.branch_menu_open; }
-        if self.branch_menu_open {
-            if let Ok(output) = crate::quiet_command("git").args(["branch", "--format=%(refname:short)"]).current_dir(&self.workspace).output() {
-                let branches = String::from_utf8_lossy(&output.stdout).lines().map(str::to_string).collect::<Vec<_>>();
-                let menu = Rect::from_min_size(branch_button.left_bottom() + Vec2::new(0.0, 2.0), Vec2::new(branch_button.width(), branches.len().min(7) as f32 * 22.0 + 36.0));
-                p.rect_filled(menu, CornerRadius::same(3), PANEL_ALT());
-                p.rect_stroke(menu, CornerRadius::same(3), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
-                for (index, branch) in branches.iter().take(7).enumerate() {
-                    let row = Rect::from_min_size(Pos2::new(menu.left() + 3.0, menu.top() + 4.0 + index as f32 * 22.0), Vec2::new(menu.width() - 6.0, 21.0));
-                    let response = Self::hover_response(ui, row, &format!("branch-{branch}"));
-                    Self::paint_hover(ui, &response, row, 2, 0x12);
-                    p.text(row.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, branch, font(10.5), FG());
-                    if response.clicked() {
-                        let _ = crate::quiet_command("git").args(["checkout", branch]).current_dir(&self.workspace).output();
-                        self.branch_menu_open = false;
-                        self.git_status_dirty = true;
-                        self.notify(format!("Switched to branch {branch}"));
-                    }
-                }
-                let create_y = menu.top() + 4.0 + branches.len().min(7) as f32 * 22.0 + 3.0;
-                let input = Rect::from_min_size(Pos2::new(menu.left() + 5.0, create_y), Vec2::new(menu.width() - 72.0, 21.0));
-                p.rect_filled(input, CornerRadius::same(2), BG());
-                p.rect_stroke(input, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER()), StrokeKind::Inside);
-                ui.scope_builder(UiBuilder::new().max_rect(input.shrink2(Vec2::new(5.0, 2.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
-                    ui.add(egui::TextEdit::singleline(&mut self.new_branch_name).frame(Frame::NONE).margin(Margin::ZERO).font(font(10.0)).text_color(FG()).hint_text("New branch").desired_width(input.width()));
-                });
-                let create = Rect::from_min_size(Pos2::new(input.right() + 5.0, create_y), Vec2::new(56.0, 21.0));
-                let enter_create = ui.input(|i| i.key_pressed(Key::Enter)) && !self.new_branch_name.trim().is_empty();
-                if (Self::text_button(ui, create, "Create", "create-branch", false) || enter_create) && !self.new_branch_name.trim().is_empty() {
-                    let branch = self.new_branch_name.trim().to_string();
-                    let output = crate::quiet_command("git").args(["checkout", "-b", &branch]).current_dir(&self.workspace).output();
-                    if output.is_ok_and(|output| output.status.success()) {
-                        self.notify(format!("Created branch {branch}"));
-                        self.new_branch_name.clear();
-                        self.branch_menu_open = false;
-                    } else { self.notify(format!("Could not create branch {branch}")); }
-                    self.git_status_dirty = true;
-                }
-            }
-        }
-        let input = Rect::from_min_size(Pos2::new(rect.left() + 14.0, rect.top() + 64.0), Vec2::new(rect.width() - 28.0, 54.0));
-        p.rect_filled(input, CornerRadius::same(2), BG());
-        p.rect_stroke(input, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER()), StrokeKind::Inside);
-        ui.scope_builder(UiBuilder::new().max_rect(input.shrink2(Vec2::new(8.0, 5.0))).layout(Layout::top_down(Align::Min)), |ui| {
-            ui.add(egui::TextEdit::multiline(&mut self.git_commit_message).frame(Frame::NONE).margin(Margin::ZERO).font(font(13.0)).text_color(FG()).hint_text("Message").desired_width(input.width() - 16.0).desired_rows(2));
-        });
-        let commit_rect = Rect::from_min_size(Pos2::new(input.left(), input.bottom() + 7.0), Vec2::new(input.width(), 24.0));
-        let ctrl_enter_commit = ui.input(|i| i.events.iter().any(|event| matches!(event, egui::Event::Key { key: Key::Enter, pressed: true, modifiers, .. } if modifiers.ctrl && !modifiers.shift)));
-        if (Self::text_button(ui, commit_rect, if self.git_merging { "✓ Continue" } else { "Commit" }, "git-commit", true) || ctrl_enter_commit) && !self.git_commit_message.trim().is_empty() {
-            let message = self.git_commit_message.trim().to_string();
-            let has_staged = self.git_status_cache.lines().any(|line| line.chars().next().is_some_and(|status| status != ' ' && status != '?'));
-            if !has_staged {
-                if self.custom_setting("git.enableSmartCommit", true) {
-                    let _ = crate::quiet_command("git").args(["add", "-A"]).current_dir(&self.workspace).output();
-                } else {
-                    self.notify("No staged changes to commit (stage changes or enable git.enableSmartCommit)");
-                    return;
-                }
-            }
-            if let Ok(output) = crate::quiet_command("git").args(["commit", "-m"]).arg(&message).current_dir(&self.workspace).output() {
-                if output.status.success() {
-                    self.git_commit_message.clear();
-                    self.notify("Commit created");
-                } else {
-                    let error = String::from_utf8_lossy(&output.stderr).trim().lines().next().unwrap_or("Git commit failed").to_string();
-                    self.notify(error);
-                }
-            }
-            self.git_status_dirty = true;
-        }
-        let changed = status.lines().count();
-        p.text(Pos2::new(rect.left() + 16.0, input.bottom() + 47.0), Align2::LEFT_CENTER, "CHANGES", bold(10.5), FG_DIM());
-        if changed > 0 {
-            let badge_text = changed.to_string();
-            let badge_w = (badge_text.len() as f32 * 6.5 + 10.0).max(18.0);
-            let badge_r = Rect::from_min_size(Pos2::new(rect.right() - 16.0 - badge_w, input.bottom() + 39.0), Vec2::new(badge_w, 16.0));
-            p.rect_filled(badge_r, CornerRadius::same(8), Color32::from_rgb(0x4d, 0x4d, 0x4d));
-            p.text(badge_r.center(), Align2::CENTER_CENTER, badge_text, font(10.0), FG_BRIGHT());
-        }
-        let mut y = input.bottom() + 67.0;
-        let mut entries: Vec<(bool, &str)> = Vec::new();
-        for line in status.lines() {
-            let x_status = line.chars().next().unwrap_or(' ');
-            let y_status = line.chars().nth(1).unwrap_or(' ');
-            if x_status != ' ' && x_status != '?' { entries.push((true, line)); }
-            if y_status != ' ' || x_status == '?' { entries.push((false, line)); }
-        }
-        let mut current_section = None;
-        let has_staged_group = entries.iter().any(|(staged, _)| *staged);
-        let has_unstaged_group = entries.iter().any(|(staged, _)| !*staged);
-        let single_group = !(has_staged_group && has_unstaged_group);
-        for (staged_section, line) in entries.iter().take(24) {
-            if current_section != Some(*staged_section) {
-                current_section = Some(*staged_section);
-                let xy = &line[..2.min(line.len())];
-                let conflicted = xy.contains('U') || xy == "AA" || xy == "DD";
-                let heading = if conflicted && !*staged_section { "Merge Changes" } else if *staged_section { "Staged Changes" } else { "Changes" };
-                let header_visible = !(single_group && heading == "Changes");
-                if header_visible { p.text(Pos2::new(rect.left() + 14.0, y), Align2::LEFT_CENTER, heading, font(10.5), FG_DIM()); }
-                let all_rect = Rect::from_center_size(Pos2::new(rect.right() - 24.0, y), Vec2::splat(17.0));
-                let all_response = Self::hover_response(ui, all_rect, &format!("git-section-all-{staged_section}"));
-                if header_visible {
-                    Self::paint_hover(ui, &all_response, all_rect, 3, 0x18);
-                    p.text(all_rect.center(), Align2::CENTER_CENTER, if *staged_section { "-" } else { "+" }, font(12.0), FG_DIM());
-                }
-                if all_response.clicked() && header_visible {
-                    if *staged_section {
-                        let _ = crate::quiet_command("git").args(["reset"]).current_dir(&self.workspace).output();
-                    } else {
-                        let _ = crate::quiet_command("git").args(["add", "-A"]).current_dir(&self.workspace).output();
-                    }
-                    self.git_status_dirty = true;
-                }
-                if !(single_group && heading == "Changes") { y += 19.0; }
-            }
-            let path_text = line.get(3..).unwrap_or(line).trim();
-            if path_text.is_empty() { continue; }
-            let row = Rect::from_min_size(Pos2::new(rect.left() + 8.0, y), Vec2::new(rect.width() - 16.0, 21.0));
-            let response = Self::hover_response(ui, row, &format!("git-{staged_section}-{line}"));
-            Self::paint_hover(ui, &response, row, 3, 0x12);
-            let status_color = if line.starts_with(" M") || line.starts_with("M") { Color32::from_rgb(0xd7,0xba,0x7d) } else { Color32::from_rgb(0x7d,0xb5,0x88) };
-            let (file_glyph, file_color) = file_icon(path_text);
-            p.text(row.left_center() + Vec2::new(14.0, 0.0), Align2::CENTER_CENTER, file_glyph.to_string(), seti_font(12.0), file_color);
-            p.text(row.left_center() + Vec2::new(26.0, 0.0), Align2::LEFT_CENTER, path_text.to_string(), font(13.0), FG());
-            p.text(row.right_center() + Vec2::new(-10.0, 0.0), Align2::RIGHT_CENTER, line.chars().take(2).collect::<String>().trim().to_string(), font(10.0), status_color);
-            let discard_rect = Rect::from_center_size(row.right_center() + Vec2::new(-52.0, 0.0), Vec2::splat(17.0));
-            let discard_response = Self::hover_response(ui, discard_rect, &format!("git-discard-{staged_section}-{line}"));
-            Self::paint_hover(ui, &discard_response, discard_rect, 3, 0x18);
-            if response.hovered() { p.text(discard_rect.center(), Align2::CENTER_CENTER, icons::DISCARD.to_string(), font(10.5), FG_DIM()); }
-            if discard_response.clicked() {
-                self.confirm_discard = Some(self.workspace.join(path_text));
-            }
-            let stage_rect = Rect::from_center_size(row.right_center() + Vec2::new(-32.0, 0.0), Vec2::splat(17.0));
-            let stage_response = Self::hover_response(ui, stage_rect, &format!("git-stage-{staged_section}-{line}"));
-            Self::paint_hover(ui, &stage_response, stage_rect, 3, 0x18);
-            if response.hovered() { p.text(stage_rect.center(), Align2::CENTER_CENTER, if *staged_section { "-" } else { "+" }, font(12.0), FG_DIM()); }
-            if stage_response.clicked() {
-                let operation = if *staged_section { "reset" } else { "add" };
-                let _ = crate::quiet_command("git").arg(operation).arg("--").arg(path_text).current_dir(&self.workspace).output();
-                self.git_status_dirty = true;
-            } else if response.clicked() {
-                let path = self.workspace.join(path_text);
-                self.open_git_diff(path,*staged_section);
-            }
-            y += 21.0;
-        }
-        for (heading, commits) in [("Outgoing Changes", self.git_outgoing_commits.clone()), ("Incoming Changes", self.git_incoming_commits.clone())] {
-            if commits.is_empty() { continue; }
-            y += 10.0;
-            p.text(Pos2::new(rect.left() + 14.0, y), Align2::LEFT_CENTER, heading, font(10.5), FG_DIM());
-            y += 19.0;
-            for (hash, subject) in commits.iter().take(8) {
-                let row = Rect::from_min_size(Pos2::new(rect.left() + 8.0, y), Vec2::new(rect.width() - 16.0, 21.0));
-                let response = Self::hover_response(ui, row, &format!("git-commit-{heading}-{hash}"));
-                Self::paint_hover(ui, &response, row, 3, 0x12);
-                p.text(row.left_center() + Vec2::new(12.0, 0.0), Align2::LEFT_CENTER, subject, font(13.0), FG());
-                p.text(row.right_center() + Vec2::new(-10.0, 0.0), Align2::RIGHT_CENTER, hash, font(10.0), FG_DIM());
-                y += 21.0;
-            }
-        }
-        y += 10.0;
-        let graph_header = Rect::from_min_size(Pos2::new(rect.left() + 4.0, y - 10.0), Vec2::new(rect.width() - 8.0, 20.0));
-        let graph_response = Self::hover_response(ui, graph_header, "git-graph-header");
-        Self::paint_hover(ui, &graph_response, graph_header, 3, 0x10);
-        if graph_response.clicked() {
-            self.git_graph_expanded = !self.git_graph_expanded;
-        }
-        p.text(graph_header.left_center() + Vec2::new(10.0, 0.0), Align2::CENTER_CENTER, if self.git_graph_expanded { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT }.to_string(), font(10.0), FG_DIM());
-        p.text(graph_header.left_center() + Vec2::new(22.0, 0.0), Align2::LEFT_CENTER, "Graph", font(10.5), FG_DIM());
-        if self.git_graph_expanded {
-            if self.git_graph_cache.is_empty() {
-                self.git_graph_cache = crate::quiet_command("git").args(["log", "-20", "--pretty=format:%h%x00%an%x00%s"]).current_dir(&self.workspace).output().ok()
-                    .filter(|output| output.status.success())
-                    .map(|output| String::from_utf8_lossy(&output.stdout).lines().filter_map(|line| {
-                        let mut parts = line.split('\0');
-                        let hash = parts.next()?.to_string();
-                        let author = parts.next().unwrap_or("").to_string();
-                        let subject = parts.next().unwrap_or("").to_string();
-                        Some((hash, author, subject))
-                    }).collect())
-                    .unwrap_or_default();
-            }
-            let line_x = rect.left() + 22.0;
-            let row_h = 21.0;
-            let count = self.git_graph_cache.len().min(10);
-            for index in 0..count {
-                let Some((hash, _author, subject)) = self.git_graph_cache.get(index).cloned() else { continue; };
-                if y + row_h > rect.bottom() - 4.0 { break; }
-                let row = Rect::from_min_size(Pos2::new(rect.left() + 8.0, y), Vec2::new(rect.width() - 16.0, row_h));
-                let response = Self::hover_response(ui, row, &format!("git-graph-{hash}"));
-                Self::paint_hover(ui, &response, row, 3, 0x12);
-                if index + 1 < count {
-                    p.line_segment([Pos2::new(line_x, row.center().y + 5.0), Pos2::new(line_x, row.center().y + row_h + 5.0)], Stroke::new(1.0, Color32::from_rgb(0x3f, 0x55, 0x66)));
-                }
-                let dot_color = if index == 0 { Color32::from_rgb(0x4e, 0x94, 0xce) } else { Color32::from_rgb(0x85, 0x88, 0x89) };
-                p.circle_filled(Pos2::new(line_x, row.center().y), 3.5, dot_color);
-                if index == 0 { p.circle_stroke(Pos2::new(line_x, row.center().y), 5.5, Stroke::new(1.0, dot_color)); }
-                let max_subj = (((row.width() - 88.0) / 6.2).max(10.0)) as usize;
-                let subj_text = if subject.chars().count() > max_subj {
-                    format!("{}…", subject.chars().take(max_subj.saturating_sub(1)).collect::<String>())
-                } else {
-                    subject
-                };
-                p.text(row.left_center() + Vec2::new(24.0, 0.0), Align2::LEFT_CENTER, subj_text, font(11.5), FG());
-                p.text(row.right_center() + Vec2::new(-8.0, 0.0), Align2::RIGHT_CENTER, hash, mono(9.5), FG_DIM());
-                y += row_h;
-            }
-        }
-    }
-
     fn draw_extensions_sidebar(&mut self, ui: &mut Ui, rect: Rect) {
         let p = ui.painter().clone();
         p.text(Pos2::new(rect.left() + 16.0, rect.top() + 18.0), Align2::LEFT_CENTER, "Extensions", bold(12.5), FG());
@@ -6449,7 +6079,7 @@ impl VSCodeClone {
             self.draw_extension_detail_editor(ui, editor_body);
         } else if self.tabs.get(self.active_tab).is_some_and(|tab| tab.webview_html.is_some()) {
             self.draw_webview_tab(ui, editor_body);
-        } else if self.tabs.get(self.active_tab).is_some_and(|tab| tab.diff_original.is_some()) {
+        } else if self.tabs.get(self.active_tab).is_some_and(EditorTab::comparison) {
             let body=self.draw_diff_editor(ui,editor_body);
             if self.find.visible && group==self.focused_editor_group && let Some(body)=body {
                 self.draw_find_widget(ui,body);
@@ -6967,7 +6597,7 @@ impl VSCodeClone {
             }
         }
         let diff_marks = self.tabs.get(self.active_tab)
-            .and_then(|tab| tab.path.as_ref().and_then(|path| path.strip_prefix(&self.workspace).ok()).and_then(|relative| self.git_diff_cache.get(relative)))
+            .and_then(|tab| tab.path.as_ref().and_then(|path| self.git_diff_cache.get(path)))
             .cloned()
             .unwrap_or_default();
         let line_scroll_remainder = self.editor_scroll - first_line as f32 * editor_line_height();
@@ -9149,65 +8779,6 @@ impl VSCodeClone {
         if escape_pressed { self.folder_dialog_open = false; }
     }
 
-    fn start_git_sync(&mut self) {
-        let workspace = self.workspace.clone();
-        std::thread::spawn(move || {
-            let _ = crate::quiet_command("git").args(["pull", "--ff-only"]).current_dir(&workspace).output();
-            let _ = crate::quiet_command("git").arg("push").current_dir(&workspace).output();
-        });
-        self.notify("Git sync started");
-    }
-
-    fn draw_confirm_git_sync(&mut self, ui: &mut Ui, root: Rect) {
-        let t = ui.ctx().animate_bool(ui.scope_id().with("git-sync-dialog"), self.confirm_git_sync);
-        if t <= 0.01 { return; }
-        let rect = Rect::from_center_size(root.center() + Vec2::new(0.0, (1.0 - t) * 8.0), Vec2::new(430.0, 145.0) * (0.965 + 0.035 * t));
-        let p = ui.painter().clone();
-        p.rect_filled(root, CornerRadius::ZERO, Color32::from_black_alpha((60.0 * t) as u8));
-        p.rect_filled(rect, CornerRadius::same(5), PANEL_ALT());
-        p.rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
-        p.text(rect.left_top() + Vec2::new(20.0, 26.0), Align2::LEFT_CENTER, "Synchronize with the remote repository?", bold(12.5), FG());
-        p.text(rect.left_top() + Vec2::new(20.0, 49.0), Align2::LEFT_CENTER, format!("This will pull {} incoming and push {} outgoing commits.", self.git_behind, self.git_ahead), font(11.5), FG_DIM());
-        let sync_rect = Rect::from_min_size(Pos2::new(rect.right() - 96.0, rect.bottom() - 42.0), Vec2::new(80.0, 28.0));
-        let cancel_rect = Rect::from_min_size(Pos2::new(rect.right() - 176.0, rect.bottom() - 42.0), Vec2::new(70.0, 28.0));
-        if Self::text_button(ui, sync_rect, "Sync", "confirm-git-sync", true) || ui.input(|i| i.key_pressed(Key::Enter)) {
-            self.start_git_sync();
-            self.confirm_git_sync = false;
-        }
-        if Self::text_button(ui, cancel_rect, "Cancel", "cancel-git-sync", false) || ui.input(|i| i.key_pressed(Key::Escape)) {
-            self.confirm_git_sync = false;
-        }
-    }
-
-    fn draw_confirm_discard(&mut self, ui: &mut Ui, root: Rect) {
-        let Some(path) = self.confirm_discard.clone() else { return; };
-        let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
-        let rect = Rect::from_center_size(root.center(), Vec2::new(450.0, 145.0));
-        let p = ui.painter().clone();
-        p.rect_filled(root, CornerRadius::ZERO, Color32::from_black_alpha(60));
-        p.rect_filled(rect, CornerRadius::same(5), PANEL_ALT());
-        p.rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
-        p.text(rect.left_top() + Vec2::new(20.0, 26.0), Align2::LEFT_CENTER, format!("Are you sure you want to discard changes in {name}?"), bold(12.5), FG());
-        p.text(rect.left_top() + Vec2::new(20.0, 49.0), Align2::LEFT_CENTER, "This action is irreversible.", font(11.5), FG_DIM());
-        let discard_rect = Rect::from_min_size(Pos2::new(rect.right() - 106.0, rect.bottom() - 42.0), Vec2::new(90.0, 28.0));
-        let cancel_rect = Rect::from_min_size(Pos2::new(rect.right() - 186.0, rect.bottom() - 42.0), Vec2::new(70.0, 28.0));
-        if Self::text_button(ui, discard_rect, "Discard", "discard-confirm", true) || ui.input(|i| i.key_pressed(Key::Enter)) {
-            let relative = path.strip_prefix(&self.workspace).unwrap_or(&path).to_string_lossy().to_string();
-            let tracked = crate::quiet_command("git").args(["ls-files", "--", &relative]).current_dir(&self.workspace).output()
-                .map(|output| !output.stdout.is_empty()).unwrap_or(false);
-            if tracked {
-                let _ = crate::quiet_command("git").args(["checkout", "--", &relative]).current_dir(&self.workspace).output();
-            } else {
-                let _ = fs::remove_file(&path);
-            }
-            self.git_status_dirty = true;
-            self.confirm_discard = None;
-        }
-        if Self::text_button(ui, cancel_rect, "Cancel", "discard-cancel", false) || ui.input(|i| i.key_pressed(Key::Escape)) {
-            self.confirm_discard = None;
-        }
-    }
-
     fn format_active_document(&mut self) {
         if !self.tabs.get(self.active_tab).is_some_and(EditorTab::editable){return;}
         let (tab_size,insert_spaces)=self.indentation();
@@ -10326,65 +9897,6 @@ impl VSCodeClone {
         }
     }
 
-    fn open_git_branch_picker(&mut self) {
-        self.git_branch_picker_open = true;
-        self.git_branch_query.clear();
-        self.git_branches.clear();
-        if let Ok(o) = std::process::Command::new("git").args(["branch", "--format=%(refname:short)"]).current_dir(&self.workspace).output() {
-            for line in String::from_utf8_lossy(&o.stdout).lines() {
-                let b = line.trim();
-                if !b.is_empty() { self.git_branches.push(b.to_string()); }
-            }
-        }
-    }
-
-    fn draw_git_branch_picker(&mut self, ui: &mut Ui, root: Rect) {
-        if !self.git_branch_picker_open { return; }
-        if ui.input(|i| i.key_pressed(Key::Escape)) { self.git_branch_picker_open = false; return; }
-        let w = 520.0_f32.min(root.width() - 40.0);
-        let q = self.git_branch_query.trim().to_string();
-        let matches: Vec<String> = self.git_branches.iter().filter(|b| q.is_empty() || b.to_lowercase().contains(&q.to_lowercase())).cloned().collect();
-        let rows = matches.len().min(10) + usize::from(!q.is_empty() && !matches.iter().any(|b| b == &q));
-        let h = 42.0 + (rows.max(1) as f32) * 26.0 + 10.0;
-        let box_r = Rect::from_min_size(Pos2::new(root.center().x - w * 0.5, root.top() + 38.0), Vec2::new(w, h));
-        let p = ui.painter().with_clip_rect(box_r.expand(12.0));
-        p.rect_filled(box_r.translate(Vec2::new(0.0, 4.0)), CornerRadius::same(6), Color32::from_black_alpha(130));
-        p.rect_filled(box_r, CornerRadius::same(6), PANEL_ALT());
-        p.rect_stroke(box_r, CornerRadius::same(6), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
-        let input_r = Rect::from_min_size(Pos2::new(box_r.left() + 8.0, box_r.top() + 8.0), Vec2::new(w - 16.0, 26.0));
-        p.rect_filled(input_r, CornerRadius::same(3), EDITOR_BG());
-        p.rect_stroke(input_r, CornerRadius::same(3), Stroke::new(1.0, ACCENT()), StrokeKind::Inside);
-        let mut q_edit = self.git_branch_query.clone();
-        ui.put(input_r.shrink2(Vec2::new(6.0, 2.0)), egui::TextEdit::singleline(&mut q_edit).frame(egui::Frame::NONE).font(font(12.0)).text_color(FG()).hint_text("Select a branch to checkout or type a new branch name..."));
-        self.git_branch_query = q_edit;
-
-        let mut y = input_r.bottom() + 6.0;
-        let mut checkout_target: Option<(String, bool)> = None;
-        if !q.is_empty() && !matches.iter().any(|b| b == &q) {
-            let row = Rect::from_min_size(Pos2::new(box_r.left() + 6.0, y), Vec2::new(w - 12.0, 24.0));
-            let r = Self::hover_response(ui, row, "git-branch-create");
-            if r.hovered() { p.rect_filled(row, CornerRadius::same(3), ACTIVE()); }
-            p.text(Pos2::new(row.left() + 10.0, row.center().y), Align2::LEFT_CENTER, format!("+ Create new branch '{q}'"), font(11.5), LINK());
-            if r.clicked() { checkout_target = Some((q.clone(), true)); }
-            y += 26.0;
-        }
-        for (i, b) in matches.iter().take(10).enumerate() {
-            let row = Rect::from_min_size(Pos2::new(box_r.left() + 6.0, y), Vec2::new(w - 12.0, 24.0));
-            let r = Self::hover_response(ui, row, &format!("git-branch-{i}"));
-            if r.hovered() { p.rect_filled(row, CornerRadius::same(3), HOVER()); }
-            p.text(Pos2::new(row.left() + 10.0, row.center().y), Align2::LEFT_CENTER, format!("{}  {b}", icons::SOURCE_CONTROL), font(11.5), FG());
-            if r.clicked() { checkout_target = Some((b.clone(), false)); }
-            y += 26.0;
-        }
-        if let Some((branch, create)) = checkout_target {
-            let args = if create { vec!["checkout", "-b", branch.as_str()] } else { vec!["checkout", branch.as_str()] };
-            let ok = std::process::Command::new("git").args(&args).current_dir(&self.workspace).status().is_ok_and(|s| s.success());
-            self.notify(if ok { format!("Switched to branch '{branch}'") } else { format!("Failed to checkout '{branch}'") });
-            self.git_branch_picker_open = false;
-            self.refresh_files();
-        }
-    }
-
     fn draw_floating_debug_toolbar(&mut self, ui: &mut Ui, root: Rect) {
         if !self.debug_active { return; }
         let bar_size = Vec2::new(212.0, 30.0);
@@ -11106,7 +10618,10 @@ impl eframe::App for VSCodeClone {
             if let Ok(event) = event {
                 if matches!(event.kind,notify::EventKind::Access(_)) {continue;}
                 for path in &event.paths {
-                    let relative = path.strip_prefix(&self.workspace).unwrap_or(path);
+                    let relative = self.scope.relative(path);
+                    if relative.starts_with(".git") && matches!(path.file_name().and_then(|n|n.to_str()),Some("HEAD"|"index"|"packed-refs"|"MERGE_HEAD")){
+                        self.git_status_dirty=true;
+                    }
                     if !relative.components().any(|component| matches!(component.as_os_str().to_str(), Some(".git" | "target" | "node_modules"))) {
                         filesystem_changed = true;
                         if !changed_paths.contains(path) { changed_paths.push(path.clone()); }
@@ -11124,12 +10639,11 @@ impl eframe::App for VSCodeClone {
             }
         }
         if filesystem_changed { self.search.invalidate(); self.refresh_files(); self.git_status_dirty = true; }
-        if self.workspace_trusted && self.custom_setting("git.autofetch", false) && self.last_git_fetch.map_or(true, |time| time.elapsed() > std::time::Duration::from_secs(300)) {
+        self.poll_git_action(root_ui.ctx());
+        self.poll_git(root_ui.ctx());
+        if self.workspace_trusted && !self.scope.is_empty() && self.scm.active().is_some() && self.custom_setting("git.autofetch", false) && self.last_git_fetch.map_or(true, |time| time.elapsed() > std::time::Duration::from_secs(300)) {
             self.last_git_fetch = Some(std::time::Instant::now());
-            let workspace = self.workspace.clone();
-            std::thread::spawn(move || {
-                let _ = crate::quiet_command("git").args(["fetch", "--all", "--prune"]).current_dir(workspace).output();
-            });
+            self.scm_command("fetch");
         }
         let ctx = root_ui.ctx().clone();
         let ctx = &ctx;
@@ -11155,11 +10669,13 @@ impl eframe::App for VSCodeClone {
         } else if self.layout_picker.is_some() {
             self.layout_keys(ctx);
         } else {
-            if self.open_menu.is_some() {
+            if self.scm.modal() || self.scm.menu_open() {
+                // Reserve input for the Git prompt or context menu.
+            } else if self.open_menu.is_some() {
                 self.menu_keys(ctx);
             } else if !self.command_palette && !self.trust_dialog_open && self.confirm_close.is_none() && self.tab_menu.is_none()
                 && self.editor_context_menu.is_none() && self.breadcrumb_file_menu.is_none()
-                && !self.panel_keys(ctx) && !self.search_keys(ctx) && !self.chat_keys(ctx) && !self.find_keys(ctx)
+                && !self.scm_keys(ctx) && !self.panel_keys(ctx) && !self.search_keys(ctx) && !self.chat_keys(ctx) && !self.find_keys(ctx)
                 && !self.menu_keys(ctx) && !self.explorer_keys(ctx) {self.handle_keys(ctx);}
         }
         for log in [&mut self.output_log,&mut self.panel.console] {

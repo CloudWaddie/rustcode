@@ -329,7 +329,7 @@ impl VSCodeClone {
         };
         let mut lines = self
             .git_diff_cache
-            .get(self.scope.relative(path))
+            .get(path)
             .into_iter()
             .flatten()
             .map(|(i, _)| *i)

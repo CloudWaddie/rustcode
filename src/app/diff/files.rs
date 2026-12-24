@@ -6,7 +6,7 @@ fn name(path: &Path) -> String {
         .to_string_lossy()
         .into_owned()
 }
-fn git_text(root: &Path, path: &Path, revision: &str) -> Result<String, String> {
+pub(in crate::app) fn git_text(root: &Path, path: &Path, revision: &str) -> Result<String, String> {
     let mut object = std::ffi::OsString::from(format!("{revision}:"));
     let relative = path
         .strip_prefix(root)
@@ -96,10 +96,15 @@ impl VSCodeClone {
     }
 
     fn show_diff(&mut self, mut tab: EditorTab, mut state: State, title: String) {
-        state.update(
-            &tab.content,
-            self.custom_setting("diffEditor.ignoreTrimWhitespace", true),
-        );
+        let preview = state.path().is_none()
+            && !tab.dirty()
+            && self.custom_setting("workbench.editor.enablePreview", true);
+        if !state.snapshot() {
+            state.update(
+                &tab.content,
+                self.custom_setting("diffEditor.ignoreTrimWhitespace", true),
+            );
+        }
         if let Some((index, other)) = self.tabs.iter_mut().enumerate().find(|(_, other)| {
             other.path == tab.path
                 && other
@@ -117,12 +122,18 @@ impl VSCodeClone {
         } else {
             tab.title = title;
             tab.diff_original = Some(state);
-            tab.preview = false;
-            if self.tabs.len() == 1 && self.tabs[0].welcome && !self.tabs[0].pinned {
-                self.tabs.clear();
+            tab.preview = preview;
+            if let Some(index) = self
+                .tabs
+                .iter()
+                .position(|t| t.replaceable() && (preview || t.welcome))
+            {
+                self.tabs[index] = tab;
+                self.select_tab(index);
+            } else {
+                self.tabs.push(tab);
+                self.select_tab(self.tabs.len() - 1);
             }
-            self.tabs.push(tab);
-            self.select_tab(self.tabs.len() - 1);
         }
         self.editor_cursor_restore = true;
         self.editor_scroll_target = None;
@@ -165,26 +176,44 @@ impl VSCodeClone {
         if !self.workspace_trusted {
             return Err("Trust this workspace before viewing Git revisions.".into());
         }
-        let folder = self
-            .scope
-            .root(path)
-            .ok_or("Open a repository folder first.")?;
-        let output = crate::quiet_command("git")
-            .args(["rev-parse", "--show-toplevel"])
-            .current_dir(folder)
-            .output()
-            .map_err(|e| e.to_string())?;
-        if !output.status.success() {
-            return Err("The current folder is not a Git repository.".into());
+        let repo = self.scm.for_file(path).cloned();
+        let root = repo
+            .as_ref()
+            .map(|repo| repo.root.as_path())
+            .or_else(|| self.scope.root(path))
+            .ok_or("Open a repository folder first.")?
+            .to_owned();
+        let entry = repo.as_ref().and_then(|r| {
+            r.entries
+                .iter()
+                .find(|e| e.path == path && e.index() == (source == Source::Staged))
+        });
+        if let Some(entry) = entry
+            && matches!(source, Source::Index | Source::Staged)
+        {
+            let revision = if entry.index() { "HEAD" } else { "" };
+            if entry.code == 'D' {
+                let text = git_text(&root, path, revision)?;
+                self.snapshot(path, text, revision, "Deleted");
+                return Ok(());
+            }
+            if entry.index() && entry.code == 'A' {
+                let text = git_text(&root, path, "")?;
+                self.snapshot(path, text, "", "Index");
+                return Ok(());
+            }
         }
-        let root =
-            PathBuf::from(String::from_utf8_lossy(&output.stdout).trim_end_matches(['\r', '\n']));
         let (revision, label) = match &source {
             Source::Staged => ("HEAD", "Index".into()),
             Source::Revision(hash) => (hash.as_str(), format!("{hash} ↔ Working Tree")),
             _ => ("", "Working Tree".into()),
         };
-        let original = git_text(&root, path, revision)?;
+        let before = if source == Source::Staged {
+            entry.and_then(|e| e.from.as_deref()).unwrap_or(path)
+        } else {
+            path
+        };
+        let original = git_text(&root, before, revision)?;
         let current = if source != Source::Staged && path.is_file() {
             self.comparison_buffer(path)?
         } else {
@@ -203,6 +232,65 @@ impl VSCodeClone {
             format!("{} ({label})", name(path)),
         );
         Ok(())
+    }
+
+    fn snapshot(&mut self, path: &Path, text: String, revision: &str, label: &str) {
+        let tab = self.immutable_file(path, text);
+        self.show_diff(
+            tab,
+            State::new(
+                Source::Snapshot(format!("{revision}:{label}")),
+                String::new(),
+            ),
+            format!("{} ({label})", name(path)),
+        );
+    }
+    fn immutable_file(&self, path: &Path, text: String) -> EditorTab {
+        let mut tab = EditorTab::untitled(0);
+        tab.path = Some(path.to_owned());
+        tab.content = text;
+        tab.saved.clone_from(&tab.content);
+        tab.read_only = true;
+        self.apply_file_association(&mut tab);
+        tab
+    }
+    pub(in crate::app) fn open_git_snapshot(&mut self, root: &Path, path: &Path, revision: &str) {
+        if self.workspace_trusted && self.scope.root(root).is_some() {
+            match git_text(root, path, revision) {
+                Ok(text) => self.snapshot(path, text, revision, revision),
+                Err(err) => self.notify(err),
+            }
+        }
+    }
+    pub(in crate::app) fn open_commit_file(
+        &mut self,
+        root: &Path,
+        node: &scm::Node,
+        e: &scm::Entry,
+    ) {
+        if !self.workspace_trusted || self.scope.root(root).is_none() {
+            return;
+        }
+        let before = e.from.as_deref().unwrap_or(&e.path);
+        let old = if let Some(parent) = node.parents.first() {
+            git_text(root, before, parent)
+        } else {
+            Ok(String::new())
+        };
+        let new = git_text(root, &e.path, &node.hash);
+        let hash = node.hash.get(..8).unwrap_or(&node.hash);
+        match (old, new) {
+            (Err(error), _) | (_, Err(error)) => self.notify(error),
+            (Ok(_), Ok(new)) if e.code == 'A' => self.snapshot(&e.path, new, &node.hash, hash),
+            (Ok(old), Ok(_)) if e.code == 'D' => {
+                self.snapshot(before, old, &node.hash, &format!("{hash}, Deleted"))
+            }
+            (Ok(old), Ok(new)) => {
+                let tab = self.immutable_file(&e.path, new);
+                let state = State::new(Source::Commit(node.hash.clone()), old);
+                self.show_diff(tab, state, format!("{} ({hash})", name(&e.path)));
+            }
+        }
     }
 }
 #[cfg(test)]

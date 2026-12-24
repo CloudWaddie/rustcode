@@ -289,21 +289,13 @@ impl VSCodeClone {
             }
         }
 
-        let _ = self.git_status();
+        let active_repo=self.scm.active().cloned();
         let (errors, warnings) = self.problem_totals();
         let problems_width = 56.
             + text_width(&p, &errors.to_string(), font(12.)).ceil()
             + text_width(&p, &warnings.to_string(), font(12.)).ceil();
-        if !self.git_branch_cache.is_empty() && strip.0.width() > problems_width + 172. {
-            let name = format!(
-                "{}{}",
-                self.git_branch_cache,
-                if self.git_status_cache.trim().is_empty() {
-                    ""
-                } else {
-                    "*"
-                }
-            );
+        if let Some(repo)=active_repo.as_ref() && strip.0.width() > problems_width + 172. {
+            let name=repo.branch_label();
             let maximum = (strip.0.width() - problems_width - 126.).min(192.);
             let width = (text_width(&p, &name, font(12.)).ceil() + 36.).min(maximum);
             if let Some(branch) = strip.reserve(width, false) {
@@ -334,10 +326,10 @@ impl VSCodeClone {
                     self.open_git_branch_picker();
                 }
             }
-            let status = if !self.git_has_upstream {
-                format!("{} Publish", icons::CLOUD_UPLOAD)
-            } else if self.git_ahead + self.git_behind > 0 {
-                format!("{} {}↓ {}↑", icons::SYNC, self.git_behind, self.git_ahead)
+            let status = if repo.upstream.is_empty() {
+                icons::CLOUD_UPLOAD.to_string()
+            } else if repo.ahead + repo.behind > 0 {
+                format!("{} {}↓ {}↑", icons::SYNC, repo.behind, repo.ahead)
             } else {
                 icons::SYNC.to_string()
             };
@@ -346,19 +338,10 @@ impl VSCodeClone {
             {
                 if !self.workspace_trusted {
                     self.trust_dialog_open = true;
-                } else if !self.git_has_upstream {
-                    let workspace = self.workspace.clone();
-                    std::thread::spawn(move || {
-                        let _ = crate::quiet_command("git")
-                            .args(["push", "-u", "origin", "HEAD"])
-                            .current_dir(workspace)
-                            .output();
-                    });
-                    self.notify("Publishing branch");
-                } else if self.custom_setting("git.confirmSync", true) {
-                    self.confirm_git_sync = true;
+                } else if repo.upstream.is_empty() {
+                    self.scm_command("publish");
                 } else {
-                    self.start_git_sync();
+                    self.scm_command("sync");
                 }
             }
         }
@@ -467,12 +450,13 @@ impl VSCodeClone {
                 self.show_picker(":");
             }
             if self.workspace_trusted
-                && !self.git_branch_cache.is_empty()
+                && active_repo.is_some()
                 && self.custom_setting("git.blame.statusBarItem.enabled", true)
                 && strip.0.width() > 110.
             {
                 if let Some(path) = path {
-                    let text = self.blame.current(ui.ctx(), &self.workspace, &path, line);
+                    let root=self.scm.for_file(&path).map_or(self.workspace.as_path(),|r|r.root.as_path());
+                    let text = self.blame.current(ui.ctx(), root, &path, line);
                     if !text.is_empty()
                         && strip.item(
                             ui,

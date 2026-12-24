@@ -17,6 +17,8 @@ pub(super) const COMMANDS: &[(&str, &str, &str)] = &[
     ("Bookmarks: Clear All", "bookmark-clear", ""),
     ("Bookmarks: Jump to Next", "bookmark-next", ""),
     ("Bookmarks: Toggle", "bookmark-toggle", ""),
+    ("Undo", "undo", "Ctrl+Z"),
+    ("Redo", "redo", "Ctrl+Y"),
     ("Change End of Line Sequence", "eol", ""),
     ("Change File Encoding", "encoding", ""),
     ("Change Tab Display Size", "tab-width", ""),
@@ -332,6 +334,7 @@ impl VSCodeClone {
             return;
         }
         match action {
+            "undo" | "redo" => self.step_history(action == "redo"),
             "accounts" => {
                 self.accounts_menu_open = true;
                 self.mark_popup_open(ui.ctx());
@@ -384,11 +387,7 @@ impl VSCodeClone {
                 self.search_replace_open = true;
                 self.search_focus = true;
             }
-            "replace" => {
-                self.find_visible = true;
-                self.find_replace_open = true;
-                self.find_needs_focus = true;
-            }
+            "replace" => self.begin_find(true),
             "md-side" => self.toggle_markdown_preview(true),
             "focus-chat" => self.focus_chat(),
             "trust" => self.trust_dialog_open = true,
@@ -848,10 +847,7 @@ impl VSCodeClone {
                 self.notify("Popped stash");
             }
             "markdown-preview" => self.toggle_markdown_preview(false),
-            "find" => {
-                self.find_visible = true;
-                self.find_needs_focus = true;
-            }
+            "find" => self.begin_find(false),
             "welcome" => self.show_welcome(),
             "select-theme" => self.show_themes(),
             "quick-open" => self.show_picker(""),

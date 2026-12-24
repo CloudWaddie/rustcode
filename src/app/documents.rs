@@ -73,6 +73,7 @@ impl EditorTab {
         if self.saved != other.saved {
             other.saved.clone_from(&self.saved);
         }
+        other.history = self.history.clone();
         other.detected_indent = self.detected_indent;
         other.indent_override = self.indent_override;
         other.language_override.clone_from(&self.language_override);
@@ -120,6 +121,7 @@ impl EditorTab {
             file.flush()?;
         }
         self.content = next;
+        self.finish_edit();
         self.saved.clone_from(&self.content);
         self.disk_format = (self.crlf, self.encoding);
         self.disk_fingerprint = Some(fingerprint(&bytes));

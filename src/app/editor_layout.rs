@@ -100,11 +100,6 @@ impl VSCodeClone {
                             .map(|ext| ext.to_string())
                     })
                     .unwrap_or_default();
-                let find_q_lower = if self.find_visible && !self.find_query.is_empty() {
-                    Some(self.find_query.to_lowercase())
-                } else {
-                    None
-                };
                 let dirty = tab.dirty();
                 let saved_lines: Vec<&str> = if dirty {
                     tab.saved.lines().collect()
@@ -167,15 +162,15 @@ impl VSCodeClone {
                         );
                     }
                     // Search match highlight on minimap
-                    if let Some(q) = &find_q_lower {
-                        if line.to_lowercase().contains(q) {
+                    if self.find.belongs_to(tab.view_id) {
+                        if self.find.has_match(line_index) {
                             mp.rect_filled(
                                 Rect::from_min_size(
                                     Pos2::new(minimap.left() + 4.0, y),
                                     Vec2::new(minimap.width() - 8.0, 2.0),
                                 ),
                                 CornerRadius::ZERO,
-                                Color32::from_rgba_unmultiplied(0xd1, 0x86, 0x16, 175),
+                                Color32::from_rgba_unmultiplied(0x3a, 0x94, 0xbc, 175),
                             );
                         }
                     }
@@ -299,7 +294,11 @@ impl VSCodeClone {
             scroll_rect.left() + 0.5,
             mix(EDITOR_BG(), BORDER(), 0.5),
         );
-        if max_offset > 0.5 {
+        let show_thumb = ui.input(|i| i.pointer.hover_pos().is_some_and(|pos| rect.contains(pos)))
+            || ui
+                .ctx()
+                .is_being_dragged(ui.scope_id().with("editor-scroll-thumb"));
+        if max_offset > 0.5 && show_thumb {
             let h = (visible * visible / content).clamp(18.0_f32.min(visible), visible);
             let travel = visible - h;
             let top = scroll_rect.top() + travel * (self.editor_scroll / max_offset).clamp(0., 1.);
@@ -352,12 +351,16 @@ impl VSCodeClone {
             0,
             mix(EDITOR_BG(), FG(), 0.62),
         );
-        if self.find_visible && !self.find_query.is_empty() {
-            for (line, _, _) in self.find_matches_detailed() {
+        if self
+            .tabs
+            .get(self.active_tab)
+            .is_some_and(|t| self.find.belongs_to(t.view_id))
+        {
+            for line in self.find.lines() {
                 p.rect_filled(
                     Rect::from_min_size(Pos2::new(ruler_x, ruler_y(line)), Vec2::new(5.0, 2.0)),
                     CornerRadius::ZERO,
-                    Color32::from_rgba_unmultiplied(0xff, 0xcc, 0x66, 170),
+                    Color32::from_rgba_unmultiplied(0x3a, 0x94, 0xbc, 153),
                 );
             }
         }

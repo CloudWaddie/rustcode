@@ -221,6 +221,7 @@ impl EditorTab {
             })?;
         self.crlf = text.contains("\r\n");
         self.content = text.replace("\r\n", "\n");
+        self.history = history::History::default();
         self.saved.clone_from(&self.content);
         self.detected_indent = indentation::detect(&self.content);
         self.disk_fingerprint = Some(documents::fingerprint(&bytes));

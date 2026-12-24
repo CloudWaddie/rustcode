@@ -4,6 +4,9 @@ mod preferences;
 mod controls;
 mod indentation;
 mod encoding;
+mod matching;
+mod find;
+mod history;
 use encoding::{FileEncoding,decode_file_text,encode_file_text,encoding_from_state_name,encoding_state_name};
 mod documents;
 mod groups;
@@ -1218,6 +1221,8 @@ struct EditorTab {
     detected_indent: indentation::Detection,
     indent_override: Option<(usize, bool)>,
     selection_request: Option<(usize,usize)>,
+    history: history::History,
+    viewport_height: f32,
     crlf: bool,
     encoding: FileEncoding,
     modified_time: Option<std::time::SystemTime>,
@@ -1253,6 +1258,8 @@ impl EditorTab {
             detected_indent: indentation::Detection::Unknown,
             indent_override: None,
             selection_request: None,
+            history: history::History::default(),
+            viewport_height: 0.,
             crlf: false,
             encoding: FileEncoding::Utf8,
             modified_time: None,
@@ -1303,6 +1310,8 @@ impl EditorTab {
             detected_indent,
             indent_override: None,
             selection_request: None,
+            history: history::History::default(),
+            viewport_height: 0.,
             crlf,
             encoding,
             modified_time: fs::metadata(&path).and_then(|metadata| metadata.modified()).ok(),
@@ -1338,6 +1347,8 @@ impl EditorTab {
             detected_indent: indentation::Detection::Unknown,
             indent_override: None,
             selection_request: None,
+            history: history::History::default(),
+            viewport_height: 0.,
             crlf: false,
             encoding: FileEncoding::Utf8,
             modified_time: None,
@@ -1373,6 +1384,8 @@ impl EditorTab {
             detected_indent: indentation::Detection::Unknown,
             indent_override: None,
             selection_request: None,
+            history: history::History::default(),
+            viewport_height: 0.,
             crlf: false,
             encoding: FileEncoding::Utf8,
             modified_time: None,
@@ -1408,6 +1421,8 @@ impl EditorTab {
             detected_indent: indentation::Detection::Unknown,
             indent_override: None,
             selection_request: None,
+            history: history::History::default(),
+            viewport_height: 0.,
             crlf: false,
             encoding: FileEncoding::Utf8,
             modified_time: None,
@@ -2022,14 +2037,7 @@ pub struct VSCodeClone {
     search_include: String,
     search_exclude: String,
     replace_query: String,
-    find_visible: bool,
-    find_replace_open: bool,
-    find_case_sensitive: bool,
-    find_preserve_case: bool,
-    find_whole_word: bool,
-    find_regex: bool,
-    find_query: String,
-    find_needs_focus: bool,
+    find: find::Find,
     untitled_count: usize,
     editor_scroll: f32,
     editor_scroll_target: Option<f32>,
@@ -2053,7 +2061,6 @@ pub struct VSCodeClone {
     closed_files: Vec<PathBuf>,
     navigation_index: isize,
     navigating_history: bool,
-    find_match_index: usize,
     bottom_tab: usize,
     git_status_cache: String,
     git_branch_cache: String,
@@ -2532,12 +2539,6 @@ fn preserve_case_replacement(original: &str, replacement: &str) -> String {
     replacement.to_string()
 }
 
-fn expand_find_replacement(caps: &regex::Captures, template: &str, preserve_case: bool) -> String {
-    let mut replacement = String::new();
-    caps.expand(template, &mut replacement);
-    if preserve_case { preserve_case_replacement(caps.get(0).map(|m| m.as_str()).unwrap_or_default(), &replacement) } else { replacement }
-}
-
 impl VSCodeClone {
     fn mark_popup_open(&mut self, ctx: &egui::Context) {
         self.popup_open_frame = ctx.cumulative_frame_nr();
@@ -2673,14 +2674,7 @@ impl VSCodeClone {
             search_include: String::new(),
             search_exclude: String::new(),
             replace_query: String::new(),
-            find_visible: false,
-            find_replace_open: false,
-            find_case_sensitive: false,
-            find_preserve_case: false,
-            find_whole_word: false,
-            find_regex: false,
-            find_query: String::new(),
-            find_needs_focus: false,
+            find: find::Find::default(),
             untitled_count: 0,
             editor_scroll: 0.0,
             editor_scroll_target: None,
@@ -2704,7 +2698,6 @@ impl VSCodeClone {
             closed_files: Vec::new(),
             navigation_index: -1,
             navigating_history: false,
-            find_match_index: 0,
             bottom_tab: 3,
             git_status_cache: String::new(),
             git_branch_cache: String::new(),
@@ -4916,6 +4909,11 @@ impl VSCodeClone {
                         self.ctrl_k_at = None;
                         continue;
                     }
+                    if self.editor_focused && editor_owns_keys && (modifiers.command || modifiers.ctrl) && !modifiers.alt && matches!(*key, Key::Z | Key::Y) {
+                        self.step_history(*key==Key::Y || modifiers.shift);
+                        ctx.input_mut(|i| i.events.retain(|e|!matches!(e,egui::Event::Key{key:Key::Z|Key::Y, ..})));
+                        continue;
+                    }
                     let extension_binding = self.extension_host.infos.iter().filter(|info| self.extension_installed.get(&info.id).copied().unwrap_or(true)).flat_map(|info| info.keybindings.iter()).find_map(|(key_text, command, when)| {
                         let mut parts = key_text.split_whitespace();
                         let first = parts.next().unwrap_or(key_text);
@@ -5068,18 +5066,10 @@ impl VSCodeClone {
                             self.terminal_find_visible = true;
                             self.terminal_find_focus = true;
                         } else {
-                            self.find_visible = true;
-                            self.find_needs_focus = true;
-                            if let Some(text) = self.selected_editor_text() {
-                                self.find_query = text;
-                                self.find_match_index = 0;
-                            } else if let Some(tab) = self.tabs.get(self.active_tab) {
-                                let word = word_at(&tab.content, tab.cursor_line, tab.cursor_col);
-                                if !word.is_empty() { self.find_query = word; self.find_match_index = 0; }
-                            }
+                            self.begin_find(false);
                         }
                     }
-                    if modifiers.ctrl && !modifiers.shift && *key == Key::H { self.find_visible = true; self.find_replace_open = true; self.find_needs_focus = true; }
+                    if modifiers.ctrl && !modifiers.shift && *key == Key::H {self.begin_find(true);}
                     if *key == Key::F3 { find_direction = if modifiers.shift { -1 } else { 1 }; }
                     if modifiers.shift && *key == Key::F12 { find_references = true; }
                     else if modifiers.ctrl && *key == Key::F12 { go_implementation = true; }
@@ -5110,8 +5100,7 @@ impl VSCodeClone {
                         else if self.branch_menu_open { self.branch_menu_open = false; consumed_escape = true; }
                         self.editor_menu = None; self.tab_menu = None; self.explorer_menu = None;
                     }
-                    if *key == Key::Escape && !consumed_escape && self.find_visible { self.find_visible = false; consumed_escape = true; }
-                    else if *key == Key::Escape && !consumed_escape && self.command_palette {
+                    if *key == Key::Escape && !consumed_escape && self.command_palette {
                         if self.theme_picker {
                             crate::theme::apply_theme(&self.theme_before_picker.clone());
                             self.theme_picker = false;
@@ -5191,10 +5180,7 @@ impl VSCodeClone {
                 "editor.action.clipboardCopyAction" => self.editor_copy_selection(false),
                 "editor.action.clipboardCutAction" => self.editor_copy_selection(true),
                 "editor.action.clipboardPasteAction" => self.editor_paste(),
-                "undo" | "redo" => {
-                    let undo = command == "undo";
-                    ctx.input_mut(|input| input.events.push(egui::Event::Key { key: if undo { Key::Z } else { Key::Y }, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::CTRL }));
-                }
+                "undo" | "redo" => self.step_history(command=="redo"),
                 "editor.action.showHover" => self.keyboard_hover_until = Some(std::time::Instant::now()),
                 "editor.action.triggerParameterHints" => {
                     if let Some(tab) = self.tabs.get(self.active_tab) {
@@ -5209,8 +5195,8 @@ impl VSCodeClone {
                 "editor.action.copyLinesUpAction" => copy_line = Some(-1),
                 "editor.action.moveLinesDownAction" => move_line = Some(1),
                 "editor.action.moveLinesUpAction" => move_line = Some(-1),
-                "editor.action.startFindAction" => { self.find_visible = true; self.find_needs_focus = true; }
-                "editor.action.startFindReplaceAction" => { self.find_visible = true; self.find_replace_open = true; self.find_needs_focus = true; }
+                "editor.action.startFindAction" => { self.begin_find(false); }
+                "editor.action.startFindReplaceAction" => { self.begin_find(true); }
                 "editor.action.insertLineAfter" => insert_line_below = true,
                 "editor.action.insertLineBefore" => insert_line_above = true,
                 "editor.action.addCursorDown" => add_cursor_direction = 1,
@@ -5380,7 +5366,10 @@ impl VSCodeClone {
         if indent_line { self.indent_selection_lines(true); }
         if outdent_line { self.indent_selection_lines(false); }
         if let Some(direction) = copy_line { self.copy_active_line(direction); }
-        if find_direction != 0 && self.find_visible { self.jump_to_find_match(find_direction); }
+        if find_direction != 0 {
+            if !self.find.visible {self.begin_find(false);}
+            self.jump_to_find_match(find_direction);
+        }
         if navigate_history != 0 { self.navigate_history(navigate_history); }
         if toggle_word_wrap { self.word_wrap = !self.word_wrap; self.save_user_settings(); }
         if split_editor { self.split_active_editor(); }
@@ -8100,7 +8089,7 @@ impl VSCodeClone {
         }
         if let Some(body)=source_rect {
             self.draw_editor_chrome(ui,body);
-            if self.find_visible && group==self.focused_editor_group { self.draw_find_widget(ui,crumb_rect,body); }
+            if self.find.visible && group==self.focused_editor_group { self.draw_find_widget(ui,body); }
         }
         p.rect_stroke(rect, card_radius, Stroke::new(1.0, BORDER()), StrokeKind::Inside);
     }
@@ -9126,12 +9115,18 @@ impl VSCodeClone {
         }
         p.set_clip_rect(rect.intersect(ui.clip_rect()));
         p.rect_filled(rect, CornerRadius::ZERO, EDITOR_BG());
+        let focused_group=self.groups_swapped as usize==self.focused_editor_group;
+        if focused_group && self.find.visible {self.prepare_find();}
+        let mut rect=rect;
+        if focused_group && self.find.visible && rect.height()>145. {
+            // Leave room for the find widget above the first line.
+            rect.min.y+=(32.-self.editor_scroll).max(0.);
+        }
         let chrome=self.editor_layout(rect);
         let text_rect=chrome.text;
         let gutter_w=text_rect.left()-rect.left();
         let text_left=text_rect.left();
         let text_right=text_rect.right();
-        let focused_group=self.groups_swapped as usize==self.focused_editor_group;
         if ui.input(|i| i.modifiers.alt && !i.modifiers.ctrl && i.pointer.primary_clicked()) {
             if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
                 if text_rect.contains(pos) {
@@ -9313,7 +9308,7 @@ impl VSCodeClone {
         let visible_editor_lines: Vec<usize> = (0..line_count).filter(|line| !hidden_editor_lines.contains(line)).collect();
         let cursor_word = self.tabs.get(self.active_tab).map(|tab| word_at(&tab.content, tab.cursor_line, tab.cursor_col)).unwrap_or_default();
         let selection_highlight = if self.custom_setting("editor.selectionHighlight", true) { self.selected_editor_text().filter(|text| !text.contains('\n') && !text.trim().is_empty()) } else { None };
-        let find_ranges = if self.find_visible && !self.find_query.is_empty() { self.find_matches_detailed() } else { Vec::new() };
+        let view_id=self.tabs.get(self.active_tab).map_or(0,|t|t.view_id);
         let active_file = self.tabs.get(self.active_tab).and_then(|tab| tab.path.clone());
         let debug_line = if self.debug_active && self.debug_stopped {
             self.debug_location.as_ref().and_then(|(path, line)| {
@@ -9565,16 +9560,7 @@ impl VSCodeClone {
                         }
                     }
                 }
-                for (match_index, (match_line, match_col, match_len)) in find_ranges.iter().enumerate() {
-                    if *match_line == line {
-                        let x = text_left + *match_col as f32 * indent_char_w;
-                        let match_rect = Rect::from_min_size(Pos2::new(x, y - editor_line_height() * 0.5 + 2.0), Vec2::new(*match_len as f32 * indent_char_w, editor_line_height() - 4.0));
-                        let current = match_index == self.find_match_index;
-                        let fill = if current { Color32::from_rgba_unmultiplied(0xb5, 0x6a, 0x24, 100) } else { Color32::from_rgba_unmultiplied(0x8f, 0x77, 0x32, 58) };
-                        p.rect_filled(match_rect, CornerRadius::same(2), fill);
-                        p.rect_stroke(match_rect, CornerRadius::same(2), Stroke::new(1.0, Color32::from_rgba_unmultiplied(0xd8, 0x91, 0x3a, if current { 160 } else { 70 })), StrokeKind::Inside);
-                    }
-                }
+                self.find.highlights(&p.with_clip_rect(text_rect),view_id,line,text,text_left,y,indent_char_w,tab_size);
                 if self.custom_setting("editor.colorDecorators", true) {
                     for (column, _, color) in hex_color_spans(text) {
                         let x = text_left + column as f32 * indent_char_w - 11.0;
@@ -9795,8 +9781,12 @@ impl VSCodeClone {
             }
         }
         if show_code_actions { self.request_code_actions(); }
+        let scroll_past_end=self.custom_setting("editor.scrollBeyondLastLine", true);
+        let end_padding=if scroll_past_end {(text_rect.height()-editor_line_height()*3.).max(0.)}else{0.};
         let scroll_target = self.editor_scroll_target.take().map(|target| {
-            if self.custom_setting("editor.smoothScrolling", true) {
+            let max_y = (line_count as f32 * editor_line_height() + end_padding - text_rect.height()).max(0.);
+            let target=if self.word_wrap {target.max(0.)}else{target.clamp(0.,max_y)};
+            if self.custom_setting("editor.smoothScrolling", false) {
                 let next = self.editor_scroll + (target - self.editor_scroll) * 0.32;
                 if (target - next).abs() > 0.8 {
                     self.editor_scroll_target = Some(target);
@@ -9806,7 +9796,7 @@ impl VSCodeClone {
             } else { target }
         });
         let completion_context = self.tabs.get(self.active_tab).and_then(|tab| {
-            if !focused_group || self.command_palette || self.tab_menu.is_some() || self.editor_context_menu.is_some() || self.breadcrumb_file_menu.is_some() || self.find_needs_focus || self.chat_focus_request || !self.editor_focused {return None;}
+            if !focused_group || self.command_palette || self.tab_menu.is_some() || self.editor_context_menu.is_some() || self.breadcrumb_file_menu.is_some() || self.find.focus.is_some() || self.chat_focus_request || !self.editor_focused {return None;}
             if tab.welcome || tab.settings_ui || tab.keybindings_ui { return None; }
             let extension = Self::syntax_extension_for(tab);
             let cursor_byte = byte_index_at(&tab.content, tab.cursor_line, tab.cursor_col);
@@ -9960,6 +9950,7 @@ impl VSCodeClone {
                 .unwrap_or_default();
             let word_wrap = self.word_wrap;
             let folded_lines = tab.folded_lines.clone();
+            tab.viewport_height=text_rect.height();
             let visual_rows = if folding_enabled {
                 let layout_lines: Vec<&str> = tab.content.lines().collect();
                 editor_line_count(&tab.content).saturating_sub(folded_hidden_lines_with_ranges(&layout_lines, &folded_lines, &active_lsp_folds).len()).max(1)
@@ -10002,12 +9993,16 @@ impl VSCodeClone {
                             .font(editor_mono())
                             .text_color(EDITOR_FG())
                             .desired_width(text_rect.width())
-                            .desired_rows(visual_rows + 2)
+                            .desired_rows(1)
+                            .min_size(Vec2::new(0.,(visual_rows as f32*editor_line_height()+end_padding).max(text_rect.height())))
                             .layouter(&mut layouter)
                             .show(ui)
                     });
                 self.editor_scroll = scroll_output.state.clamped_offset().y;
                 self.editor_content_height = scroll_output.content_size.y;
+                if let Some(goal)=self.editor_scroll_target.as_mut() {
+                    *goal=goal.min((self.editor_content_height-text_rect.height()).max(0.));
+                }
                 let mut output = scroll_output.inner;
                 if output.response.changed() { self.last_edit_at = Some(std::time::Instant::now()); tab.preview = false; }
                 if output.response.clicked() && ui.input(|i| i.modifiers.ctrl) && clicked_editor_link.is_none() { self.pending_go_definition = true; }
@@ -10208,6 +10203,15 @@ impl VSCodeClone {
                     if ui.input(|i| i.pointer.primary_released()) || !box_modifiers { self.box_select_anchor = None; }
                 }
                 if let Some((start,end))=tab.selection_request.take() {
+                    (tab.cursor_line,tab.cursor_col)=line_col_at_char(&tab.content,end);
+                    tab.restore_position=false;
+                    if focused_group {
+                        self.editor_cursor_restore=false;
+                        self.editor_selection_start=start.min(end);
+                        self.editor_selection_end=start.max(end);
+                        self.editor_selection_len=start.abs_diff(end);
+                        self.previous_primary_cursor=end;
+                    }
                     let mut state=output.state.clone();
                     state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(start),egui::text::CCursor::new(end))));
                     state.store(ui.ctx(),output.response.id);
@@ -10968,165 +10972,6 @@ impl VSCodeClone {
             }
         }
     }
-
-    fn find_regex_object(&self) -> Option<regex::Regex> {
-        if self.find_query.is_empty() { return None; }
-        let mut pattern = if self.find_regex { self.find_query.clone() } else { regex::escape(&self.find_query) };
-        if self.find_whole_word { pattern = format!("\\b(?:{pattern})\\b"); }
-        if !self.find_case_sensitive { pattern = format!("(?i){pattern}"); }
-        regex::Regex::new(&pattern).ok()
-    }
-
-    fn find_matches_detailed(&self) -> Vec<(usize, usize, usize)> {
-        let mut out = Vec::new();
-        let Some(regex) = self.find_regex_object() else { return out; };
-        if let Some(tab) = self.tabs.get(self.active_tab) {
-            for (line_index, line) in tab.content.lines().enumerate() {
-                for found in regex.find_iter(line) {
-                    out.push((line_index, line[..found.start()].chars().count(), found.as_str().chars().count().max(1)));
-                }
-            }
-        }
-        out
-    }
-
-    fn replace_find_match(&mut self, all: bool) {
-        let Some(regex) = self.find_regex_object() else { return; };
-        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-            let replacement_template = self.replace_query.clone();
-            let preserve_case = self.find_preserve_case;
-            let replacer = |caps: &regex::Captures| expand_find_replacement(caps, &replacement_template, preserve_case);
-            if all {
-                tab.content = regex.replace_all(&tab.content, replacer).to_string();
-            } else if let Some(captures) = regex.captures_iter(&tab.content).nth(self.find_match_index).or_else(|| regex.captures(&tab.content)) {
-                if let Some(found) = captures.get(0) {
-                    let replacement = expand_find_replacement(&captures, &replacement_template, preserve_case);
-                    tab.content.replace_range(found.range(), &replacement);
-                }
-            }
-        }
-    }
-
-    fn find_matches(&self) -> Vec<(usize, usize)> {
-        self.find_matches_detailed().into_iter().map(|(line, col, _)| (line, col)).collect()
-    }
-
-    fn jump_to_find_match(&mut self, direction: isize) {
-        let matches = self.find_matches();
-        if matches.is_empty() { return; }
-        let len = matches.len() as isize;
-        let current = self.find_match_index as isize;
-        self.find_match_index = (current + direction).rem_euclid(len) as usize;
-        let (line, col) = matches[self.find_match_index];
-        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-            tab.cursor_line = line;
-            tab.cursor_col = col;
-        }
-        self.editor_scroll_target = Some((line as f32 * editor_line_height() - 95.0).max(0.0));
-    }
-
-    fn draw_find_widget(&mut self, ui: &mut Ui, crumb_rect: Rect, editor_rect: Rect) {
-        let p = ui.painter().clone();
-        let width = 398.0_f32.min((editor_rect.width() - 36.0).max(280.0));
-        let height = if self.find_replace_open { 64.0 } else { 34.0 };
-        let widget = Rect::from_min_size(
-            Pos2::new(editor_rect.right() - width - 22.0, crumb_rect.bottom() + 4.0),
-            Vec2::new(width, height),
-        );
-        p.rect_filled(widget.expand(1.5).translate(Vec2::new(0.0, 2.0)), CornerRadius::same(5), Color32::from_black_alpha(75));
-        p.rect_filled(widget, CornerRadius::same(4), PANEL_ALT());
-        p.rect_stroke(widget, CornerRadius::same(4), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
-        // Left chevron toggle for Replace row (matching VS Code findWidget)
-        let toggle_rect = Rect::from_min_size(widget.min + Vec2::new(3.0, 4.0), Vec2::new(16.0, height - 8.0));
-        let toggle_resp = Self::hover_response(ui, toggle_rect, "find-toggle-replace");
-        Self::paint_hover(ui, &toggle_resp, toggle_rect, 2, 0x16);
-        let toggle_icon = if self.find_replace_open { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT };
-        p.text(toggle_rect.center(), Align2::CENTER_CENTER, toggle_icon.to_string(), font(11.0), FG_DIM());
-        if toggle_resp.clicked() { self.find_replace_open = !self.find_replace_open; }
-
-        let input_w = (width - 178.0).max(120.0);
-        let input = Rect::from_min_size(widget.min + Vec2::new(22.0, 5.0), Vec2::new(input_w, 24.0));
-        let focus_find = self.find_needs_focus;
-        let mut keyboard_direction = 0isize;
-        let mut find_has_focus = false;
-        p.rect_filled(input, CornerRadius::same(2), BG());
-        ui.scope_builder(UiBuilder::new().max_rect(Rect::from_min_max(input.min + Vec2::new(6.0, 2.0), Pos2::new(input.right() - 56.0, input.bottom() - 2.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
-            let response = ui.add(egui::TextEdit::singleline(&mut self.find_query).frame(Frame::NONE).margin(Margin::ZERO).font(font(12.0)).text_color(FG()).hint_text("Find").desired_width((input_w - 64.0).max(40.0)));
-            if focus_find { response.request_focus(); }
-            find_has_focus = response.has_focus();
-            if find_has_focus && ui.input(|i| i.key_pressed(Key::Enter)) {
-                keyboard_direction = if ui.input(|i| i.modifiers.shift) { -1 } else { 1 };
-            }
-        });
-        p.rect_stroke(input, CornerRadius::same(2), Stroke::new(1.0, if find_has_focus { ACCENT() } else { INPUT_BORDER() }), StrokeKind::Inside);
-        if keyboard_direction != 0 { self.jump_to_find_match(keyboard_direction); }
-        self.find_needs_focus = false;
-
-        // Inline Aa / ab / .* toggles inside Find input box
-        for (i, icon) in [icons::CASE_SENSITIVE, icons::WHOLE_WORD, icons::REGEX].iter().enumerate() {
-            let center = Pos2::new(input.right() - 46.0 + i as f32 * 18.0, input.center().y);
-            let r = Rect::from_center_size(center, Vec2::splat(17.0));
-            let active = match i { 0 => self.find_case_sensitive, 1 => self.find_whole_word, _ => self.find_regex };
-            if Self::draw_icon_button_sized(ui, r, *icon, &format!("find-mode-{i}"), active, 10.5) {
-                match i { 0 => self.find_case_sensitive = !self.find_case_sensitive, 1 => self.find_whole_word = !self.find_whole_word, _ => self.find_regex = !self.find_regex }
-                self.find_match_index = 0;
-            }
-        }
-
-        let matches = self.find_matches().len();
-        if self.find_match_index >= matches { self.find_match_index = 0; }
-        let (label, label_color) = if self.find_query.is_empty() {
-            ("No results".into(), FG_DIM())
-        } else if matches == 0 {
-            ("No results".into(), Color32::from_rgb(0xf4, 0x87, 0x71))
-        } else {
-            (format!("{} of {}", self.find_match_index + 1, matches), FG_DIM())
-        };
-        p.text(Pos2::new(input.right() + 8.0, input.center().y), Align2::LEFT_CENTER, label, font(11.0), label_color);
-
-        // Prev / Next / Close icon buttons aligned with Find row
-        for (i, icon) in [icons::ARROW_UP, icons::ARROW_DOWN, icons::CLOSE].iter().enumerate() {
-            let center = Pos2::new(widget.right() - 16.0 - (2 - i) as f32 * 22.0, input.center().y);
-            let r = Rect::from_center_size(center, Vec2::splat(20.0));
-            let response = Self::hover_response(ui, r, &format!("find-button-{i}"));
-            Self::paint_hover(ui, &response, r, 3, 0x18);
-            p.text(center, Align2::CENTER_CENTER, icon.to_string(), font(11.5), FG_DIM());
-            if response.clicked() {
-                if i == 0 { self.jump_to_find_match(-1); }
-                if i == 1 { self.jump_to_find_match(1); }
-                if i == 2 { self.find_visible = false; }
-            }
-        }
-
-        if self.find_replace_open {
-            let replace_input = Rect::from_min_size(widget.min + Vec2::new(22.0, 34.0), Vec2::new(input_w, 24.0));
-            p.rect_filled(replace_input, CornerRadius::same(2), BG());
-            let mut rep_has_focus = false;
-            ui.scope_builder(UiBuilder::new().max_rect(Rect::from_min_max(replace_input.min + Vec2::new(6.0, 2.0), Pos2::new(replace_input.right() - 22.0, replace_input.bottom() - 2.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
-                let resp = ui.add(egui::TextEdit::singleline(&mut self.replace_query).frame(Frame::NONE).margin(Margin::ZERO).font(font(12.0)).text_color(FG()).hint_text("Replace").desired_width((input_w - 30.0).max(40.0)));
-                rep_has_focus = resp.has_focus();
-                if rep_has_focus && ui.input(|i| i.key_pressed(Key::Enter)) {
-                    // handled below
-                }
-            });
-            p.rect_stroke(replace_input, CornerRadius::same(2), Stroke::new(1.0, if rep_has_focus { ACCENT() } else { INPUT_BORDER() }), StrokeKind::Inside);
-            // Preserve Case (AB) toggle inside Replace input
-            let pc_rect = Rect::from_center_size(Pos2::new(replace_input.right() - 10.0, replace_input.center().y), Vec2::splat(17.0));
-            if Self::draw_icon_button_sized(ui, pc_rect, icons::PRESERVE_CASE, "find-preserve-case", self.find_preserve_case, 10.5) {
-                self.find_preserve_case = !self.find_preserve_case;
-            }
-            // Replace and Replace All codicon buttons
-            let rep_btn = Rect::from_center_size(Pos2::new(replace_input.right() + 16.0, replace_input.center().y), Vec2::splat(20.0));
-            if Self::draw_icon_button_sized(ui, rep_btn, icons::REPLACE, "replace-next", false, 12.5) {
-                self.replace_find_match(false);
-            }
-            let rep_all_btn = Rect::from_center_size(Pos2::new(replace_input.right() + 38.0, replace_input.center().y), Vec2::splat(20.0));
-            if Self::draw_icon_button_sized(ui, rep_all_btn, icons::REPLACE_ALL, "replace-all-editor", false, 12.5) {
-                self.replace_find_match(true);
-            }
-        }
-    }
-
 
     fn active_diagnostics(&self) -> Vec<(usize, usize, usize, usize, String, u64)> {
         let Some(tab) = self.tabs.get(self.active_tab) else { return Vec::new(); };
@@ -13361,7 +13206,7 @@ impl VSCodeClone {
                 }
                 "Exit" | "Close Window" => ui.ctx().send_viewport_cmd(ViewportCommand::Close),
                 "Search" => { self.activity = Activity::Search; self.sidebar_visible = true; }
-                "Find" => { self.find_visible = true; self.find_needs_focus = true; }
+                "Find" => { self.begin_find(false); }
                 "Find in Files" => { self.activity = Activity::Search; self.sidebar_visible = true; }
                 "Replace in Files" => { self.activity = Activity::Search; self.sidebar_visible = true; self.search_replace_open = true; self.search_replace_focus = true; }
                 "Toggle Block Comment" => self.toggle_block_comment(),
@@ -13402,17 +13247,8 @@ impl VSCodeClone {
                     self.notify(if self.screencast_mode { "Screencast Mode enabled" } else { "Screencast Mode disabled" });
                 }
                 "Snippets: Configure User Snippets" => self.open_user_snippets_file(),
-                "Replace" => { self.find_visible = true; self.find_replace_open = true; self.find_needs_focus = true; }
-                "Undo" | "Redo" => {
-                    let undo = action == "Undo";
-                    ui.ctx().input_mut(|input| input.events.push(egui::Event::Key {
-                        key: if undo { Key::Z } else { Key::Y },
-                        physical_key: None,
-                        pressed: true,
-                        repeat: false,
-                        modifiers: egui::Modifiers::CTRL,
-                    }));
-                }
+                "Replace" => { self.begin_find(true); }
+                "Undo" | "Redo" => self.step_history(action=="Redo"),
                 "Extensions" => { self.activity = Activity::Extensions; self.sidebar_visible = true; }
                 "New Text File" => self.new_untitled(),
                 "New Window" => {
@@ -16393,11 +16229,13 @@ impl eframe::App for VSCodeClone {
         }
         let focus_right = self.editor_split && self.focused_editor_group == 1;
         if focus_right { self.swap_editor_groups(); }
+        self.record_editor_frame(false);
+        let typing=ctx.input(|i| i.events.iter().any(|e|matches!(e,egui::Event::Text(_) | egui::Event::Key {key:Key::Backspace | Key::Delete,pressed:true,..})));
         self.poll_chat(ctx);
         if self.layout_picker.is_some() {
             self.layout_keys(ctx);
         } else {
-            if !self.command_palette && !self.trust_dialog_open && self.confirm_close.is_none() && self.tab_menu.is_none() && self.editor_context_menu.is_none() && self.breadcrumb_file_menu.is_none() && !self.chat_keys(ctx) && !self.explorer_keys(ctx) {self.handle_keys(ctx);}
+            if !self.command_palette && !self.trust_dialog_open && self.confirm_close.is_none() && self.tab_menu.is_none() && self.editor_context_menu.is_none() && self.breadcrumb_file_menu.is_none() && !self.chat_keys(ctx) && !self.find_keys(ctx) && !self.explorer_keys(ctx) {self.handle_keys(ctx);}
         }
         self.poll_terminal();
         self.poll_lsp();
@@ -16843,6 +16681,7 @@ impl eframe::App for VSCodeClone {
         if delayed_save || focus_save {self.save_dirty(true);}
         self.editor_focused_before = self.editor_focused;
         self.window_focused_before = window_focused;
+        self.record_editor_frame(typing);
         if self.groups_swapped { self.swap_editor_groups(); }
         self.sync_split_editor_documents();
         self.sync_extension_editor_state();

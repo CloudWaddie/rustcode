@@ -876,3 +876,35 @@ test('editor decorations preserve view identity, range options, hover and dispos
   assert.equal(sent.length,n+1);
   assert.deepEqual(sent.at(-1),{type:'disposeDecorations',key:style.key});
 });
+test('hover requests preserve Markdown, signatures, ranges and independent cancellation', async () => {
+  const {vscode:v,sent,queryHover,updateEditors}=host('queryHover,updateEditors');
+  const file=path.join(__dirname,'hover.ts');
+  updateEditors({documents:[{file,language:'typescript',version:8,text:'😀name'}]});
+  const releases=[];
+  let cancelled=0;
+  const registration=v.languages.registerHoverProvider('typescript',{provideHover(doc,pos,token) {
+    assert.equal(doc.getText(),'😀name');
+    assert.equal(pos.character,2);
+    token.onCancellationRequested(()=>cancelled++);
+    return new Promise(resolve=>releases.push(resolve));
+  }});
+  const providerId=sent.at(-1).id;
+  const msg={providerId,file,version:8,line:0,character:2};
+  const a=queryHover({...msg,requestId:1});
+  const b=queryHover({...msg,requestId:2});
+  assert.equal(cancelled,1);
+  releases[0](new v.Hover('stale'));
+  releases[1](new v.Hover([{language:'ts',value:'let a: number'},new v.MarkdownString('**message**')],new v.Range(0,2,0,6)));
+  await Promise.all([a,b]);
+  const results=sent.filter(m=>m.type==='hoverResult');
+  assert.equal(results.length,1);
+  assert.deepEqual(results[0].contents,[{language:'ts',value:'let a: number'},{kind:'markdown',value:'**message**'}]);
+  assert.equal(results[0].range.start.character,2);
+  assert.equal(results[0].providerId,providerId);
+  const c=queryHover({...msg,requestId:3});
+  registration.dispose();
+  assert.equal(cancelled,2);
+  releases[2](undefined);
+  await c;
+  assert.equal(sent.filter(m=>m.type==='hoverResult').length,1);
+});

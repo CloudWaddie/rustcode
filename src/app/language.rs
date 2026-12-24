@@ -13,10 +13,7 @@ pub(super) use requests::Requests;
 impl VSCodeClone {
     pub(super) fn clear_lsp_session_state(&mut self) {
         self.suggest.close();
-        self.lsp_hover_request = None;
-        self.lsp_hover_last = None;
-        self.lsp_hover_text = None;
-        self.pending_lsp_hover = None;
+        self.cancel_hover();
         self.lsp_signature_request = None;
         self.lsp_signature_last = None;
         self.lsp_signature_text = None;
@@ -103,7 +100,8 @@ impl VSCodeClone {
             }
             let stale = message.pointer("/error/code").and_then(Value::as_i64) == Some(-32801);
             if let Some(id) = id
-                && (self.server_action_response(language, id, &message)
+                && (self.hover_server_response(language, id, &message)
+                    || self.server_action_response(language, id, &message)
                     || self.receive_document_response(language, id, &message))
             {
                 continue;
@@ -113,27 +111,6 @@ impl VSCodeClone {
                 continue;
             }
             self.suggest.receive_lsp(id, &message);
-            if let Some((request_id, path, line, col)) = self.lsp_hover_request.clone() {
-                if id == Some(request_id) {
-                    if message.get("error").is_some() {
-                        self.lsp_hover_text = None;
-                    } else {
-                        let result = message.get("result").cloned().unwrap_or(Value::Null);
-                        let contents = result.get("contents").cloned().unwrap_or(Value::Null);
-                        let text = plain_hover_text(&lsp_markup_text(&contents));
-                        let empty = text.is_empty();
-                        if std::env::var_os("RUST_CODE_LSP_LOG").is_some() {
-                            eprintln!("hover response {line}:{col} empty={empty}");
-                        }
-                        self.lsp_hover_text = if empty {
-                            None
-                        } else {
-                            Some((path, line, col, text))
-                        };
-                    }
-                    self.lsp_hover_request = None;
-                }
-            }
             if let Some((request_id, path, line, col)) = self.lsp_signature_request.clone() {
                 if id == Some(request_id) {
                     if message.get("error").is_some() {

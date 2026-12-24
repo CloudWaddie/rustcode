@@ -18,6 +18,7 @@ mod multicursor;
 mod find;
 mod syntax;
 mod token_inspector;
+mod hover;
 mod typing;
 mod suggest;
 mod viewport;
@@ -1388,7 +1389,7 @@ pub struct VSCodeClone {
     confirm_close: Option<u64>,
     close_queue: Vec<u64>,
     editor_context_menu: Option<Pos2>,
-    hover_stable_since: Option<((usize, usize), std::time::Instant)>,
+    hover: hover::State,
     picker: picker::Picker,
     search: search::Search,
     notices: notifications::Center,
@@ -1409,9 +1410,6 @@ pub struct VSCodeClone {
     extension_completion_providers: Vec<(String, u64, Vec<String>)>,
     extension_completion_sequence: u64,
     extension_hover_providers: Vec<(String, u64, Vec<String>)>,
-    extension_hover_text: Option<(PathBuf, usize, usize, String)>,
-    extension_hover_request: Option<u64>,
-    extension_hover_position: Option<(PathBuf, usize, usize)>,
     extension_code_action_providers: Vec<(String, u64, Vec<String>)>,
     extension_rename_providers: Vec<(String, u64, Vec<String>)>,
     extension_rename_request: Option<u64>,
@@ -1576,11 +1574,6 @@ pub struct VSCodeClone {
     lsp_versions: HashMap<PathBuf, (u64, u64)>,
     lsp_diagnostics: HashMap<PathBuf, Vec<(usize, usize, usize, usize, String, u64)>>,
     task_diagnostics: HashMap<PathBuf, Vec<(usize, usize, usize, usize, String, u64)>>,
-    lsp_hover_request: Option<(u64, PathBuf, usize, usize)>,
-    lsp_hover_last: Option<(PathBuf, usize, usize)>,
-    lsp_hover_text: Option<(PathBuf, usize, usize, String)>,
-    pending_lsp_hover: Option<(PathBuf, usize, usize)>,
-    keyboard_hover_until: Option<std::time::Instant>,
     lsp_signature_request: Option<(u64, PathBuf, usize, usize)>,
     lsp_signature_last: Option<(PathBuf, usize, usize)>,
     lsp_signature_text: Option<(PathBuf, usize, usize, String, String)>,
@@ -1788,7 +1781,7 @@ impl VSCodeClone {
             confirm_close: None,
             close_queue: Vec::new(),
             editor_context_menu: None,
-            hover_stable_since: None,
+            hover: Default::default(),
             picker: picker::Picker::default(),
             search: search::Search::default(),
             notices: Default::default(),
@@ -1806,9 +1799,6 @@ impl VSCodeClone {
             extension_completion_providers: Vec::new(),
             extension_completion_sequence: 0,
             extension_hover_providers: Vec::new(),
-            extension_hover_text: None,
-            extension_hover_request: None,
-            extension_hover_position: None,
             extension_code_action_providers: Vec::new(),
             extension_rename_providers: Vec::new(),
             extension_rename_request: None,
@@ -1977,11 +1967,6 @@ impl VSCodeClone {
             lsp_versions: HashMap::new(),
             lsp_diagnostics: HashMap::new(),
             task_diagnostics: HashMap::new(),
-            lsp_hover_request: None,
-            lsp_hover_last: None,
-            lsp_hover_text: None,
-            pending_lsp_hover: None,
-            keyboard_hover_until: None,
             lsp_signature_request: None,
             lsp_signature_last: None,
             lsp_signature_text: None,
@@ -3352,17 +3337,8 @@ impl VSCodeClone {
         if zoom_reset { self.zoom_level = 0; self.save_user_settings(); }
         if zoom_delta != 0 { self.zoom_level = (self.zoom_level + zoom_delta).clamp(-4, 8); self.save_user_settings(); }
         if new_window && let Err(e)=crate::cli::new_window(){self.notify(e);}
-        if keyboard_hover {
-            if let Some(tab) = self.tabs.get(self.active_tab) {
-                if let Some(path) = tab.path.clone().filter(|path| path_lsp_language(path).is_some()) {
-                    if self.custom_setting("editor.hover.enabled", true) {
-                        let hover_col = word_span_at(&tab.content, tab.cursor_line, tab.cursor_col).map(|(start, _, _)| start + 1).unwrap_or(tab.cursor_col);
-                        self.pending_lsp_hover = Some((path, tab.cursor_line, hover_col));
-                    }
-                    self.keyboard_hover_until = Some(std::time::Instant::now() + std::time::Duration::from_secs(4));
-
-                }
-            }
+        if keyboard_hover && let Some(tab)=self.tabs.get(self.active_tab){
+            self.hover.request(tab.view_id);
         }
         if sidebar { self.sidebar_visible = !self.sidebar_visible; }
         if panel { self.toggle_panel(ctx); }
@@ -3519,6 +3495,7 @@ impl VSCodeClone {
         self.draw_explorer_menu(ui, rect);
         self.draw_chat_menu(ui, rect);
         self.draw_panel_menu(ui, rect);
+        self.draw_document_hover(ui,rect);
         self.draw_token_inspector(ui,rect);
         self.draw_symbol_rename(ui, rect);
         self.draw_code_actions(ui, rect);
@@ -4131,7 +4108,7 @@ impl VSCodeClone {
             let port=Rect::from_min_max(Pos2::new(chrome.gutter.left(),rect.top()),text_rect.right_bottom());
             self.testing.position(port,row,&mut tab.viewport.offset.y);
         }
-        let mut over_peek=focused_group && ui.input(|i|i.pointer.hover_pos().is_some_and(|pos|self.peek.contains(pos) || self.testing.over(pos)));
+        let mut over_peek=focused_group && ui.input(|i|i.pointer.hover_pos().is_some_and(|pos|self.peek.contains(pos) || (self.hover.contains(pos) && (i.pointer.any_down() || i.pointer.any_released())) || self.testing.over(pos)));
         let text_left=text_rect.left()-tab.viewport.offset.x;
         self.editor_scroll=tab.viewport.offset.y;
         let word_selection=tab.multi.seed.is_some();
@@ -4723,9 +4700,7 @@ impl VSCodeClone {
                 if editor_changed && focused_group {
                     self.peek.dismiss();
                     self.testing.dismiss_peek();
-                    self.lsp_hover_last=None;
                     self.lsp_signature_last=None;
-                    self.lsp_hover_text=None;
                     self.lsp_signature_text=None;
                 }
                 if output.response.changed() { self.last_edit_at = Some(std::time::Instant::now()); tab.preview = false; }
@@ -4855,15 +4830,8 @@ impl VSCodeClone {
                         }
                     }
                 }
-                if !over_decoration && !self.suggest.visible() {
-                    let keyboard_hover_pos = self.keyboard_hover_until.filter(|until| until.elapsed() < std::time::Duration::from_secs(4)).map(|_| {
-                        Pos2::new(
-                            text_left + cursor_x,
-                            rect.top() + cursor_visual_line as f32 * editor_line_height() - self.editor_scroll + editor_line_height() * 0.5,
-                        )
-                    });
-                    if keyboard_hover_pos.is_none() { self.keyboard_hover_until = None; }
-                    if let Some(hover_pos) = output.response.hover_pos().or_else(|| ui.ctx().input(|input| input.pointer.hover_pos()).filter(|pos| rect.contains(*pos))).or(keyboard_hover_pos) {
+                if link_pressed && !over_decoration && !self.suggest.visible() {
+                    if let Some(hover_pos)=ui.input(|i|i.pointer.hover_pos()).filter(|pos|text_rect.contains(*pos)) {
                         let hover_visual_line = ((hover_pos.y - rect.top() + self.editor_scroll) / editor_line_height()).floor().max(0.0) as usize;
                         let hover_line = visible_editor_lines.get(hover_visual_line).copied().unwrap_or(hover_visual_line);
                         let hover_col=rows.column_at(hover_visual_line,hover_pos.x-text_left);
@@ -4880,124 +4848,6 @@ impl VSCodeClone {
                                     tab.cursor_line = hover_line;
                                     tab.cursor_col = word_start + 1;
                                     self.pending_go_definition = true;
-                                }
-                            }
-                            let mut hover_lines = None;
-                            if self.debug_active && self.debug_stopped {
-                                if let Some(value) = self.debug_hover_values.get(&word) {
-                                    hover_lines = Some(vec![format!("{word}: {value}")]);
-                                } else if !self.debug_hover_requests.values().any(|expression| expression == &word) {
-                                    if let Some(client) = &mut self.debug_client {
-                                        let token = client.evaluate(&word);
-                                        self.debug_hover_requests.insert(token, word.clone());
-                                    } else if let Some(client)=&mut self.dap_client{
-                                        let seq=client.evaluate(&word,self.dap_frame_id,"hover");
-                                        self.debug_hover_requests.insert(seq,word.clone());
-                                    }
-                                }
-                            }
-                            if tab.path.as_ref().and_then(|path| path_lsp_language(path)).is_some() {
-                                if let Some(path) = tab.path.clone() {
-                                    let key = (path, hover_line, word_start + 1);
-                                    if let Some((cached_path, cached_line, cached_col, text)) = &self.lsp_hover_text {
-                                        if (cached_path.clone(), *cached_line, *cached_col) == key {
-                                            hover_lines = Some(text.lines().map(str::to_string).collect::<Vec<_>>());
-                                        }
-                                    }
-                                    if hover_lines.is_none() && self.lsp_hover_last.as_ref().is_none_or(|last| *last != key) {
-                                        if std::env::var_os("RUST_CODE_LSP_LOG").is_some() { eprintln!("hover detect {hover_line}:{hover_col} word {word} key {}:{}", key.1, key.2); }
-                                        self.pending_lsp_hover = Some(key);
-                                    }
-                                }
-                            }
-                            if hover_lines.is_none() {
-                                if let Some(path) = tab.path.clone() {
-                                    let key = (path.clone(), hover_line, word_start + 1);
-                                    if let Some((cached_path, cached_line, cached_col, text)) = &self.extension_hover_text {
-                                        if (cached_path.clone(), *cached_line, *cached_col) == key {
-                                            hover_lines = Some(text.lines().map(str::to_string).collect::<Vec<_>>());
-                                        }
-                                    }
-                                    if hover_lines.is_none() && self.extension_hover_position.as_ref() != Some(&key) {
-                                        let language = Self::extension_language(&path);
-                                        let providers: Vec<(String, u64)> = self.extension_hover_providers.iter()
-                                            .filter(|(_, _, languages)| languages.iter().any(|language_pattern| language_pattern == "*" || language_pattern == &language))
-                                            .map(|(extension, provider, _)| (extension.clone(), *provider))
-                                            .collect();
-                                        if !providers.is_empty() {
-                                            self.extension_completion_sequence += 1;
-                                            let request_id = self.extension_completion_sequence;
-                                            self.extension_hover_request = Some(request_id);
-                                            self.extension_hover_position = Some(key);
-                                            for (extension, provider_id) in providers {
-                                                self.extension_host.send_to(&extension, &serde_json::json!({
-                                                    "type":"hoverRequest",
-                                                    "requestId":request_id,
-                                                    "providerId":provider_id,
-                                                    "file":path.to_string_lossy(),
-                                                    "language":language,
-                                                    "text":tab.content,
-                                                    "line":hover_line,
-                                                    "character":tab.content.split('\n').nth(hover_line).unwrap_or("").chars().take(word_start+1).map(char::len_utf16).sum::<usize>()
-                                                }));
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            if hover_lines.is_none() {
-                                if let Some((signature, documentation)) = completion_documentation(&word) {
-                                    hover_lines = Some(vec![signature.to_string(), documentation.to_string()]);
-                                }
-                            }
-                            let hover_key = (hover_line, word_start);
-                            let keyboard_hover = keyboard_hover_pos.is_some();
-                            if !keyboard_hover {
-                                match &self.hover_stable_since {
-                                    Some((key, at)) if *key == hover_key && at.elapsed().as_millis() >= 300 => {}
-                                    Some((key, _)) if *key == hover_key => {
-                                        ui.ctx().request_repaint_after(std::time::Duration::from_millis(120));
-                                        hover_lines = None;
-                                    }
-                                    _ => {
-                                        self.hover_stable_since = Some((hover_key, std::time::Instant::now()));
-                                        ui.ctx().request_repaint_after(std::time::Duration::from_millis(320));
-                                        hover_lines = None;
-                                    }
-                                }
-                            }
-                            if let Some(lines) = hover_lines {
-                                if std::env::var_os("RUST_CODE_LSP_LOG").is_some() { eprintln!("hover render {} lines at {hover_pos:?}", lines.len()); }
-                                let ext = Self::syntax_extension_for(&tab);
-                                let width = 440.0_f32.min((rect.width() - 32.0).max(260.0));
-                                let sig_text = lines.first().cloned().unwrap_or_default();
-                                let doc_text = if lines.len() > 1 { lines[1..].iter().take(8).cloned().collect::<Vec<_>>().join("\n") } else { String::new() };
-                                let sig_job = highlight_job(&sig_text.chars().take(90).collect::<String>(), &ext);
-                                let sig_galley = ui.fonts_mut(|f| f.layout_job(sig_job));
-                                let doc_galley = if doc_text.trim().is_empty() {
-                                    None
-                                } else {
-                                    Some(ui.fonts_mut(|f| f.layout(doc_text, font(11.0), FG_DIM(), width - 22.0)))
-                                };
-                                let sig_h = sig_galley.size().y.max(18.0) + 12.0;
-                                let doc_h = doc_galley.as_ref().map(|g| g.size().y + 12.0).unwrap_or(0.0);
-                                let height = (sig_h + doc_h).clamp(32.0, 220.0);
-                                let x = (hover_pos.x + 9.0).clamp(rect.left() + 8.0, (rect.right() - width - 8.0).max(rect.left() + 8.0));
-                                let y = if hover_pos.y - height - 10.0 >= rect.top() + 4.0 {
-                                    hover_pos.y - height - 10.0
-                                } else {
-                                    (hover_pos.y + 16.0).min(rect.bottom() - height - 8.0)
-                                };
-                                let tip = Rect::from_min_size(Pos2::new(x, y), Vec2::new(width, height));
-                                p.rect_filled(tip.translate(Vec2::new(0.0, 3.0)), CornerRadius::same(4), Color32::from_black_alpha(95));
-                                p.rect_filled(tip, CornerRadius::same(4), PANEL_ALT());
-                                p.rect_stroke(tip, CornerRadius::same(4), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
-                                let tp = ui.painter().with_clip_rect(tip.shrink(2.0));
-                                tp.galley(tip.left_top() + Vec2::new(10.0, 6.0), sig_galley, EDITOR_FG());
-                                if let Some(dg) = doc_galley {
-                                    let div_y = tip.top() + sig_h;
-                                    tp.line_segment([Pos2::new(tip.left() + 1.0, div_y), Pos2::new(tip.right() - 1.0, div_y)], Stroke::new(1.0, BORDER()));
-                                    tp.galley(Pos2::new(tip.left() + 10.0, div_y + 6.0), dg, FG_DIM());
                                 }
                             }
                         }
@@ -5132,17 +4982,8 @@ impl VSCodeClone {
         if let Some(tab)=self.tabs.get_mut(self.active_tab){
             tab.viewport.horizontal_scrollbar(ui,text_rect,tab.view_id);
         }
-        if let Some((path, line, col)) = self.pending_lsp_hover.take() {
-            if self.lsp_hover_last.as_ref().is_none_or(|last| *last != (path.clone(), line, col)) {
-                if let Some(lsp) = &mut self.lsp {
-                    if let Some(id) = lsp.hover(&path, line, col) {
-                        if std::env::var_os("RUST_CODE_LSP_LOG").is_some() { eprintln!("lsp hover request {id} at {line}:{col}"); }
-                        self.lsp_hover_request = Some((id, path.clone(), line, col));
-                        self.lsp_hover_last = Some((path, line, col));
-                    }
-                }
-            }
-        }
+        self.update_hover(ui,&rows,text_rect,rect.size(),Pos2::new(text_left,rect.top()-self.editor_scroll),
+            over_decoration || editor_changed || self.inspect_tokens.is_some() || over_bulb);
         if self.pending_go_definition {
             self.pending_go_definition = false;
             self.go_to_definition();
@@ -6964,6 +6805,7 @@ impl eframe::App for VSCodeClone {
             });
         }
         self.frame_counter += 1;
+        self.hover_input(root_ui.ctx());
         if self.frame_counter==1 { crate::textmate::install_wake(root_ui.ctx()); }
         self.sync_theme(root_ui.ctx(),false);
         if self.inspect_tokens.is_some() && (root_ui.input(|i|i.key_pressed(Key::Escape))
@@ -7294,17 +7136,10 @@ impl eframe::App for VSCodeClone {
                 }
                 "unregisterHoverProvider" => {
                     let id = event.value.get("id").and_then(serde_json::Value::as_u64).unwrap_or(0);
+                    self.hover.remove_provider(&event.extension,Some(id));
                     self.extension_hover_providers.retain(|(extension, provider, _)| !(extension == &event.extension && *provider == id));
                 }
-                "hoverResult" => {
-                    if self.extension_hover_request == event.value.get("requestId").and_then(serde_json::Value::as_u64) {
-                        if let Some((path, line, col)) = self.extension_hover_position.clone() {
-                            let text = event.value.get("contents").and_then(serde_json::Value::as_array).map(|items| items.iter().filter_map(|item| item.as_str()).collect::<Vec<_>>().join("\n")).unwrap_or_default();
-                            if !text.trim().is_empty() { self.extension_hover_text = Some((path, line, col, text)); }
-                        }
-                        self.extension_hover_request = None;
-                    }
-                }
+                "hoverResult" => self.hover_extension_response(&event.extension,&event.value),
                 "completionResult" => self.suggest.receive_extension(&event.value),
                 "quickInput" => self.extension_quick_event(ctx,&event.extension,&event.value),
                 "contextChanged" => {

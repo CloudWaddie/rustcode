@@ -28,7 +28,7 @@ fn capabilities() -> Value {
             "synchronization":{"didSave":true},
             "completion":{"completionItem":{"snippetSupport":true,"insertReplaceSupport":true,
                 "documentationFormat":["plaintext","markdown"],"resolveSupport":{"properties":["documentation","detail","additionalTextEdits"]}}},
-            "hover":{"contentFormat":["plaintext","markdown"]},
+            "hover":{"contentFormat":["markdown","plaintext"]},
             "signatureHelp":{"signatureInformation":{"documentationFormat":["plaintext","markdown"]}},
             "definition":{"linkSupport":true},"typeDefinition":{"linkSupport":true},"implementation":{"linkSupport":true},
             "references":{},"rename":{},"documentHighlight":{},"selectionRange":{},"formatting":{},

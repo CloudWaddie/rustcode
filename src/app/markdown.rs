@@ -6,6 +6,8 @@ use std::time::{Duration, Instant, SystemTime};
 use tabs::MarkdownMode::{Preview, Side, Source};
 
 mod layout;
+mod hover;
+pub(super) use hover::{Content as HoverContent, HoverPlan};
 mod links;
 mod model;
 mod navigation;

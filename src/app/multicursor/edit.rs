@@ -166,7 +166,7 @@ impl VSCodeClone {
             self.last_edit_location = Some((path.clone(), tab.cursor_line, tab.cursor_col));
         }
         self.last_edit_at = Some(std::time::Instant::now());
-        self.lsp_hover_text = None;
+        self.cancel_hover();
         self.lsp_signature_text = None;
         self.ghost_text = None;
         self.snippet_tabstops.clear();

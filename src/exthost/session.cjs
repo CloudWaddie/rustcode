@@ -209,21 +209,8 @@ function receiveMessage(line) {
       }).catch((error) => send({ type: 'completionResult', requestId: message.requestId, items: [], error: String(error && error.stack || error) }));
     }
   }
-  if (message.type === 'hoverRequest') {
-    const entry = matchingProvider(hoverProviders,message);
-    if (!entry || !entry.provider || typeof entry.provider.provideHover !== 'function') {
-      send({ type: 'hoverResult', requestId: message.requestId, contents: [] });
-    } else {
-      const document = getDocument(message);
-      const position = new vscode.Position(message.line || 0, message.character || 0);
-      const token = { isCancellationRequested: false, onCancellationRequested() { return makeDisposable(() => {}); } };
-      Promise.resolve().then(() => entry.provider.provideHover(document, position, token)).then((hover) => {
-        const raw = hover && hover.contents ? (Array.isArray(hover.contents) ? hover.contents : [hover.contents]) : [];
-        const contents = raw.map((item) => typeof item === 'string' ? item : (item && (item.value || item.code) || String(item)));
-        send({ type: 'hoverResult', requestId: message.requestId, contents });
-      }).catch(() => send({ type: 'hoverResult', requestId: message.requestId, contents: [] }));
-    }
-  }
+  if (message.type === 'hoverRequest') void queryHover(message);
+  if (message.type === 'cancelHover') cancelHoverQuery(message.providerId,message.requestId);
   if (message.type === 'formattingRequest') {
     const entry = matchingProvider(formattingProviders,message);
     if (!entry || !entry.provider || typeof entry.provider.provideDocumentFormattingEdits !== 'function') {

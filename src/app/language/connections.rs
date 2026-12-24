@@ -260,7 +260,6 @@ impl VSCodeClone {
                     self.lsp_semantic_tokens.remove(path);
                     if self.lsp_active_document.as_deref() == Some(path) {
                         self.lsp_signature_last = None;
-                        self.lsp_hover_last = None;
                     }
                 }
                 if let Some(&range) = visible.get(path) {

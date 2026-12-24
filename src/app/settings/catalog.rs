@@ -395,6 +395,18 @@ pub(super) const ITEMS: &[Item] = &[
     ),
     (
         "Text Editor",
+        "editor.hover.sticky",
+        "Editor: Hover Sticky",
+        "Controls whether the hover should remain visible when the mouse is moved over it.",
+    ),
+    (
+        "Text Editor",
+        "editor.hover.above",
+        "Editor: Hover Above",
+        "Prefer showing hovers above the line when there is enough space.",
+    ),
+    (
+        "Text Editor",
         "editor.links",
         "Editor: Links",
         "Controls whether the editor should detect links and make them clickable.",

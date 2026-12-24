@@ -261,7 +261,16 @@ impl VSCodeClone {
         self.prune_groups();
     }
     pub(in crate::app) fn set_layout(&mut self, preset: &str) {
-        let tree = Tree::preset(preset);
+        self.apply_layout(Tree::preset(preset));
+    }
+
+    pub(in crate::app) fn set_extension_layout(&mut self, layout: &Value) -> Result<(), String> {
+        let tree = Tree::from_api(layout).ok_or("Invalid editor group layout.")?;
+        self.apply_layout(tree);
+        Ok(())
+    }
+
+    fn apply_layout(&mut self, tree: Tree) {
         let n = tree.count();
         let focus = self.grid.loaded.min(n - 1);
         let old = self

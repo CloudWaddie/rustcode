@@ -2937,6 +2937,12 @@ impl VSCodeClone {
             }
         }
         self.smart_typing(ctx);
+        self.dispatch_commands(ctx,custom_commands,true);
+    }
+
+    // Extension commands share the binding dispatcher, without replaying
+    // key events from the current frame.
+    fn dispatch_commands(&mut self,ctx:&egui::Context,custom_commands:Vec<String>,keyboard:bool) {
         let mut save = false;
         let mut save_all = false;
         let mut save_as = false;
@@ -3006,7 +3012,7 @@ impl VSCodeClone {
         let mut fullscreen = false;
         let mut document_symbols = false;
         let editor_owns_keys=!self.terminal_focused;
-        let key_events=ctx.input(|input|input.events.clone());
+        let key_events=if keyboard{ctx.input(|input|input.events.clone())}else{Vec::new()};
         {
             for event in &key_events {
                 if let egui::Event::Key { key, pressed: true, modifiers, .. } = event {
@@ -3145,7 +3151,7 @@ impl VSCodeClone {
         }
         // egui's Emacs bindings delete text on Ctrl+H/K/U/W. The workbench
         // owns these keys, including both strokes of a Ctrl+K chord.
-        if editor_owns_keys {
+        if keyboard && editor_owns_keys {
             ctx.input_mut(|i|i.events.retain(|event|match event {
                 egui::Event::Key {key: Key::H|Key::K|Key::U|Key::W,modifiers,..} if modifiers.ctrl => false,
                 _=>true,
@@ -3308,7 +3314,7 @@ impl VSCodeClone {
                 _ => {
                     if let Some(group)=groups::COMMANDS.iter().find(|g|g.0==command) {self.run_group_action(group.2);}
                     else if let Some(action)=keybindings::palette_action(&command){self.bindings.actions.push(action);}
-                    else if !self.workspace_trusted || !self.extension_host.execute_command(&command) { self.notify(format!("Unsupported keybinding command: {command}")); }
+                    else if keyboard && (!self.workspace_trusted || !self.extension_host.execute_command(&command)) { self.notify(format!("Unsupported keybinding command: {command}")); }
                 },
             }
         }
@@ -7832,34 +7838,7 @@ impl eframe::App for VSCodeClone {
                         self.open_file(if path.is_absolute() { path } else { self.workspace.join(path) });
                     }
                 }
-                "executeCommand" => {
-                    let command = event.value.get("command").and_then(serde_json::Value::as_str).unwrap_or_default();
-                    let first_arg = event.value.get("args").and_then(serde_json::Value::as_array).and_then(|args| args.first());
-                    match command {
-                        "vscode.diff" => {
-                            let args = event.value.get("args").and_then(serde_json::Value::as_array);
-                            let uri = |index: usize| args.and_then(|args| args.get(index)).and_then(|arg| arg.get("fsPath").or_else(|| arg.get("path")).and_then(serde_json::Value::as_str).or_else(|| arg.as_str())).unwrap_or_default();
-                            let (left, right) = (uri(0), uri(1));
-                            if !left.is_empty() && !right.is_empty() {
-                                let title = args.and_then(|args| args.get(2)).and_then(serde_json::Value::as_str).map(str::to_string);
-                                self.open_file_diff(PathBuf::from(left), PathBuf::from(right), title);
-                            }
-                        }
-                        "vscode.open" | "vscode.openWith" => {
-                            let file = first_arg.and_then(|arg| arg.get("fsPath").or_else(|| arg.get("path")).and_then(serde_json::Value::as_str).or_else(|| arg.as_str())).unwrap_or_default();
-                            if !file.is_empty() {
-                                let path = PathBuf::from(file);
-                                self.open_file(if path.is_absolute() { path } else { self.workspace.join(path) });
-                            }
-                        }
-                        "workbench.action.files.save" => self.save_active(),
-                        "workbench.action.files.saveAll" => self.save_all(),
-                        "editor.action.formatDocument" => self.format_active_document(),
-                        "workbench.action.terminal.new" => { self.panel_visible = true; self.bottom_tab = 3; self.create_terminal(); }
-                        _ if !command.is_empty() => { self.extension_host.execute_command(command); }
-                        _ => {}
-                    }
-                }
+                "executeCommand" | "getCommands" => self.extension_command(root_ui,&event.extension,&event.value),
                 "error" => {
                     let message = event.value.get("message").and_then(serde_json::Value::as_str).unwrap_or("extension host error");
                     self.output_log.push(format!("[{}] {message}", event.extension));

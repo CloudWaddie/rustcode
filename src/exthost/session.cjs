@@ -20,8 +20,33 @@ Module._load = function(request, parent, isMain) {
   if (request === 'vscode') return vscode;
   return originalLoad.call(this, request, parent, isMain);
 };
+// CommonJS goes through Module._load. ES modules use a distinct resolver.
+function installEsmShim() {
+  if (!Module.registerHooks && !Module.register) return;
+  globalThis[Symbol.for('rust-code.vscode')] = vscode;
+  const source = "const vscode=globalThis[Symbol.for('rust-code.vscode')];export default vscode;\n" +
+    Object.keys(vscode).filter(key => /^[a-zA-Z_$][\w$]*$/.test(key))
+      .map(key => 'export const '+key+'=vscode.'+key+';').join('\n');
+  function resolve(specifier, context, next) {
+    if (specifier === 'vscode') return {url:'rust-code:vscode',format:'module',shortCircuit:true};
+    return next(specifier,context);
+  }
+  function load(url, context, next) {
+    if (url === 'rust-code:vscode') return {format:'module',source,shortCircuit:true};
+    return next(url,context);
+  }
+  if (Module.registerHooks) Module.registerHooks({resolve,load});
+  else {
+    const shim = 'const source='+JSON.stringify(source)+';export '+resolve.toString()+';export '+load.toString();
+    Module.register('data:text/javascript;base64,'+Buffer.from(shim).toString('base64'));
+  }
+}
+installEsmShim();
 const pendingLines = readline.createInterface({ input: process.stdin });
 pendingLines.on('line', (line) => {
+  try { receiveMessage(line); } catch (error) { reportError(error); }
+});
+function receiveMessage(line) {
   let message;
   try { message = JSON.parse(line); } catch (_) { return; }
   if (message.type === 'initialize') {
@@ -29,7 +54,10 @@ pendingLines.on('line', (line) => {
     setWorkspaceFolders(message.folders, message.configuration?.workspaceFile);
     updateEditors(message.model || {});
     for (const event of message.diagnostics || []) receiveDiagnostics(event);
-    activate(message.id);
+    currentExtension = message.id;
+    setExtensionCatalog(message.extensions || []);
+    activation = Promise.resolve().then(() => activate(message.id));
+    activation.catch(reportError);
     return;
   }
   if (message.type === 'configuration') applyConfiguration(message.configuration);
@@ -42,7 +70,10 @@ pendingLines.on('line', (line) => {
     }
   }
   if (message.type === 'testRequest') handleTestRequest(message);
-  if (message.type === 'execute') runCommand(message.command, message.args || []);
+  if (message.type === 'execute') receiveInvocation(message);
+  if (message.type === 'commandResponse') commandResponse(message);
+  if (message.type === 'extensionCatalog') setExtensionCatalog(message.extensions);
+  if (message.type === 'extensionActivity') extensionActivity(message);
   if (message.type === 'webviewPostMessage') {
     const entry = webviewPanels.get(message.viewType);
     if (entry && entry.msgEmitter) entry.msgEmitter.fire(message.message);
@@ -71,7 +102,7 @@ pendingLines.on('line', (line) => {
   }
   if (message.type === 'executeTreeCommand') {
     const element = treeElements.get(message.nodeId);
-    runCommand(message.command, element === undefined ? [] : [element]);
+    runCommand(message.command, element === undefined ? [] : [element]).catch(reportError);
   }
   if (message.type === 'codeActionRequest') {
     const entry = codeActionProviders.get(message.providerId);
@@ -239,8 +270,7 @@ pendingLines.on('line', (line) => {
     if (resolve) resolve(String(message.text || ''));
   }
   if (message.type === 'shutdown') shutdown();
-
-});
+}
 let extension, context, exiting = false;
 pendingLines.on('close', shutdown);
 async function shutdown() {
@@ -249,13 +279,20 @@ async function shutdown() {
   const timeout = setTimeout(() => process.exit(0), 1000);
   timeout.unref();
   try {
-    await extension?.deactivate?.();
+    const stop = extension?.deactivate || extension?.default?.deactivate;
+    await stop?.call(extension);
     for (const item of context?.subscriptions || []) await item?.dispose?.();
   } finally { process.exit(0); }
 }
 async function activate(id) {
-try {
-  const manifest = JSON.parse(fs.readFileSync(path.join(extensionRoot, 'package.json'), 'utf8'));
+  const self = vscode.extensions.getExtension(id);
+  if (!self) throw new Error('The extension is no longer enabled.');
+  const manifest = self.packageJSON;
+  for (const name of manifest.extensionDependencies || []) {
+    const dependency = vscode.extensions.getExtension(name);
+    if (!dependency || dependency === self) throw new Error('Missing or invalid extension dependency '+name);
+    await dependency.activate();
+  }
   const main = manifest.main || './extension.js';
   const target = require.resolve(path.resolve(extensionRoot, main));
   if (target.endsWith('.mjs') || (manifest.type === 'module' && !target.endsWith('.cjs'))) {
@@ -269,19 +306,15 @@ try {
     extensionPath: extensionRoot,
     extensionUri: Uri.file(extensionRoot),
     extensionMode: 1,
-    extension: { id: (manifest.publisher || '') + '.' + (manifest.name || ''), extensionUri: Uri.file(extensionRoot), extensionPath: extensionRoot, isActive: true, packageJSON: manifest },
+    extension: self,
     asAbsolutePath(rel) { return path.join(extensionRoot, rel); },
     ...storage(id),
     secrets: { get(key) { return Promise.resolve(secretStore.get(key)); }, store(key, val) { secretStore.set(key, val); return Promise.resolve(); }, delete(key) { secretStore.delete(key); return Promise.resolve(); }, onDidChange: new EventEmitter().event },
   };
-  vscode.extensions.all = [context.extension];
-  vscode.extensions.getExtension = key => key.toLowerCase() === id ? context.extension : undefined;
-  if (!extension || typeof extension.activate !== 'function') throw new Error('extension has no activate() function');
-  Promise.resolve(extension.activate(context)).then(() => {
-    send({ type: 'activated' });
-    for (const [command, args] of pendingCommands.splice(0)) if (registeredCommands.has(command)) runCommand(command, args);
-  }).catch((error) => send({ type: 'error', message: String(error && error.stack || error) }));
-} catch (error) {
-  send({ type: 'error', message: String(error && error.stack || error) });
-}
+  const start = extension?.activate || extension?.default?.activate;
+  if (typeof start !== 'function') throw new Error('Extension has no activate() function');
+  self._exports = await start.call(extension,context);
+  self._active = true;
+  send({type:'activated'});
+  return self._exports;
 }

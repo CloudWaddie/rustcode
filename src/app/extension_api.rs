@@ -1,6 +1,7 @@
 //! Bridge between native workbench documents and the local extension API.
 //! A document is identified by URI. Views have independent selections and
 //! scroll positions even when two columns share the same text and version.
+mod commands;
 mod files;
 use super::*;
 pub(super) use files::FileChanges;

@@ -523,3 +523,104 @@ mod tests {
         }
     }
 }
+// Public editor layouts alternate split orientation at each level and
+// express group sizes as fractions of the containing group.
+impl Tree {
+    pub(super) fn from_api(layout: &serde_json::Value) -> Option<Self> {
+        fn split(
+            value: &serde_json::Value,
+            axis: Axis,
+            depth: u32,
+            remaining: &mut usize,
+        ) -> Option<Tree> {
+            if depth > 16 || !value.is_object() {
+                return None;
+            }
+            let Some(entries) = value.get("groups") else {
+                *remaining = remaining.checked_sub(1)?;
+                return Some(Tree::Leaf);
+            };
+            let entries = entries.as_array()?;
+            if entries.is_empty() || entries.len() > *remaining {
+                return None;
+            }
+            let mut children = Vec::new();
+            let mut weights = Vec::new();
+            for entry in entries {
+                children.push(split(entry, axis.flip(), depth + 1, remaining)?);
+                let default = 1. / entries.len() as f64;
+                weights.push(if let Some(size) = entry.get("size") {
+                    size.as_f64()?
+                } else {
+                    default
+                } as f32);
+            }
+            if children.len() == 1 {
+                return children.pop();
+            }
+            Some(Tree::Split {
+                axis,
+                children,
+                weights,
+            })
+        }
+        let axis = match layout.get("orientation").map_or(Some(0), |v| v.as_u64())? {
+            0 => Axis::Columns,
+            1 => Axis::Rows,
+            _ => return None,
+        };
+        layout.get("groups")?;
+        let tree = split(layout, axis, 0, &mut 64)?;
+        tree.valid().then_some(tree)
+    }
+    pub(in crate::app) fn api_layout(&self) -> serde_json::Value {
+        use serde_json::json;
+        fn group(tree: &Tree, size: f32) -> serde_json::Value {
+            let mut value = json!({"size":size});
+            if let Tree::Split {
+                children, weights, ..
+            } = tree
+            {
+                let total: f32 = weights.iter().sum();
+                value["groups"] = serde_json::Value::Array(
+                    children
+                        .iter()
+                        .zip(weights)
+                        .map(|(child, w)| group(child, w / total))
+                        .collect(),
+                );
+            }
+            value
+        }
+        let mut root = group(self, 1.);
+        if !self.rows() && root.get("groups").is_none() {
+            return json!({"orientation":0,"groups":[{"size":1}]});
+        }
+        root.as_object_mut().unwrap().remove("size");
+        root["orientation"] = json!(u8::from(self.rows()));
+        root
+    }
+}
+
+#[test]
+fn public_layout_round_trip_and_validation() {
+    use serde_json::json;
+    let tree = Tree::from_api(
+        &json!({"orientation":1,"groups":[{"size":0.25},{"size":0.75,"groups":[{},{}]}]}),
+    )
+    .unwrap();
+    assert!(tree.rows());
+    assert_eq!(tree.count(), 3);
+    let exported = tree.api_layout();
+    assert_eq!(exported["groups"][0]["size"], 0.25);
+    assert_eq!(exported["groups"][1]["groups"][1]["size"], 0.5);
+    assert_eq!(Tree::from_api(&exported).unwrap().api_layout(), exported);
+    for bad in [
+        json!({}),
+        json!({"groups":[]}),
+        json!({"groups":[{},{"size":-1}]}),
+        json!({"orientation":2,"groups":[{}]}),
+    ] {
+        assert!(Tree::from_api(&bad).is_none());
+    }
+}

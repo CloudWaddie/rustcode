@@ -182,3 +182,90 @@ fn disabled_and_declarative_extensions_do_not_launch_processes() {
     assert!(!manager.execute_command("passive"));
     assert!(!manager.running());
 }
+#[test]
+#[ignore = "runs two local Node.js extension hosts with ES module support"]
+fn command_activation_preserves_uris_ranges_and_errors_and_disposes_on_shutdown() {
+    use serde_json::json;
+    use std::time::{Duration, Instant};
+    let root = tempfile::tempdir().unwrap();
+    let caller = root.path().join("caller");
+    let worker = root.path().join("worker");
+    fs::create_dir(&caller).unwrap();
+    fs::create_dir(&worker).unwrap();
+    fs::write(
+        caller.join("package.json"),
+        r#"{"name":"caller","publisher":"test","main":"start.cjs"}"#,
+    )
+    .unwrap();
+    fs::write(worker.join("package.json"),r#"{"name":"worker","publisher":"test","main":"start.mjs","activationEvents":["onCommand:example.query"]}"#).unwrap();
+    fs::write(caller.join("start.cjs"),r#"
+const v=require('vscode');
+exports.activate=async ctx=>{
+ const target=v.extensions.getExtension('Test.Worker');
+ if (target.isActive) throw Error('Unexpected eager activation');
+ const doc=v.Uri.joinPath(ctx.extensionUri,'a #.txt');
+ const result=await v.commands.executeCommand('example.query',doc,new v.Position(0,1));
+ if (!(result instanceof v.Range) || result.end.character!==4) throw Error('Expected range');
+ const api=await target.activate();
+ if (await api.plus(12)!==14) throw Error('Missing API export');
+ let error;
+ try {await v.commands.executeCommand('example.fail')}catch(e){error=e.message}
+ if(error!=='reported')throw Error('Unexpected error: '+error);
+ ctx.subscriptions.push({dispose(){require('fs').writeFileSync(ctx.asAbsolutePath('disposed'),'ok')}});
+ v.window.showInformationMessage('verified');
+};
+"#).unwrap();
+    fs::write(
+        worker.join("start.mjs"),
+        r#"
+import v,{commands,Range} from 'vscode';
+export async function activate(){
+ await new Promise(resolve=>setTimeout(resolve,275));
+ commands.registerCommand('example.query',(uri,pos)=>{
+   if (!(uri instanceof v.Uri)|| !uri.fsPath.endsWith('a #.txt')) throw Error('Expected URI');
+   return new Range(pos,pos.translate(0,3));
+ });
+ commands.registerCommand('example.fail',()=>{throw new Error('reported')});
+ return {n:2,plus(x){return x+this.n}};
+}
+"#,
+    )
+    .unwrap();
+    let mut manager = ExtensionHostManager::new(root.path().to_owned());
+    manager.profile = Some(root.path().join("profile"));
+    manager.set_workspace(root.path().to_owned());
+    let info = manager
+        .infos
+        .iter()
+        .find(|info| info.id == "test.caller")
+        .unwrap()
+        .clone();
+    assert!(manager.start(&info));
+    let limit = Instant::now() + Duration::from_secs(8);
+    let mut passed = false;
+    while !passed && Instant::now() < limit {
+        for event in manager.poll() {
+            match event.value["type"].as_str().unwrap_or_default() {
+                "executeCommand" => manager.forward(&event.extension, &event.value).unwrap(),
+                "error" | "hostExited" => panic!("{}: {}", event.extension, event.value),
+                "message" => passed = event.value["message"] == "verified",
+                _ => {}
+            }
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(passed);
+    assert!(manager.extension_commands().contains("example.fail"));
+    manager.stop("test.worker");
+    assert!(!manager.extension_commands().contains("example.fail"));
+    assert!(
+        manager
+            .forward(
+                "test.caller",
+                &json!({"id":99,"type":"executeCommand","command":"missing"})
+            )
+            .is_err()
+    );
+    drop(manager);
+    assert_eq!(fs::read_to_string(caller.join("disposed")).unwrap(), "ok");
+}

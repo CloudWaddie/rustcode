@@ -29,7 +29,6 @@ const watchers = new Set();
 const pendingClipboardReads = new Map();
 const pendingEdits = new Map();
 const registeredCommands = new Map();
-const pendingCommands = [];
 function treeNodeId(element) {
   if (element === undefined || element === null) return 0;
   if ((typeof element === 'object' || typeof element === 'function')) {
@@ -58,26 +57,6 @@ function serializeTreeItem(item, element) {
     contextValue: item.contextValue || '',
     command: item.command && item.command.command || ''
   };
-}
-function runCommand(command, args) {
-  if (command === 'setContext') {
-    send({ type: 'contextChanged', key: args && args[0] || '', value: args && args[1] });
-    return Promise.resolve(args && args[1]);
-  }
-  const callback = registeredCommands.get(command);
-  if (!callback) {
-    pendingCommands.push([command, args || []]);
-    setTimeout(() => {
-      const index = pendingCommands.findIndex(([pending]) => pending === command);
-      if (index >= 0 && registeredCommands.has(command)) {
-        pendingCommands.splice(index, 1);
-        runCommand(command, args || []);
-      }
-    }, 250);
-    return Promise.resolve(undefined);
-  }
-  try { return Promise.resolve(callback(...(args || []))).catch((error) => send({ type: 'error', message: String(error && error.stack || error) })); }
-  catch (error) { send({ type: 'error', message: String(error && error.stack || error) }); return Promise.resolve(undefined); }
 }
 function outputChannel(name) {
   name = String(name || 'Extension');
@@ -204,12 +183,6 @@ const vscode = {
         return result;
       });
     },
-    executeCommand(command, ...args) {
-      if (registeredCommands.has(command)) return runCommand(command, args);
-      send({ type: 'executeCommand', command, args });
-      return Promise.resolve(undefined);
-    },
-    getCommands() { return Promise.resolve([...registeredCommands.keys()]); }
   },
   window: {
     get activeTextEditor() { return activeEditor; },
@@ -433,11 +406,6 @@ const vscode = {
         : Promise.resolve(undefined);
     },
     registerAuthenticationProvider(_id, _label, _provider) { return makeDisposable(() => {}); }
-  },
-  extensions: {
-    all: [],
-    onDidChange: new EventEmitter().event,
-    getExtension(_id) { return undefined; }
   },
   lm: {
     selectChatModels() { return Promise.resolve([]); },

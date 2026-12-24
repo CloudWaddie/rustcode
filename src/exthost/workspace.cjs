@@ -124,7 +124,7 @@ const workspaceFiles = {
 
 function registerFileSystemProvider(scheme,provider,options = {}) {
   if (scheme === 'file' || fileSystemProviders.has(scheme)) throw new Error('A file system provider already exists for ' + scheme);
-  const record = {provider, readonly:!!options.isReadonly, subscriptions:[]};
+  const record = {provider, readonly:!!options.isReadonly};
   fileSystemProviders.set(scheme,record);
   const changes = provider.onDidChangeFile?.(events => {
     for (const {uri,type} of events) {

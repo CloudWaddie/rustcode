@@ -271,3 +271,24 @@ test('watcher globs and ignore flags apply before file events while Explorer emi
   dispatchFileOperation({kind:'rename',files:[[src,src+'x']]});
   assert.equal(events.at(-1),src+'x');
 });
+test('local commands keep receivers and remote replies resolve independently with typed values',async()=>{
+  const {vscode:v,sent,commandResponse}=host('commandResponse');
+  const sub=v.commands.registerCommand('echo',function(value){return [this.marker,value]}, {marker:3});
+  const obj={foo:1};
+  const args=await v.commands.executeCommand('echo',obj);
+  assert.equal(args[0],3);
+  assert.equal(args[1],obj);
+  sub.dispose();
+  const first=v.commands.executeCommand('echo',new v.Position(1,2));
+  const a=sent.at(-1);
+  const second=v.commands.executeCommand('failure');
+  const b=sent.at(-1);
+  assert.equal(a.args[0].$rc,'position');
+  commandResponse({id:b.id,error:'cancelled'});
+  commandResponse({id:a.id,value:a.args[0]});
+  assert.deepEqual(await first,new v.Position(1,2));
+  await assert.rejects(second,/cancelled/);
+  const listing=v.commands.getCommands(true);
+  commandResponse({id:sent.at(-1).id,value:['one','_internal','one','two']});
+  assert.deepEqual(await listing,['one','two']);
+});

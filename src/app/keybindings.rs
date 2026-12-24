@@ -62,6 +62,10 @@ impl Row {
     }
 }
 
+pub(super) fn command_ids() -> impl Iterator<Item = &'static str> {
+    system_rows().iter().map(|row| row.id.as_str())
+}
+
 fn system_rows() -> &'static [Row] {
     static ROWS: std::sync::OnceLock<Vec<Row>> = std::sync::OnceLock::new();
     ROWS.get_or_init(|| {

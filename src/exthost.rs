@@ -1,4 +1,5 @@
 mod activation;
+mod commands;
 mod diagnostics;
 mod model;
 use crate::extensions::{Local, scan};
@@ -27,6 +28,8 @@ const HOST_SCRIPT: &str = concat!(
     include_str!("exthost/glob.cjs"),
     "\n",
     include_str!("exthost/workspace.cjs"),
+    "\n",
+    include_str!("exthost/commands.cjs"),
     "\n",
     include_str!("exthost/testing.cjs"),
     "\n",
@@ -69,6 +72,7 @@ pub struct ExtensionHostManager {
     hosts: HashMap<String, HostProcess>,
     workspace: Option<PathBuf>,
     scan: Option<activation::Scan>,
+    commands: commands::Commands,
     profile: Option<PathBuf>,
     configuration: Value,
     folders: Value,
@@ -93,6 +97,7 @@ impl ExtensionHostManager {
             hosts: HashMap::new(),
             workspace: None,
             scan: None,
+            commands: Default::default(),
             profile: crate::app::config_dir(),
             tx,
             rx,
@@ -168,6 +173,9 @@ impl ExtensionHostManager {
         for id in stale {
             self.stop(&id)
         }
+        if self.running() {
+            self.broadcast(&serde_json::json!({"type":"extensionCatalog","extensions":self.extension_catalog()}));
+        }
     }
     pub fn is_running(&self, id: &str) -> bool {
         self.hosts.contains_key(id)
@@ -236,7 +244,7 @@ impl ExtensionHostManager {
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
         let _=input.try_send(serde_json::json!({
-            "type":"initialize","id":info.id,"configuration":self.configuration,"folders":self.folders,"model":self.model.snapshot(),"diagnostics":self.diagnostics.snapshot(&info.id)
+            "type":"initialize","id":info.id,"extensions":self.extension_catalog(),"configuration":self.configuration,"folders":self.folders,"model":self.model.snapshot(),"diagnostics":self.diagnostics.snapshot(&info.id)
         }).to_string());
         if let Some(stderr) = child.stderr.take() {
             let tx = self.tx.clone();
@@ -283,31 +291,9 @@ impl ExtensionHostManager {
         true
     }
 
-    pub fn execute_command(&mut self, command: &str) -> bool {
-        let Some(info) = self
-            .infos
-            .iter()
-            .find(|info| {
-                info.commands.iter().any(|(id, _)| id == command)
-                    || info.keybindings.iter().any(|(_, id, _)| id == command)
-            })
-            .cloned()
-        else {
-            return false;
-        };
-        if !self.start(&info) {
-            return false;
-        }
-        let Some(host) = self.hosts.get_mut(&info.id) else {
-            return false;
-        };
-        let line =
-            serde_json::json!({ "type": "execute", "command": command, "args": [] }).to_string();
-        host.input.try_send(line).is_ok()
-    }
-
     pub fn stop(&mut self, id: &str) {
         if let Some(mut host) = self.hosts.remove(id) {
+            self.release_commands(id);
             let _ = host
                 .input
                 .try_send(serde_json::json!({"type":"shutdown"}).to_string());
@@ -340,12 +326,17 @@ impl ExtensionHostManager {
     }
     pub fn poll(&mut self) -> Vec<HostEvent> {
         self.activate_discovered();
+        self.expire_commands();
         let mut events = Vec::new();
-        while let Ok(event) = self.rx.try_recv() {
+        for _ in 0..512 {
+            let Ok(event) = self.rx.try_recv() else {
+                break;
+            };
             if self
                 .hosts
                 .get(&event.extension)
                 .is_some_and(|host| host.generation == event.generation)
+                && !self.command_event(&event)
             {
                 events.push(event);
             }
@@ -365,6 +356,7 @@ impl ExtensionHostManager {
             let Some(host) = self.hosts.remove(&id) else {
                 continue;
             };
+            self.release_commands(&id);
             events.push(HostEvent {
                 generation: host.generation,
                 extension: id,
@@ -376,6 +368,7 @@ impl ExtensionHostManager {
 
     pub fn shutdown(&mut self) {
         self.scan = None;
+        self.commands = Default::default();
         self.workspace = None;
         self.model = Default::default();
         self.diagnostics = Default::default();
@@ -390,6 +383,18 @@ impl ExtensionHostManager {
 
 impl Drop for ExtensionHostManager {
     fn drop(&mut self) {
+        // Normal window closure gives all extensions one shared grace period
+        // to deactivate. Losing trust uses shutdown() directly and never waits
+        // for extension cleanup code to run.
+        self.broadcast(&serde_json::json!({"type":"shutdown"}));
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(1100);
+        while self.running() && std::time::Instant::now() < until {
+            self.hosts
+                .retain(|_, host| host.child.try_wait().ok().flatten().is_none());
+            if self.running() {
+                std::thread::sleep(std::time::Duration::from_millis(8));
+            }
+        }
         self.shutdown();
     }
 }

@@ -255,6 +255,14 @@ impl VSCodeClone {
         let diff = self.diff_actions();
         if !diff.is_empty() {
             toolbar.extend(diff);
+        } else if bar.width() >= 220. && self.tabs[self.active_tab].vector() {
+            if self.tabs[self.active_tab].image.is_some() {
+                toolbar.push(('\u{ea94}', "Open in Text Editor", "image-source"));
+            } else {
+                toolbar.push((icons::PREVIEW, "Open Image Preview", "image-preview"));
+            }
+        } else if markdown && self.markdown_full() && bar.width() >= 220. {
+            toolbar.push(('\u{eae9}', "Open Source (Ctrl+Shift+V)", "preview"));
         } else if markdown && bar.width() >= 270. {
             toolbar.extend([
                 (icons::PREVIEW, "Open Preview (Ctrl+Shift+V)", "preview"),
@@ -589,6 +597,8 @@ impl VSCodeClone {
                     "split" => self.split_active_editor(),
                     "pair" => self.pair_action("pair-join"),
                     "unlock" => self.grid.toggle_lock(self.grid.loaded),
+                    "image-source" => self.image_mode(false),
+                    "image-preview" => self.image_mode(true),
                     "preview" => self.toggle_markdown_preview(false),
                     "side" => self.toggle_markdown_preview(true),
                     name if name.starts_with("multi-") => self.multi_diff_action(name),
@@ -607,20 +617,23 @@ impl VSCodeClone {
         let md = Self::syntax_extension_for(tab) == "md";
         let mut port = area;
         let mut action = false;
-        if md && area.width() > 285. {
-            port.max.x -= 85.;
+        if (md || tab.can_show_image()) && area.width() > 285. {
+            let title = if self.markdown_full() {
+                "Markdown Preview"
+            } else if tab.image.is_some() {
+                "Image Preview"
+            } else {
+                "Text Editor"
+            };
+            port.max.x -= text_width(&p, title, font(11.)).ceil() + 28.;
             let button = Rect::from_min_max(Pos2::new(port.right(), area.top()), area.max);
             let resp = Self::hover_response(ui, button, "markdown-view")
-                .on_hover_text("Switch between text editor and Markdown preview");
+                .on_hover_text(format!("Editor: {title}"));
             Self::paint_hover(ui, &resp, button, 3, 0x16);
             p.text(
                 button.right_center() - Vec2::new(19., 2.),
                 Align2::RIGHT_CENTER,
-                if self.markdown_full() {
-                    "Preview"
-                } else {
-                    "Text Editor"
-                },
+                title,
                 font(11.),
                 FG_DIM(),
             );
@@ -824,7 +837,8 @@ impl VSCodeClone {
             self.show_picker(prefix);
         }
         if action {
-            self.toggle_markdown_preview(false);
+            self.show_document_picker(picker::DocumentPicker::ReopenEditor);
+            self.mark_popup_open(ui.ctx());
         }
     }
 

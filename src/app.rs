@@ -9,6 +9,7 @@ mod controls;
 mod indentation;
 mod encoding;
 mod matching;
+mod media;
 mod multicursor;
 mod find;
 mod syntax;
@@ -975,7 +976,7 @@ struct EditorTab {
     cursor_col: usize,
     folded_lines: HashSet<usize>,
     multi: multicursor::State,
-    image: Option<image::RgbaImage>,
+    image: Option<media::ImageView>,
     diff_original: Option<diff::State>,
     multi_diff: Option<diff::Multi>,
     webview_html: Option<(String, String, String)>,
@@ -1025,9 +1026,9 @@ impl EditorTab {
     }
 
     fn file(path: PathBuf) -> Self {
-        let is_image = matches!(path.extension().and_then(|extension| extension.to_str()).map(str::to_ascii_lowercase).as_deref(), Some("png" | "jpg" | "jpeg" | "gif" | "bmp" | "ico"));
-        let image_data = if is_image { image::open(&path).ok().map(|image| image.to_rgba8()) } else { None };
-        let result = if image_data.is_some() { Ok(Vec::new()) } else { fs::read(&path) };
+        let is_image = media::supported(&path);
+        let vector = media::is_svg(&path);
+        let result = if is_image && !vector { Ok(Vec::new()) } else { fs::read(&path) };
         let disk_fingerprint = result.as_ref().ok().map(|data| documents::fingerprint(data));
         let read_error = result.as_ref().err().filter(|e|e.kind()!=std::io::ErrorKind::NotFound).map(|e|format!("Cannot open {}. {e}",path.display()));
         let raw_bytes=result.unwrap_or_default();
@@ -1042,6 +1043,7 @@ impl EditorTab {
         let raw_content = read_error.unwrap_or(decoded_content);
         let crlf = raw_content.contains("\r\n");
         let content = raw_content.replace("\r\n", "\n");
+        let image_data = is_image.then(||media::ImageView::open(&path, vector.then_some(content.as_str())));
         let detected_indent = indentation::detect(&content);
         let title = path.file_name().unwrap_or_default().to_string_lossy().to_string();
         Self {
@@ -1056,7 +1058,7 @@ impl EditorTab {
             settings_ui: false,
             trust_ui: false,
             keybindings_ui: false,
-            read_only: failed || image_data.is_some() || is_binary,
+            read_only: failed || (is_image && !vector) || is_binary,
             pinned: false,
             preview: true,
             markdown_mode: tabs::MarkdownMode::Source,
@@ -1613,7 +1615,6 @@ pub struct VSCodeClone {
     scm: scm::State,
     last_git_fetch: Option<std::time::Instant>,
     git_diff_cache: HashMap<PathBuf, Vec<(usize, char)>>,
-    image_textures: HashMap<PathBuf, egui::TextureHandle>,
     workspace_tree_signature: Option<u64>,
     breakpoints: HashMap<PathBuf, HashSet<usize>>,
     disabled_breakpoints: HashMap<PathBuf, HashSet<usize>>,
@@ -2040,7 +2041,6 @@ impl VSCodeClone {
             scm: scm::State::default(),
             last_git_fetch: None,
             git_diff_cache: HashMap::new(),
-            image_textures: HashMap::new(),
             workspace_tree_signature: None,
             breakpoints: HashMap::new(),
             disabled_breakpoints: HashMap::new(),
@@ -4737,23 +4737,6 @@ impl VSCodeClone {
             }));
             self.notify(format!("Webview action sent: {cmd}"));
         }
-    }
-
-    fn draw_image_viewer(&mut self, ui: &mut Ui, rect: Rect) {
-        let p = ui.painter().clone();
-        p.rect_filled(rect, CornerRadius::ZERO, EDITOR_BG());
-        let Some((path, image)) = self.tabs.get(self.active_tab).and_then(|tab| tab.path.clone().zip(tab.image.clone())) else { return; };
-        let (width, height) = (image.width() as usize, image.height() as usize);
-        let texture = self.image_textures.entry(path).or_insert_with(|| {
-            let color = egui::ColorImage::from_rgba_unmultiplied([width, height], image.as_raw());
-            ui.ctx().load_texture("editor-image", color, egui::TextureOptions::LINEAR)
-        }).clone();
-        let scale = ((rect.width() - 70.0) / width as f32).min((rect.height() - 90.0) / height as f32).min(1.0).max(0.02);
-        let size = Vec2::new(width as f32 * scale, height as f32 * scale);
-        let image_rect = Rect::from_center_size(rect.center(), size);
-        p.image(texture.id(), image_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
-        p.rect_stroke(image_rect, CornerRadius::ZERO, Stroke::new(1.0, BORDER()), StrokeKind::Inside);
-        p.text(Pos2::new(rect.center().x, image_rect.bottom() + 23.0), Align2::CENTER_CENTER, format!("{width} × {height}"), font(11.5), FG_DIM());
     }
 
     fn paint_markdown_inline(p: &egui::Painter, pos: Pos2, text: &str, size: f32) {

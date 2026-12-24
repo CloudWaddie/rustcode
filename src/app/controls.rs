@@ -1,6 +1,7 @@
 //! Shared primitives for the chrome. Measure actual galleys so that long
 //! workspace names, Unicode, custom DPI and system fonts all get the same layout.
 use super::*;
+pub(super) mod browser_scroll;
 
 /// egui's consume_key intentionally ignores extra Shift/Alt modifiers.
 /// Prompt fields must leave Shift+Enter available to the multiline editor.
@@ -239,6 +240,7 @@ pub(super) fn context_menu<'a>(
         "shortcut-context" => 369.,
         "tab-context" => 348.,
         "editor-context" => 339.,
+        "image-menu" => 162.,
         "group-actions" => 313.,
         "settings-filters" => 250.,
         "setting-options" => 320.,

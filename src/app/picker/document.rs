@@ -13,12 +13,16 @@ pub(in crate::app) enum DocumentPicker {
     SaveWith,
     ReopenWith,
     Snippets,
+    ImageZoom,
+    ReopenEditor,
 }
 use DocumentPicker::*;
 
 #[derive(Clone, Debug)]
 pub(super) enum Action {
     Open(DocumentPicker),
+    Zoom(u32),
+    Editor(bool),
     SetTabSize(usize, bool),
     Eol(bool),
     DetectIndent,
@@ -35,6 +39,8 @@ pub(super) enum Action {
 impl DocumentPicker {
     pub(super) fn hint(self) -> &'static str {
         match self {
+            ImageZoom => "Select zoom level",
+            ReopenEditor => "Select editor for this file",
             Language => "Select Language Mode",
             Snippets => "Select a snippet",
             Associate => "Select Language Mode to Associate with This File Type",
@@ -86,7 +92,7 @@ impl VSCodeClone {
             t.welcome
                 || t.keybindings_ui
                 || t.settings_ui
-                || t.image.is_some()
+                || (t.image.is_some() && !matches!(mode, ImageZoom | ReopenEditor))
                 || t.diff_original.is_some()
         }) {
             self.notify("Open a text document first.");
@@ -133,6 +139,39 @@ impl VSCodeClone {
             }
         };
         match mode {
+            ImageZoom => {
+                for level in [1000, 500, 200, 100, 50, 20, 0] {
+                    let label = if level == 0 {
+                        "Whole Image".to_owned()
+                    } else {
+                        format!("{level}%")
+                    };
+                    row(&label, "", "", Action::Zoom(level), false);
+                }
+            }
+            ReopenEditor => {
+                let image = tab.can_show_image();
+                let markdown = VSCodeClone::syntax_extension_for(tab) == "md";
+                let preview =
+                    tab.image.is_some() || tab.markdown_mode != tabs::MarkdownMode::Source;
+                for choose in [false, true] {
+                    if choose && !image && !markdown {
+                        continue;
+                    }
+                    let name = match (choose, image) {
+                        (false, _) => "Text Editor",
+                        (true, true) => "Image Preview",
+                        (true, false) => "Markdown Preview",
+                    };
+                    let detail = match (choose == preview, choose == image) {
+                        (true, true) => "Active and Default",
+                        (true, false) => "Active",
+                        (false, true) => "Default",
+                        _ => "",
+                    };
+                    row(name, detail, "", Action::Editor(choose), false);
+                }
+            }
             Snippets => {
                 let mut previous = "";
                 for (name, description, origin, body, prefix) in self.suggest.snippet_rows() {
@@ -313,6 +352,14 @@ impl VSCodeClone {
             return;
         };
         match action {
+            Action::Zoom(level) => self.image_zoom(level),
+            Action::Editor(preview) => {
+                if tab.can_show_image() {
+                    self.image_mode(preview);
+                } else if preview != (tab.markdown_mode != tabs::MarkdownMode::Source) {
+                    self.toggle_markdown_preview(false);
+                }
+            }
             Action::InsertSnippet(body) => self.insert_template(&body, None),
             Action::Open(next) => self.show_document_picker(next),
             Action::SetTabSize(n, spaces) => tab.indent_override = Some((n, spaces)),

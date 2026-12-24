@@ -468,6 +468,14 @@ impl VSCodeClone {
             out.push(item);
         };
         for &(label, action, keys) in commands::COMMANDS {
+            if action.starts_with("image-")
+                && !self
+                    .tabs
+                    .get(self.active_tab)
+                    .is_some_and(|t| t.image.is_some())
+            {
+                continue;
+            }
             add(label, action, keys);
         }
         for &(_, label, action, keys) in groups::COMMANDS {

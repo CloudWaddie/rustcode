@@ -109,6 +109,7 @@ impl EditorTab {
             "unsavedContent": self.dirty().then_some(self.content.as_str()),
             "diskFingerprint": self.disk_fingerprint,
             "editorPair":self.pair.as_ref().map(|pair|pair.save()),
+            "imagePreview":self.image.as_ref().map(media::ImageView::session),
             "markdownMode": match self.markdown_mode {tabs::MarkdownMode::Preview=>"preview",tabs::MarkdownMode::Side=>"side",_=>"source"},
         }))
     }
@@ -169,6 +170,13 @@ impl EditorTab {
                 if let Some(title) = entry.get("title").and_then(Value::as_str) {
                     tab.title = title.into();
                 }
+            }
+        }
+        if let Some(view) = entry.get("imagePreview") {
+            if view.is_null() {
+                tab.image_editor(false);
+            } else if let Some(image) = tab.image.as_mut() {
+                image.restore(view);
             }
         }
         let mut lines = tab.content.split('\n');

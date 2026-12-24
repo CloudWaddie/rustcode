@@ -227,6 +227,10 @@ pub(super) const COMMANDS: &[(&str, &str, &str)] = &[
         "local-history-restore",
         "",
     ),
+    ("Image Preview: Select Zoom Level", "image-select-zoom", ""),
+    ("Image Preview: Zoom In", "image-zoom-in", ""),
+    ("Image Preview: Zoom Out", "image-zoom-out", ""),
+    ("View: Reopen Editor With...", "reopen-editor", ""),
     ("Markdown: Open Preview", "markdown-preview", "Ctrl+Shift+V"),
     ("Markdown: Open Preview to the Side", "md-side", "Ctrl+K V"),
     ("MCP: List Servers", "mcp-list", ""),
@@ -923,6 +927,10 @@ impl VSCodeClone {
                 }
             }
             action if action.starts_with("git-") => self.scm_command(&action[4..]),
+            "image-select-zoom" => self.show_document_picker(picker::DocumentPicker::ImageZoom),
+            "image-zoom-in" => self.image_step(true),
+            "image-zoom-out" => self.image_step(false),
+            "reopen-editor" => self.show_document_picker(picker::DocumentPicker::ReopenEditor),
             "markdown-preview" => self.toggle_markdown_preview(false),
             "find" => self.begin_find(false),
             "welcome" => self.show_welcome(),

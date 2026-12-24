@@ -279,7 +279,9 @@ impl VSCodeClone {
                 .find(|t| t.view_id == id),
             Context::Current => self.tabs.get(self.active_tab),
         };
-        tab.filter(|t| t.editable() && t.markdown_mode != tabs::MarkdownMode::Preview)
+        tab.filter(|t| {
+            t.editable() && t.image.is_none() && t.markdown_mode == tabs::MarkdownMode::Source
+        })
     }
 
     pub(super) fn attach_chat_tab(&mut self, index: usize) {

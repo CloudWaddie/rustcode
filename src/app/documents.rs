@@ -47,7 +47,7 @@ impl EditorTab {
             && !self.settings_ui
             && !self.keybindings_ui
             && !self.read_only
-            && self.image.is_none()
+            && (self.image.is_none() || self.vector())
             && self.webview_html.is_none()
     }
 
@@ -74,6 +74,16 @@ impl EditorTab {
     }
 
     pub(super) fn update_copy(&self, other: &mut Self) {
+        if self.can_show_image() && !self.vector() {
+            if self.modified_time != other.modified_time
+                && let Some(image) = other.image.as_mut()
+                && let Some(path) = other.path.as_ref()
+            {
+                image.refresh(path, None);
+            }
+            other.modified_time = self.modified_time;
+            return;
+        }
         if self.content != other.content {
             other.adjust_view(&self.content);
             other.content.clone_from(&self.content);
@@ -159,6 +169,13 @@ impl EditorTab {
             return false;
         }
         if !self.dirty() {
+            if self.can_show_image() && !self.vector() {
+                if let Some(image) = self.image.as_mut() {
+                    image.refresh(&path, None);
+                }
+                self.modified_time = Some(modified);
+                return true;
+            }
             let Ok(bytes) = fs::read(&path) else {
                 return false;
             };
@@ -174,7 +191,11 @@ impl EditorTab {
                 fresh.indent_override = self.indent_override;
                 fresh.update_copy(self);
                 self.read_only = fresh.read_only;
-                self.image = fresh.image;
+                if let Some(image) = self.image.as_mut()
+                    && let Some(path) = self.path.as_ref()
+                {
+                    image.refresh(path, Some(&self.content));
+                }
                 self.cursor_line = self
                     .cursor_line
                     .min(editor_line_count(&self.content).saturating_sub(1));

@@ -453,6 +453,10 @@ impl VSCodeClone {
             self.editor_context_menu = None;
             return;
         };
+        if tab.image.is_some() {
+            self.image_menu(ui, root, pos);
+            return;
+        }
         let editable = tab.editable();
         let mut items = vec![("Go to Definition", "definition", "F12", true)];
         let symbols = matches!(

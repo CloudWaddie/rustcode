@@ -266,10 +266,20 @@ impl VSCodeClone {
                 }
             }
         }
+        let image = self
+            .tabs
+            .get(self.active_tab)
+            .and_then(|t| t.image.as_ref())
+            .map(media::ImageView::status);
         for (i, icon, title) in [
             (0, icons::BELL, "Notifications"),
             (1, icons::COPILOT, "Toggle Chat (Ctrl+Alt+B)"),
         ] {
+            if i == 1
+                && let Some((bytes, _)) = &image
+            {
+                strip.item(ui, true, bytes, "Image Size", "image-size", fg);
+            }
             if let Some(area) = strip.reserve(if i == 0 { 28. } else { 32. }, true) {
                 let response = hover(ui, area, title, title);
                 p.text(
@@ -289,6 +299,20 @@ impl VSCodeClone {
             }
         }
 
+        if let Some((_, Some((dimensions, zoom)))) = image {
+            strip.item(
+                ui,
+                true,
+                &dimensions,
+                "Image Dimensions",
+                "image-dimensions",
+                fg,
+            );
+            if strip.item(ui, true, &zoom, "Select Zoom Level", "image-zoom", fg) {
+                self.show_document_picker(picker::DocumentPicker::ImageZoom);
+                self.mark_popup_open(ui.ctx());
+            }
+        }
         let active_repo = self.scm.active().cloned();
         let (errors, warnings) = self.problem_totals();
         let problems_width = 56.
@@ -433,6 +457,7 @@ impl VSCodeClone {
                 && !t.settings_ui
                 && !t.keybindings_ui
                 && t.image.is_none()
+                && t.markdown_mode == tabs::MarkdownMode::Source
                 && t.webview_html.is_none()
         }) {
             let (tab_size, insert_spaces) = self.indentation();

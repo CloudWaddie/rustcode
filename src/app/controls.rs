@@ -13,6 +13,25 @@ pub(super) fn take_plain_key(input: &mut egui::InputState, key: Key) -> bool {
     before != input.events.len()
 }
 
+/// A key may be released before the frame is drawn. Use the modifiers
+/// recorded at the press, especially when scanning or restoring many tabs.
+pub(super) fn key_modifiers(ctx: &egui::Context) -> egui::Modifiers {
+    ctx.input(|input| {
+        input
+            .events
+            .iter()
+            .find_map(|event| match event {
+                egui::Event::Key {
+                    modifiers,
+                    pressed: true,
+                    ..
+                } => Some(*modifiers),
+                _ => None,
+            })
+            .unwrap_or(input.modifiers)
+    })
+}
+
 pub(super) fn text_width(p: &egui::Painter, text: &str, id: FontId) -> f32 {
     p.layout_no_wrap(text.to_owned(), id, FG()).rect.width()
 }
@@ -325,4 +344,109 @@ pub(super) fn context_menu<'a>(
         ui.data_mut(|d| d.insert_temp(id, state));
     }
     result
+}
+
+pub(super) fn search_field(
+    ui: &mut Ui,
+    area: Rect,
+    text: &mut String,
+    id: egui::Id,
+    hint: &str,
+    padding: f32,
+    focus: bool,
+    error: &str,
+) -> bool {
+    ui.painter().rect_filled(area, 4, BG());
+    if focus {
+        let mut state = egui::text_edit::TextEditState::load(ui.ctx(), id).unwrap_or_default();
+        state
+            .cursor
+            .set_char_range(Some(egui::text::CCursorRange::two(
+                egui::text::CCursor::new(0),
+                egui::text::CCursor::new(text.chars().count()),
+            )));
+        state.store(ui.ctx(), id);
+        ui.memory_mut(|m| m.request_focus(id));
+    }
+    let bounds = Rect::from_min_max(
+        area.min + Vec2::new(7., 2.),
+        area.max - Vec2::new(padding, 2.),
+    );
+    let field = ui
+        .scope_builder(
+            UiBuilder::new()
+                .max_rect(bounds)
+                .layout(Layout::left_to_right(Align::Center)),
+            |ui| {
+                ui.set_clip_rect(bounds.intersect(ui.clip_rect()));
+                ui.add(
+                    egui::TextEdit::singleline(text)
+                        .id(id)
+                        .lock_focus(true)
+                        .frame(Frame::NONE)
+                        .margin(Margin::ZERO)
+                        .font(font(13.))
+                        .text_color(FG())
+                        .hint_text(hint)
+                        .desired_width(bounds.width().max(1.)),
+                )
+            },
+        )
+        .inner;
+    let border = if !error.is_empty() {
+        Color32::from_rgb(244, 135, 113)
+    } else if field.has_focus() {
+        focus_border()
+    } else {
+        INPUT_BORDER()
+    };
+    ui.painter()
+        .rect_stroke(area, 4, Stroke::new(1., border), StrokeKind::Inside);
+    let changed = field.changed();
+    if !error.is_empty() {
+        field.on_hover_text(error);
+    }
+    changed
+}
+
+pub(super) fn tool_button(
+    ui: &mut Ui,
+    center: Pos2,
+    icon: char,
+    title: &str,
+    active: bool,
+    enabled: bool,
+) -> bool {
+    let rect = Rect::from_center_size(center, Vec2::splat(21.));
+    let resp = ui
+        .interact(rect, ui.scope_id().with(("tool", title)), Sense::click())
+        .on_hover_text(title);
+    let p = ui.painter();
+    if active {
+        p.rect_filled(rect, 4, mix(BG(), ACCENT(), 0.47));
+    } else if enabled && resp.hovered() {
+        p.rect_filled(rect, 4, HOVER());
+    }
+    let fg = if enabled {
+        FG()
+    } else {
+        mix(PANEL_ALT(), FG(), 0.38)
+    };
+    if icon == '\0' {
+        for (dy, w) in [(-4., 9.), (0., 12.), (4., 6.)] {
+            p.line_segment(
+                [center + Vec2::new(-5., dy), center + Vec2::new(-5. + w, dy)],
+                Stroke::new(1., fg),
+            );
+        }
+    } else {
+        p.text(
+            center,
+            Align2::CENTER_CENTER,
+            icon.to_string(),
+            font(16.),
+            fg,
+        );
+    }
+    enabled && resp.clicked()
 }

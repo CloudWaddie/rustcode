@@ -135,6 +135,36 @@ impl VSCodeClone {
         self.workspace.join(".vscode/settings.json")
     }
 
+    pub(super) fn search_exclusions(&self) -> Vec<String> {
+        let mut skipped = std::collections::BTreeSet::from([
+            "**/node_modules".to_owned(),
+            "**/bower_components".to_owned(),
+            "**/target".to_owned(),
+            "**/*.code-search".to_owned(),
+        ]);
+        for scope in [&self.preferences.user, &self.preferences.workspace] {
+            for key in ["files.exclude", "search.exclude"] {
+                match scope.get(key) {
+                    Some(Value::Object(map)) => {
+                        for (name, value) in map {
+                            let name = name.trim_end_matches("/**");
+                            if value == &Value::Bool(true) {
+                                skipped.insert(name.to_owned());
+                            } else if value == &Value::Bool(false) {
+                                skipped.remove(name);
+                            }
+                        }
+                    }
+                    Some(Value::String(patterns)) => {
+                        skipped.extend(search::split_patterns(patterns))
+                    }
+                    _ => {}
+                }
+            }
+        }
+        skipped.into_iter().collect()
+    }
+
     pub(super) fn remember_workspace(&mut self) {
         let file = self
             .state_file()

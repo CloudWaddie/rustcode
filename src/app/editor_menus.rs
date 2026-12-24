@@ -348,12 +348,10 @@ impl VSCodeClone {
                 self.toggle_markdown_preview(false);
             }
             "references" => {
-                self.activity = Activity::Search;
-                self.sidebar_visible = true;
-                self.search_query = self.tabs[index].title.clone();
-                self.search_focus = true;
-                self.search_regex = false;
-                self.search_whole_word = false;
+                self.show_search(false);
+                self.search.query.text = self.tabs[index].title.clone();
+                self.search.query.regex = false;
+                self.search.query.whole = false;
             }
             _ => {
                 if let Ok(i) = action.parse::<usize>() {

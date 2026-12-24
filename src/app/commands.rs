@@ -381,12 +381,7 @@ impl VSCodeClone {
                 self.render_whitespace = !self.render_whitespace;
                 self.save_user_settings();
             }
-            "replace-files" => {
-                self.activity = Activity::Search;
-                self.sidebar_visible = true;
-                self.search_replace_open = true;
-                self.search_focus = true;
-            }
+            "replace-files" => self.show_search(true),
             "replace" => self.begin_find(true),
             "md-side" => self.toggle_markdown_preview(true),
             "focus-chat" => self.focus_chat(),
@@ -733,11 +728,7 @@ impl VSCodeClone {
             )),
             "about" => self.about_open = true,
             "explorer" => self.focus_explorer(ui.ctx()),
-            "search" => {
-                self.activity = Activity::Search;
-                self.sidebar_visible = true;
-                self.search_focus = true;
-            }
+            "search" => self.show_search(false),
             "source-control" => {
                 self.activity = Activity::SourceControl;
                 self.sidebar_visible = true;

@@ -7,6 +7,7 @@ mod encoding;
 mod matching;
 mod find;
 mod history;
+mod search;
 use encoding::{FileEncoding,decode_file_text,encode_file_text,encoding_from_state_name,encoding_state_name};
 mod documents;
 mod groups;
@@ -1877,21 +1878,6 @@ struct Row {
     depth: usize,
 }
 
-fn glob_pattern_match(patterns: &str, path: &str) -> bool {
-    let path = path.replace('\\', "/");
-    patterns.split(',').map(str::trim).filter(|pattern| !pattern.is_empty()).any(|pattern| {
-        let mut regex = String::new();
-        for ch in pattern.chars() {
-            match ch {
-                '*' => regex.push_str(".*"),
-                '?' => regex.push('.'),
-                ch => regex.push_str(&regex::escape(&ch.to_string())),
-            }
-        }
-        regex::Regex::new(&format!("(^|/){regex}$")).is_ok_and(|re| re.is_match(&path))
-    })
-}
-
 fn collect_rows(nodes: &[FileNode], expanded: &HashSet<PathBuf>, depth: usize, compact: bool, out: &mut Vec<Row>) {
     for node in nodes {
         if compact && node.is_dir {
@@ -1959,7 +1945,7 @@ pub struct VSCodeClone {
     editor_context_menu: Option<Pos2>,
     hover_stable_since: Option<((usize, usize), std::time::Instant)>,
     picker: picker::Picker,
-    confirm_replace_all: bool,
+    search: search::Search,
     confirm_discard: Option<PathBuf>,
     confirm_git_sync: bool,
     notifications: Vec<(String, std::time::Instant)>,
@@ -1972,8 +1958,6 @@ pub struct VSCodeClone {
     command_query: String,
     command_selected: usize,
     recent_commands: Vec<String>,
-    search_query: String,
-    search_replace_open: bool,
     extensions_query: String,
     extension_installed: HashMap<String, bool>,
     extension_results: Vec<MarketplaceExtension>,
@@ -2029,14 +2013,6 @@ pub struct VSCodeClone {
     editor_fonts_installed_for: Option<String>,
     editor_font_weight: String,
     recent_workspaces: Vec<PathBuf>,
-    search_case_sensitive: bool,
-    search_whole_word: bool,
-    search_regex: bool,
-    search_focus: bool,
-    search_replace_focus: bool,
-    search_include: String,
-    search_exclude: String,
-    replace_query: String,
     find: find::Find,
     untitled_count: usize,
     editor_scroll: f32,
@@ -2254,11 +2230,9 @@ pub struct VSCodeClone {
     lsp_signature_last: Option<(PathBuf, usize, usize)>,
     lsp_signature_text: Option<(PathBuf, usize, usize, String, String)>,
     lsp_references_request: Option<u64>,
-    reference_results: Option<Vec<(PathBuf, usize, String)>>,
     peek_references: Option<(String, Vec<(PathBuf, usize, String)>)>,
     peek_references_pending: bool,
-    search_collapsed: HashSet<PathBuf>,
-    search_scroll: f32,
+    reference_query: String,
     problems_filter: String,
     problems_collapsed: HashSet<PathBuf>,
     problems_scroll: f32,
@@ -2596,7 +2570,7 @@ impl VSCodeClone {
             editor_context_menu: None,
             hover_stable_since: None,
             picker: picker::Picker::default(),
-            confirm_replace_all: false,
+            search: search::Search::default(),
             confirm_discard: None,
             confirm_git_sync: false,
             notifications: Vec::new(),
@@ -2609,8 +2583,6 @@ impl VSCodeClone {
             command_query: String::new(),
             command_selected: 0,
             recent_commands: Vec::new(),
-            search_query: String::new(),
-            search_replace_open: false,
             extensions_query: String::new(),
             extension_installed: HashMap::from([("rust-lang.rust-analyzer".to_string(), true)]),
             extension_results: Vec::new(),
@@ -2666,14 +2638,6 @@ impl VSCodeClone {
             editor_fonts_installed_for: None,
             editor_font_weight: "normal".to_string(),
             recent_workspaces: Vec::new(),
-            search_case_sensitive: false,
-            search_whole_word: false,
-            search_regex: false,
-            search_focus: false,
-            search_replace_focus: false,
-            search_include: String::new(),
-            search_exclude: String::new(),
-            replace_query: String::new(),
             find: find::Find::default(),
             untitled_count: 0,
             editor_scroll: 0.0,
@@ -2893,11 +2857,9 @@ impl VSCodeClone {
             lsp_signature_last: None,
             lsp_signature_text: None,
             lsp_references_request: None,
-            reference_results: None,
             peek_references: None,
             peek_references_pending: false,
-            search_collapsed: HashSet::new(),
-            search_scroll: 0.0,
+            reference_query: String::new(),
             problems_filter: String::new(),
             problems_collapsed: HashSet::new(),
             problems_scroll: 0.0,
@@ -4835,7 +4797,7 @@ impl VSCodeClone {
         let mut sidebar = false;
         let mut panel = false;
         let mut close = false;
-        let mut find = false;
+        let mut workspace_search = None;
         let mut new_file = false;
         let mut new_window = false;
         let mut explorer = false;
@@ -4996,12 +4958,10 @@ impl VSCodeClone {
                     if modifiers.ctrl && !modifiers.shift && *key == Key::X && self.editor_focused && !self.terminal_focused && self.editor_selection_len == 0 { copy_empty_selection = Some(true); }
                     if modifiers.ctrl && modifiers.shift && *key == Key::W { ctx.send_viewport_cmd(ViewportCommand::Close); }
                     else if modifiers.ctrl && *key == Key::W { close = true; }
-                    if modifiers.ctrl && modifiers.shift && *key == Key::F {
-                        find = true;
-                        self.search_focus = true;
-                        if let Some(text) = self.selected_editor_text() { self.search_query = text; }
+                    if modifiers.ctrl && modifiers.shift && matches!(*key,Key::F|Key::H){
+                        workspace_search=Some(*key==Key::H);
+                        ctx.input_mut(|i|i.events.retain(|e|!matches!(e,egui::Event::Key{key:Key::F|Key::H,..})));
                     }
-                    if modifiers.ctrl && modifiers.shift && *key == Key::H { find = true; self.search_replace_focus = true; }
                     if modifiers.ctrl && modifiers.shift && *key == Key::N { new_window = true; }
                     else if modifiers.ctrl && !modifiers.shift && *key == Key::N { new_file = true; }
                     if modifiers.ctrl && modifiers.shift && *key == Key::E { explorer = true; }
@@ -5220,7 +5180,7 @@ impl VSCodeClone {
                 "workbench.action.debug.start" => start_debug = true,
                 "workbench.action.debug.run" => run_without_debug = true,
                 "workbench.view.explorer" => { self.activity = Activity::Explorer; self.sidebar_visible = true; }
-                "workbench.view.search" => { self.activity = Activity::Search; self.sidebar_visible = true; }
+                "workbench.view.search" => self.show_search(false),
                 "workbench.view.scm" => { self.activity = Activity::SourceControl; self.sidebar_visible = true; }
                 "workbench.view.debug" => { self.activity = Activity::Run; self.sidebar_visible = true; }
                 "workbench.view.extensions" => { self.activity = Activity::Extensions; self.sidebar_visible = true; }
@@ -5341,7 +5301,7 @@ impl VSCodeClone {
         if sidebar { self.sidebar_visible = !self.sidebar_visible; }
         if panel { self.panel_visible = !self.panel_visible; }
         if close { let ix = self.active_tab; self.close_tab(ix); }
-        if find { self.activity = Activity::Search; self.sidebar_visible = true; }
+        if let Some(replacing)=workspace_search {self.show_search(replacing);}
         if new_file {self.new_untitled();}
         if explorer {self.focus_explorer(ctx);}
         if extensions { self.activity = Activity::Extensions; self.sidebar_visible = true; }
@@ -5489,7 +5449,6 @@ impl VSCodeClone {
         ui.ctx().animate_bool(ui.scope_id().with("about-dialog"), self.about_open);
         ui.ctx().animate_bool(ui.scope_id().with("trust-dialog"), self.trust_dialog_open);
         ui.ctx().animate_bool(ui.scope_id().with("keybinding-edit-dialog"), self.keybinding_edit.is_some());
-        ui.ctx().animate_bool(ui.scope_id().with("replace-all-dialog"), self.confirm_replace_all);
         ui.ctx().animate_bool(ui.scope_id().with("git-sync-dialog"), self.confirm_git_sync);
         ui.ctx().animate_bool(ui.scope_id().with("breakpoint-condition-dialog"), self.breakpoint_condition_edit.is_some());
         self.draw_explorer_menu(ui, rect);
@@ -5713,6 +5672,7 @@ impl VSCodeClone {
                     self.activity = *activity;
                     self.sidebar_visible = true;
                 }
+                if self.sidebar_visible && self.activity==Activity::Search {self.show_search(false);}
                 if self.sidebar_visible && self.activity==Activity::Explorer {self.focus_explorer(ui.ctx());}
                 else {self.explorer.focused=false;}
             }
@@ -7466,269 +7426,6 @@ impl VSCodeClone {
                 y += row_h;
             }
         }
-    }
-
-    fn draw_search_sidebar(&mut self, ui: &mut Ui, rect: Rect) {
-        let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
-        p.text(Pos2::new(rect.left() + 16.0, rect.top() + 18.0), Align2::LEFT_CENTER, "Search", font(11.5), FG());
-        let clear_r = Rect::from_center_size(Pos2::new(rect.right() - 42.0, rect.top() + 18.0), Vec2::splat(20.0));
-        if Self::draw_icon_button_sized(ui, clear_r, icons::CLEAR_ALL, "search-clear-all", false, 12.0) {
-            self.search_query.clear();
-            self.reference_results = None;
-        }
-        let collapse_r = Rect::from_center_size(Pos2::new(rect.right() - 20.0, rect.top() + 18.0), Vec2::splat(20.0));
-        if Self::draw_icon_button_sized(ui, collapse_r, icons::COLLAPSE_ALL, "search-collapse-all", false, 12.0) {
-            if self.search_collapsed.is_empty() {
-                for (path, _, _) in self.search_files() { self.search_collapsed.insert(path); }
-            } else {
-                self.search_collapsed.clear();
-            }
-        }
-        let input = Rect::from_min_size(Pos2::new(rect.left() + 16.0, rect.top() + 40.0), Vec2::new(rect.width() - 32.0, 25.0));
-        p.rect_filled(input, CornerRadius::same(2), BG());
-        p.rect_stroke(input, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER()), StrokeKind::Inside);
-        ui.scope_builder(UiBuilder::new().max_rect(input.shrink2(Vec2::new(6.0, 2.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
-            let response = ui.add(egui::TextEdit::singleline(&mut self.search_query).frame(Frame::NONE).margin(Margin::ZERO).font(font(13.0)).text_color(FG()).hint_text("Search"));
-            if self.search_focus { response.request_focus(); self.search_focus = false; }
-        });
-        for (i, icon) in [icons::CASE_SENSITIVE, icons::WHOLE_WORD, icons::REGEX].iter().enumerate() {
-            let r = Rect::from_center_size(Pos2::new(input.right() - 51.0 + i as f32 * 17.0, input.center().y), Vec2::splat(16.0));
-            let active = match i { 0 => self.search_case_sensitive, 1 => self.search_whole_word, _ => self.search_regex };
-            if Self::draw_icon_button_sized(ui, r, *icon, &format!("search-mode-{i}"), active, 10.0) {
-                match i { 0 => self.search_case_sensitive = !self.search_case_sensitive, 1 => self.search_whole_word = !self.search_whole_word, _ => self.search_regex = !self.search_regex }
-            }
-        }
-        let chev = Rect::from_min_size(Pos2::new(rect.left() + 2.0, input.top() + 3.0), Vec2::splat(15.0));
-        let chev_open = self.search_replace_open;
-        if Self::draw_icon_button_sized(ui, chev, if chev_open { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT }, "search-replace-toggle", false, 10.0) {
-            self.search_replace_open = !self.search_replace_open;
-        }
-        let replace_input = Rect::from_min_size(Pos2::new(input.left(), input.bottom() + 4.0), Vec2::new(input.width() - 76.0, 25.0));
-        if self.search_replace_open {
-        p.rect_filled(replace_input, CornerRadius::same(2), BG());
-        p.rect_stroke(replace_input, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER()), StrokeKind::Inside);
-        ui.scope_builder(UiBuilder::new().max_rect(replace_input.shrink2(Vec2::new(6.0, 2.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
-            let response = ui.add(egui::TextEdit::singleline(&mut self.replace_query).frame(Frame::NONE).margin(Margin::ZERO).font(font(13.0)).text_color(FG()).hint_text("Replace"));
-            if self.search_replace_focus { response.request_focus(); self.search_replace_focus = false; }
-        });
-        let replace_button = Rect::from_min_size(Pos2::new(replace_input.right() + 5.0, replace_input.top()), Vec2::new(71.0, 25.0));
-        if Self::text_button(ui, replace_button, "Replace All", "replace-all", false) && !self.search_query.is_empty() {
-            self.confirm_replace_all = true;
-        }
-        for (index, (label, value)) in [("files to include", 0usize), ("files to exclude", 1usize)].iter().enumerate() {
-            let input = Rect::from_min_size(Pos2::new(replace_input.left(), replace_input.bottom() + 4.0 + index as f32 * 24.0), Vec2::new(replace_input.width() + 76.0, 20.0));
-            p.rect_filled(input, CornerRadius::same(2), BG());
-            p.rect_stroke(input, CornerRadius::same(2), Stroke::new(1.0, INPUT_BORDER()), StrokeKind::Inside);
-            ui.scope_builder(UiBuilder::new().max_rect(input.shrink2(Vec2::new(6.0, 1.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
-                let target = if *value == 0 { &mut self.search_include } else { &mut self.search_exclude };
-                ui.add(egui::TextEdit::singleline(target).frame(Frame::NONE).margin(Margin::ZERO).font(font(10.5)).text_color(FG()).hint_text(*label));
-            });
-        }
-        }
-        let mut result_y = if self.search_replace_open { replace_input.bottom() + 68.0 } else { input.bottom() + 12.0 };
-        if !self.search_query.is_empty() {
-            let results = self.reference_results.clone().unwrap_or_else(|| self.search_files());
-            let mut file_counts: HashMap<PathBuf, usize> = HashMap::new();
-            for (path, _, _) in &results { *file_counts.entry(path.clone()).or_insert(0) += 1; }
-            p.text(Pos2::new(rect.left() + 16.0, result_y), Align2::LEFT_CENTER, format!("{} results in {} files", results.len(), file_counts.len()), font(11.5), FG_DIM());
-            result_y += 20.0;
-            let list_rect = Rect::from_min_max(Pos2::new(rect.left(), result_y), Pos2::new(rect.right(), rect.bottom()));
-            let mut total_h = 0.0f32;
-            {
-                let mut prev_file: Option<&PathBuf> = None;
-                let mut count_shown = 0usize;
-                for (path, _, _) in &results {
-                    if count_shown >= 24 { break; }
-                    if prev_file != Some(path) {
-                        prev_file = Some(path);
-                        total_h += 22.0;
-                    }
-                    if self.search_collapsed.contains(path) { continue; }
-                    total_h += 21.0;
-                    count_shown += 1;
-                }
-            }
-            let max_scroll = (total_h - list_rect.height()).max(0.0);
-            if ui.input(|i| i.pointer.hover_pos().is_some_and(|pos| list_rect.contains(pos))) {
-                let delta = ui.input(|i| i.smooth_scroll_delta.y);
-                if delta.abs() > 0.0 {
-                    self.search_scroll -= delta;
-                }
-            }
-            self.search_scroll = self.search_scroll.clamp(0.0, max_scroll);
-            let lp = ui.painter().with_clip_rect(list_rect.intersect(ui.clip_rect()));
-            result_y = list_rect.top() - self.search_scroll;
-            let mut current_file: Option<PathBuf> = None;
-            let mut shown = 0usize;
-            for (path, line_no, line) in results.into_iter() {
-                if shown >= 24 { break; }
-                if current_file.as_ref() != Some(&path) {
-                    current_file = Some(path.clone());
-                    let header = Rect::from_min_size(Pos2::new(rect.left() + 6.0, result_y), Vec2::new(rect.width() - 12.0, 22.0));
-                    if header.bottom() >= list_rect.top() && header.top() <= list_rect.bottom() {
-                        let collapsed = self.search_collapsed.contains(&path);
-                        let header_response = Self::hover_response(ui, header.intersect(list_rect), &format!("search-group-{path:?}"));
-                        Self::paint_hover(ui, &header_response, header, 3, 0x10);
-                        if header_response.clicked() {
-                            if collapsed { self.search_collapsed.remove(&path); } else { self.search_collapsed.insert(path.clone()); }
-                        }
-                        lp.text(header.left_center() + Vec2::new(15.0, 0.0), Align2::CENTER_CENTER, if collapsed { icons::CHEVRON_RIGHT } else { icons::CHEVRON_DOWN }.to_string(), font(9.5), FG_DIM());
-                        let name = path.file_name().unwrap_or_default().to_string_lossy();
-                        let (icon, color) = file_icon(&name);
-                        lp.text(header.left_center() + Vec2::new(28.0, 0.0), Align2::CENTER_CENTER, icon.to_string(), seti_font(14.0), color);
-                        lp.text(header.left_center() + Vec2::new(43.0, 0.0), Align2::LEFT_CENTER, name.to_string(), bold(11.0), FG());
-                        if let Some(count) = file_counts.get(&path) {
-                            let ctext = count.to_string();
-                            let bw = (ctext.len() as f32 * 6.0 + 10.0).max(18.0);
-                            let br = Rect::from_center_size(Pos2::new(header.right() - bw * 0.5 - 6.0, header.center().y), Vec2::new(bw, 15.0));
-                            lp.rect_filled(br, CornerRadius::same(7), Color32::from_rgb(0x4d, 0x4d, 0x4d));
-                            lp.text(br.center(), Align2::CENTER_CENTER, ctext, font(9.5), FG_BRIGHT());
-                        }
-                    }
-                    result_y += 22.0;
-                }
-                if self.search_collapsed.contains(&path) { continue; }
-                let rr = Rect::from_min_size(Pos2::new(rect.left() + 8.0, result_y), Vec2::new(rect.width() - 16.0, 21.0));
-                if rr.bottom() >= list_rect.top() && rr.top() <= list_rect.bottom() {
-                    let response = Self::hover_response(ui, rr.intersect(list_rect), &format!("search-result-{path:?}-{line_no}"));
-                    Self::paint_hover(ui, &response, rr, 3, 0x14);
-                    lp.text(rr.left_center() + Vec2::new(36.0, 0.0), Align2::LEFT_CENTER, line_no.to_string(), font(11.0), FG_DIM());
-                    let trimmed_line = line.trim();
-                    let query = self.search_query.clone();
-                    let full_lower = trimmed_line.to_lowercase();
-                    let query_lower = query.to_lowercase();
-                    let preview = if trimmed_line.chars().count() > 30 {
-                        if let Some(hit) = full_lower.find(&query_lower) {
-                            let char_hit = full_lower[..hit].chars().count();
-                            let start_char = char_hit.saturating_sub(6);
-                            trimmed_line.chars().skip(start_char).take(30).collect::<String>()
-                        } else { trimmed_line.chars().take(30).collect() }
-                    } else { trimmed_line.to_string() };
-                    let text_x = rr.left() + 62.0;
-                    let preview_lower = preview.to_lowercase();
-                    let match_span = if query_lower.is_empty() {
-                        None
-                    } else {
-                        preview_lower.find(&query_lower).and_then(|start| {
-                            let end = start + query_lower.len();
-                            if end <= preview.len() && preview.is_char_boundary(start) && preview.is_char_boundary(end) {
-                                Some((start, end))
-                            } else {
-                                None
-                            }
-                        })
-                    };
-                    if let Some((start, end)) = match_span {
-                        let before = &preview[..start];
-                        let hit = &preview[start..end];
-                        let after = &preview[end..];
-                        lp.text(Pos2::new(text_x, rr.center().y), Align2::LEFT_CENTER, before, font(11.5), FG());
-                        let before_w = lp.layout_no_wrap(before.to_string(), font(11.5), FG()).size().x;
-                        let hit_w = lp.layout_no_wrap(hit.to_string(), bold(11.5), FG_BRIGHT()).size().x;
-                        let hit_rect = Rect::from_min_size(Pos2::new(text_x + before_w - 1.0, rr.top() + 2.0), Vec2::new(hit_w + 2.0, rr.height() - 4.0));
-                        lp.rect_filled(hit_rect, CornerRadius::same(2), Color32::from_rgba_unmultiplied(0xff, 0xcc, 0x66, 40));
-                        lp.text(Pos2::new(text_x + before_w, rr.center().y), Align2::LEFT_CENTER, hit, bold(11.5), FG_BRIGHT());
-                        lp.text(Pos2::new(text_x + before_w + hit_w, rr.center().y), Align2::LEFT_CENTER, after, font(11.5), FG());
-                    } else {
-                        lp.text(Pos2::new(text_x, rr.center().y), Align2::LEFT_CENTER, preview, font(11.5), FG());
-                    }
-                    if response.clicked() {
-                        self.open_file(path.clone());
-                        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-                            tab.cursor_line = line_no.saturating_sub(1);
-                            tab.cursor_col = 0;
-                            self.editor_scroll_target = Some((tab.cursor_line as f32 * editor_line_height() - 95.0).max(0.0));
-                        }
-                    }
-                }
-                result_y += 21.0;
-                shown += 1;
-            }
-        }
-    }
-
-    fn replace_all_files(&mut self) {
-        if self.search_query.is_empty() { return; }
-        let source = if self.search_regex { self.search_query.clone() } else { regex::escape(&self.search_query) };
-        let source = if self.search_whole_word { format!(r"\b(?:{source})\b") } else { source };
-        let eff_case = self.search_case_sensitive || (self.custom_setting("search.smartCase", false) && self.search_query.chars().any(|c| c.is_uppercase()));
-        let Some(re) = RegexBuilder::new(&source).case_insensitive(!eff_case).build().ok() else { return; };
-        let replacement = self.replace_query.clone();
-        let include = self.search_include.clone();
-        let exclude = self.search_exclude.clone();
-        let workspace = self.workspace.clone();
-        fn walk(path: &Path, re: &regex::Regex, replacement: &str, include: &str, exclude: &str, workspace: &Path) {
-            if let Ok(entries) = fs::read_dir(path) {
-                for entry in entries.flatten() {
-                    let p = entry.path();
-                    let name = entry.file_name().to_string_lossy().to_string();
-                    if name.starts_with('.') || name == "target" || name == "node_modules" { continue; }
-                    if p.is_dir() { walk(&p, re, replacement, include, exclude, workspace); }
-                    else if p.is_file() && p.metadata().map(|m| m.len() < 512_000).unwrap_or(false) {
-                        let relative = p.strip_prefix(workspace).unwrap_or(&p).to_string_lossy();
-                        if (!include.is_empty() && !glob_pattern_match(include, &relative)) || (!exclude.is_empty() && glob_pattern_match(exclude, &relative)) { continue; }
-                        if let Ok(text) = fs::read_to_string(&p) {
-                            if re.is_match(&text) {
-                                let _ = fs::write(&p, re.replace_all(&text, replacement).as_ref());
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        walk(&self.workspace, &re, &replacement, &include, &exclude, &workspace);
-        self.refresh_files();
-        for tab in &mut self.tabs {
-            if let Some(path) = &tab.path {
-                if tab.content != tab.saved {
-                    tab.content = re.replace_all(&tab.content, replacement.as_str()).to_string();
-                } else if let Ok(text) = fs::read_to_string(path) {
-                    tab.content = text.clone();
-                    tab.saved = text;
-                }
-            }
-        }
-    }
-
-    fn search_files(&self) -> Vec<(PathBuf, usize, String)> {
-        let mut lines = Vec::new();
-        fn walk(path: &Path, out: &mut Vec<(PathBuf, usize, String)>) {
-            if out.len() > 5_000 { return; }
-            if let Ok(entries) = fs::read_dir(path) {
-                for entry in entries.flatten() {
-                    let p = entry.path();
-                    let name = entry.file_name().to_string_lossy().to_string();
-                    if name.starts_with('.') || name == "target" || name == "node_modules" { continue; }
-                    if p.is_symlink() {continue;}
-                    if p.is_dir() { walk(&p, out); }
-                    else if p.is_file() && p.metadata().map(|m| m.len() < 512_000).unwrap_or(false) {
-                        if let Ok(text) = fs::read_to_string(&p) {
-                            for (i, line) in text.lines().enumerate() { out.push((p.clone(), i + 1, line.to_string())); }
-                        }
-                    }
-                }
-            }
-        }
-        walk(&self.workspace, &mut lines);
-        let query = self.search_query.clone();
-        let eff_case = self.search_case_sensitive || (self.custom_setting("search.smartCase", false) && query.chars().any(|c| c.is_uppercase()));
-        let regex = if self.search_regex {
-            RegexBuilder::new(&query).case_insensitive(!eff_case).build().ok()
-        } else { None };
-        lines.into_iter().filter(|(path, _, line)| {
-            let relative = path.strip_prefix(&self.workspace).unwrap_or(path).to_string_lossy();
-            if !self.search_include.is_empty() && !glob_pattern_match(&self.search_include, &relative) { return false; }
-            if !self.search_exclude.is_empty() && glob_pattern_match(&self.search_exclude, &relative) { return false; }
-            if let Some(re) = &regex { return re.is_match(line); }
-            let (haystack, needle) = if eff_case { (line.clone(), query.clone()) } else { (line.to_lowercase(), query.to_lowercase()) };
-            if !self.search_whole_word { return haystack.contains(&needle); }
-            haystack.match_indices(&needle).any(|(index, _)| {
-                let before = haystack[..index].chars().last();
-                let after = haystack[index + needle.len()..].chars().next();
-                let word = |c: Option<char>| c.map(|c| c.is_alphanumeric() || c == '_').unwrap_or(false);
-                !word(before) && !word(after)
-            })
-        }).take(101).collect()
     }
 
     fn draw_extensions_sidebar(&mut self, ui: &mut Ui, rect: Rect) {
@@ -9987,7 +9684,7 @@ impl VSCodeClone {
                         egui::TextEdit::multiline(&mut tab.content)
                             .lock_focus(true)
                             .id(ui.scope_id().with(("editor-input",tab.view_id)))
-                            .interactive(!tab.read_only && !self.command_palette && !self.trust_dialog_open && self.confirm_close.is_none() && self.layout_picker.is_none() && self.editor_context_menu.is_none() && self.tab_menu.is_none() && self.breadcrumb_file_menu.is_none() && !self.inline_chat_open && !(self.terminal_focused && self.panel_visible && self.bottom_tab == 3))
+                            .interactive(!tab.read_only && !self.command_palette && !self.trust_dialog_open && !self.search.modal() && self.confirm_close.is_none() && self.layout_picker.is_none() && self.editor_context_menu.is_none() && self.tab_menu.is_none() && self.breadcrumb_file_menu.is_none() && !self.inline_chat_open && !(self.terminal_focused && self.panel_visible && self.bottom_tab == 3))
                             .frame(Frame::NONE)
                             .margin(Margin::ZERO)
                             .font(editor_mono())
@@ -11019,7 +10716,6 @@ impl VSCodeClone {
         self.lsp_signature_last = None;
         self.lsp_signature_text = None;
         self.lsp_references_request = None;
-        self.reference_results = None;
         self.lsp_rename_request = None;
         self.lsp_format_request = None;
         self.lsp_code_action_request = None;
@@ -11539,14 +11235,14 @@ impl VSCodeClone {
                 results.dedup();
                 if self.peek_references_pending {
                     self.peek_references_pending = false;
-                    let word = self.search_query.clone();
+                    let word = self.reference_query.clone();
                     if results.is_empty() {
                         self.peek_references = Some((word, Vec::new()));
                     } else {
                         self.peek_references = Some((word, results));
                     }
                 } else {
-                    self.reference_results = if results.is_empty() { None } else { Some(results) };
+                    self.peek_references = Some((self.reference_query.clone(), results));
                 }
                 self.lsp_references_request = None;
             }
@@ -13182,7 +12878,7 @@ impl VSCodeClone {
                 "Command Palette..." => self.show_picker(">"),
                 "Toggle Side Bar" => self.sidebar_visible = !self.sidebar_visible,
                 "Explorer" => { self.activity = Activity::Explorer; self.sidebar_visible = true; }
-                "Search" => { self.activity = Activity::Search; self.sidebar_visible = true; }
+                "Search" => self.show_search(false),
                 "Source Control" => { self.activity = Activity::SourceControl; self.sidebar_visible = true; }
                 "Run" => { self.activity = Activity::Run; self.sidebar_visible = true; }
                 "Extensions" => { self.activity = Activity::Extensions; self.sidebar_visible = true; }
@@ -13205,10 +12901,10 @@ impl VSCodeClone {
                     if let Some(tab) = self.tabs.get_mut(self.active_tab) { tab.content = tab.saved.clone(); }
                 }
                 "Exit" | "Close Window" => ui.ctx().send_viewport_cmd(ViewportCommand::Close),
-                "Search" => { self.activity = Activity::Search; self.sidebar_visible = true; }
+                "Search" => self.show_search(false),
                 "Find" => { self.begin_find(false); }
-                "Find in Files" => { self.activity = Activity::Search; self.sidebar_visible = true; }
-                "Replace in Files" => { self.activity = Activity::Search; self.sidebar_visible = true; self.search_replace_open = true; self.search_replace_focus = true; }
+                "Find in Files" => self.show_search(false),
+                "Replace in Files" => self.show_search(true),
                 "Toggle Block Comment" => self.toggle_block_comment(),
                 "Emmet: Expand Abbreviation" => self.expand_emmet_abbreviation(),
                 "References: Show Call Hierarchy" => self.open_hierarchy("call"),
@@ -14094,25 +13790,6 @@ impl VSCodeClone {
             self.folder_dialog_open = false;
         }
         if escape_pressed { self.folder_dialog_open = false; }
-    }
-
-    fn draw_confirm_replace_all(&mut self, ui: &mut Ui, root: Rect) {
-        let t = ui.ctx().animate_bool(ui.scope_id().with("replace-all-dialog"), self.confirm_replace_all);
-        if t <= 0.01 { return; }
-        let rect = Rect::from_center_size(root.center() + Vec2::new(0.0, (1.0 - t) * 8.0), Vec2::new(430.0, 142.0) * (0.965 + 0.035 * t));
-        let p = ui.painter().clone();
-        p.rect_filled(root, CornerRadius::ZERO, Color32::from_black_alpha((80.0 * t) as u8));
-        p.rect_filled(rect, CornerRadius::same(5), PANEL_ALT());
-        p.rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
-        p.text(rect.left_top() + Vec2::new(22.0, 30.0), Align2::LEFT_CENTER, "Replace all occurrences?", bold(14.0), FG());
-        p.text(rect.left_top() + Vec2::new(22.0, 59.0), Align2::LEFT_CENTER, format!("This will replace matches for '{}' across the workspace.", self.search_query), font(11.5), FG_DIM());
-        let cancel = Rect::from_min_size(Pos2::new(rect.right() - 104.0, rect.bottom() - 43.0), Vec2::new(82.0, 28.0));
-        let replace = Rect::from_min_size(Pos2::new(cancel.left() - 120.0, cancel.top()), Vec2::new(108.0, 28.0));
-        if Self::text_button(ui, cancel, "Cancel", "cancel-replace-all", false) || ui.input(|i| i.key_pressed(Key::Escape)) { self.confirm_replace_all = false; }
-        if Self::text_button(ui, replace, "Replace All", "confirm-replace-all", true) || (self.confirm_replace_all && ui.input(|i| i.key_pressed(Key::Enter))) {
-            self.replace_all_files();
-            self.confirm_replace_all = false;
-        }
     }
 
     fn start_git_sync(&mut self) {
@@ -15275,47 +14952,6 @@ impl VSCodeClone {
         self.active_tab = self.tabs.len() - 1;
     }
 
-    fn open_search_editor(&mut self) {
-        let mut out = format!("# Query: {}\n# ContextLines: 1\n\n", self.search_query);
-        if self.search_query.trim().is_empty() {
-            out.push_str("# Enter a query in the Search sidebar (Ctrl+Shift+F) and re-run 'Search Editor: Open New Search Editor'.\n");
-        } else {
-            let mut files: Vec<PathBuf> = Vec::new();
-            fn walk(nodes: &[FileNode], out: &mut Vec<PathBuf>) {
-                for n in nodes {
-                    if n.is_dir { walk(&n.children, out); } else { out.push(n.path.clone()); }
-                }
-            }
-            walk(&self.tree, &mut files);
-            let q_low = self.search_query.to_lowercase();
-            let mut total = 0usize;
-            for path in files.into_iter().take(400) {
-                let Ok(text) = fs::read_to_string(&path) else { continue; };
-                let mut file_hits: Vec<String> = Vec::new();
-                for (ln, line) in text.lines().enumerate() {
-                    if line.to_lowercase().contains(&q_low) {
-                        file_hits.push(format!("  {:>4}: {}", ln + 1, line));
-                        total += 1;
-                        if total >= 200 { break; }
-                    }
-                }
-                if !file_hits.is_empty() {
-                    let rel = path.strip_prefix(&self.workspace).unwrap_or(&path);
-                    out.push_str(&format!("{}:\n{}\n\n", rel.display(), file_hits.join("\n")));
-                }
-                if total >= 200 { break; }
-            }
-            if total == 0 {
-                out.push_str("No results found.\n");
-            }
-        }
-        let mut tab = EditorTab::untitled(self.tabs.len() + 1);
-        tab.title = format!("{}.code-search", if self.search_query.is_empty() { "search" } else { self.search_query.trim() });
-        tab.content = out;
-        self.tabs.push(tab);
-        self.active_tab = self.tabs.len() - 1;
-    }
-
     fn open_process_explorer(&mut self) {
         let my_pid = std::process::id();
         let mut out = String::from("# Process Explorer — rust-code\n\n");
@@ -15689,8 +15325,7 @@ impl VSCodeClone {
         let Some((content, path, line, col)) = self.tabs.get(self.active_tab).map(|tab| (tab.content.clone(), tab.path.clone(), tab.cursor_line, tab.cursor_col)) else { return; };
         let word = word_at(&content, line, col);
         if word.is_empty() { return; }
-        self.search_query = word.clone();
-        self.reference_results = None;
+        self.reference_query = word.clone();
         self.peek_references = None;
         self.peek_references_pending = true;
         if let Some(path) = path.clone() {
@@ -16206,7 +15841,7 @@ impl eframe::App for VSCodeClone {
                 }
             }
         }
-        if filesystem_changed { self.refresh_files(); self.git_status_dirty = true; }
+        if filesystem_changed { self.search.invalidate(); self.refresh_files(); self.git_status_dirty = true; }
         if self.workspace_trusted && self.custom_setting("git.autofetch", false) && self.last_git_fetch.map_or(true, |time| time.elapsed() > std::time::Duration::from_secs(300)) {
             self.last_git_fetch = Some(std::time::Instant::now());
             let workspace = self.workspace.clone();
@@ -16235,7 +15870,7 @@ impl eframe::App for VSCodeClone {
         if self.layout_picker.is_some() {
             self.layout_keys(ctx);
         } else {
-            if !self.command_palette && !self.trust_dialog_open && self.confirm_close.is_none() && self.tab_menu.is_none() && self.editor_context_menu.is_none() && self.breadcrumb_file_menu.is_none() && !self.chat_keys(ctx) && !self.find_keys(ctx) && !self.explorer_keys(ctx) {self.handle_keys(ctx);}
+            if !self.command_palette && !self.trust_dialog_open && self.confirm_close.is_none() && self.tab_menu.is_none() && self.editor_context_menu.is_none() && self.breadcrumb_file_menu.is_none() && !self.search_keys(ctx) && !self.chat_keys(ctx) && !self.find_keys(ctx) && !self.explorer_keys(ctx) {self.handle_keys(ctx);}
         }
         self.poll_terminal();
         self.poll_lsp();
@@ -16465,9 +16100,10 @@ impl eframe::App for VSCodeClone {
                             let start = range.get("start").cloned().unwrap_or_default();
                             let line = start.get("line").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
                             let preview = fs::read_to_string(&path).ok().and_then(|text| text.lines().nth(line).map(str::to_string)).unwrap_or_default();
-                            results.push((path, line, preview));
+                            results.push((path, line + 1, preview));
                         }
-                        self.reference_results = if results.is_empty() { None } else { Some(results) };
+                        self.peek_references_pending=false;
+                        self.peek_references = Some((self.reference_query.clone(), results));
                     }
                 }
                 "registerDefinitionProvider" => {

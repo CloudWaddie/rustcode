@@ -1,7 +1,7 @@
 //! The editor Find widget. One match list drives selection, decorations, the
 //! minimap and both replacement actions. Indices in a selection count chars.
 use super::*;
-use controls::{focus_border, label};
+use controls::{focus_border, label, search_field, tool_button as button};
 use matching::{Position, Query};
 use std::ops::Range;
 
@@ -433,7 +433,7 @@ impl VSCodeClone {
             ctx.memory(|m| (m.has_focus(field_id(false)), m.has_focus(field_id(true))));
         let focused = query || repl;
         let key = |k| ctx.input(|i| i.key_pressed(k));
-        let mods = ctx.input(|i| i.modifiers);
+        let mods = controls::key_modifiers(ctx);
         if key(Key::Escape) {
             self.close_find(ctx);
             return true;
@@ -519,104 +519,6 @@ impl VSCodeClone {
                 || mods.shift && (key(Key::F) || key(Key::H))))
     }
 }
-fn input_field(
-    ui: &mut Ui,
-    area: Rect,
-    text: &mut String,
-    replace: bool,
-    padding: f32,
-    focus: bool,
-    error: &str,
-) -> bool {
-    let id = field_id(replace);
-    ui.painter().rect_filled(area, 4, BG());
-    if focus {
-        let mut state = egui::text_edit::TextEditState::load(ui.ctx(), id).unwrap_or_default();
-        state
-            .cursor
-            .set_char_range(Some(egui::text::CCursorRange::two(
-                egui::text::CCursor::new(0),
-                egui::text::CCursor::new(text.chars().count()),
-            )));
-        state.store(ui.ctx(), id);
-        ui.memory_mut(|m| m.request_focus(id));
-    }
-    let bounds = Rect::from_min_max(
-        area.min + Vec2::new(7., 2.),
-        area.max - Vec2::new(padding, 2.),
-    );
-    let field = ui
-        .scope_builder(
-            UiBuilder::new()
-                .max_rect(bounds)
-                .layout(Layout::left_to_right(Align::Center)),
-            |ui| {
-                ui.set_clip_rect(bounds.intersect(ui.clip_rect()));
-                ui.add(
-                    egui::TextEdit::singleline(text)
-                        .id(id)
-                        .lock_focus(true)
-                        .frame(Frame::NONE)
-                        .margin(Margin::ZERO)
-                        .font(font(13.))
-                        .text_color(FG())
-                        .hint_text(if replace { "Replace" } else { "Find" })
-                        .desired_width(bounds.width().max(1.)),
-                )
-            },
-        )
-        .inner;
-    let border = if !error.is_empty() {
-        Color32::from_rgb(244, 135, 113)
-    } else if field.has_focus() {
-        focus_border()
-    } else {
-        INPUT_BORDER()
-    };
-    ui.painter()
-        .rect_stroke(area, 4, Stroke::new(1., border), StrokeKind::Inside);
-    let changed = field.changed();
-    if !error.is_empty() {
-        field.on_hover_text(error);
-    }
-    changed
-}
-
-fn button(ui: &mut Ui, center: Pos2, icon: char, title: &str, active: bool, enabled: bool) -> bool {
-    let rect = Rect::from_center_size(center, Vec2::splat(21.));
-    let resp = ui
-        .interact(rect, field_id(false).with(title), Sense::click())
-        .on_hover_text(title);
-    let p = ui.painter();
-    if active {
-        p.rect_filled(rect, 4, mix(BG(), ACCENT(), 0.47));
-    } else if enabled && resp.hovered() {
-        p.rect_filled(rect, 4, HOVER());
-    }
-    let fg = if enabled {
-        FG()
-    } else {
-        mix(PANEL_ALT(), FG(), 0.38)
-    };
-    if icon == '\0' {
-        for (dy, w) in [(-4., 9.), (0., 12.), (4., 6.)] {
-            p.line_segment(
-                [center + Vec2::new(-5., dy), center + Vec2::new(-5. + w, dy)],
-                Stroke::new(1., fg),
-            );
-        }
-    } else {
-        p.text(
-            center,
-            Align2::CENTER_CENTER,
-            icon.to_string(),
-            font(16.),
-            fg,
-        );
-    }
-    enabled && resp.clicked()
-}
-
 impl VSCodeClone {
     pub(super) fn draw_find_widget(&mut self, ui: &mut Ui, editor: Rect) {
         if editor.width() < 75. {
@@ -667,11 +569,12 @@ impl VSCodeClone {
         let options = input_width >= 130.;
         let input = Rect::from_min_size(pos + Vec2::new(margin, 4.), Vec2::new(input_width, 25.));
         let pad = if options { 69. } else { 5. };
-        let changed = input_field(
+        let changed = search_field(
             ui,
             input,
             &mut self.find.query.text,
-            false,
+            field_id(false),
+            "Find",
             pad,
             focus == Some(false),
             &self.find.error,
@@ -821,11 +724,12 @@ impl VSCodeClone {
                 other.max.x = (area.right() - 5.).max(other.right());
             }
             let preserve = other.width() >= 55.;
-            input_field(
+            search_field(
                 ui,
                 other,
                 &mut self.find.replacement,
-                true,
+                field_id(true),
+                "Replace",
                 if preserve { 25. } else { 4. },
                 focus == Some(true),
                 "",

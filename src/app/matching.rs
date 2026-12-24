@@ -138,6 +138,31 @@ impl Pattern {
             .filter(|r| !self.whole || word_boundaries(source, r))
     }
 
+    /// Expand a particular workspace preview in its original context. Anchors
+    /// and capture groups must see the same surrounding text as the search.
+    pub(super) fn replacement_at(
+        &self,
+        source: &str,
+        range: Range<usize>,
+        template: &str,
+        preserve: bool,
+    ) -> Option<String> {
+        let matched = source.get(range.clone())?;
+        let mut value = if self.regex {
+            let captures = self.inner.captures_at(source, range.start)?;
+            if captures.get(0)?.range() != range {
+                return None;
+            }
+            expand(&captures, template)
+        } else {
+            template.to_owned()
+        };
+        if preserve {
+            value = preserve_case_replacement(matched, &value);
+        }
+        Some(value)
+    }
+
     /// A restricted range limits complete matches without introducing artificial
     /// line or word boundaries at either edge of the selected text.
     pub(super) fn replace(

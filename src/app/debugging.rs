@@ -60,7 +60,9 @@ impl VSCodeClone {
                     .is_some_and(|launch| launch.request == "attach"),
             );
         }
-        self.debugger.build = None;
+        if let Some(build) = self.debugger.build.take() {
+            self.cancel_task(build.id);
+        }
         self.debug_client = None;
         self.dap_client = None;
         self.dap_thread_id = None;

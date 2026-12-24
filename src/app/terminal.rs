@@ -15,6 +15,7 @@ mod input;
 mod process;
 mod screen;
 mod stream;
+mod task;
 mod view;
 
 #[derive(Clone, Debug)]
@@ -72,6 +73,7 @@ struct Session {
     group: u64,
     profile: Profile,
     process: Option<process::Process>,
+    task: Option<task::Run>,
     // Start at the measured pane size. A shell launched at the previous
     // width may redraw a wrapped prompt twice on its first SIGWINCH.
     pending_start: Option<bool>,
@@ -100,6 +102,7 @@ impl Session {
             group,
             profile,
             process: None,
+            task: None,
             pending_start: None,
             term: Term::new(config, &size, Sink(sink)),
             parser: Processor::new(),
@@ -117,6 +120,7 @@ impl Session {
     fn label(&self) -> String {
         self.renamed
             .clone()
+            .or_else(|| self.task.as_ref().map(|t| t.title()))
             .unwrap_or_else(|| terminal_shell_name(&self.profile.shell))
     }
 
@@ -313,11 +317,6 @@ impl VSCodeClone {
         session.pending_start =
             Some(self.custom_setting("terminal.integrated.shellIntegration.enabled", true));
         self.terminals.sessions.insert(index, session);
-        if let Some((task, _)) = &mut self.last_task_command
-            && *task >= index
-        {
-            *task += 1;
-        }
         self.switch_terminal(index);
     }
     fn terminal_scrollback(&self) -> usize {
@@ -376,17 +375,13 @@ impl VSCodeClone {
             return;
         }
         let removed = self.terminals.sessions.remove(index);
+        if removed.task.is_some() && removed.process.is_some() {
+            self.tasks.finished(removed.id, 130);
+        }
         let group = removed.group;
         drop(removed);
         if !self.terminals.sessions.iter().any(|s| s.group == group) {
             self.terminals.split_ratios.remove(&group);
-        }
-        if let Some((task, _)) = &mut self.last_task_command {
-            if *task == index {
-                self.last_task_command = None;
-            } else if *task > index {
-                *task -= 1;
-            }
         }
         let count = self.terminals.count();
         if count == 0 {
@@ -415,6 +410,20 @@ impl VSCodeClone {
     }
 
     pub(super) fn restart_terminal(&mut self) {
+        if let Some(task) = self
+            .terminals
+            .sessions
+            .get(self.active_terminal)
+            .and_then(|s| s.task.as_ref())
+        {
+            let job = task.job;
+            if task.exit.is_none() {
+                self.restart_task(job);
+            } else {
+                self.task_action("rerun-task");
+            }
+            return;
+        }
         self.terminal_explicitly_closed = false;
         if !self.terminal_permitted() {
             return;
@@ -448,6 +457,14 @@ impl VSCodeClone {
         }
     }
     pub(super) fn terminal_write_line(&mut self, command: &str) {
+        if self
+            .terminals
+            .sessions
+            .get(self.active_terminal)
+            .is_some_and(|s| s.task.is_some())
+        {
+            self.create_terminal();
+        }
         self.terminal_write_bytes(format!("{command}\r").as_bytes());
     }
     pub(super) fn terminal_write_bytes(&mut self, bytes: &[u8]) {
@@ -476,7 +493,6 @@ impl VSCodeClone {
         }
         let mut closed = Vec::new();
         let mut output = Vec::new();
-        let mut scanned = false;
         let mut total = 0;
         let mut more = false;
         // Bound the work per frame; rotate the start point for fairness when
@@ -493,10 +509,13 @@ impl VSCodeClone {
             if !output.is_empty() {
                 session.feed(&output);
                 total += output.len();
-                scanned |= self
-                    .last_task_command
-                    .as_ref()
-                    .is_some_and(|(index, _)| *index == i);
+                if let Some(task) = &mut session.task {
+                    let waiting = !task.parser.background_ready;
+                    task.parser.feed(&output, false, &mut self.task_diagnostics);
+                    if waiting && task.parser.background_ready {
+                        self.tasks.background_ready(session.id);
+                    }
+                }
                 more |= output.len() >= 32768;
             }
             if let Some(code) = exit {
@@ -507,13 +526,12 @@ impl VSCodeClone {
                 break;
             }
         }
-        if scanned && let Some((i, _)) = &self.last_task_command {
-            let term = &self.terminals.sessions[*i].term;
-            let lines = screen::visible_lines(term);
-            self.scan_terminal_task_problems(&lines);
-        }
         closed.sort_unstable();
         for (index, code) in closed.into_iter().rev() {
+            if self.terminals.sessions[index].task.is_some() {
+                self.finish_task_terminal(index, code);
+                continue;
+            }
             if code != 0 {
                 self.notify(format!("The terminal process exited with code {code}."));
             }
@@ -533,116 +551,6 @@ impl VSCodeClone {
     }
 }
 
-impl VSCodeClone {
-    fn scan_terminal_task_problems(&mut self, lines: &[String]) {
-        for (row, line) in lines.iter().enumerate() {
-            let trimmed = line.trim_start();
-            let Some(location) = trimmed.strip_prefix("--> ") else {
-                continue;
-            };
-            let mut parts = location.rsplitn(3, ':');
-            let (Some(column), Some(line_number), Some(file)) =
-                (parts.next(), parts.next(), parts.next())
-            else {
-                continue;
-            };
-            let (Ok(line_number), Ok(column)) = (
-                line_number.trim().parse::<usize>(),
-                column.trim().parse::<usize>(),
-            ) else {
-                continue;
-            };
-            let mut message = None;
-            let mut severity = 1;
-            for previous in lines.iter().take(row).rev().take(3) {
-                let previous = previous.trim_start();
-                if previous.starts_with("error") {
-                    severity = 1;
-                    message = Some(previous.to_string());
-                    break;
-                }
-                if previous.starts_with("warning") {
-                    severity = 2;
-                    message = Some(previous.to_string());
-                    break;
-                }
-            }
-            let Some(message) = message else {
-                continue;
-            };
-            let file_path = PathBuf::from(file.trim());
-            let path = if file_path.is_absolute() {
-                file_path
-            } else {
-                self.workspace.join(file_path)
-            };
-            let line_index = line_number.saturating_sub(1);
-            let col_index = column.saturating_sub(1);
-            let diagnostic = (
-                line_index,
-                col_index,
-                line_index,
-                col_index + 1,
-                format!("task: {message}"),
-                severity,
-            );
-            let entries = self.task_diagnostics.entry(path).or_default();
-            if !entries.contains(&diagnostic) {
-                entries.push(diagnostic);
-            }
-        }
-        for line in lines {
-            let trimmed = line.trim_start();
-            let mut parts = trimmed.splitn(5, ':');
-            let (Some(file), Some(line_number), Some(column), Some(kind), Some(message)) = (
-                parts.next(),
-                parts.next(),
-                parts.next(),
-                parts.next(),
-                parts.next(),
-            ) else {
-                continue;
-            };
-            let kind = kind.trim();
-            let severity = if kind.starts_with("error") || kind == "fatal error" {
-                1
-            } else if kind.starts_with("warning") {
-                2
-            } else {
-                continue;
-            };
-            let (Ok(line_number), Ok(column)) = (
-                line_number.trim().parse::<usize>(),
-                column.trim().parse::<usize>(),
-            ) else {
-                continue;
-            };
-            if file.trim().is_empty() {
-                continue;
-            }
-            let file_path = PathBuf::from(file.trim());
-            let path = if file_path.is_absolute() {
-                file_path
-            } else {
-                self.workspace.join(file_path)
-            };
-            let line_index = line_number.saturating_sub(1);
-            let col_index = column.saturating_sub(1);
-            let diagnostic = (
-                line_index,
-                col_index,
-                line_index,
-                col_index + 1,
-                format!("task: {kind}:{}", message.trim()),
-                severity,
-            );
-            let entries = self.task_diagnostics.entry(path).or_default();
-            if !entries.contains(&diagnostic) {
-                entries.push(diagnostic);
-            }
-        }
-    }
-}
 #[cfg(test)]
 impl Session {
     fn fixture() -> Self {

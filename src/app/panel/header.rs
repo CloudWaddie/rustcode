@@ -576,7 +576,12 @@ impl VSCodeClone {
             p.text(
                 button.left_center() + Vec2::X * 10.,
                 Align2::CENTER_CENTER,
-                icons::TERMINAL.to_string(),
+                if self.task_terminal() {
+                    '\u{eb6d}'
+                } else {
+                    icons::TERMINAL
+                }
+                .to_string(),
                 font(16.),
                 FG(),
             );

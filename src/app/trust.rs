@@ -252,7 +252,7 @@ impl VSCodeClone {
     }
     pub(super) fn stop_terminals(&mut self) {
         self.terminals = terminal::Deck::default();
-        self.last_task_command = None;
+        self.tasks.clear();
         self.active_terminal = 0;
         self.terminal_explicitly_closed = true;
         self.terminal_focused = false;

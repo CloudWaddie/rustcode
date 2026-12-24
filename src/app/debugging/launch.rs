@@ -1,8 +1,6 @@
 use super::*;
 use crate::dap::DapClient;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::process::{Child, Stdio};
-use std::sync::mpsc::{Receiver, sync_channel};
+use std::io::Write;
 
 const PYTHON: &str = if cfg!(windows) { "python" } else { "python3" };
 const OS: &str = if cfg!(windows) {
@@ -419,32 +417,17 @@ impl VSCodeClone {
         self.debugger.session = Some(config.clone());
         self.debugger.failed.clear();
         if !config.pre_launch.is_empty() {
-            let tasks = self.task_configurations();
-            let task = tasks
-                .into_iter()
-                .find(|(label, _)| *label == config.pre_launch)
-                .map(|(_, cmd)| cmd)
-                .or_else(|| {
-                    (matches!(config.pre_launch.as_str(), "cargo build" | "cargo: build")
-                        && config.root.join("Cargo.toml").is_file())
-                    .then(|| "cargo build".to_string())
-                });
-            let Some(task) = task else {
-                self.debug_error(format!(
-                    "Could not find pre-launch task '{}'.",
-                    config.pre_launch
-                ));
-                return;
-            };
-            self.panel_visible = true;
-            self.bottom_tab = 2;
             self.panel
                 .console
                 .push(format!("Running task {}", config.pre_launch));
-            match Build::start(config, task, without) {
-                Ok(build) => {
+            match self.start_task_by_name(&config.pre_launch, &config.root) {
+                Ok(id) => {
                     self.debug_active = true;
-                    self.debugger.build = Some(build);
+                    self.debugger.build = Some(Build {
+                        config,
+                        id,
+                        without,
+                    });
                 }
                 Err(e) => self.debug_error(format!("Could not start the pre-launch task. {e}")),
             }
@@ -453,23 +436,24 @@ impl VSCodeClone {
         self.launch_after_build(config, without);
     }
     pub(super) fn poll_build(&mut self) {
-        let Some(build) = self.debugger.build.as_mut() else {
+        let Some(build) = self.debugger.build.as_ref() else {
             return;
         };
         if !self.workspace_trusted {
             self.stop_debugging();
             return;
         }
-        self.panel.console.extend(build.lines.try_iter().take(250));
-        match build.child.try_wait() {
-            Ok(None) => (),
-            Ok(Some(status)) if status.success() => {
-                let build = self.debugger.build.take().unwrap();
-                self.panel.console.extend(build.lines.try_iter());
-                self.launch_after_build(build.config.clone(), build.without);
-            }
-            Ok(Some(status)) => self.debug_error(format!("Pre-launch task failed ({status}).")),
-            Err(e) => self.debug_error(format!("Could not read task status. {e}")),
+        let Some(ok) = self.tasks.result(build.id) else {
+            return;
+        };
+        let build = self.debugger.build.take().unwrap();
+        if ok {
+            self.launch_after_build(build.config, build.without);
+        } else {
+            self.debug_error(format!(
+                "Pre-launch task '{}' failed. See Terminal for details.",
+                build.config.pre_launch
+            ));
         }
     }
     fn installed_adapter(&self, kind: &str) -> Option<(String, Vec<String>)> {
@@ -531,12 +515,16 @@ impl VSCodeClone {
             }
             self.debugger.session = None;
             self.debug_active = false;
-            let args = std::iter::once(config.runtime())
-                .chain(config.runtime_args())
-                .map(|a| shlex_quote(&a))
-                .collect::<Vec<_>>()
-                .join(" ");
-            self.run_task_command(format!("cd {} && {args}", shlex_quote(&config.cwd)));
+            let call = tasks::Invocation::launch(
+                &config.name,
+                config.runtime(),
+                config.runtime_args(),
+                cwd,
+                &config.raw["env"],
+            );
+            if let Err(e) = self.start_program(call) {
+                self.debug_error(e);
+            }
             return;
         }
         self.clear_pause();
@@ -659,76 +647,8 @@ impl VSCodeClone {
 
 pub(super) struct Build {
     config: LaunchConfiguration,
-    child: Child,
-    lines: Receiver<String>,
+    pub id: u64,
     without: bool,
-}
-impl Build {
-    fn start(config: LaunchConfiguration, task: String, without: bool) -> std::io::Result<Self> {
-        #[cfg(windows)]
-        let mut command = {
-            let mut c = crate::quiet_command("cmd");
-            c.args(["/D", "/S", "/C", &task]);
-            c
-        };
-        #[cfg(not(windows))]
-        let mut command = {
-            let mut c = crate::quiet_command("sh");
-            c.args(["-c", &task]);
-            c
-        };
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            command.process_group(0);
-        }
-        let mut child = command
-            .current_dir(&config.root)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .stdin(Stdio::null())
-            .spawn()?;
-        let (tx, lines) = sync_channel(512);
-        let streams: [Box<dyn Read + Send>; 2] = [
-            Box::new(child.stdout.take().unwrap()),
-            Box::new(child.stderr.take().unwrap()),
-        ];
-        for stream in streams {
-            let send = tx.clone();
-            std::thread::spawn(move || {
-                let mut reader = BufReader::new(stream);
-                let mut bytes = Vec::new();
-                loop {
-                    bytes.clear();
-                    match reader.by_ref().take(16384).read_until(b'\n', &mut bytes) {
-                        Ok(0) | Err(_) => break,
-                        _ => {
-                            let _ = send
-                                .try_send(String::from_utf8_lossy(&bytes).trim_end().to_string());
-                        }
-                    }
-                }
-            });
-        }
-        Ok(Self {
-            config,
-            child,
-            lines,
-            without,
-        })
-    }
-}
-impl Drop for Build {
-    fn drop(&mut self) {
-        if self.child.try_wait().is_ok_and(|x| x.is_none()) {
-            #[cfg(unix)]
-            let _ = crate::quiet_command("kill")
-                .args(["-TERM", "--", &format!("-{}", self.child.id())])
-                .status();
-            let _ = self.child.kill();
-            let _ = self.child.wait();
-        }
-    }
 }
 #[cfg(test)]
 mod tests {

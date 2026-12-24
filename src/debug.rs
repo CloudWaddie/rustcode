@@ -1,4 +1,3 @@
-use serde_json::Value;
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, Stdio};
@@ -143,9 +142,6 @@ impl GdbMiClient {
             "-data-evaluate-expression \"{}\"",
             mi_escape(expression)
         ))
-    }
-    pub fn insert_breakpoint(&mut self, file: &str, line: usize) -> u64 {
-        self.insert_breakpoint_with_condition(file, line, None)
     }
     pub fn insert_breakpoint_with_condition(
         &mut self,
@@ -378,16 +374,6 @@ pub fn stopped_location(line: &str) -> Option<(Option<String>, usize, String, St
 
 pub fn result_value(result: &str, key: &str) -> Option<String> {
     mi_key(result, key).map(mi_string)
-}
-
-pub fn json_debug_state(
-    frames: &[(usize, String, Option<String>, usize)],
-    variables: &[(String, String)],
-) -> Value {
-    serde_json::json!({
-        "frames": frames.iter().map(|(level, function, file, line)| serde_json::json!({"level": level, "function": function, "file": file, "line": line})).collect::<Vec<_>>(),
-        "variables": variables.iter().map(|(name, value)| serde_json::json!({"name": name, "value": value})).collect::<Vec<_>>(),
-    })
 }
 
 #[cfg(test)]

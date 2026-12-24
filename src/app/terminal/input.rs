@@ -257,6 +257,11 @@ impl VSCodeClone {
         if captured.is_empty() {
             return;
         }
+        if self.terminals.sessions.get(self.active_terminal).and_then(|s|s.task.as_ref()).is_some_and(|t|t.exit.is_some()) &&
+            captured.iter().any(|e|matches!(e,egui::Event::Key{key,modifiers,..}if !modifiers.ctrl&&!modifiers.command&&!matches!(key,Key::ShiftLeft|Key::ShiftRight))) {
+            self.kill_active_terminal();
+            return;
+        }
         let mut encoded = Vec::new();
         for (i, event) in captured.iter().enumerate() {
             let Some(session) = self.terminals.sessions.get_mut(self.active_terminal) else {

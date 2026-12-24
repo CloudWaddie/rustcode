@@ -169,25 +169,7 @@ impl VSCodeClone {
                 self.extensions_query = "@category:debuggers".into();
                 self.run_command(ui, "extensions");
             }
-            "configure-tasks" | "default-build" => self.open_tasks_config(id == "default-build"),
             "run-selection" => self.run_selection_in_terminal(),
-            "show-task" | "restart-task" | "stop-task" => {
-                if let Some((index, command)) = self.last_task_command.clone() {
-                    if index != self.active_terminal {
-                        self.switch_terminal(index);
-                    }
-                    self.bottom_tab = 3;
-                    self.panel_visible = true;
-                    self.terminal_focused = true;
-                    if id != "show-task" {
-                        self.terminal_write_bytes(&[3]);
-                        self.last_task_command = None;
-                        if id == "restart-task" {
-                            self.run_task_command(command);
-                        }
-                    }
-                }
-            }
             "playground" => self.editor_playground(),
             "developer-tools" => self.developer_tools = !self.developer_tools,
             "ask-vscode" => self.focus_chat(),
@@ -279,25 +261,6 @@ impl VSCodeClone {
             self.goto_address(picker::Address::new(line as i64, 1));
         } else {
             self.notify("No changes in this file.");
-        }
-    }
-    fn open_tasks_config(&mut self, default_build: bool) {
-        let dir = self.workspace.join(".vscode");
-        let file = dir.join("tasks.json");
-        if !file.exists() {
-            let text = "{\n    \"version\": \"2.0.0\",\n    \"tasks\": []\n}\n";
-            let result = fs::create_dir_all(&dir).and_then(|_| {
-                use std::io::Write;
-                fs::File::create_new(&file)?.write_all(text.as_bytes())
-            });
-            if let Err(error) = result {
-                self.notify(format!("Cannot create tasks.json. {error}"));
-                return;
-            }
-        }
-        self.open_file(file);
-        if default_build {
-            self.notify("Set a task’s group to { \"kind\": \"build\", \"isDefault\": true }.");
         }
     }
     fn run_selection_in_terminal(&mut self) {

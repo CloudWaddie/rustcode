@@ -39,6 +39,7 @@ mod keybindings;
 mod status;
 mod panel;
 mod terminal;
+mod tasks;
 mod layout;
 mod language;
 mod peek;
@@ -1506,8 +1507,7 @@ pub struct VSCodeClone {
     workspace_trusted: bool,
     trust_dialog_open: bool,
     trust: trust::State,
-    task_picker_open: bool,
-    task_picker_selected: usize,
+    tasks:tasks::State,
 
     tabs: Vec<EditorTab>,
     active_tab: usize,
@@ -1515,7 +1515,6 @@ pub struct VSCodeClone {
     menus: menus::State,
     developer_tools: bool,
     last_edit_location: Option<(PathBuf,usize,usize)>,
-    last_task_command: Option<(usize,String)>,
     menu_anchor: f32,
     visible_menu_count: usize,
     layout_picker: Option<customize::LayoutPicker>,
@@ -1752,7 +1751,6 @@ pub struct VSCodeClone {
     extension_detail_tab: usize,
     active_extension_detail: Option<(String, String, String, String)>,
     disabled_extensions: HashSet<String>,
-    debug_toolbar_offset: Vec2,
     copilot_config: crate::copilot::CopilotConfig,
     copilot_settings_open: bool,
     copilot_device_code: Option<(String, String)>,
@@ -1854,38 +1852,6 @@ fn sync_linked_html_tag(line: &str, old_line: &str) -> Option<String> {
     None
 }
 
-fn strip_jsonc(text: &str) -> String {
-    let mut out = String::new();
-    let mut chars = text.chars().peekable();
-    let mut in_string = false;
-    let mut escaped = false;
-    while let Some(ch) = chars.next() {
-        if in_string {
-            out.push(ch);
-            if escaped { escaped = false; }
-            else if ch == '\\' { escaped = true; }
-            else if ch == '"' { in_string = false; }
-            continue;
-        }
-        if ch == '"' { in_string = true; out.push(ch); continue; }
-        if ch == '/' && chars.peek() == Some(&'/') {
-            for next in chars.by_ref() { if next == '\n' { out.push('\n'); break; } }
-            continue;
-        }
-        if ch == '/' && chars.peek() == Some(&'*') {
-            let mut previous = '\0';
-            for next in chars.by_ref() {
-                if previous == '*' && next == '/' { break; }
-                if next == '\n' { out.push('\n'); }
-                previous = next;
-            }
-            continue;
-        }
-        out.push(ch);
-    }
-    out
-}
-
 fn fuzzy_score(query: &str, text: &str) -> Option<usize> {
     if query.is_empty() { return Some(0); }
     let query = query.to_lowercase();
@@ -1972,14 +1938,13 @@ impl VSCodeClone {
             workspace_trusted: false,
             trust_dialog_open: false,
             trust: trust::State::default(),
-            task_picker_open: false,
+            tasks:tasks::State::default(),
             tabs: vec![EditorTab::welcome()],
             active_tab: 0,
             open_menu: None,
             menus: menus::State::default(),
             developer_tools: false,
             last_edit_location: None,
-            last_task_command: None,
             menu_anchor: 35.0,
             visible_menu_count: 6,
             layout_picker: None,
@@ -2128,7 +2093,6 @@ impl VSCodeClone {
             last_edit_at: None,
             new_file_name: String::new(),
             creating_file: false,
-            task_picker_selected: 0,
 
             creating_folder: false,
             explorer_menu: None,
@@ -2218,7 +2182,6 @@ impl VSCodeClone {
             extension_detail_tab: 0,
             active_extension_detail: None,
             disabled_extensions: HashSet::new(),
-            debug_toolbar_offset: Vec2::ZERO,
             copilot_config: crate::copilot::CopilotConfig::load(config_dir()),
             copilot_settings_open: false,
             copilot_device_code: None,
@@ -2431,6 +2394,8 @@ impl VSCodeClone {
         let current=self.tabs.get(self.active_tab);
         self.editor_cursor_restore = current.is_some();
         self.editor_focus_request = current.is_some_and(|t| !t.welcome && !t.settings_ui && !t.keybindings_ui);
+        self.tasks.recent=serde_json::from_value(value["recentTasks"].clone()).unwrap_or_default();
+        self.tasks.pinned=serde_json::from_value(value["pinnedTasks"].clone()).unwrap_or_default();
         self.watch_expressions=value["watchExpressions"].as_array().into_iter().flatten().filter_map(|v|v.as_str().map(str::to_owned)).collect();
         self.run_section_expanded=serde_json::from_value(value["runSections"].clone()).unwrap_or_default();
         if let Some(items) = value.get("functionBreakpoints").and_then(serde_json::Value::as_array) {
@@ -2524,6 +2489,8 @@ impl VSCodeClone {
             "disabledBreakpoints": disabled_breakpoints,
             "breakpointConditions": breakpoint_conditions,
             "functionBreakpoints": self.function_breakpoints,
+            "recentTasks":self.tasks.recent,
+            "pinnedTasks":self.tasks.pinned,
             "watchExpressions": self.watch_expressions,
             "runSections": self.run_section_expanded,
         });
@@ -3974,7 +3941,6 @@ impl VSCodeClone {
         self.draw_about_dialog(ui, rect);
         self.draw_confirm_close(ui, rect);
         self.draw_delete_dialog(ui, rect);
-        self.draw_task_picker(ui, rect);
         self.draw_extension_ui_requests(ui, rect);
         self.draw_notifications(ui, rect);
         self.draw_notification_center(ui, rect);
@@ -4167,126 +4133,6 @@ impl VSCodeClone {
         out
     }
 
-    fn task_configurations(&self) -> Vec<(String, String)> {
-        let Ok(text) = fs::read_to_string(self.workspace.join(".vscode/tasks.json")) else { return self.detected_task_configurations(); };
-        let stripped = strip_jsonc(&text);
-        let Some(trailing_commas) = regex::Regex::new(r",\s*([}\]])").ok() else { return Vec::new(); };
-        let cleaned = trailing_commas.replace_all(&stripped, "$1");
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(&cleaned) else { return Vec::new(); };
-        let Some(tasks) = value.get("tasks").and_then(serde_json::Value::as_array) else { return Vec::new(); };
-        let mut out = Vec::new();
-        for (index, task) in tasks.iter().enumerate() {
-            let Some(command) = task.get("command").and_then(serde_json::Value::as_str) else { continue; };
-            let mut parts = vec![self.substitute_variables(command)];
-            if let Some(args) = task.get("args").and_then(serde_json::Value::as_array) {
-                parts.extend(args.iter().filter_map(serde_json::Value::as_str).map(|arg| shlex_quote(&self.substitute_variables(arg))));
-            }
-            let label = task.get("label").and_then(serde_json::Value::as_str).unwrap_or("task").to_string();
-            out.push((if label.is_empty() { format!("Task {}", index + 1) } else { label }, parts.join(" ")));
-        }
-        if self.workspace.join("Cargo.toml").exists() {
-            for (name, command) in [("build", "cargo build"), ("check", "cargo check"), ("test", "cargo test"), ("run", "cargo run"), ("clippy", "cargo clippy")] {
-                let label = format!("cargo: {name}");
-                if !out.iter().any(|(existing, _)| *existing == label) { out.push((label, command.to_string())); }
-            }
-        }
-        if let Ok(text) = fs::read_to_string(self.workspace.join("package.json")) {
-            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) {
-                if let Some(scripts) = value.get("scripts").and_then(serde_json::Value::as_object) {
-                    for name in scripts.keys() {
-                        let label = format!("npm: {name}");
-                        if !out.iter().any(|(existing, _)| *existing == label) { out.push((label, format!("npm run {name}"))); }
-                    }
-                }
-            }
-        }
-        out
-    }
-
-    fn detected_task_configurations(&self) -> Vec<(String, String)> {
-        let mut out = Vec::new();
-        if self.workspace.join("Cargo.toml").exists() {
-            for (name, command) in [("build", "cargo build"), ("check", "cargo check"), ("test", "cargo test"), ("run", "cargo run"), ("clippy", "cargo clippy")] {
-                out.push((format!("cargo: {name}"), command.to_string()));
-            }
-        }
-        out
-    }
-
-    fn run_task_command(&mut self, command: String) {
-        if !self.workspace_trusted {
-            self.notify("Trust this workspace to run tasks");
-            return;
-        }
-        self.task_diagnostics.clear();
-        self.panel_visible = true;
-        self.bottom_tab = 3;
-        // Keep task input separate from a user's in-progress shell command.
-        self.create_terminal();
-        self.terminal_write_line(&command);
-        self.last_task_command = Some((self.active_terminal,command));
-    }
-
-    fn task_command(&self, wanted_group: &str) -> Option<String> {
-        let text = fs::read_to_string(self.workspace.join(".vscode/tasks.json")).ok()?;
-        let stripped = strip_jsonc(&text);
-        let trailing_commas = regex::Regex::new(r",\s*([}\]])").ok()?;
-        let cleaned = trailing_commas.replace_all(&stripped, "$1");
-        let value: serde_json::Value = serde_json::from_str(&cleaned).ok()?;
-        let tasks = value.get("tasks").and_then(serde_json::Value::as_array)?;
-        let matches_group = |task: &serde_json::Value| {
-            match task.get("group") {
-                Some(group) if group.as_str() == Some(wanted_group) => true,
-                Some(group) => group.get("kind").and_then(serde_json::Value::as_str) == Some(wanted_group),
-                None => false,
-            }
-        };
-        let task = tasks.iter().find(|task| {
-            matches_group(task) && task.get("group").and_then(|group| group.get("isDefault")).and_then(serde_json::Value::as_bool).unwrap_or(false)
-        }).or_else(|| tasks.iter().find(|task| matches_group(task)))?;
-        let command = task.get("command").and_then(serde_json::Value::as_str)?;
-        let mut parts = vec![self.substitute_variables(command)];
-        if let Some(args) = task.get("args").and_then(serde_json::Value::as_array) {
-            parts.extend(args.iter().filter_map(serde_json::Value::as_str).map(|arg| shlex_quote(&self.substitute_variables(arg))));
-        }
-        Some(parts.join(" "))
-    }
-
-    fn package_script(&self, name: &str) -> Option<String> {
-        let text = fs::read_to_string(self.workspace.join("package.json")).ok()?;
-        let value = serde_json::from_str::<serde_json::Value>(&text).ok()?;
-        value.get("scripts")?.get(name)?.as_str()?;
-        Some(format!("npm run {name}"))
-    }
-
-    fn run_test_task(&mut self) {
-        if !self.workspace_trusted {
-            self.notify("Trust this workspace to run test tasks");
-            return;
-        }
-        self.panel_visible = true;
-        self.bottom_tab = 3;
-        let command = self.task_command("test")
-            .or_else(|| self.workspace.join("Cargo.toml").exists().then(|| "cargo test".to_string()))
-            .or_else(|| self.package_script("test"))
-            .unwrap_or_else(|| "echo No test task configured".to_string());
-        self.run_task_command(command);
-    }
-
-    fn run_build_task(&mut self) {
-        if !self.workspace_trusted {
-            self.notify("Trust this workspace to run build tasks");
-            return;
-        }
-        self.panel_visible = true;
-        self.bottom_tab = 3;
-        let command = self.task_command("build")
-            .or_else(|| self.workspace.join("Cargo.toml").exists().then(|| "cargo build".to_string()))
-            .or_else(|| self.package_script("build"))
-            .unwrap_or_else(|| "echo No build task configured".to_string());
-        self.run_task_command(command);
-    }
-
     fn collect_tree_files(nodes: &[FileNode], out: &mut Vec<PathBuf>) {
         for n in nodes {
             if n.is_dir { Self::collect_tree_files(&n.children, out); } else { out.push(n.path.clone()); }
@@ -4358,49 +4204,6 @@ impl VSCodeClone {
                 self.notify(if ok { "Tests passed" } else { "Some tests failed — see Output" });
             }
             Err(e) => self.notify(format!("Test run failed: {e}")),
-        }
-    }
-
-    fn run_vscode_tasks_json(&mut self) {
-        let tasks_path = self.workspace.join(".vscode/tasks.json");
-        let Ok(raw) = fs::read_to_string(&tasks_path) else {
-            self.notify("No .vscode/tasks.json found");
-            return;
-        };
-        let cleaned = strip_jsonc(&raw);
-        let Ok(val) = serde_json::from_str::<serde_json::Value>(&cleaned) else {
-            self.notify("Failed to parse .vscode/tasks.json");
-            return;
-        };
-        let Some(task) = val.get("tasks").and_then(|t| t.as_array()).and_then(|a| a.first()) else {
-            self.notify("No tasks defined in .vscode/tasks.json");
-            return;
-        };
-        let label = task.get("label").and_then(|v| v.as_str()).unwrap_or("Task").to_string();
-        let command = task.get("command").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        let args: Vec<String> = task.get("args").and_then(|v| v.as_array())
-            .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
-            .unwrap_or_default();
-        if command.is_empty() { return; }
-        let full = if args.is_empty() { command } else { format!("{} {}", command, args.join(" ")) };
-        self.output_log.push(format!("[Tasks] Running {label}: {full}"));
-        if let Ok(o) = std::process::Command::new("sh").arg("-lc").arg(&full).current_dir(&self.workspace).output() {
-            let combined = format!("{}\n{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
-            self.task_diagnostics.clear();
-            for line in combined.lines() {
-                if !line.trim().is_empty() { self.output_log.push(format!("[Tasks] {line}")); }
-                // Basic problem matcher: file:line:col: error|warning: msg
-                let parts: Vec<&str> = line.splitn(4, ':').collect();
-                if parts.len() == 4 {
-                    if let (Ok(ln), Ok(col)) = (parts[1].trim().parse::<usize>(), parts[2].trim().parse::<usize>()) {
-                        let p = self.workspace.join(parts[0].trim());
-                        let msg = parts[3].trim().to_string();
-                        let sev = if msg.to_lowercase().contains("error") { 1 } else { 2 };
-                        self.task_diagnostics.entry(p).or_default().push((ln.saturating_sub(1), col.saturating_sub(1), ln.saturating_sub(1), col, msg, sev));
-                    }
-                }
-            }
-            self.notify(if o.status.success() { format!("Task '{label}' succeeded") } else { format!("Task '{label}' finished with errors") });
         }
     }
 
@@ -6828,43 +6631,6 @@ impl VSCodeClone {
         if self.notifications.len()>4 {self.notifications.remove(0);}
     }
 
-    fn draw_task_picker(&mut self, ui: &mut Ui, root: Rect) {
-        if !self.task_picker_open { return; }
-        let tasks = self.task_configurations();
-        let width = 430.0;
-        let height = 42.0 + tasks.len().max(1) as f32 * 24.0;
-        let rect = Rect::from_min_size(Pos2::new(root.center().x - width / 2.0, root.top() + 8.0), Vec2::new(width, height));
-        let p = ui.painter().clone();
-        p.rect_filled(rect, CornerRadius::same(5), PANEL_ALT());
-        p.rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
-        p.text(rect.left_top() + Vec2::new(14.0, 18.0), Align2::LEFT_CENTER, "Select the task to run", bold(11.5), FG());
-        let mut selected = None;
-        let count = tasks.len().min(10);
-        if count > 0 {
-            self.task_picker_selected = self.task_picker_selected.min(count - 1);
-            if ui.input(|i| i.key_pressed(Key::ArrowDown)) { self.task_picker_selected = (self.task_picker_selected + 1) % count; }
-            if ui.input(|i| i.key_pressed(Key::ArrowUp)) { self.task_picker_selected = (self.task_picker_selected + count - 1) % count; }
-            if ui.input(|i| i.key_pressed(Key::Enter)) { selected = Some(tasks[self.task_picker_selected].1.clone()); }
-        }
-        if tasks.is_empty() {
-            p.text(rect.left_top() + Vec2::new(14.0, 48.0), Align2::LEFT_CENTER, "No tasks detected", font(11.0), FG_DIM());
-        }
-        for (index, (label, command)) in tasks.iter().take(10).enumerate() {
-            let row = Rect::from_min_size(Pos2::new(rect.left() + 4.0, rect.top() + 32.0 + index as f32 * 24.0), Vec2::new(width - 8.0, 23.0));
-            let response = Self::hover_response(ui, row, &format!("task-picker-{index}"));
-            if index == self.task_picker_selected { p.rect_filled(row, CornerRadius::same(3), Color32::from_rgb(0x04, 0x3f, 0x5e)); }
-            else { Self::paint_hover(ui, &response, row, 3, 0x14); }
-            p.text(row.left_center() + Vec2::new(12.0, 0.0), Align2::LEFT_CENTER, label, font(11.5), FG());
-            p.text(row.right_center() + Vec2::new(-12.0, 0.0), Align2::RIGHT_CENTER, command.chars().take(28).collect::<String>(), font(9.5), FG_DIM());
-            if response.clicked() { selected = Some(command.clone()); }
-        }
-        if let Some(command) = selected {
-            self.run_task_command(command);
-            self.task_picker_open = false;
-        }
-        if ui.input(|i| i.key_pressed(Key::Escape)) { self.task_picker_open = false; }
-    }
-
     fn draw_notification_center(&mut self, ui: &mut Ui, root: Rect) {
         if !self.notification_center_open { return; }
         let width = 450.0_f32.min(root.width() - 24.0);
@@ -8741,6 +8507,7 @@ impl eframe::App for VSCodeClone {
             if log.len()>5500 { log.drain(..log.len()-5000); }
         }
         self.poll_terminal(ctx);
+        self.poll_tasks();
         self.poll_lsp(ctx);
         self.poll_navigation(ctx);
         self.poll_debug();

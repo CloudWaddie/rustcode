@@ -291,12 +291,9 @@ impl VSCodeClone {
                 command("run-without-debugging", "Run Active File").when(file.is_some()),
                 command("run-selection", "Run Selected Text").when(editable),
                 sep(),
-                command("show-task", "Show Running Tasks...")
-                    .when(self.last_task_command.is_some() && self.terminal_running()),
-                command("restart-task", "Restart Running Task...")
-                    .when(self.last_task_command.is_some() && self.terminal_running()),
-                command("stop-task", "Terminate Task...")
-                    .when(self.last_task_command.is_some() && self.terminal_running()),
+                command("show-task", "Show Running Tasks...").when(self.tasks.running()),
+                command("restart-task", "Restart Running Task...").when(self.tasks.running()),
+                command("stop-task", "Terminate Task...").when(self.tasks.running()),
                 sep(),
                 command("configure-tasks", "&Configure Tasks...").when(open),
                 command("default-build", "Configure Default Build Task...").when(open),

@@ -127,6 +127,7 @@ pub(super) fn text_row(term: &Screen, row: i32) -> (String, Vec<(usize, Column)>
     (text, offsets)
 }
 
+#[cfg(test)]
 pub(super) fn visible_lines(term: &Screen) -> Vec<String> {
     let mut lines = Vec::new();
     let mut line = String::new();
@@ -203,7 +204,9 @@ pub(super) fn draw(ui: &mut Ui, g: Geometry, s: &Session, display: Display<'_>) 
     let cursor_color = indexed(NamedColor::Cursor as usize);
     let cursor_on =
         !display.blink || !display.focused || ui.input(|i| (i.time * 2.) as i64 % 2 == 0);
-    let visible_cursor = cursor_on && term.mode().contains(TermMode::SHOW_CURSOR);
+    let visible_cursor = cursor_on
+        && term.mode().contains(TermMode::SHOW_CURSOR)
+        && !s.task.as_ref().is_some_and(|t| t.exit.is_some());
     let mut cursor_rect = None;
     for indexed_cell in content.display_iter {
         let point = indexed_cell.point;
@@ -310,6 +313,18 @@ pub(super) fn draw(ui: &mut Ui, g: Geometry, s: &Session, display: Display<'_>) 
     if display.integrate && !term.mode().contains(TermMode::ALT_SCREEN) {
         let dot =
             |row: i32| g.origin + Vec2::new(-10., (row as f32 + offset as f32 + 0.5) * g.step.y);
+        if s.task.is_some() && term.columns() > 16 {
+            for i in 0..g.size.rows as i32 {
+                let row = i - offset as i32;
+                if row >= term.topmost_line().0
+                    && row < term.screen_lines() as i32
+                    && term.grid()[Line(row)][Column(1)].c == '*'
+                    && text_row(term, row).0.starts_with(" *  Executing task")
+                {
+                    p.circle_filled(dot(row), 4., ACCENT());
+                }
+            }
+        }
         if let Some(prompt) = s.stream.prompt {
             let row = prompt.line.0.min(term.grid().cursor.point.line.0);
             p.circle_stroke(dot(row), 3.3, Stroke::new(1.5, mix(BG(), FG(), 0.33)));

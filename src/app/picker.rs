@@ -24,6 +24,7 @@ enum Mode {
     Clone,
     Url,
     Document(DocumentPicker),
+    Tasks(tasks::Pick),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,6 +120,7 @@ enum Target {
     Clone(String),
     Url(String),
     Document(document::Action),
+    Task(tasks::Action),
     Message,
 }
 
@@ -126,6 +128,9 @@ enum Target {
 struct Item {
     label: String,
     detail: String,
+    subtitle: String,
+    pinned: bool,
+    folder: bool,
     group: String,
     shortcut: String,
     target: Target,
@@ -139,6 +144,9 @@ impl Item {
             label: label.into(),
             target,
             detail: String::new(),
+            subtitle: String::new(),
+            pinned: false,
+            folder: false,
             group: String::new(),
             shortcut: String::new(),
             rank: 0,
@@ -229,6 +237,10 @@ fn command_score(needle: &str, title: &str) -> Option<usize> {
         return Some(0);
     }
     let title = title.to_lowercase();
+    let normalized = needle.trim_end_matches(['.', '…']);
+    if title.trim_end_matches(['.', '…']).replace(": ", " ") == normalized.replace(": ", " ") {
+        return Some(0);
+    }
     let action = title.split_once(": ").map_or(title.as_str(), |(_, s)| s);
     if action == needle {
         return Some(1);
@@ -361,6 +373,10 @@ impl VSCodeClone {
         self.editor_focus_request = false;
         self.chat_focus_request = false;
     }
+    pub(super) fn show_task_picker(&mut self, mode: tasks::Pick, initial: &str) {
+        self.show_picker(initial);
+        self.picker.mode = Mode::Tasks(mode);
+    }
     pub(super) fn show_themes(&mut self) {
         self.show_picker("");
         self.theme_picker = true;
@@ -454,7 +470,9 @@ impl VSCodeClone {
         for &(label, action, keys) in commands::COMMANDS {
             add(label, action, keys);
         }
-        for &(_,label,action,keys) in groups::COMMANDS {add(label,action,keys);}
+        for &(_, label, action, keys) in groups::COMMANDS {
+            add(label, action, keys);
+        }
         for info in &self.extension_host.infos {
             if self.extension_installed.get(&info.id) == Some(&false) {
                 continue;
@@ -803,6 +821,20 @@ impl VSCodeClone {
     fn picker_results(&mut self, ui: &Ui, state: &mut Picker) -> Vec<Item> {
         let q = self.command_query.clone();
         match state.mode {
+            Mode::Tasks(mode) => self
+                .tasks
+                .choices(mode, &q, self.scope.multi())
+                .into_iter()
+                .map(|c| {
+                    let mut item = Item::new(c.label, Target::Task(c.action));
+                    item.group = c.group;
+                    item.subtitle = c.detail;
+                    item.recent = c.recent;
+                    item.pinned = c.pinned;
+                    item.folder = c.folder;
+                    item
+                })
+                .collect(),
             Mode::Themes => crate::theme::BUILTIN_THEMES
                 .iter()
                 .filter(|(name, _)| fuzzy_score(&q, name).is_some())
@@ -909,6 +941,9 @@ impl VSCodeClone {
     }
 
     fn dismiss_picker(&mut self, ctx: &egui::Context, restore: bool) {
+        if restore {
+            self.tasks.cancel_prompt();
+        }
         if self.theme_picker && restore {
             crate::theme::apply_theme(&self.theme_before_picker);
         }
@@ -928,6 +963,11 @@ impl VSCodeClone {
         }
         self.dismiss_picker(ui.ctx(), false);
         match item.target {
+            Target::Task(action) => {
+                if let Mode::Tasks(which) = mode {
+                    self.choose_task(which, action);
+                }
+            }
             Target::Command(cmd) => {
                 self.recent_commands.retain(|id| id != &cmd);
                 self.recent_commands.insert(0, cmd.clone());
@@ -996,7 +1036,7 @@ impl VSCodeClone {
     }
 
     pub(super) fn open_at(&mut self, path: PathBuf, at: Option<Address>, side: bool) {
-        self.focus_destination(&path,side);
+        self.focus_destination(&path, side);
         self.open_here(path, false);
         if let Some(address) = at {
             self.goto_address(address);
@@ -1096,7 +1136,21 @@ impl VSCodeClone {
         let max_h = (root.height() * 0.45)
             .max(100.)
             .min((root.height() - 12.).max(62.));
-        let h = (TOP + ROW * total as f32 + 8.).min(max_h);
+        let offsets = state
+            .items
+            .iter()
+            .scan(0., |y, item| {
+                let start = *y;
+                *y += if item.subtitle.is_empty() {
+                    ROW
+                } else {
+                    ROW * 2.
+                };
+                Some((start, *y))
+            })
+            .collect::<Vec<_>>();
+        let content = offsets.last().map(|p| p.1).unwrap_or(ROW);
+        let h = (TOP + content + 8.).min(max_h);
         let w = 602.0_f32.min((root.width() - 12.).max(60.));
         let area = Rect::from_min_size(
             Pos2::new(
@@ -1140,8 +1194,11 @@ impl VSCodeClone {
             }
         }
         if changed || prior != self.command_selected {
-            let y = self.command_selected as f32 * ROW;
-            state.scroll = state.scroll.max(y + ROW - port.height()).min(y);
+            let (y, bottom) = offsets
+                .get(self.command_selected)
+                .copied()
+                .unwrap_or((0., ROW));
+            state.scroll = state.scroll.max(bottom - port.height()).min(y);
         }
         if state.mode == Mode::Themes {
             if let Some(Item {
@@ -1167,6 +1224,7 @@ impl VSCodeClone {
             StrokeKind::Inside,
         );
         let hint = match state.mode {
+            Mode::Tasks(mode) => self.tasks.hint(mode),
             Mode::Document(mode) => mode.hint(),
             Mode::Themes => "Select Color Theme (↑↓ to preview)",
             Mode::Recent => "Select to open (hold Ctrl to open a file to the side)",
@@ -1180,7 +1238,11 @@ impl VSCodeClone {
             let mut edit = egui::text_edit::TextEditState::default();
             let caret = egui::text::CCursor::new(self.command_query.chars().count());
             edit.cursor
-                .set_char_range(Some(egui::text::CCursorRange::one(caret)));
+                .set_char_range(Some(if state.mode == Mode::Tasks(tasks::Pick::Input) {
+                    egui::text::CCursorRange::two(egui::text::CCursor::new(0), caret)
+                } else {
+                    egui::text::CCursorRange::one(caret)
+                }));
             edit.store(&ctx, id);
         }
         let edit_rect = input.shrink2(Vec2::new(7., 3.));
@@ -1192,6 +1254,9 @@ impl VSCodeClone {
                 ui.set_clip_rect(ui.clip_rect().intersect(input));
                 let field = ui.add(
                     egui::TextEdit::singleline(&mut self.command_query)
+                        .password(
+                            state.mode == Mode::Tasks(tasks::Pick::Input) && self.tasks.sensitive(),
+                        )
                         .id(id)
                         .frame(Frame::NONE)
                         .margin(Margin::ZERO)
@@ -1210,13 +1275,13 @@ impl VSCodeClone {
         if ui.rect_contains_pointer(port) {
             state.scroll -= ui.input(|i| i.smooth_scroll_delta.y);
         }
-        let content = total as f32 * ROW;
         state.scroll = state.scroll.clamp(0., (content - port.height()).max(0.));
         let mut choose = None;
         let mut remove = None;
         let mut configure = None;
         let mut side = ctrl;
-        let first_index = (state.scroll / ROW).floor() as usize;
+        let first_index = offsets.partition_point(|r| r.1 <= state.scroll);
+        let mut task_button = None;
         let needle = self
             .command_query
             .trim_start_matches(['>', '@', '#'])
@@ -1229,8 +1294,8 @@ impl VSCodeClone {
             .take(page + 2)
         {
             let r = Rect::from_min_size(
-                port.min + Vec2::Y * (i as f32 * ROW - state.scroll).round(),
-                Vec2::new(port.width(), ROW),
+                port.min + Vec2::Y * (offsets[i].0 - state.scroll).round(),
+                Vec2::new(port.width(), offsets[i].1 - offsets[i].0),
             );
             if !r.intersects(port) {
                 continue;
@@ -1270,7 +1335,30 @@ impl VSCodeClone {
                     right -= 24.;
                     resp.clicked()
                 };
-                if item.can_remove() && action(icons::CLOSE, "Remove from Recently Opened") {
+                if let Target::Task(tasks::Action::Task(index)) = item.target {
+                    if item.recent && action(icons::CLOSE, "Remove from Recently Used") {
+                        task_button = Some(tasks::Action::Forget(index));
+                    }
+                    if action(icons::SETTINGS_GEAR, "Configure Task") {
+                        task_button = Some(tasks::Action::Configure(index));
+                    }
+                    if state.mode == Mode::Tasks(tasks::Pick::Run)
+                        && action(
+                            if item.pinned {
+                                icons::PINNED
+                            } else {
+                                '\u{eb2b}'
+                            },
+                            if item.pinned {
+                                "Unpin Task"
+                            } else {
+                                "Pin Task"
+                            },
+                        )
+                    {
+                        task_button = Some(tasks::Action::Pin(index));
+                    }
+                } else if item.can_remove() && action(icons::CLOSE, "Remove from Recently Opened") {
                     remove = Some(i);
                 }
                 if item.supports_side()
@@ -1293,6 +1381,7 @@ impl VSCodeClone {
                     Some((glyph, color, seti_font(18.)))
                 }
                 Target::Folder(_) => Some((icons::FOLDER, dim, font(16.))),
+                Target::Task(_) if item.folder => Some((icons::FOLDER, dim, font(16.))),
                 Target::Document(document::Action::Language(_, id)) => {
                     let (glyph, color) =
                         self.workbench_file_icon(&format!("file.{}", document::extension(id)));
@@ -1332,8 +1421,20 @@ impl VSCodeClone {
             }
             let title = Rect::from_min_max(
                 Pos2::new(left, r.top() - 1.),
-                Pos2::new(right, r.bottom() - 1.),
+                Pos2::new(right, r.top() + ROW - 1.),
             );
+            if !item.subtitle.is_empty() {
+                label(
+                    &port_p,
+                    Rect::from_min_max(
+                        Pos2::new(left, r.top() + ROW - 4.),
+                        Pos2::new(right, r.bottom() - 4.),
+                    ),
+                    &item.subtitle,
+                    font(13.),
+                    fg,
+                );
+            }
             let query = if matches!(item.target, Target::File(..)) {
                 path_address(needle)
                     .0
@@ -1357,6 +1458,13 @@ impl VSCodeClone {
             }
         }
         scrollbar(ui, id.with("scroll"), port, content, &mut state.scroll);
+        if let Some(action) = task_button
+            && let Mode::Tasks(mode) = state.mode
+        {
+            self.dismiss_picker(&ctx, false);
+            self.choose_task(mode, action);
+            return;
+        }
         if let Some(i) = remove {
             match &state.items[i].target {
                 Target::File(path, _) => self.recent_files.retain(|p| p != path),

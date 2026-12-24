@@ -629,6 +629,18 @@ pub(super) const ITEMS: &[Item] = &[
     ),
     (
         "Features",
+        "task.saveBeforeRun",
+        "Task: Save Before Run",
+        "Controls whether files with pending changes are saved before running a task.",
+    ),
+    (
+        "Features",
+        "task.quickOpen.showAll",
+        "Task: Quick Open Show All",
+        "Shows detected tasks alongside configured tasks in the task picker.",
+    ),
+    (
+        "Features",
         "terminal.integrated.fontSize",
         "Terminal: Integrated: Font Size",
         "Controls the font size in pixels of the terminal.",
@@ -898,6 +910,8 @@ pub(super) fn kind(id: &str) -> Kind {
             Select(&["openOnSessionStart", "openOnFirstSessionStart", "neverOpen"])
         }
         "debug.saveBeforeStart" => Toggle(true),
+        "task.saveBeforeRun" => Select(&["always", "never"]),
+        "task.quickOpen.showAll" => Toggle(false),
         "editor.cursorWidth" => Number(2., 1., 20.),
         "files.autoSaveDelay" => Number(1000., 0., 3600000.),
         "editor.wordWrapColumn" => Number(80., 1., 10000.),

@@ -376,6 +376,19 @@ impl VSCodeClone {
                 self.toggle_panel_tab(ui.ctx(), 0);
             }
         }
+        if self.tasks.running() && strip.0.width() > 204. {
+            let indicator = format!("{} {}", '\u{eb6d}', self.tasks.active_count());
+            if strip.item(
+                ui,
+                false,
+                &indicator,
+                &self.tasks.status(),
+                "running-tasks",
+                fg,
+            ) {
+                self.task_action("show-task");
+            }
+        }
         if self.debug_active
             && let Some(launch) = &self.debugger.session
             && strip.0.width() > 240.

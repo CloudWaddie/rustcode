@@ -41,10 +41,30 @@ fn init_script(shell: &str, enabled: bool) -> Option<tempfile::NamedTempFile> {
 
 impl Process {
     pub(super) fn start(profile: &Profile, size: Size, integrate: bool) -> Result<Self, String> {
+        Self::spawn(profile, size, integrate, None)
+    }
+
+    pub(super) fn task(
+        profile: &Profile,
+        size: Size,
+        call: &tasks::Invocation,
+    ) -> Result<Self, String> {
+        Self::spawn(profile, size, false, Some(call))
+    }
+
+    fn spawn(
+        profile: &Profile,
+        size: Size,
+        integrate: bool,
+        task: Option<&tasks::Invocation>,
+    ) -> Result<Self, String> {
         let pair = portable_pty::native_pty_system()
             .openpty(size.into())
             .map_err(|e| e.to_string())?;
-        let mut command = CommandBuilder::new(&profile.shell);
+        let mut command = CommandBuilder::new(task.map(|t| &t.command).unwrap_or(&profile.shell));
+        if let Some(call) = task {
+            command.args(&call.args);
+        }
         let script = init_script(&profile.shell, integrate);
         if let Some(init) = &script {
             command.arg("--init-file");
@@ -55,6 +75,15 @@ impl Process {
         command.env("COLORTERM", "truecolor");
         command.env("TERM_PROGRAM", "rust-code");
         command.env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"));
+        if let Some(call) = task {
+            for (key, value) in &call.env {
+                if let Some(value) = value {
+                    command.env(key, value);
+                } else {
+                    command.env_remove(key);
+                }
+            }
+        }
         let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
         let mut writer = pair.master.take_writer().map_err(|e| e.to_string())?;
         let child = pair

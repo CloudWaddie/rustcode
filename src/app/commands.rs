@@ -328,8 +328,14 @@ pub(super) const COMMANDS: &[(&str, &str, &str)] = &[
     ("Snippets: Insert Snippet", "insert-snippet", ""),
     ("Snippets: Configure User Snippets", "user-snippets", ""),
     ("Tasks: Run Build Task", "build-task", "Ctrl+Shift+B"),
-    ("Tasks: Run First Configured Task", "tasks-build", ""),
-    ("Tasks: Run Task...", "run-task", ""),
+    ("Tasks: Configure Task", "configure-tasks", ""),
+    ("Tasks: Configure Default Build Task", "default-build", ""),
+    ("Tasks: Configure Default Test Task", "default-test", ""),
+    ("Tasks: Rerun Last Task", "rerun-task", ""),
+    ("Tasks: Restart Running Task", "restart-task", ""),
+    ("Tasks: Show Running Tasks", "show-task", ""),
+    ("Tasks: Terminate Task", "stop-task", ""),
+    ("Tasks: Run Task", "run-task", ""),
     ("Tasks: Run Test Task", "test-task", ""),
     ("Terminal: Clear", "terminal-clear", ""),
     ("Terminal: Create New Terminal", "terminal", ""),
@@ -609,7 +615,6 @@ impl VSCodeClone {
                 self.sidebar_visible = true;
                 self.run_discovered_tests(None);
             }
-            "tasks-build" => self.run_vscode_tasks_json(),
             "call-hierarchy" => self.open_hierarchy("call"),
             "type-hierarchy" => self.open_hierarchy("type"),
             "insert-snippet" => self.show_document_picker(picker::DocumentPicker::Snippets),
@@ -799,12 +804,9 @@ impl VSCodeClone {
             }
             "remove-breakpoints" => self.remove_all_breakpoints(),
             "run-without-debugging" => self.run_without_debugging(),
-            "run-task" => {
-                self.task_picker_open = true;
-                self.task_picker_selected = 0;
-            }
-            "build-task" => self.run_build_task(),
-            "test-task" => self.run_test_task(),
+            "run-task" | "build-task" | "test-task" | "default-build" | "default-test"
+            | "configure-tasks" | "rerun-task" | "show-task" | "restart-task" | "stop-task"
+            | "tasks-build" => self.task_action(action),
             "extensions" => {
                 self.activity = Activity::Extensions;
                 self.sidebar_visible = true;

@@ -162,7 +162,7 @@ pub(super) fn trash(path: &Path) -> io::Result<()> {
 }
 
 impl VSCodeClone {
-    fn update_moved_paths(&mut self, from: &Path, to: &Path) {
+    pub(super) fn update_moved_paths(&mut self, from: &Path, to: &Path) {
         self.file_operation("rename", Some(from), to);
         for tab in self.tabs.iter_mut().chain(self.grid.other_tabs_mut()) {
             if let Some(path) = tab.path.as_mut().filter(|p| p.starts_with(from)) {
@@ -321,6 +321,12 @@ impl VSCodeClone {
             return Err("Save or close unsaved changes before deleting this item.".into());
         }
         trash(path).map_err(|e| format!("Could not move to Trash. {e}"))?;
+        self.forget_deleted_paths(path);
+        self.refresh_files();
+        Ok(())
+    }
+
+    pub(super) fn forget_deleted_paths(&mut self, path: &Path) {
         self.file_operation("delete", None, path);
         let original = self.grid.loaded;
         for group in 0..self.grid.len() {
@@ -338,8 +344,8 @@ impl VSCodeClone {
         self.mount(original);
         self.expanded.retain(|p| !p.starts_with(path));
         self.explorer.selected = None;
-        self.refresh_files();
-        Ok(())
+        self.closed_files.retain(|p| !p.starts_with(path));
+        self.recent_files.retain(|p| !p.starts_with(path));
     }
 }
 

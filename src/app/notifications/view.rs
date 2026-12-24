@@ -272,7 +272,14 @@ impl Notice {
         action
     }
 
-    fn dialog(&self, ui: &mut Ui, root: Rect, focus: &mut usize, first: bool) -> Option<Action> {
+    fn dialog(
+        &self,
+        ui: &mut Ui,
+        root: Rect,
+        focus: &mut usize,
+        scroll: &mut f32,
+        first: bool,
+    ) -> Option<Action> {
         let p = ui.painter().clone();
         let id = ui.scope_id().with(("modal", self.key));
         ui.interact(root, id.with("block"), Sense::click());
@@ -313,7 +320,24 @@ impl Notice {
         let offset = title.size().y + 10.;
         p.galley(Pos2::new(x, y), title, FG());
         if !self.detail.is_empty() {
-            p.galley(Pos2::new(x, y + offset), info, FG());
+            let port = Rect::from_min_max(
+                Pos2::new(x, y + offset),
+                Pos2::new(area.right() - 10., area.bottom() - 53.),
+            );
+            if port.is_positive() {
+                if ui.rect_contains_pointer(area) {
+                    *scroll -= ui.input(|i| i.smooth_scroll_delta.y);
+                }
+                if ui.input(|i| i.key_pressed(Key::PageUp)) {
+                    *scroll -= port.height();
+                }
+                if ui.input(|i| i.key_pressed(Key::PageDown)) {
+                    *scroll += port.height();
+                }
+                scrollbar(ui, id.with("scroll"), port, info.size().y, scroll);
+                p.with_clip_rect(port)
+                    .galley(Pos2::new(x, y + offset - *scroll), info, FG());
+            }
         }
         let pressed = |key| !first && ui.input(|i| i.key_pressed(key));
         if pressed(Key::Escape) {
@@ -548,10 +572,18 @@ impl VSCodeClone {
             let first = self.notices.dialog_key != n.key;
             if first {
                 self.notices.dialog_key = n.key;
-                self.notices.focus = 0;
+                self.notices.focus = if n.review.is_some() { 1 } else { 0 };
+                self.notices.dialog_scroll = 0.;
+                ui.ctx().memory_mut(|m| m.stop_text_input());
             }
             result = n
-                .dialog(ui, root, &mut self.notices.focus, first)
+                .dialog(
+                    ui,
+                    root,
+                    &mut self.notices.focus,
+                    &mut self.notices.dialog_scroll,
+                    first,
+                )
                 .map(|a| (i, a));
         }
         let Some((i, action)) = result else { return };
@@ -559,8 +591,9 @@ impl VSCodeClone {
         match action {
             Action::Close(choice) => {
                 let n = self.notices.messages.remove(i);
-                self.notification_reply(&n, choice);
-                if n.dialog && !self.notices.modal() && self.notices.restore_editor {
+                let dialog = n.dialog;
+                self.notification_reply(n, choice);
+                if dialog && !self.notices.modal() && self.notices.restore_editor {
                     self.editor_focus_request = true;
                 }
             }

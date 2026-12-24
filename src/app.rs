@@ -862,6 +862,12 @@ impl EditorTab {
         let is_image = media::supported(&path);
         let vector = media::is_svg(&path);
         let result = if is_image && !vector { Ok(Vec::new()) } else { fs::read(&path) };
+        Self::from_file_result(path,result)
+    }
+
+    fn from_file_result(path:PathBuf,result:std::io::Result<Vec<u8>>) -> Self {
+        let is_image = media::supported(&path);
+        let vector = media::is_svg(&path);
         let disk_fingerprint = result.as_ref().ok().map(|data| documents::fingerprint(data));
         let read_error = result.as_ref().err().filter(|e|e.kind()!=std::io::ErrorKind::NotFound).map(|e|format!("Cannot open {}. {e}",path.display()));
         let raw_bytes=result.unwrap_or_default();
@@ -5307,19 +5313,7 @@ impl VSCodeClone {
         }
         if let Some(index) = apply_index {
             if let Some((_, payload)) = self.lsp_code_actions.get(index).cloned() {
-                if let Some(entries) = payload.get("editEntries") {
-                    self.apply_extension_workspace_edit(&serde_json::json!({"entries":entries.clone()}));
-                } else if let Some(command) = payload.get("extensionCommand").and_then(serde_json::Value::as_str) {
-                    self.extension_host.execute_command(command);
-                } else if let Some(edit) = payload.get("edit") {
-                    self.apply_rename_workspace_edit(edit);
-                } else if let Some(command) = payload.get("command") {
-                    let name = command.get("command").and_then(serde_json::Value::as_str).unwrap_or("");
-                    let arguments = command.get("arguments").and_then(serde_json::Value::as_array).cloned().unwrap_or_default();
-                    if !name.is_empty() {
-                        if let Some(lsp) = &mut self.lsp { let _ = lsp.execute_command(name, arguments); }
-                    }
-                }
+                self.apply_code_action(&payload);
             }
             self.code_action_open = false;
         }
@@ -7329,9 +7323,7 @@ impl eframe::App for VSCodeClone {
                         for action in event.value.get("actions").and_then(serde_json::Value::as_array).into_iter().flatten() {
                             let title = action.get("title").and_then(serde_json::Value::as_str).unwrap_or_default().to_string();
                             if title.is_empty() || self.lsp_code_actions.iter().any(|(existing, _)| existing == &title) { continue; }
-                            let entries = action.get("entries").cloned().unwrap_or(serde_json::Value::Null);
-                            let command = action.get("command").and_then(|command| command.get("command")).and_then(serde_json::Value::as_str).unwrap_or_default();
-                            self.lsp_code_actions.push((title, serde_json::json!({"editEntries":entries,"extensionCommand":command})));
+                            self.lsp_code_actions.push((title,serde_json::json!({"entries":action["entries"],"command":action["command"],"provider":event.extension})));
                         }
                     }
                 }
@@ -7347,7 +7339,7 @@ impl eframe::App for VSCodeClone {
                 "renameResult" => {
                     if Some(event.value.get("requestId").and_then(serde_json::Value::as_u64).unwrap_or(0)) == self.extension_rename_request {
                         self.extension_rename_request = None;
-                        self.apply_extension_workspace_edit(&event.value);
+                        self.apply_extension_workspace_edit(&event.extension,&event.value);
                     }
                 }
                 "registerReferenceProvider" => {
@@ -7461,12 +7453,7 @@ impl eframe::App for VSCodeClone {
                 "virtualDocument"=>self.update_virtual_document(&event.extension,&event.value),
                 "editorSelection" | "editorReveal" => self.extension_selection(&event.value,kind=="editorReveal"),
                 "editActive" => self.apply_extension_edit(&event.extension, &event.value),
-                "workspaceEdit" => {
-                    let success=self.apply_extension_workspace_edit(&event.value);
-                    if let Some(id)=event.value.get("id"){
-                        self.extension_host.send_to(&event.extension,&serde_json::json!({"type":"editResult","id":id,"success":success}));
-                    }
-                }
+                "workspaceEdit" => self.apply_extension_workspace_edit(&event.extension,&event.value),
                 "saveActive" => self.save_active(),
                 "openExternal" => {
                     if let Some(url)=event.value.get("url").or_else(||event.value.get("uri"))

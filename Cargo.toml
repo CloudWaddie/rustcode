@@ -59,7 +59,7 @@ eframe = { version = "0.38.0", default-features = false, features = ["accesskit"
 eframe = "0.38.0"
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", features = ["process"] }
+rustix = { version = "1", features = ["process","fs"] }
 
 [profile.release]
 opt-level = 2

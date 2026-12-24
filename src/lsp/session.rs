@@ -42,7 +42,7 @@ fn capabilities() -> Value {
                 "formats":["relative"],"requests":{"full":true},"overlappingTokenSupport":false,"multilineTokenSupport":false
             }
         },
-        "workspace":{"codeLens":{"refreshSupport":true},"inlayHint":{"refreshSupport":true},"semanticTokens":{"refreshSupport":true},"workspaceFolders":true,"configuration":true,"applyEdit":true,"workspaceEdit":{"documentChanges":true}}
+        "workspace":{"codeLens":{"refreshSupport":true},"inlayHint":{"refreshSupport":true},"semanticTokens":{"refreshSupport":true},"workspaceFolders":true,"configuration":true,"applyEdit":true,"workspaceEdit":{"documentChanges":true,"resourceOperations":["create","rename","delete"],"failureHandling":"undo","changeAnnotationSupport":{"groupsOnLabel":true}}}
     })
 }
 

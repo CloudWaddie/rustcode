@@ -4,6 +4,7 @@ use std::time::Duration;
 
 impl VSCodeClone {
     pub(in crate::app) fn stop_language_servers(&mut self) {
+        self.notices.dismiss_reviews();
         self.lsp_startup.clear();
         self.background_servers.clear();
         self.lsp_failed_languages.clear();
@@ -37,6 +38,7 @@ impl VSCodeClone {
         self.lsp_document_highlights.remove(path);
     }
     pub(in crate::app) fn stop_language_server(&mut self, language: &str) {
+        self.notices.remove_owner(&format!("lsp:{language}"));
         self.language_requests.remove_server(language);
         self.lsp_workspace_symbols
             .retain(|s| path_lsp_language(&s.1) != Some(language));

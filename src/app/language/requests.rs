@@ -331,7 +331,7 @@ impl VSCodeClone {
             }
             Rename => {
                 if !value.is_null() {
-                    self.apply_rename_workspace_edit(value);
+                    self.apply_server_edit(language, None, value);
                 }
             }
         }

@@ -102,34 +102,61 @@ function createEditBuilder(operations) {
 }
 let userSettings = {};
 
+// Text edits in a segment share a document version. A resource operation
+// ends that segment so subsequent edits see the new document identity.
 class WorkspaceEdit {
   #files = new Map();
-  #resources = [];
+  #ordered = [];
+  #segment = new Map();
   get size() { return this.#files.size; }
   entries() { return [...this.#files.values()].map(({uri,edits}) => [uri,edits.slice()]); }
   has(uri) { return this.#files.has(documentKey(uri)); }
   get(uri) { return this.#files.get(documentKey(uri))?.edits.slice() || []; }
-  insert(uri, position, value) { this._add(uri,TextEdit.insert(position,value)); }
-  replace(uri, range, value) { this._add(uri,TextEdit.replace(range,value)); }
-  delete(uri, range) { this._add(uri,TextEdit.delete(range)); }
-  _add(uri,edit) {
+  insert(uri, position, value, metadata) { this._add(uri,TextEdit.insert(position,value),metadata); }
+  replace(uri, range, value, metadata) { this._add(uri,TextEdit.replace(range,value),metadata); }
+  delete(uri, range, metadata) { this._add(uri,TextEdit.delete(range),metadata); }
+  _add(uri,edit,metadata) {
     const file=documentKey(uri);
-    if (!this.has(uri)) this.#files.set(file,{uri,edits:[],version:documents.get(file)?._trackedVersion});
+    if (!this.#files.has(file)) this.#files.set(file,{uri,edits:[]});
     this.#files.get(file).edits.push(edit);
+    if (!this.#segment.has(file)) {
+      const entry={file,version:documents.get(file)?._trackedVersion,edits:[]};
+      this.#segment.set(file,entry);
+      this.#ordered.push(entry);
+    }
+    this.#segment.get(file).edits.push({edit,metadata});
   }
   set(uri, edits) {
-    this.#files.delete(documentKey(uri));
-    for (const entry of edits || []) this._add(uri,Array.isArray(entry) ? entry[0] : entry);
+    const file=documentKey(uri);
+    this.#files.delete(file);
+    this.#ordered=this.#ordered.filter(entry=>entry.kind || entry.file!==file);
+    this.#segment.delete(file);
+    for (const entry of edits || []) {
+      if (Array.isArray(entry)) this._add(uri,entry[0],entry[1]);
+      else this._add(uri,entry);
+    }
   }
-  createFile(uri,options) { this.#resources.push({kind:'create',file:documentKey(uri),options}); }
-  deleteFile(uri,options) { this.#resources.push({kind:'delete',file:documentKey(uri),options}); }
-  renameFile(oldUri,newUri,options) { this.#resources.push({kind:'rename',file:documentKey(oldUri),target:documentKey(newUri),options}); }
-  fileOperations() { return this.#resources.slice(); }
+  #resource(data) {
+    this.#segment.clear();
+    this.#ordered.push(data);
+  }
+  createFile(uri,options,metadata) { this.#resource({kind:'create',file:documentKey(uri),options,metadata}); }
+  deleteFile(uri,options,metadata) { this.#resource({kind:'delete',file:documentKey(uri),options,metadata}); }
+  renameFile(oldUri,newUri,options,metadata) {
+    this.#resource({kind:'rename',file:documentKey(oldUri),target:documentKey(newUri),options,metadata});
+  }
+  fileOperations() { return this.#ordered.filter(entry=>entry.kind); }
   _entries() {
-    const data = [...this.#files].map(([file,{edits,version}]) => ({file,version,
-      operations:edits.map(edit => edit.newEol ? {kind:'eol',eol:edit.newEol} : {kind:'replace',range:rangeValue(edit.range),value:String(edit.newText ?? '')})
-    }));
-    return [...this.#resources,...data];
+    return this.#ordered.map(entry=>{
+      if (entry.kind) {
+        const {contents,...options}=entry.options || {};
+        if (contents!==undefined) options.contents=Buffer.from(contents).toString('base64');
+        return {...entry,options};
+      }
+      return {file:entry.file,version:entry.version,operations:entry.edits.map(({edit,metadata})=>
+        edit.newEol ? {kind:'eol',eol:edit.newEol,metadata} :
+          {kind:'replace',range:rangeValue(edit.range),value:String(edit.newText ?? ''),metadata})};
+    });
   }
 }
 function workspaceEntries(edit) { return edit?._entries?.() || []; }

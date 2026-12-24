@@ -4,6 +4,7 @@ use super::*;
 use serde_json::{Value, json};
 mod connections;
 mod edits;
+pub(super) use edits::Review;
 mod requests;
 pub(super) use requests::Requests;
 
@@ -80,10 +81,11 @@ impl VSCodeClone {
                 }
                 if method == "workspace/applyEdit" {
                     if let Some(id) = message.get("id") {
-                        let applied = self.apply_rename_workspace_edit(&message["params"]["edit"]);
-                        if let Some(client) = self.server_for(language) {
-                            let _ = client.respond(id.clone(), json!({"applied":applied}));
-                        }
+                        self.apply_server_edit(
+                            language,
+                            Some(id.clone()),
+                            &message["params"]["edit"],
+                        );
                     }
                     continue;
                 }
@@ -226,11 +228,20 @@ impl VSCodeClone {
                     let Some(title) = action.get("title").and_then(Value::as_str) else {
                         continue;
                     };
-                    if let Some(edit) = action.get("edit") {
-                        actions.push((title.to_string(), json!({"edit": edit.clone()})));
-                    } else if let Some(command) = action.get("command") {
-                        actions.push((title.to_string(), json!({"command": command.clone()})));
+                    if action.get("disabled").is_some()
+                        || (action.get("edit").is_none() && action.get("command").is_none())
+                    {
+                        continue;
                     }
+                    actions.push((
+                        title.to_owned(),
+                        json!({
+                            "language":language,
+                            "edit":action.get("edit").cloned().unwrap_or_else(||json!({})),
+                            "command":action["command"],
+                            "arguments":action["arguments"]
+                        }),
+                    ));
                     if actions.len() >= 8 {
                         break;
                     }

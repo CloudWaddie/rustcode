@@ -25,6 +25,7 @@ struct Notice {
     key: u64,
     owner: String,
     request: Option<u64>,
+    review: Option<Box<language::Review>>,
     source: String,
     message: String,
     detail: String,
@@ -43,6 +44,7 @@ impl Notice {
             key: 0,
             owner: String::new(),
             request: None,
+            review: None,
             source: String::new(),
             message,
             detail: String::new(),
@@ -134,6 +136,7 @@ pub(super) struct Center {
     menu: Option<(u64, Pos2)>,
     focus: usize,
     dialog_key: u64,
+    dialog_scroll: f32,
     restore_editor: bool,
 }
 impl Center {
@@ -165,6 +168,9 @@ impl Center {
             .rev()
             .find(|item| item.window() && !item.message.is_empty())
             .map(|n| n.message.as_str())
+    }
+    pub(super) fn dismiss_reviews(&mut self) {
+        self.messages.retain(|m| m.review.is_none());
     }
     pub(super) fn remove_owner(&mut self, owner: &str) {
         self.messages.retain(|m| m.owner != owner);
@@ -239,7 +245,43 @@ impl Center {
 }
 
 impl VSCodeClone {
-    fn notification_reply(&mut self, item: &Notice, choice: Option<usize>) {
+    pub(super) fn request_edit_review(
+        &mut self,
+        owner: String,
+        detail: String,
+        review: language::Review,
+    ) {
+        let title = if let Some(language) = owner.strip_prefix("lsp:") {
+            format!("{language} language server")
+        } else {
+            self.extension_host
+                .catalog
+                .iter()
+                .find(|e| e.id == owner)
+                .map_or(owner.as_str(), |e| e.title())
+                .to_string()
+        };
+        let mut item = Notice::new(format!("Apply workspace changes from {title}?"));
+        item.owner = owner;
+        item.detail = detail;
+        item.actions = vec!["Apply".into(), "Cancel".into()];
+        item.close = Some(1);
+        item.dialog = true;
+        item.severity = Severity::Warning;
+        item.review = Some(Box::new(review));
+        if !self.notices.modal() {
+            self.notices.restore_editor = self.editor_focused || self.editor_focus_request;
+        }
+        self.editor_focused = false;
+        self.editor_focus_request = false;
+        self.push_notification(item);
+    }
+
+    fn notification_reply(&mut self, item: Notice, choice: Option<usize>) {
+        if let Some(review) = item.review {
+            self.finish_workspace_review(*review, choice == Some(0));
+            return;
+        }
         if let Some(id) = item.request {
             self.extension_host.send_to(
                 &item.owner,
@@ -250,7 +292,7 @@ impl VSCodeClone {
 
     fn push_notification(&mut self, item: Notice) {
         if let Some(expired) = self.notices.push(item) {
-            self.notification_reply(&expired, None);
+            self.notification_reply(expired, None);
         }
     }
     pub(super) fn notify(&mut self, message: impl Into<String>) {
@@ -298,7 +340,7 @@ impl VSCodeClone {
                         && (self.notification_center_open || m.toast.is_some())
                 }) {
                     let notice = self.notices.messages.remove(i);
-                    self.notification_reply(&notice, Some(0));
+                    self.notification_reply(notice, Some(0));
                 }
             }
             "notice-hide-toasts" => {
@@ -313,7 +355,7 @@ impl VSCodeClone {
                     if n.progress.is_some() || n.dialog {
                         kept.push(n);
                     } else {
-                        self.notification_reply(&n, None);
+                        self.notification_reply(n, None);
                     }
                 }
                 self.notices.messages = kept;

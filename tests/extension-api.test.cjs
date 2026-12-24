@@ -908,3 +908,46 @@ test('hover requests preserve Markdown, signatures, ranges and independent cance
   await c;
   assert.equal(sent.filter(m=>m.type==='hoverResult').length,1);
 });
+test('signature help carries selected overloads, offset pairs, trigger metadata and cancellation', async()=>{
+  const {vscode:v,updateEditors,sent,querySignature}=host('updateEditors,querySignature');
+  const file=path.join(__dirname,'sig.ts');
+  updateEditors({documents:[{file,language:'typescript',version:4,text:'foo(🤔,'}]});
+  const trace=[];
+  const sub=v.languages.registerSignatureHelpProvider('typescript',{
+    provideSignatureHelp(doc,pos,token,context) {
+      trace.push(context);
+      if (trace.length===3) return new Promise(resolve=>token.onCancellationRequested(()=>resolve()));
+      const sig=new v.SignatureInformation('foo(🤔, age)',new v.MarkdownString('**example**'));
+      sig.parameters=[new v.ParameterInformation([4,6],'plain'),new v.ParameterInformation('age','*age*')];
+      const help=new v.SignatureHelp();
+      help.signatures=[sig,sig];
+      help.activeSignature=1;
+      help.activeParameter=1;
+      return help;
+    }
+  },{triggerCharacters:['(','，'],retriggerCharacters:[',']});
+  const {id:providerId,triggerCharacters,retriggerCharacters}=sent.at(-1);
+  assert.deepEqual(triggerCharacters,['(','，']);
+  assert.deepEqual(retriggerCharacters,[',']);
+  const query={providerId,file,version:4,line:0,character:7};
+  await querySignature({...query,requestId:10,context:{triggerKind:1,isRetrigger:false}});
+  const {result}=sent.at(-1);
+  assert.equal(result.activeSignature,1);
+  assert.deepEqual(result.signatures[0].parameters[0].label,[4,6]);
+  assert.deepEqual(result.signatures[1].parameters[1].documentation,{kind:'plaintext',value:'*age*'});
+  await querySignature({...query,requestId:11,context:{triggerKind:2,triggerCharacter:',',isRetrigger:true,activeSignatureHelp:result}});
+  const previous=trace[1].activeSignatureHelp;
+  assert.equal(trace[1].triggerKind,v.SignatureHelpTriggerKind.TriggerCharacter);
+  assert.ok(previous instanceof v.SignatureHelp);
+  assert.equal(previous.activeSignature,1);
+  assert.ok(previous.signatures[1] instanceof v.SignatureInformation);
+  assert.ok(previous.signatures[1].documentation instanceof v.MarkdownString);
+  assert.ok(previous.signatures[0].parameters[1] instanceof v.ParameterInformation);
+  assert.equal(previous.signatures[0].parameters[1].documentation,'*age*');
+  const pending=querySignature({...query,requestId:12});
+  sub.dispose();
+  await pending;
+  assert.deepEqual(sent.filter(e=>e.type==='signatureResult').map(e=>e.requestId),[10,11]);
+  v.languages.registerSignatureHelpProvider('typescript',{},'(',':');
+  assert.deepEqual(sent.at(-1).triggerCharacters,['(',':']);
+});

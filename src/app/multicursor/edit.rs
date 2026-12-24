@@ -167,7 +167,7 @@ impl VSCodeClone {
         }
         self.last_edit_at = Some(std::time::Instant::now());
         self.cancel_hover();
-        self.lsp_signature_text = None;
+        self.close_parameters();
         self.ghost_text = None;
         self.snippet_tabstops.clear();
         self.suggest.close();

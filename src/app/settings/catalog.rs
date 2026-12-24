@@ -257,6 +257,12 @@ pub(super) const ITEMS: &[Item] = &[
     ),
     (
         "Text Editor",
+        "editor.parameterHints.cycle",
+        "Editor: Parameter Hints Cycle",
+        "Controls whether the parameter hints menu cycles or closes when reaching the end of the list.",
+    ),
+    (
+        "Text Editor",
         "editor.parameterHints.enabled",
         "Editor: Parameter Hints Enabled",
         "Enables a pop-up that shows parameter documentation and type information as you type.",
@@ -1107,6 +1113,7 @@ pub(super) fn subgroup(id: &str) -> &'static str {
         "editor.quickSuggestions"
         | "editor.suggest.showWords"
         | "editor.inlineSuggest.enabled"
+        | "editor.parameterHints.cycle"
         | "editor.parameterHints.enabled"
         | "editor.hover.enabled" => "Suggestions",
         "workbench.colorTheme" | "workbench.iconTheme" | "workbench.productIconTheme" => {

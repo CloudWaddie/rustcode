@@ -14,13 +14,10 @@ impl VSCodeClone {
     pub(super) fn clear_lsp_session_state(&mut self) {
         self.suggest.close();
         self.cancel_hover();
-        self.lsp_signature_request = None;
-        self.lsp_signature_last = None;
-        self.lsp_signature_text = None;
+        self.close_parameters();
         self.dismiss_code_actions();
         self.lsp_document_highlight_request = None;
         self.lsp_document_highlight_last = None;
-        self.pending_lsp_signature = None;
         self.lsp_selection_request = None;
         self.lsp_selection_ranges.clear();
         self.lsp_selection_apply = None;
@@ -101,6 +98,7 @@ impl VSCodeClone {
             let stale = message.pointer("/error/code").and_then(Value::as_i64) == Some(-32801);
             if let Some(id) = id
                 && (self.hover_server_response(language, id, &message)
+                    || self.parameter_hints.server_response(language, id, &message)
                     || self.server_action_response(language, id, &message)
                     || self.receive_document_response(language, id, &message))
             {
@@ -111,61 +109,6 @@ impl VSCodeClone {
                 continue;
             }
             self.suggest.receive_lsp(id, &message);
-            if let Some((request_id, path, line, col)) = self.lsp_signature_request.clone() {
-                if id == Some(request_id) {
-                    if message.get("error").is_some() {
-                        self.lsp_signature_text = None;
-                    } else {
-                        let result = message.get("result").cloned().unwrap_or(Value::Null);
-                        let signatures = result
-                            .get("signatures")
-                            .and_then(Value::as_array)
-                            .cloned()
-                            .unwrap_or_default();
-                        let active = result
-                            .get("activeSignature")
-                            .and_then(Value::as_u64)
-                            .unwrap_or(0) as usize;
-                        if let Some(signature) =
-                            signatures.get(active).or_else(|| signatures.first())
-                        {
-                            let label = signature
-                                .get("label")
-                                .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .to_string();
-                            let docs = plain_hover_text(&lsp_markup_text(
-                                &signature
-                                    .get("documentation")
-                                    .cloned()
-                                    .unwrap_or(Value::Null),
-                            ));
-                            let parameter = result
-                                .get("activeParameter")
-                                .or_else(|| signature.get("activeParameter"))
-                                .and_then(Value::as_u64)
-                                .unwrap_or(0)
-                                + 1;
-                            let info = if docs.is_empty() {
-                                format!("parameter {parameter}")
-                            } else {
-                                format!(
-                                    "parameter {parameter} — {}",
-                                    docs.lines().next().unwrap_or("")
-                                )
-                            };
-                            self.lsp_signature_text = if label.is_empty() {
-                                None
-                            } else {
-                                Some((path, line, col, label, info))
-                            };
-                        } else {
-                            self.lsp_signature_text = None;
-                        }
-                    }
-                    self.lsp_signature_request = None;
-                }
-            }
             if let Some((request_id, path, _, _)) = self.lsp_document_highlight_request.clone() {
                 if id == Some(request_id) {
                     let mut highlights = Vec::new();

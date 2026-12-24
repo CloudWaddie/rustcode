@@ -89,6 +89,12 @@ pub(super) const COMMANDS: &[(&str, &str, &str)] = &[
     ("Bookmarks: Clear All", "bookmark-clear", ""),
     ("Bookmarks: Jump to Next", "bookmark-next", ""),
     ("Bookmarks: Toggle", "bookmark-toggle", ""),
+    ("Show Hover", "show-hover", "Ctrl+K Ctrl+I"),
+    (
+        "Trigger Parameter Hints",
+        "trigger-parameter-hints",
+        "Ctrl+Shift+Space",
+    ),
     ("Trigger Suggest", "trigger-suggest", "Ctrl+Space"),
     ("Trigger Inline Suggestion", "inline-trigger", "Alt+\\"),
     ("Show Previous Inline Suggestion", "inline-prev", "Alt+["),
@@ -599,6 +605,16 @@ impl VSCodeClone {
         match action {
             id if id.starts_with("diff-") => self.diff_action(id),
             id if id.starts_with("inline-") && id != "inline-chat" => self.inline_action(id),
+            "show-hover" => {
+                if let Some(tab) = self.tabs.get(self.active_tab).filter(|t| t.editable()) {
+                    self.editor_focus_request = true;
+                    self.hover.request(tab.view_id);
+                }
+            }
+            "trigger-parameter-hints" => {
+                self.editor_focus_request = true;
+                self.parameter_hints.invoke();
+            }
             "trigger-suggest" => {
                 self.editor_focus_request = true;
                 self.suggest.trigger();

@@ -210,7 +210,8 @@ function receiveMessage(line) {
     }
   }
   if (message.type === 'hoverRequest') void queryHover(message);
-  if (message.type === 'cancelHover') cancelHoverQuery(message.providerId,message.requestId);
+  if (message.type === 'signatureRequest') void querySignature(message);
+  if (message.type === 'cancelHover' || message.type === 'cancelSignature') cancelPositionQuery(message.providerId,message.requestId);
   if (message.type === 'formattingRequest') {
     const entry = matchingProvider(formattingProviders,message);
     if (!entry || !entry.provider || typeof entry.provider.provideDocumentFormattingEdits !== 'function') {

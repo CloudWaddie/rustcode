@@ -60,6 +60,7 @@ pub(in crate::app) struct HoverPlan {
 struct Flow<'a> {
     ui: &'a Ui,
     width: f32,
+    inset: f32,
     y: f32,
     line: f32,
     size: f32,
@@ -74,7 +75,7 @@ impl Flow<'_> {
         job.wrap.max_width = self.width;
         job.wrap.max_rows = 128;
         let galley = self.ui.fonts_mut(|f| f.layout_job(job));
-        let at = pos2(9., self.y);
+        let at = pos2(self.inset, self.y);
         self.plan.size.x = self.plan.size.x.max(galley.size().x);
         for (range, url) in links {
             if url::Url::parse(&url)
@@ -241,9 +242,19 @@ impl Flow<'_> {
 
 impl HoverPlan {
     pub(in crate::app) fn new(ui: &Ui, groups: &[Vec<Content>], width: f32) -> Self {
+        Self::layout(ui, groups, width, 9., 32.)
+    }
+    pub(in crate::app) fn layout(
+        ui: &Ui,
+        groups: &[Vec<Content>],
+        width: f32,
+        inset: f32,
+        right: f32,
+    ) -> Self {
         let mut flow = Flow {
             ui,
-            width: (width - 41.).max(20.),
+            inset,
+            width: (width - inset - right).max(20.),
             y: 5.,
             line: editor_line_height(),
             size: editor_font_size(),
@@ -262,7 +273,7 @@ impl HoverPlan {
                 break;
             }
         }
-        flow.plan.size.x = (flow.plan.size.x.ceil() + 41.).min(width);
+        flow.plan.size.x = (flow.plan.size.x.ceil() + inset + right).min(width);
         flow.plan.size.y = if flow.plan.text.is_empty() {
             0.
         } else {

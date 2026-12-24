@@ -95,14 +95,34 @@ impl LspClient {
         .ok()
     }
 
-    pub fn signature_help(&mut self, path: &Path, line: usize, character: usize) -> Option<u64> {
+    pub fn signature_trigger(&self, typed: char, active: bool) -> bool {
+        let provider = &self.capabilities["signatureHelpProvider"];
+        let has = |key: &str| {
+            provider[key]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|ch| ch.as_str().is_some_and(|s| s.ends_with(typed)))
+        };
+        has("triggerCharacters") || (active && has("retriggerCharacters"))
+    }
+    pub fn signature_help(
+        &mut self,
+        path: &Path,
+        line: usize,
+        character: usize,
+        context: Value,
+    ) -> Option<u64> {
+        if !self.has_provider("signatureHelpProvider") {
+            return None;
+        }
         let character = self.column(path, line, character);
         self.request(
             "textDocument/signatureHelp",
             json!({
                 "textDocument": {"uri": file_uri(path)},
                 "position": {"line": line, "character": character},
-                "context": {"triggerKind": 1, "isRetrigger": false}
+                "context": context
             }),
         )
         .ok()

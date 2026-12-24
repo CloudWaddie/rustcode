@@ -15,7 +15,6 @@ impl Model {
     pub fn get(&self, file: &str) -> Option<&Value> {
         self.documents.get(file)
     }
-    #[cfg(test)]
     pub fn version(&self, file: &str) -> Option<u64> {
         self.get(file)?.get("version")?.as_u64()
     }

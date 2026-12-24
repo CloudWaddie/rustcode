@@ -19,6 +19,7 @@ mod find;
 mod syntax;
 mod token_inspector;
 mod hover;
+mod signature;
 mod typing;
 mod suggest;
 mod viewport;
@@ -1295,24 +1296,6 @@ fn plain_hover_text(markdown: &str) -> String {
     lines.join("\n")
 }
 
-fn completion_documentation(word: &str) -> Option<(&'static str, &'static str)> {
-    match word {
-        "fn" => Some(("fn name(arguments) -> return_type", "Declares a Rust function.")),
-        "let" => Some(("let binding = value", "Creates an immutable local binding.")),
-        "mut" => Some(("mut binding", "Marks a binding or reference as mutable.")),
-        "impl" => Some(("impl Type", "Defines inherent or trait implementations.")),
-        "struct" => Some(("struct Name", "Defines a nominal record type.")),
-        "enum" => Some(("enum Name", "Defines a tagged union type.")),
-        "match" => Some(("match value", "Matches a value against exhaustive patterns.")),
-        "println" | "println!" => Some(("println!(format, args...)", "Prints formatted text followed by a newline.")),
-        "format" | "format!" => Some(("format!(format, args...)", "Creates a formatted String.")),
-        "vec" | "vec!" => Some(("vec![elements...]", "Creates a Vec containing the elements.")),
-        "main" => Some(("fn main()", "Program entry point.")),
-        _ => None,
-    }
-}
-
-
 use crate::lsp::from_uri as path_from_file_uri;
 
 struct Row {
@@ -1390,6 +1373,7 @@ pub struct VSCodeClone {
     close_queue: Vec<u64>,
     editor_context_menu: Option<Pos2>,
     hover: hover::State,
+    parameter_hints: signature::State,
     picker: picker::Picker,
     search: search::Search,
     notices: notifications::Center,
@@ -1574,9 +1558,6 @@ pub struct VSCodeClone {
     lsp_versions: HashMap<PathBuf, (u64, u64)>,
     lsp_diagnostics: HashMap<PathBuf, Vec<(usize, usize, usize, usize, String, u64)>>,
     task_diagnostics: HashMap<PathBuf, Vec<(usize, usize, usize, usize, String, u64)>>,
-    lsp_signature_request: Option<(u64, PathBuf, usize, usize)>,
-    lsp_signature_last: Option<(PathBuf, usize, usize)>,
-    lsp_signature_text: Option<(PathBuf, usize, usize, String, String)>,
     panel: panel::State,
     marker_nav_open: bool,
     marker_nav_index: usize,
@@ -1645,7 +1626,6 @@ pub struct VSCodeClone {
     lsp_symbols: HashMap<PathBuf, Vec<(usize, String, u64, usize)>>,
     lsp_workspace_symbols: Vec<(String, PathBuf, usize, usize, u64)>,
     code_actions: language::Actions,
-    pending_lsp_signature: Option<(PathBuf, usize, usize)>,
     pending_go_definition: bool,
     suggest: suggest::State,
     select_all_pending: bool,
@@ -1782,6 +1762,7 @@ impl VSCodeClone {
             close_queue: Vec::new(),
             editor_context_menu: None,
             hover: Default::default(),
+            parameter_hints: Default::default(),
             picker: picker::Picker::default(),
             search: search::Search::default(),
             notices: Default::default(),
@@ -1967,9 +1948,6 @@ impl VSCodeClone {
             lsp_versions: HashMap::new(),
             lsp_diagnostics: HashMap::new(),
             task_diagnostics: HashMap::new(),
-            lsp_signature_request: None,
-            lsp_signature_last: None,
-            lsp_signature_text: None,
             panel: panel::State::default(),
             marker_nav_open: false,
             marker_nav_index: 0,
@@ -2038,7 +2016,6 @@ impl VSCodeClone {
             lsp_symbols: HashMap::new(),
             lsp_workspace_symbols: Vec::new(),
             code_actions: Default::default(),
-            pending_lsp_signature: None,
             pending_go_definition: false,
             suggest: suggest::State::default(),
             select_all_pending: false,
@@ -2844,6 +2821,7 @@ impl VSCodeClone {
         if self.panel_visible && self.bottom_tab==3 && self.terminal_focused { self.terminal_keys(ctx); }
         self.diff_keys(ctx);
         self.suggest_keys(ctx);
+        self.parameter_keys(ctx);
         self.multi_keys(ctx);
         let (tab_size,insert_spaces)=self.indentation();
         for file in ctx.input(|i| i.raw.dropped_files.clone()) {
@@ -3002,11 +2980,7 @@ impl VSCodeClone {
                     }
                     if modifiers.ctrl && *key == Key::J { panel = true; }
                     if modifiers.ctrl && modifiers.shift && matches!(*key, Key::Backslash | Key::Pipe) { jump_bracket = true; }
-                    if modifiers.ctrl && modifiers.shift && *key == Key::Space {
-                        if let Some(tab) = self.tabs.get(self.active_tab) {
-                            if let Some(path) = tab.path.clone().filter(|path| path_lsp_language(path).is_some()) { self.pending_lsp_signature = Some((path, tab.cursor_line, tab.cursor_col)); }
-                        }
-                    }
+                    if modifiers.ctrl && modifiers.shift && *key == Key::Space {self.parameter_hints.invoke();}
                     else if modifiers.ctrl && !modifiers.shift && *key == Key::Backslash { split_editor = true; }
                     if (modifiers.command && *key == Key::Q && !modifiers.alt && !modifiers.shift) || (modifiers.ctrl && modifiers.shift && *key == Key::W) {
                         ctx.send_viewport_cmd(ViewportCommand::Close);
@@ -3187,13 +3161,7 @@ impl VSCodeClone {
                 "editor.action.clipboardPasteAction" => self.editor_paste(),
                 "undo" | "redo" => self.step_history(command=="redo"),
                 "editor.action.showHover" => keyboard_hover=true,
-                "editor.action.triggerParameterHints" => {
-                    if let Some(tab) = self.tabs.get(self.active_tab) {
-                        if let Some(path) = tab.path.clone().filter(|path| path_lsp_language(path).is_some()) {
-                            self.pending_lsp_signature = Some((path, tab.cursor_line, tab.cursor_col));
-                        }
-                    }
-                }
+                "editor.action.triggerParameterHints" => self.parameter_hints.invoke(),
                 "editor.action.outdentLines" => outdent_line = true,
                 "editor.action.deleteLines" => delete_line = true,
                 "editor.action.copyLinesDownAction" => copy_line = Some(1),
@@ -3495,6 +3463,7 @@ impl VSCodeClone {
         self.draw_explorer_menu(ui, rect);
         self.draw_chat_menu(ui, rect);
         self.draw_panel_menu(ui, rect);
+        self.draw_parameters(ui,rect);
         self.draw_document_hover(ui,rect);
         self.draw_token_inspector(ui,rect);
         self.draw_symbol_rename(ui, rect);
@@ -4108,7 +4077,11 @@ impl VSCodeClone {
             let port=Rect::from_min_max(Pos2::new(chrome.gutter.left(),rect.top()),text_rect.right_bottom());
             self.testing.position(port,row,&mut tab.viewport.offset.y);
         }
-        let mut over_peek=focused_group && ui.input(|i|i.pointer.hover_pos().is_some_and(|pos|self.peek.contains(pos) || (self.hover.contains(pos) && (i.pointer.any_down() || i.pointer.any_released())) || self.testing.over(pos)));
+        let over_docs=ui.input(|i|i.pointer.hover_pos().is_some_and(|pos|self.hover.contains(pos) || self.parameter_hints.contains(pos)));
+        let mut over_peek=focused_group && ui.input(|i|i.pointer.hover_pos().is_some_and(|pos|self.peek.contains(pos) || self.testing.over(pos)));
+        if focused_group && over_docs && ui.input(|i|i.pointer.any_down() || i.pointer.any_released()) {
+            self.editor_focus_request=true;
+        }
         let text_left=text_rect.left()-tab.viewport.offset.x;
         self.editor_scroll=tab.viewport.offset.y;
         let word_selection=tab.multi.seed.is_some();
@@ -4628,7 +4601,6 @@ impl VSCodeClone {
             } else { target }
         });
         let mut editor_changed=false;
-        let parameter_hints_enabled = self.custom_setting("editor.parameterHints.enabled", true);
         let linked_editing_on = self.custom_setting("editor.linkedEditing", false);
         // egui defaults to 40 points per line unit. VS Code on Linux moves
         // 50 points per wheel notch (two units from winit).
@@ -4655,7 +4627,7 @@ impl VSCodeClone {
                 };
                 let mut scroll_area = egui::ScrollArea::new([content_size.x>text_rect.width(),true])
                     .animated(false)
-                    .wheel_scroll_multiplier(Vec2::splat(if over_peek{0.}else{wheel_multiplier}))
+                    .wheel_scroll_multiplier(Vec2::splat(if over_peek || over_docs{0.}else{wheel_multiplier}))
                     .scroll_offset(tab.viewport.offset)
                     .id_salt(("editor-text-scroll", tab.view_id))
                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
@@ -4664,7 +4636,7 @@ impl VSCodeClone {
                 let content_before_edit = tab.content.clone();
                 let restore_cursor_position = if tab.restore_position || (focused_group && self.editor_cursor_restore) { Some((tab.cursor_line, tab.cursor_col)) } else { None };
                 let origin=Pos2::new(text_left,rect.top()-self.editor_scroll);
-                if focused_group && !over_peek && !over_bulb && !self.code_actions.open() && self.extension_quick.is_none() && !self.notices.modal() && !self.command_palette && !self.trust_dialog_open && !self.search.modal() && self.confirm_close.is_none() && self.editor_context_menu.is_none() {
+                if focused_group && !over_docs && !over_peek && !over_bulb && !self.code_actions.open() && self.extension_quick.is_none() && !self.notices.modal() && !self.command_palette && !self.trust_dialog_open && !self.search.modal() && self.confirm_close.is_none() && self.editor_context_menu.is_none() {
                     tab.cursor_pointer(ui,text_rect,origin,&rows,(self.editor_selection_start,self.editor_selection_end),multi_pressed,column_mode);
                 }
                 tab.paint_selections(ui,text_rect,origin,&rows,focused_group && self.editor_focused);
@@ -4700,8 +4672,6 @@ impl VSCodeClone {
                 if editor_changed && focused_group {
                     self.peek.dismiss();
                     self.testing.dismiss_peek();
-                    self.lsp_signature_last=None;
-                    self.lsp_signature_text=None;
                 }
                 if output.response.changed() { self.last_edit_at = Some(std::time::Instant::now()); tab.preview = false; }
                 if output.response.clicked() && link_pressed && clicked_editor_link.is_none() { self.pending_go_definition = true; }
@@ -4781,56 +4751,7 @@ impl VSCodeClone {
                     if focused_group {self.editor_cursor_restore = false;}
                 }
                 if focused_group {tab.cursor_feedback(ui,text_rect);}
-                if !self.suggest.visible() && parameter_hints_enabled && output.response.has_focus() && rect.width()>110. {
-                    { let doc=&code;
-                        if let Some((callee,active_arg))=doc.call_at(tab.cursor_line,tab.cursor_col) {
-                            let mut display = completion_documentation(callee).map(|(signature, documentation)| (signature.to_string(), format!("argument {active_arg} — {documentation}")));
-                            if tab.path.as_ref().and_then(|path| path_lsp_language(path)).is_some() {
-                                if let Some(path) = tab.path.clone() {
-                                    let key = (path, tab.cursor_line, tab.cursor_col);
-                                    if let Some((cached_path, cached_line, cached_col, signature, info)) = &self.lsp_signature_text {
-                                        if (cached_path.clone(), *cached_line, *cached_col) == key {
-                                            display = Some((signature.clone(), info.clone()));
-                                        }
-                                    }
-                                    if self.lsp_signature_last.as_ref().is_none_or(|last| *last != key) {
-                                        if parameter_hints_enabled {
-                                            self.pending_lsp_signature = Some(key);
-                                        }
-                                    }
-                                }
-                            }
-                            if let Some((signature, documentation)) = display {
-                                let ext = Self::syntax_extension_for(&tab);
-                                let width = 440.0_f32.min(rect.width() - 32.0);
-                                let sig_job = highlight_job(&signature.chars().take(90).collect::<String>(), &ext);
-                                let sig_galley = ui.fonts_mut(|f| f.layout_job(sig_job));
-                                let doc_galley = if documentation.trim().is_empty() {
-                                    None
-                                } else {
-                                    Some(ui.fonts_mut(|f| f.layout(documentation.clone(), font(11.0), FG_DIM(), width - 22.0)))
-                                };
-                                let sig_h = sig_galley.size().y.max(18.0) + 12.0;
-                                let doc_h = doc_galley.as_ref().map(|g| g.size().y + 12.0).unwrap_or(0.0);
-                                let height = (sig_h + doc_h).min(180.0);
-                                let x = (text_left + cursor_x - 24.0).min(rect.right() - width - 8.0).max(rect.left() + 8.0);
-                                let y = (rect.top() + cursor_visual_line as f32 * editor_line_height() - self.editor_scroll - height - 4.0).max(rect.top() + 4.0);
-                                let tip = Rect::from_min_size(Pos2::new(x, y), Vec2::new(width, height));
-                                p.rect_filled(tip.translate(Vec2::new(0.0, 3.0)), CornerRadius::same(4), Color32::from_black_alpha(95));
-                                p.rect_filled(tip, CornerRadius::same(4), PANEL_ALT());
-                                p.rect_stroke(tip, CornerRadius::same(4), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
-                                let tp = ui.painter().with_clip_rect(tip.shrink(2.0));
-                                tp.galley(tip.left_top() + Vec2::new(10.0, 6.0), sig_galley, EDITOR_FG());
-                                if let Some(dg) = doc_galley {
-                                    let div_y = tip.top() + sig_h;
-                                    tp.line_segment([Pos2::new(tip.left() + 1.0, div_y), Pos2::new(tip.right() - 1.0, div_y)], Stroke::new(1.0, BORDER()));
-                                    tp.galley(Pos2::new(tip.left() + 10.0, div_y + 6.0), dg, FG_DIM());
-                                }
-                            }
-                        }
-                    }
-                }
-                if link_pressed && !over_decoration && !self.suggest.visible() {
+                if link_pressed && !over_docs && !over_decoration && !self.suggest.visible() {
                     if let Some(hover_pos)=ui.input(|i|i.pointer.hover_pos()).filter(|pos|text_rect.contains(*pos)) {
                         let hover_visual_line = ((hover_pos.y - rect.top() + self.editor_scroll) / editor_line_height()).floor().max(0.0) as usize;
                         let hover_line = visible_editor_lines.get(hover_visual_line).copied().unwrap_or(hover_visual_line);
@@ -4968,22 +4889,12 @@ impl VSCodeClone {
                 }
             });
         }
-        if let Some((path, line, col)) = self.pending_lsp_signature.take() {
-            if self.lsp_signature_last.as_ref().is_none_or(|last| *last != (path.clone(), line, col)) {
-                if let Some(lsp) = &mut self.lsp {
-                    if let Some(id) = lsp.signature_help(&path, line, col) {
-                        self.lsp_signature_request = Some((id, path.clone(), line, col));
-                        self.lsp_signature_last = Some((path, line, col));
-                    }
-                }
-            }
-        }
         if comparison.is_none() {self.draw_sticky_rows(ui,&chrome,&code,&rows);}
         if let Some(tab)=self.tabs.get_mut(self.active_tab){
             tab.viewport.horizontal_scrollbar(ui,text_rect,tab.view_id);
         }
         self.update_hover(ui,&rows,text_rect,rect.size(),Pos2::new(text_left,rect.top()-self.editor_scroll),
-            over_decoration || editor_changed || self.inspect_tokens.is_some() || over_bulb);
+            over_docs || over_decoration || editor_changed || self.inspect_tokens.is_some() || over_bulb);
         if self.pending_go_definition {
             self.pending_go_definition = false;
             self.go_to_definition();
@@ -5021,6 +4932,7 @@ impl VSCodeClone {
         }
         if focused_group{
             let anchor=Pos2::new(text_left+cursor_x,rect.top()+cursor_visual_line as f32*editor_line_height()-self.editor_scroll);
+            self.update_parameters(ui,rect,anchor,editor_changed,&code);
             self.draw_suggestions(ui,rect,anchor,editor_changed);
         }
         if let Some(bulb)=action_bulb {
@@ -7129,6 +7041,7 @@ impl eframe::App for VSCodeClone {
                         }
                     }
                 }
+                "registerSignatureProvider" | "unregisterSignatureProvider" | "signatureResult" => self.parameter_hints.extension_event(kind,&event.extension,&event.value),
                 "registerHoverProvider" => {
                     let id = event.value.get("id").and_then(serde_json::Value::as_u64).unwrap_or(0);
                     let languages = event.value.get("languages").and_then(serde_json::Value::as_array).map(|items| items.iter().filter_map(|item| item.as_str().map(str::to_string)).collect()).unwrap_or_default();

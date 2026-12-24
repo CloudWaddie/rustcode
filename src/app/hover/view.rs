@@ -89,13 +89,8 @@ impl VSCodeClone {
         } else {
             return;
         };
-        let version = extension_api::uri(tab).and_then(|file| {
-            self.extension_host
-                .model
-                .get(&file)?
-                .get("version")?
-                .as_u64()
-        });
+        let version =
+            extension_api::uri(tab).and_then(|file| self.extension_host.model.version(&file));
         let server_version = tab
             .path
             .as_ref()
@@ -274,6 +269,11 @@ impl VSCodeClone {
         };
         let area = Rect::from_min_size(pos2(x.round(), y.round()), vec2(plan.size.x, height));
         self.hover.area = Some(area);
+        ui.interact(
+            area,
+            ui.scope_id().with("hover-hit"),
+            Sense::click_and_drag(),
+        );
         q.scroll = q.scroll.min((plan.size.y - height).max(0.));
         let layer = egui::LayerId::new(
             egui::Order::Tooltip,

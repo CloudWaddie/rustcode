@@ -258,9 +258,6 @@ impl VSCodeClone {
                     self.lsp_symbols.remove(path);
                     self.lsp_semantic_requested.remove(path);
                     self.lsp_semantic_tokens.remove(path);
-                    if self.lsp_active_document.as_deref() == Some(path) {
-                        self.lsp_signature_last = None;
-                    }
                 }
                 if let Some(&range) = visible.get(path) {
                     self.language_requests.observe(

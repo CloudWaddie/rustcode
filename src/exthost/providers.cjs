@@ -49,7 +49,7 @@ for (const [method,kind,providers] of [
     send({type:'register'+kind+'Provider',id,languages});
     return makeDisposable(() => {
       if (kind==='CodeAction') cancelActionQuery(id);
-      if (kind==='Hover') cancelHoverQuery(id);
+      if (kind==='Hover') cancelPositionQuery(id);
       providers.delete(id);
       send({type:'unregister'+kind+'Provider',id});
     });
@@ -218,13 +218,14 @@ async function provideFeatures(entry,state,doc,range,position,explicit,token) {
 }
 // Each registered hover provider receives a real cancellation token. A
 // slower provider can contribute alongside faster and empty responses.
-const hoverQueries = new Map();
-function cancelHoverQuery(id,requestId) {
-  const current=hoverQueries.get(id);
+// Every registered language provider has a distinct id, even when its
+// selector and trigger characters are identical to an earlier provider.
+const positionQueries = new Map();
+function cancelPositionQuery(id,requestId) {
+  const current=positionQueries.get(id);
   if (!current || (requestId!=null && requestId!==current.request)) return;
-  hoverQueries.delete(id);
-  current.source.cancel();
-  current.source.dispose();
+  positionQueries.delete(id);
+  current.source.dispose(true);
 }
 function hoverPart(item) {
   if (typeof item === 'string') return {kind:'markdown',value:item};
@@ -233,31 +234,36 @@ function hoverPart(item) {
   if (typeof item.language==='string') return {language:item.language,value};
   return {kind:'markdown',value};
 }
-async function queryHover(message) {
+async function positionQuery(message,registry,defaults,provide) {
   const {providerId,requestId}=message;
-  cancelHoverQuery(providerId);
+  cancelPositionQuery(providerId);
   const source = new CancellationTokenSource();
   const query={request:requestId,source};
-  hoverQueries.set(providerId,query);
-  const response={type:'hoverResult',requestId,providerId,contents:[]};
+  positionQueries.set(providerId,query);
+  const response={requestId,providerId,...defaults};
   try {
-    const entry=matchingProvider(hoverProviders,message);
-    if (!entry?.provider?.provideHover) return;
+    const entry=matchingProvider(registry,message);
+    if (!entry?.provider) return;
     const doc=getDocument(message);
     if (message.version!=null && doc.version!==message.version) return;
     const position=new Position(message.line,message.character);
-    const hover=await entry.provider.provideHover(doc,position,source.token);
-    if (!hover) return;
-    if (Range.isRange(hover.range)) response.range=rangeValue(hover.range);
-    const raw=Array.isArray(hover.contents)?hover.contents:[hover.contents];
-    response.contents=raw.slice(0,64).map(hoverPart).filter(item=>item?.value);
+    await provide(response,entry.provider,doc,position,source.token);
   } catch (error) {
     if (!source.token.isCancellationRequested && !(error instanceof CancellationError)) reportError(error);
   } finally {
-    if (hoverQueries.get(providerId)===query) {
-      hoverQueries.delete(providerId);
+    if (positionQueries.get(providerId)===query) {
+      positionQueries.delete(providerId);
       source.dispose();
       send(response);
     }
   }
+}
+function queryHover(message) {
+  return positionQuery(message,hoverProviders,{type:'hoverResult',contents:[]},async(response,provider,doc,pos,token)=>{
+    const hover=await provider.provideHover?.(doc,pos,token);
+    if (!hover) return;
+    if (Range.isRange(hover.range)) response.range=rangeValue(hover.range);
+    const raw=Array.isArray(hover.contents)?hover.contents:[hover.contents];
+    response.contents=raw.slice(0,64).map(hoverPart).filter(item=>item?.value);
+  });
 }

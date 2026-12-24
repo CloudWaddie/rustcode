@@ -56,6 +56,7 @@ impl LspClient {
             wire,
             next_id: 1,
             token_types: vec![],
+            readonly_mask: 0,
             documents: Default::default(),
             incremental: false,
             save_text: None,
@@ -120,6 +121,12 @@ impl LspClient {
                         .filter_map(Value::as_str)
                         .map(str::to_owned)
                         .collect();
+                    client.readonly_mask = caps
+                        .pointer("/semanticTokensProvider/legend/tokenModifiers")
+                        .and_then(Value::as_array)
+                        .and_then(|modifiers| modifiers.iter().position(|v| v == "readonly"))
+                        .and_then(|index| 1u64.checked_shl(index as u32))
+                        .unwrap_or(0);
                     client.capabilities = caps;
                     client.notify("initialized", json!({}))?;
                     return Ok(client);

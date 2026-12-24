@@ -213,8 +213,13 @@ pub(super) const DEFAULTS: &[(&str, &str, &str)] = &[
     ("actions.find", "Find", "ctrl+f"),
     (
         "editor.action.referenceSearch.trigger",
-        "Find All References",
+        "Go to References",
         "shift+f12",
+    ),
+    (
+        "references-view.findReferences",
+        "References: Find All References",
+        "shift+alt+f12",
     ),
     ("editor.action.nextMatchFindAction", "Find Next", "f3"),
     (
@@ -359,6 +364,12 @@ pub(super) const DEFAULTS: &[(&str, &str, &str)] = &[
     ("editor.action.moveLinesUpAction", "Move Line Up", "alt+up"),
     ("editor.action.outdentLines", "Outdent Line", "ctrl+["),
     ("editor.action.clipboardPasteAction", "Paste", "ctrl+v"),
+    #[cfg(target_os = "linux")]
+    (
+        "editor.action.peekDefinition",
+        "Peek Definition",
+        "ctrl+shift+f10",
+    ),
     ("editor.action.peekDefinition", "Peek Definition", "alt+f12"),
     (
         "workbench.action.selectTheme",

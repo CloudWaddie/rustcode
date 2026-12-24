@@ -2,7 +2,6 @@
 //! languages in sync so edits across files use the same version.
 use super::*;
 use serde_json::{Value, json};
-use std::time::Duration;
 mod connections;
 mod edits;
 
@@ -15,11 +14,9 @@ impl VSCodeClone {
         self.lsp_hover_last = None;
         self.lsp_hover_text = None;
         self.pending_lsp_hover = None;
-        self.lsp_definition_request = None;
         self.lsp_signature_request = None;
         self.lsp_signature_last = None;
         self.lsp_signature_text = None;
-        self.lsp_references_request = None;
         self.lsp_rename_request = None;
         self.lsp_format_request = None;
         self.lsp_code_action_request = None;
@@ -42,14 +39,6 @@ impl VSCodeClone {
     pub(super) fn poll_lsp(&mut self, ctx: &egui::Context) {
         self.sync_language_servers(ctx);
         self.query_suggestions();
-        if self
-            .lsp_definition_request
-            .as_ref()
-            .is_some_and(|(_, started)| started.elapsed() > std::time::Duration::from_millis(1200))
-        {
-            self.lsp_definition_request = None;
-            self.fallback_go_to_definition();
-        }
         for client in self.lsp_suspended.values_mut() {
             for message in client.poll() {
                 if let Some((path, diagnostics)) = lsp_publish_diagnostics(&message) {
@@ -283,13 +272,14 @@ impl VSCodeClone {
                         } else {
                             delta_start
                         };
-                        let kind = self
+                        let flags = chunk[4].as_u64().unwrap_or(0);
+                        if let Some(kind) = self
                             .lsp
                             .as_ref()
-                            .and_then(|lsp| lsp.token_types.get(type_index))
-                            .cloned()
-                            .unwrap_or_default();
-                        tokens.push((line, col, length, kind));
+                            .and_then(|lsp| lsp.semantic_kind(type_index, flags))
+                        {
+                            tokens.push((line, col, length, kind));
+                        }
                     }
                     self.lsp_semantic_tokens.insert(path.clone(), tokens);
                     self.lsp_semantic_requested.insert(path, hash);
@@ -485,96 +475,7 @@ impl VSCodeClone {
                     self.lsp_format_request = None;
                 }
             }
-            if self.lsp_references_request.is_some() && self.lsp_references_request == id {
-                let mut results = Vec::new();
-                for location in message
-                    .get("result")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                {
-                    let Some(uri) = location.get("uri").and_then(Value::as_str) else {
-                        continue;
-                    };
-                    let Some(path) = path_from_file_uri(uri) else {
-                        continue;
-                    };
-                    let start = location
-                        .get("range")
-                        .and_then(|range| range.get("start"))
-                        .cloned()
-                        .unwrap_or_default();
-                    let line = start.get("line").and_then(Value::as_u64).unwrap_or(0) as usize;
-                    let line_text = self
-                        .tabs
-                        .iter()
-                        .find(|tab| tab.path.as_ref() == Some(&path))
-                        .and_then(|tab| tab.content.lines().nth(line).map(str::to_string))
-                        .or_else(|| {
-                            fs::read_to_string(&path)
-                                .ok()
-                                .and_then(|content| content.lines().nth(line).map(str::to_string))
-                        })
-                        .unwrap_or_default();
-                    results.push((path, line + 1, line_text));
-                }
-                results.sort();
-                results.dedup();
-                if self.peek_references_pending {
-                    self.peek_references_pending = false;
-                    let word = self.reference_query.clone();
-                    if results.is_empty() {
-                        self.peek_references = Some((word, Vec::new()));
-                    } else {
-                        self.peek_references = Some((word, results));
-                    }
-                } else {
-                    self.peek_references = Some((self.reference_query.clone(), results));
-                }
-                self.lsp_references_request = None;
-            }
-            if let Some((request_id, _)) = self.lsp_definition_request {
-                if id == Some(request_id) {
-                    self.lsp_definition_request = None;
-                    if stale {
-                        continue;
-                    }
-                    let result = message.get("result").cloned().unwrap_or(Value::Null);
-                    let first = if result.is_array() {
-                        result
-                            .as_array()
-                            .and_then(|items| items.first())
-                            .cloned()
-                            .unwrap_or(Value::Null)
-                    } else {
-                        result
-                    };
-                    let uri = first
-                        .get("targetUri")
-                        .or_else(|| first.get("uri"))
-                        .and_then(Value::as_str);
-                    let range = first
-                        .get("targetSelectionRange")
-                        .or_else(|| first.get("targetRange"))
-                        .or_else(|| first.get("range"))
-                        .cloned()
-                        .unwrap_or(Value::Null);
-                    if let Some(path) = uri.and_then(path_from_file_uri) {
-                        if path.is_file() {
-                            let start = range.get("start").cloned().unwrap_or_default();
-                            let line =
-                                start.get("line").and_then(Value::as_u64).unwrap_or(0) as usize;
-                            let col = start.get("character").and_then(Value::as_u64).unwrap_or(0)
-                                as usize;
-                            self.open_at(path, Some(picker::Address::from_lsp(line, col)), false);
-                        } else {
-                            self.fallback_go_to_definition();
-                        }
-                    } else {
-                        self.fallback_go_to_definition();
-                    }
-                }
-            }
+            self.receive_lsp_locations(id, &message, stale);
         }
     }
 }

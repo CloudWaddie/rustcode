@@ -16,7 +16,8 @@ pub struct LspClient {
     child: Child,
     wire: wire::Wire,
     next_id: u64,
-    pub token_types: Vec<String>,
+    token_types: Vec<String>,
+    readonly_mask: u64,
     documents: HashMap<PathBuf, document::Document>,
     incremental: bool,
     save_text: Option<bool>,
@@ -177,6 +178,16 @@ impl LspClient {
         .ok()
     }
 
+    pub fn semantic_kind(&self, index: usize, flags: u64) -> Option<String> {
+        let kind = self.token_types.get(index)?;
+        let name = match kind.as_str() {
+            "variable" | "property" if flags & self.readonly_mask != 0 => "readonly",
+            "member" => "method",
+            "class" | "typeParameter" | "interface" => "type",
+            name => name,
+        };
+        Some(name.to_owned())
+    }
     pub fn semantic_tokens(&mut self, path: &Path) -> Option<u64> {
         if !self.has_provider("semanticTokensProvider") {
             return None;

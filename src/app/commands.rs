@@ -238,7 +238,23 @@ pub(super) const COMMANDS: &[(&str, &str, &str)] = &[
     ("Merge Editor: Open 3-Way Merge Editor", "merge-editor", ""),
     ("Move Line Down", "move-line-down", "Alt+↓"),
     ("Move Line Up", "move-line-up", "Alt+↑"),
-    ("Peek Definition", "peek-definition", "Alt+F12"),
+    (
+        "Peek Definition",
+        "peek-definition",
+        if cfg!(target_os = "linux") {
+            "Ctrl+Shift+F10"
+        } else {
+            "Alt+F12"
+        },
+    ),
+    ("Peek Type Definition", "peek-type", ""),
+    ("Peek Implementations", "peek-implementation", ""),
+    ("Go to References", "find-references", "Shift+F12"),
+    (
+        "References: Find All Implementations",
+        "all-implementations",
+        "",
+    ),
     ("Preferences: Color Theme", "select-theme", "Ctrl+K Ctrl+T"),
     (
         "Preferences: Open Default Keyboard Shortcuts (JSON)",
@@ -269,7 +285,7 @@ pub(super) const COMMANDS: &[(&str, &str, &str)] = &[
     ("Profiles: Switch Profile...", "profiles", ""),
     (
         "References: Find All References",
-        "find-references",
+        "all-references",
         "Shift+Alt+F12",
     ),
     ("References: Show Call Hierarchy", "call-hierarchy", ""),
@@ -833,6 +849,10 @@ impl VSCodeClone {
             "go-type-definition" => self.go_to_type_definition(),
             "peek-definition" => self.peek_definition_at_cursor(),
             "find-references" => self.find_references(),
+            "peek-type" => self.peek_type_definition(),
+            "peek-implementation" => self.peek_implementation(),
+            "all-references" => self.find_all_references(),
+            "all-implementations" => self.find_all_implementations(),
             "rename-symbol" => self.open_symbol_rename(),
             "git-open-staged" => {
                 if let Some(repo) = self.scm.active().cloned() {

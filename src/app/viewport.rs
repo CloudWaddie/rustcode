@@ -246,6 +246,31 @@ impl Rows {
             first: first.into(),
         }
     }
+    /// Reserve a display-only zone after a logical line without adding
+    /// characters to the editor. This also handles wrapped continuation rows.
+    pub fn reserve_after(&mut self, line: usize, count: usize) -> Option<usize> {
+        let at = self.first(line)? + self.count(line);
+        if count == 0 {
+            return Some(at);
+        }
+        let last = self.rows.get(at.checked_sub(1)?)?.index;
+        let h = count as f32 * editor_line_height();
+        let galley = Arc::make_mut(&mut self.galley);
+        for row in galley.rows.iter_mut().skip(last + 1) {
+            row.pos.y += h;
+        }
+        galley.rect.max.y += h;
+        galley.mesh_bounds = galley.rect.expand(editor_line_height());
+        for start in &mut Arc::make_mut(&mut self.first)[line + 1..] {
+            *start += count;
+        }
+        let mut lines = self.lines.to_vec();
+        lines.splice(at..at, std::iter::repeat_n(self.first.len(), count));
+        self.lines = lines.into();
+        self.rows
+            .splice(at..at, std::iter::repeat_n(Row::default(), count));
+        Some(at)
+    }
     pub fn first(&self, line: usize) -> Option<usize> {
         let row = *self.first.get(line)?;
         (self.lines.get(row) == Some(&line)).then_some(row)
@@ -671,6 +696,29 @@ mod tests {
         }
     }
 
+    #[test]
+    fn inline_zone_shifts_rows_without_mutating_source_or_wrapping() {
+        let mut rows = layout(
+            "fn demo() { long long long long long }\nfoo\nbar\nbaz",
+            12.,
+            &[2],
+        );
+        let text = rows.galley.job.text.clone();
+        let before = rows.first(1).unwrap();
+        assert!(before > 1);
+        let x = rows.x(before, 2);
+        let original_y = rows.galley.rows[rows.rows[before].index].pos.y;
+        assert_eq!(rows.reserve_after(0, 7), Some(before));
+        assert_eq!(rows.first(1), Some(before + 7));
+        assert_eq!(rows.first(2), None);
+        assert_eq!(rows.first(3), Some(before + 8));
+        assert_eq!(rows.x(before + 7, 2), x);
+        assert_eq!(
+            rows.galley.rows[rows.rows[before + 7].index].pos.y,
+            original_y + 7. * editor_line_height()
+        );
+        assert_eq!(rows.galley.job.text, text);
+    }
     #[test]
     fn collapsed_ranges_keep_indices_but_never_hide_the_caret() {
         let rows = layout("fn foo() {\n  a()\n  b()\n}\n", f32::INFINITY, &[1, 2]);

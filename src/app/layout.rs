@@ -294,7 +294,7 @@ impl VSCodeClone {
     fn horizontal_activity_bar(&mut self, ui: &mut Ui, rect: Rect) {
         let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
         p.rect_filled(rect, 6, BG());
-        let items = [
+        let mut items = vec![
             (icons::FILES, Activity::Explorer, "Explorer"),
             (icons::SEARCH, Activity::Search, "Search"),
             (
@@ -304,16 +304,17 @@ impl VSCodeClone {
             ),
             (icons::RUN, Activity::Run, "Run and Debug"),
             (icons::EXTENSIONS, Activity::Extensions, "Extensions"),
-            (icons::BEAKER, Activity::Testing, "Testing"),
         ];
-        let count = if self.activity == Activity::Testing
-            || self.custom_setting("testing.alwaysShow", false)
+        if self.peek.has_sidebar() {
+            items.push((icons::REFERENCES, Activity::References, "References"));
+        }
+        if self.activity == Activity::Testing
+            || self.custom_setting("testing.alwaysShowTestExplorer", false)
             || !self.test_items.is_empty()
         {
-            6
-        } else {
-            5
-        };
+            items.push((icons::BEAKER, Activity::Testing, "Testing"));
+        }
+        let count = items.len();
         let pitch = ((rect.width() - 8.) / (count + 1) as f32).clamp(12., 36.);
         for (i, (glyph, activity, tooltip)) in items.iter().enumerate().take(count) {
             let center = Pos2::new(rect.left() + 4. + pitch * (i as f32 + 0.5), rect.center().y);

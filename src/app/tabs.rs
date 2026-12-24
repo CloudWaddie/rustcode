@@ -162,15 +162,23 @@ impl VSCodeClone {
     }
 
     fn tab_badge(&self, index: usize) -> (String, Option<Color32>) {
-        let tab=&self.tabs[index];
-        if tab.read_only && tab.diff_original.is_some(){
-            return (icons::LOCK.to_string(),if tab.title.ends_with("(Deleted)"){Some(ERROR())}else{None});
+        let tab = &self.tabs[index];
+        if tab.read_only && tab.diff_original.is_some() {
+            return (
+                icons::LOCK.to_string(),
+                if tab.title.ends_with("(Deleted)") {
+                    Some(ERROR())
+                } else {
+                    None
+                },
+            );
         }
         let tab_path = &tab.path;
-        let (tab_git_letter, tab_git_color)=tab_path.as_ref()
-            .filter(|_|self.custom_setting("git.decorations.enabled",true))
-            .and_then(|path|self.scm.decoration(path))
-            .map_or((None,None),|(c,color)|(Some(c),Some(color)));
+        let (tab_git_letter, tab_git_color) = tab_path
+            .as_ref()
+            .filter(|_| self.custom_setting("git.decorations.enabled", true))
+            .and_then(|path| self.scm.decoration(path))
+            .map_or((None, None), |(c, color)| (Some(c), Some(color)));
         let (tab_problem_count, tab_problem_color) = tab_path
             .as_ref()
             .map(|path| {
@@ -376,16 +384,22 @@ impl VSCodeClone {
                     );
                 }
             } else {
-                let (icon, color, face) = if tab.multi_diff.is_some(){
-                    ('\u{ec23}',FG(),font(16.))
-                }else if tab.trust_ui {
+                let (icon, color, face) = if tab.multi_diff.is_some() {
+                    ('\u{ec23}', FG(), font(16.))
+                } else if tab.trust_ui {
                     (icons::SHIELD, FG_DIM(), font(16.))
                 } else if tab.settings_ui {
                     (icons::SETTINGS_GEAR, FG_DIM(), font(16.))
                 } else if tab.keybindings_ui {
                     (icons::KEYBOARD, FG_DIM(), font(16.))
                 } else {
-                    let (icon, color) = self.workbench_file_icon(tab.path.as_deref().and_then(Path::file_name).and_then(|name|name.to_str()).unwrap_or(&tab.title));
+                    let (icon, color) = self.workbench_file_icon(
+                        tab.path
+                            .as_deref()
+                            .and_then(Path::file_name)
+                            .and_then(|name| name.to_str())
+                            .unwrap_or(&tab.title),
+                    );
                     (icon, color, seti_font(18.))
                 };
                 painter.text(
@@ -554,7 +568,7 @@ impl VSCodeClone {
                     "split" => self.split_active_editor(),
                     "preview" => self.toggle_markdown_preview(false),
                     "side" => self.toggle_markdown_preview(true),
-                    name if name.starts_with("multi-")=>self.multi_diff_action(name),
+                    name if name.starts_with("multi-") => self.multi_diff_action(name),
                     _ => self.diff_action(action),
                 }
             }
@@ -700,12 +714,12 @@ impl VSCodeClone {
                 .as_ref()
                 .and_then(|path| self.lsp_symbols.get(path))
             {
-                for (line, name, _, depth) in symbols {
+                for (line, name, kind, depth) in symbols {
                     if *line > tab.cursor_line {
                         break;
                     }
                     chain.truncate(*depth);
-                    chain.push(name.clone());
+                    chain.push((name.clone(), *kind));
                 }
             }
             if chain.is_empty() {
@@ -717,13 +731,20 @@ impl VSCodeClone {
                         .filter(|s| s.trim_start().starts_with('#'))
                         .last()
                     {
-                        chain.push(heading.trim().to_owned());
+                        chain.push((heading.trim().to_owned(), 15));
                     }
+                } else if let Some(symbol) = tab
+                    .content
+                    .lines()
+                    .nth(tab.cursor_line)
+                    .and_then(|line| picker::declaration(line, false))
+                {
+                    chain.push(symbol);
                 } else if let Some(sym) = fallback_symbol_at(&tab.content, tab.cursor_line) {
-                    chain.push(sym);
+                    chain.push((sym, 12));
                 }
             }
-            for (index, name) in chain.iter().enumerate() {
+            for (index, (name, kind)) in chain.iter().enumerate() {
                 if x + 28. > port.right() {
                     break;
                 }
@@ -743,17 +764,19 @@ impl VSCodeClone {
                     font(12.),
                     FG_DIM(),
                 );
-                let icon = if md {
-                    icons::SYMBOL_STRING
-                } else {
-                    icons::SYMBOL_METHOD
-                };
+                let icon = picker::symbol_icon(*kind);
                 painter.text(
                     hit.left_center() + Vec2::new(23., 0.),
                     Align2::CENTER_CENTER,
                     icon.to_string(),
                     font(14.),
-                    if md { FG() } else { SYN_FUNCTION() },
+                    if md {
+                        FG()
+                    } else if matches!(*kind, 13 | 14) {
+                        SYN_PROPERTY()
+                    } else {
+                        SYN_FUNCTION()
+                    },
                 );
                 label(
                     &painter,

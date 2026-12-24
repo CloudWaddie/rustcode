@@ -411,9 +411,23 @@ impl VSCodeClone {
         }
         items.extend([
             ("Go to References", "references", "Shift+F12", true),
-            ("Peek Definition", "peek", "Alt+F12", true),
+            (
+                "Peek Definition",
+                "peek",
+                if cfg!(target_os = "linux") {
+                    "Ctrl+Shift+F10"
+                } else {
+                    "Alt+F12"
+                },
+                true,
+            ),
             LINE,
-            ("Find All References", "references", "Shift+Alt+F12", true),
+            (
+                "Find All References",
+                "all-references",
+                "Shift+Alt+F12",
+                true,
+            ),
         ]);
         if symbols {
             items.push(("Show Call Hierarchy", "call", "Shift+Alt+H", true));
@@ -459,6 +473,7 @@ impl VSCodeClone {
             "type" => self.go_to_type_definition(),
             "impl" => self.go_to_implementation(),
             "references" => self.find_references(),
+            "all-references" => self.find_all_references(),
             "call" => self.open_hierarchy("call"),
             "peek" => self.peek_definition_at_cursor(),
             "rename" => self.open_symbol_rename(),

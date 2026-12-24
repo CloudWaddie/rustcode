@@ -40,6 +40,7 @@ mod panel;
 mod terminal;
 mod layout;
 mod language;
+mod peek;
 
 use crate::icons;
 use crate::debug::{self, GdbMiClient};
@@ -818,6 +819,7 @@ enum Activity {
     Run,
     Extensions,
     Testing,
+    References,
 }
 
 #[derive(Clone)]
@@ -1665,7 +1667,7 @@ pub struct VSCodeClone {
     creating_folder: bool,
     explorer_menu: Option<(PathBuf, Pos2)>,
     editor_menu: Option<Pos2>,
-    peek_definition: Option<(PathBuf, usize, Vec<String>)>,
+    peek:peek::State,
     color_picker: Option<(usize, usize, Color32, Pos2)>,
     tab_menu: Option<editor_menus::TabMenu>,
     group_locked: [bool; 2],
@@ -1736,14 +1738,9 @@ pub struct VSCodeClone {
     lsp_hover_text: Option<(PathBuf, usize, usize, String)>,
     pending_lsp_hover: Option<(PathBuf, usize, usize)>,
     keyboard_hover_until: Option<std::time::Instant>,
-    lsp_definition_request: Option<(u64, std::time::Instant)>,
     lsp_signature_request: Option<(u64, PathBuf, usize, usize)>,
     lsp_signature_last: Option<(PathBuf, usize, usize)>,
     lsp_signature_text: Option<(PathBuf, usize, usize, String, String)>,
-    lsp_references_request: Option<u64>,
-    peek_references: Option<(String, Vec<(PathBuf, usize, String)>)>,
-    peek_references_pending: bool,
-    reference_query: String,
     panel: panel::State,
     marker_nav_open: bool,
     marker_nav_index: usize,
@@ -2154,7 +2151,7 @@ impl VSCodeClone {
             explorer_menu: None,
             editor_menu: None,
             breadcrumb_file_menu: None,
-            peek_definition: None,
+            peek:peek::State::default(),
             color_picker: None,
             tab_menu: None,
             group_locked: [false;2],
@@ -2224,14 +2221,9 @@ impl VSCodeClone {
             lsp_hover_text: None,
             pending_lsp_hover: None,
             keyboard_hover_until: None,
-            lsp_definition_request: None,
             lsp_signature_request: None,
             lsp_signature_last: None,
             lsp_signature_text: None,
-            lsp_references_request: None,
-            peek_references: None,
-            peek_references_pending: false,
-            reference_query: String::new(),
             panel: panel::State::default(),
             marker_nav_open: false,
             marker_nav_index: 0,
@@ -2520,6 +2512,7 @@ impl VSCodeClone {
             Activity::Run => "run",
             Activity::Extensions => "extensions",
             Activity::Testing => "testing",
+            Activity::References => "explorer",
         };
         let serialize_breakpoints = |breakpoints: &HashMap<PathBuf, HashSet<usize>>| breakpoints.iter().map(|(path, lines)| {
             let mut lines: Vec<_> = lines.iter().copied().collect();
@@ -3467,6 +3460,7 @@ impl VSCodeClone {
         let mut fold_region = false;
         let mut unfold_region = false;
         let mut find_references = false;
+        let mut all_references=false;
         let mut rename_symbol = false;
         let mut code_action = false;
         let mut breakpoint_toggle = false;
@@ -3603,7 +3597,8 @@ impl VSCodeClone {
                     }
                     if modifiers.ctrl && !modifiers.shift && *key == Key::H {self.begin_find(true);}
                     if *key == Key::F3 { find_direction = if modifiers.shift { -1 } else { 1 }; }
-                    if modifiers.shift && *key == Key::F12 { find_references = true; }
+                    if modifiers.shift && modifiers.alt && *key==Key::F12 {all_references=true;}
+                    else if modifiers.shift && *key == Key::F12 { find_references = true; }
                     else if modifiers.ctrl && *key == Key::F12 { go_implementation = true; }
                     else if *key == Key::F12 { go_definition = true; }
                     if *key == Key::F2 { rename_symbol = true; }
@@ -3691,7 +3686,8 @@ impl VSCodeClone {
                 "editor.action.revealDefinition" => go_definition = true,
                 "editor.action.goToImplementation" => go_implementation = true,
                 "editor.action.peekDefinition" => peek_definition = true,
-                "editor.action.referenceSearch.trigger" => find_references = true,
+                "editor.action.referenceSearch.trigger" | "editor.action.goToReferences" => find_references = true,
+                "references-view.findReferences" => all_references = true,
                 "editor.action.rename" => rename_symbol = true,
                 "editor.action.quickFix" => code_action = true,
                 "editor.action.formatDocument" => format_document = true,
@@ -3830,6 +3826,7 @@ impl VSCodeClone {
         if fold_region || unfold_region {self.fold_at_cursor(fold_region);}
         if format_document { self.format_active_document(); }
         if find_references { self.find_references(); }
+        if all_references { self.find_all_references(); }
         if rename_symbol { self.open_symbol_rename(); }
         if code_action { self.request_code_actions(); }
         if start_debug {
@@ -4034,8 +4031,7 @@ impl VSCodeClone {
         self.draw_panel_menu(ui, rect);
         self.draw_symbol_rename(ui, rect);
         self.draw_code_actions(ui, rect);
-        self.draw_peek_definition(ui, rect);
-        self.draw_peek_references(ui, rect);
+        self.draw_peek(ui);
         self.draw_marker_navigation_widget(ui, rect);
         self.draw_hierarchy_panel(ui, rect);
         self.draw_floating_debug_toolbar(ui, rect);
@@ -4218,9 +4214,11 @@ impl VSCodeClone {
             (icons::SOURCE_CONTROL, Activity::SourceControl, "Source Control (Ctrl+Shift+G)"),
             (icons::RUN, Activity::Run, "Run and Debug (Ctrl+Shift+D)"),
             (icons::EXTENSIONS, Activity::Extensions, "Extensions (Ctrl+Shift+X)"),
+            (icons::REFERENCES, Activity::References, "References"),
             (icons::BEAKER, Activity::Testing, "Testing"),
         ];
-        for (i, (icon, activity, tooltip)) in items.iter().enumerate() {
+        let references=self.peek.has_sidebar();
+        for (i, (icon, activity, tooltip)) in items.iter().filter(|item|item.1!=Activity::References || references).enumerate() {
             if *activity == Activity::Testing && self.test_items.is_empty() && self.activity!=Activity::Testing && !self.custom_setting("testing.alwaysShowTestExplorer",false) { continue; }
             let r = Rect::from_min_size(Pos2::new(rect.left() + 8.0, rect.top() + 4.0 + i as f32 * 44.0), Vec2::splat(36.0));
             if r.bottom() > rect.bottom()-84. {break;}
@@ -4278,6 +4276,7 @@ impl VSCodeClone {
             Activity::Run => self.draw_run_sidebar(ui, rect),
             Activity::Extensions => self.draw_extensions_sidebar(ui, rect),
             Activity::Testing => self.draw_testing_sidebar(ui, rect),
+            Activity::References => self.draw_references_sidebar(ui,rect),
         }
     }
 
@@ -6320,11 +6319,14 @@ impl VSCodeClone {
             self.lsp_versions.get(*path).is_some_and(|(_,hash)|self.lsp_semantic_requested.get(*path)==Some(hash)))
             .and_then(|path|self.lsp_semantic_tokens.get(path)).map_or(&[][..],Vec::as_slice);
         let galley=options.layout(ui,&code,tokens);
-        let rows=if let Some(frame)=comparison {
+        let mut rows=if let Some(frame)=comparison {
             frame.modified_rows(galley)
         }else{
             viewport::Rows::new(galley,&options.hidden)
         };
+        let peek_row=if focused_group && comparison.is_none(){
+            self.peek.reserve(tab.view_id,rect,&mut rows)
+        }else{None};
         let hidden_editor_lines=&options.hidden;
         let visible_editor_lines=&rows.lines;
         let tab=&mut self.tabs[self.active_tab];
@@ -6351,6 +6353,12 @@ impl VSCodeClone {
             rows.cursor(line,col)
         }).unwrap_or((cursor_visual_line,cursor_x));
         tab.viewport.scroll(content_size,text_rect,(cursor_line,cursor_col),scroll_line,scroll_x,options.cell);
+        if let Some(row)=peek_row {
+            let left=chrome.gutter.left_top().x;
+            let port=Rect::from_min_max(Pos2::new(left,rect.top()),text_rect.right_bottom());
+            self.peek.position(port,row,&mut tab.viewport.offset.y);
+        }
+        let over_peek=focused_group && ui.input(|i|i.pointer.hover_pos().is_some_and(|pos|self.peek.contains(pos)));
         let text_left=text_rect.left()-tab.viewport.offset.x;
         self.editor_scroll=tab.viewport.offset.y;
         let word_selection=tab.multi.seed.is_some();
@@ -6448,6 +6456,12 @@ impl VSCodeClone {
                     }
                 }
             }
+        }
+        if let Some(path)=inlay_path.as_ref() && self.str_setting("breadcrumbs.symbolPath","on")!="off"
+            && let Some((_,hash))=self.lsp_versions.get(path) && self.lsp_symbols_request.is_none()
+            && self.lsp_symbols_requested.get(path)!=Some(hash)
+            && let Some(id)=self.lsp.as_mut().and_then(|client|client.document_symbols(path)){
+            self.lsp_symbols_request=Some((id,path.clone(),*hash));
         }
         let visible_inlay_hints = inlay_path.as_ref().and_then(|path| self.lsp_inlay_hints.get(path)).cloned().unwrap_or_default();
         if let Some(path) = inlay_path.clone() {
@@ -6835,10 +6849,10 @@ impl VSCodeClone {
                     }
                 }
                 let occurrences=self.custom_setting("editor.occurrencesHighlight",true) && self.string_settings.get("editor.occurrencesHighlight").is_none_or(|mode|mode!="off");
-                if occurrences && focused_group && self.editor_focused && selection_highlight.is_none() {
+                if occurrences && focused_group && (self.editor_focused || self.peek.opened(view_id)) && selection_highlight.is_none() {
                     if let Some(ranges)=active_file.as_ref().and_then(|path| self.lsp_document_highlights.get(path)).filter(|r|!r.is_empty()) {
                         for &(_,col,len) in ranges.iter().filter(|(row,_,_)|*row==line) {
-                            highlight(scalar_at_utf16_col(text,col),scalar_at_utf16_col(text,col+len),0x50);
+                            highlight(scalar_at_utf16_col(text,col),scalar_at_utf16_col(text,col.saturating_add(len)),0x50);
                         }
                     } else if !cursor_word.is_empty() {
                         for (byte_index, _) in text.match_indices(&cursor_word) {
@@ -6883,7 +6897,7 @@ impl VSCodeClone {
         {
             let char_w = ui.fonts_mut(|f| f.glyph_width(&editor_mono(), 'm'));
             let cursor_line = self.tabs.get(self.active_tab).map(|tab| tab.cursor_line).unwrap_or(0);
-            self.editor_cursor_pos = Some(Pos2::new(text_left + cursor_x, rect.top() + cursor_visual_line as f32 * editor_line_height() - self.editor_scroll));
+            if focused_group {self.editor_cursor_pos = Some(Pos2::new(text_left + cursor_x, rect.top() + cursor_visual_line as f32 * editor_line_height() - self.editor_scroll));}
             let diagnostic_lines: HashSet<usize> = self.active_diagnostics().iter().map(|diagnostic| diagnostic.0).collect();
             if diagnostic_lines.contains(&cursor_line) {
                 let y = rect.top() + cursor_visual_line as f32 * editor_line_height() - self.editor_scroll + editor_line_height() * 0.5;
@@ -6953,7 +6967,7 @@ impl VSCodeClone {
                 };
                 let mut scroll_area = egui::ScrollArea::new([content_size.x>text_rect.width(),true])
                     .animated(false)
-                    .wheel_scroll_multiplier(Vec2::splat(wheel_multiplier))
+                    .wheel_scroll_multiplier(Vec2::splat(if over_peek{0.}else{wheel_multiplier}))
                     .scroll_offset(tab.viewport.offset)
                     .id_salt(("editor-text-scroll", tab.view_id))
                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
@@ -6962,7 +6976,7 @@ impl VSCodeClone {
                 let content_before_edit = tab.content.clone();
                 let restore_cursor_position = if tab.restore_position || (focused_group && self.editor_cursor_restore) { Some((tab.cursor_line, tab.cursor_col)) } else { None };
                 let origin=Pos2::new(text_left,rect.top()-self.editor_scroll);
-                if focused_group && !self.command_palette && !self.trust_dialog_open && !self.search.modal() && self.confirm_close.is_none() && self.editor_context_menu.is_none() {
+                if focused_group && !over_peek && !self.command_palette && !self.trust_dialog_open && !self.search.modal() && self.confirm_close.is_none() && self.editor_context_menu.is_none() {
                     tab.cursor_pointer(ui,text_rect,origin,&rows,(self.editor_selection_start,self.editor_selection_end),multi_pressed,column_mode);
                 }
                 tab.paint_selections(ui,text_rect,origin,&rows,focused_group && self.editor_focused);
@@ -6974,7 +6988,7 @@ impl VSCodeClone {
                         egui::TextEdit::multiline(buffer)
                             .event_filter(egui::EventFilter{horizontal_arrows:true,vertical_arrows:true,tab:true,escape:true,..Default::default()})
                             .id(ui.scope_id().with(("editor-input",tab.view_id)))
-                            .interactive(!self.command_palette && !self.trust_dialog_open && !self.search.modal() && self.confirm_close.is_none() && self.layout_picker.is_none() && self.editor_context_menu.is_none() && self.tab_menu.is_none() && self.breadcrumb_file_menu.is_none() && !self.inline_chat_open && !(self.terminal_focused && self.panel_visible && self.bottom_tab == 3))
+                            .interactive(!over_peek && !self.command_palette && !self.trust_dialog_open && !self.search.modal() && self.confirm_close.is_none() && self.layout_picker.is_none() && self.editor_context_menu.is_none() && self.tab_menu.is_none() && self.breadcrumb_file_menu.is_none() && !self.inline_chat_open && !(self.terminal_focused && self.panel_visible && self.bottom_tab == 3))
                             .frame(Frame::NONE)
                             .margin(Margin::ZERO)
                             .font(editor_mono())
@@ -6994,6 +7008,7 @@ impl VSCodeClone {
                 let output = scroll_output.inner;
                 editor_changed=output.response.changed();
                 if editor_changed && focused_group {
+                    self.peek.dismiss();
                     self.lsp_hover_last=None;
                     self.lsp_signature_last=None;
                     self.lsp_hover_text=None;
@@ -8253,58 +8268,6 @@ impl VSCodeClone {
         }
     }
 
-    fn go_to_definition(&mut self) {
-        let definition_position = self.tabs.get(self.active_tab).and_then(|tab| {
-            tab.path.clone().and_then(|path| {
-                let language = path_lsp_language(&path).unwrap_or("plaintext");
-                let has_provider = path_lsp_language(&path).is_some() || self.extension_definition_providers.iter().any(|(_, _, languages)| languages.iter().any(|item| item == "*" || item == language));
-                has_provider.then_some((path, tab.cursor_line, tab.cursor_col))
-            })
-        });
-        if let Some((path, line, col)) = definition_position {
-            if self.request_extension_definition(&path, line, col) { return; }
-            if let Some(lsp) = &mut self.lsp {
-                if let Some(id) = lsp.definition(&path, line, col) {
-                    self.lsp_definition_request = Some((id, std::time::Instant::now()));
-                    return;
-                }
-            }
-        }
-        self.fallback_go_to_definition();
-    }
-
-    fn go_to_implementation(&mut self) {
-        let position = self.tabs.get(self.active_tab).and_then(|tab| {
-            if tab.path.as_ref().and_then(|path| path_lsp_language(path)).is_some() {
-                tab.path.clone().map(|path| (path, tab.cursor_line, tab.cursor_col))
-            } else { None }
-        });
-        if let Some((path, line, col)) = position {
-            if let Some(lsp) = &mut self.lsp {
-                if let Some(id) = lsp.implementation(&path, line, col) {
-                    self.lsp_definition_request = Some((id, std::time::Instant::now()));
-                    return;
-                }
-            }
-        }
-    }
-
-    fn go_to_type_definition(&mut self) {
-        let position = self.tabs.get(self.active_tab).and_then(|tab| {
-            if tab.path.as_ref().and_then(|path| path_lsp_language(path)).is_some() {
-                tab.path.clone().map(|path| (path, tab.cursor_line, tab.cursor_col))
-            } else { None }
-        });
-        if let Some((path, line, col)) = position {
-            if let Some(lsp) = &mut self.lsp {
-                if let Some(id) = lsp.type_definition(&path, line, col) {
-                    self.lsp_definition_request = Some((id, std::time::Instant::now()));
-                    return;
-                }
-            }
-        }
-    }
-
     fn go_to_bracket(&mut self) {
         let Some(tab) = self.tabs.get(self.active_tab) else { return; };
         let syntax = tab.syntax.get(&tab.content,&Self::syntax_extension_for(tab),self.custom_setting("editor.bracketPairColorization.enabled", true));
@@ -9468,183 +9431,6 @@ impl VSCodeClone {
         }
     }
 
-    fn find_references(&mut self) {
-        let Some((content, path, line, col)) = self.tabs.get(self.active_tab).map(|tab| (tab.content.clone(), tab.path.clone(), tab.cursor_line, tab.cursor_col)) else { return; };
-        let word = word_at(&content, line, col);
-        if word.is_empty() { return; }
-        self.reference_query = word.clone();
-        self.peek_references = None;
-        self.peek_references_pending = true;
-        if let Some(path) = path.clone() {
-            if self.request_extension_references(&path, line, col) { return; }
-        }
-        if path.as_ref().and_then(|path| path_lsp_language(path)).is_some() {
-            if let (Some(lsp_path), Some(lsp)) = (path.clone(), self.lsp.as_mut()) {
-                if let Some(id) = lsp.references(&lsp_path, line, col) {
-                    self.lsp_references_request = Some(id);
-                    return;
-                }
-            }
-        }
-        if self.peek_references_pending {
-            self.peek_references_pending = false;
-            let mut results = Vec::new();
-            for file in self.workspace_files() {
-                if results.len() >= 100 { break; }
-                let text = if path.as_ref() == Some(&file) { content.clone() } else { fs::read_to_string(&file).unwrap_or_default() };
-                for (line_index, line_text) in text.lines().enumerate() {
-                    if line_text.split(|ch: char| !ch.is_alphanumeric() && ch != '_').any(|part| part == word) {
-                        results.push((file.clone(), line_index + 1, line_text.to_string()));
-                    }
-                }
-            }
-            self.peek_references = Some((word, results));
-        }
-    }
-
-    fn peek_definition_at_cursor(&mut self) {
-        let Some((word, current_path)) = self.tabs.get(self.active_tab).and_then(|tab| {
-            let word = word_at(&tab.content, tab.cursor_line, tab.cursor_col);
-            if word.is_empty() { None } else { Some((word, tab.path.clone())) }
-        }) else { return; };
-        let mut candidates = Vec::new();
-        if let Some(path) = current_path { candidates.push(path); }
-        for path in self.workspace_files() {
-            if !candidates.contains(&path) { candidates.push(path); }
-        }
-        let patterns = [format!("fn {word}"), format!("struct {word}"), format!("enum {word}"), format!("trait {word}"), format!("const {word}"), format!("static {word}"), format!("let {word}")];
-        for path in candidates {
-            let Ok(content) = fs::read_to_string(&path) else { continue; };
-            for (line_index, line) in content.lines().enumerate() {
-                if patterns.iter().any(|pattern| line.contains(pattern)) {
-                    let start = line_index.saturating_sub(4);
-                    let preview = content.lines().skip(start).take(11).map(str::to_string).collect();
-                    self.peek_definition = Some((path, line_index, preview));
-                    return;
-                }
-            }
-        }
-    }
-
-    fn draw_peek_definition(&mut self, ui: &mut Ui, root: Rect) {
-        let Some((path, target_line, preview)) = self.peek_definition.clone() else { return; };
-        let width = 650.0_f32.min(root.width() - 180.0);
-        let height = 265.0;
-        let rect = Rect::from_min_size(Pos2::new(root.center().x - width * 0.5, root.top() + 105.0), Vec2::new(width, height));
-        let p = ui.painter().clone();
-        p.rect_filled(rect, CornerRadius::same(5), Color32::from_rgb(0x1e, 0x1f, 0x20));
-        p.rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, ACCENT()), StrokeKind::Inside);
-        let relative = path.strip_prefix(&self.workspace).unwrap_or(&path).to_string_lossy().to_string();
-        let header = Rect::from_min_size(rect.min, Vec2::new(rect.width(), 29.0));
-        let header_response = Self::hover_response(ui, header, "peek-header");
-        p.text(header.left_center() + Vec2::new(14.0, 0.0), Align2::LEFT_CENTER, format!("{}:{}", relative, target_line + 1), font(11.5), LINK());
-        let close = Rect::from_center_size(header.right_center() + Vec2::new(-17.0, 0.0), Vec2::splat(20.0));
-        if Self::draw_icon_button_sized(ui, close, icons::CLOSE, "peek-close", false, 11.0) || ui.input(|i| i.key_pressed(Key::Escape)) {
-            self.peek_definition = None;
-            return;
-        }
-        if header_response.clicked() {
-            self.open_file(path.clone());
-            if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-                tab.cursor_line = target_line;
-                tab.cursor_col = 0;
-            }
-            self.editor_scroll_target = Some((target_line as f32 * editor_line_height() - 95.0).max(0.0));
-            self.peek_definition = None;
-            return;
-        }
-        let first_line = target_line.saturating_sub(4);
-        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-        for (index, line) in preview.iter().enumerate() {
-            let source_line = first_line + index;
-            let y = rect.top() + 44.0 + index as f32 * 19.0;
-            if source_line == target_line {
-                p.rect_filled(Rect::from_min_size(Pos2::new(rect.left() + 4.0, y - 9.0), Vec2::new(rect.width() - 8.0, 19.0)), CornerRadius::ZERO, Color32::from_rgba_unmultiplied(0x39, 0x94, 0xbc, 30));
-            }
-            p.text(Pos2::new(rect.left() + 43.0, y), Align2::RIGHT_CENTER, (source_line + 1).to_string(), mono(10.5), FG_DIM());
-            let clipped: String = line.chars().take(92).collect();
-            let job = highlight_job(&clipped, ext);
-            let galley = ui.fonts_mut(|f| f.layout_job(job));
-            p.galley(Pos2::new(rect.left() + 58.0, y - galley.size().y * 0.5), galley, EDITOR_FG());
-        }
-    }
-
-    fn draw_peek_references(&mut self, ui: &mut Ui, root: Rect) {
-        let Some((word, results)) = self.peek_references.clone() else { return; };
-        let width = 650.0_f32.min(root.width() - 180.0);
-        let row_count = results.len().min(9).max(1) as f32;
-        let height = 44.0 + row_count * 21.0 + 10.0;
-        let anchor_y = self.editor_cursor_pos.map(|pos| pos.y + 22.0).unwrap_or(root.top() + 105.0);
-        let top_y = anchor_y.min(root.bottom() - height - 10.0).max(root.top() + 40.0);
-        let rect = Rect::from_min_size(Pos2::new(root.center().x - width * 0.5, top_y), Vec2::new(width, height));
-        let p = ui.painter().clone();
-        p.rect_filled(rect, CornerRadius::same(5), Color32::from_rgb(0x1e, 0x1f, 0x20));
-        p.rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, ACCENT()), StrokeKind::Inside);
-        let header = Rect::from_min_size(rect.min, Vec2::new(rect.width(), 29.0));
-        let title = if results.is_empty() { format!("No references found for '{word}'") } else { format!("{} references to '{word}'", results.len()) };
-        p.text(header.left_center() + Vec2::new(14.0, 0.0), Align2::LEFT_CENTER, title, font(11.5), if results.is_empty() { FG() } else { LINK() });
-        let close = Rect::from_center_size(header.right_center() + Vec2::new(-17.0, 0.0), Vec2::splat(20.0));
-        if Self::draw_icon_button_sized(ui, close, icons::CLOSE, "peek-refs-close", false, 11.0) || ui.input(|i| i.key_pressed(Key::Escape)) {
-            self.peek_references = None;
-            return;
-        }
-        if ui.input(|i| i.pointer.any_click()) {
-            if let Some(pointer) = ui.input(|i| i.pointer.interact_pos()) {
-                if !rect.contains(pointer) { self.peek_references = None; return; }
-            }
-        }
-        let mut jump: Option<(PathBuf, usize)> = None;
-        for (index, (path, line_no, line)) in results.iter().take(9).enumerate() {
-            let y = rect.top() + 40.0 + index as f32 * 21.0;
-            let row = Rect::from_min_size(Pos2::new(rect.left() + 4.0, y - 9.5), Vec2::new(rect.width() - 8.0, 20.0));
-            let response = Self::hover_response(ui, row, &format!("peek-ref-{index}"));
-            Self::paint_hover(ui, &response, row, 3, 0x14);
-            let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
-            let (icon, color) = file_icon(&name);
-            p.text(Pos2::new(rect.left() + 20.0, y), Align2::CENTER_CENTER, icon.to_string(), seti_font(12.0), color);
-            p.text(Pos2::new(rect.left() + 34.0, y), Align2::LEFT_CENTER, format!("{name}:{line_no}"), mono(10.5), LINK());
-            p.text(Pos2::new(rect.left() + 165.0, y), Align2::LEFT_CENTER, line.trim().chars().take(60).collect::<String>(), mono(11.0), EDITOR_FG());
-            if response.clicked() { jump = Some((path.clone(), *line_no)); }
-        }
-        if let Some((path, line_no)) = jump {
-            self.open_file(path);
-            if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-                tab.cursor_line = line_no.saturating_sub(1);
-                tab.cursor_col = 0;
-            }
-            self.editor_scroll_target = Some((line_no.saturating_sub(1) as f32 * editor_line_height() - 95.0).max(0.0));
-            self.peek_references = None;
-        }
-    }
-
-    fn fallback_go_to_definition(&mut self) {
-        let Some((word, current_path)) = self.tabs.get(self.active_tab).and_then(|tab| {
-            let word = word_at(&tab.content, tab.cursor_line, tab.cursor_col);
-            if word.is_empty() { None } else { Some((word, tab.path.clone())) }
-        }) else { return; };
-        let mut candidates = Vec::new();
-        if let Some(path) = current_path { candidates.push(path); }
-        for path in self.workspace_files() {
-            if !candidates.contains(&path) { candidates.push(path); }
-        }
-        let patterns = [format!("fn {word}"), format!("struct {word}"), format!("enum {word}"), format!("trait {word}"), format!("const {word}"), format!("static {word}"), format!("let {word}")];
-        for path in candidates {
-            let Ok(content) = fs::read_to_string(&path) else { continue; };
-            for (line_index, line) in content.lines().enumerate() {
-                if patterns.iter().any(|pattern| line.contains(pattern)) {
-                    let col = line.find(&word).unwrap_or(0);
-                    self.open_file(path);
-                    if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-                        tab.cursor_line = line_index;
-                        tab.cursor_col = col;
-                    }
-                    self.editor_scroll_target = Some((line_index as f32 * editor_line_height() - 95.0).max(0.0));
-                    return;
-                }
-            }
-        }
-    }
-
     fn workspace_files(&self) -> Vec<PathBuf> {
         let mut out=Vec::new();
         Self::collect_tree_files(&self.tree,&mut out);
@@ -10038,6 +9824,7 @@ impl eframe::App for VSCodeClone {
             } else if self.open_menu.is_some() {
                 self.menu_keys(ctx);
             } else if !self.command_palette && !self.trust_dialog_open && self.confirm_close.is_none() && self.tab_menu.is_none()
+                && !self.navigation_keys(ctx)
                 && self.editor_context_menu.is_none() && self.breadcrumb_file_menu.is_none()
                 && !self.scm_keys(ctx) && !self.panel_keys(ctx) && !self.search_keys(ctx) && !self.chat_keys(ctx) && !self.find_keys(ctx)
                 && !self.menu_keys(ctx) && !self.explorer_keys(ctx) {self.handle_keys(ctx);}
@@ -10047,6 +9834,7 @@ impl eframe::App for VSCodeClone {
         }
         self.poll_terminal(ctx);
         self.poll_lsp(ctx);
+        self.poll_navigation(ctx);
         self.poll_debug();
         self.poll_dap();
         for event in self.extension_host.poll() {
@@ -10250,18 +10038,7 @@ impl eframe::App for VSCodeClone {
                 "referencesResult" => {
                     if Some(event.value.get("requestId").and_then(serde_json::Value::as_u64).unwrap_or(0)) == self.extension_reference_request {
                         self.extension_reference_request = None;
-                        let mut results = Vec::new();
-                        for location in event.value.get("locations").and_then(serde_json::Value::as_array).into_iter().flatten() {
-                            let file = location.get("file").and_then(serde_json::Value::as_str).unwrap_or_default();
-                            let path = PathBuf::from(file);
-                            let range = location.get("range").cloned().unwrap_or_default();
-                            let start = range.get("start").cloned().unwrap_or_default();
-                            let line = start.get("line").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
-                            let preview = fs::read_to_string(&path).ok().and_then(|text| text.lines().nth(line).map(str::to_string)).unwrap_or_default();
-                            results.push((path, line + 1, preview));
-                        }
-                        self.peek_references_pending=false;
-                        self.peek_references = Some((self.reference_query.clone(), results));
+                        self.receive_locations(&event.value["locations"]);
                     }
                 }
                 "registerDefinitionProvider" => {
@@ -10276,17 +10053,7 @@ impl eframe::App for VSCodeClone {
                 "definitionResult" => {
                     if Some(event.value.get("requestId").and_then(serde_json::Value::as_u64).unwrap_or(0)) == self.extension_definition_request {
                         self.extension_definition_request = None;
-                        if let Some(location) = event.value.get("locations").and_then(serde_json::Value::as_array).and_then(|items| items.first()) {
-                            let file = location.get("file").and_then(serde_json::Value::as_str).unwrap_or_default();
-                            let path = PathBuf::from(file);
-                            if path.is_file() {
-                                let range = location.get("selectionRange").or_else(|| location.get("range")).cloned().unwrap_or_default();
-                                let start = range.get("start").cloned().unwrap_or_default();
-                                let line = start.get("line").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
-                                let col = start.get("character").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
-                                self.open_at(path,Some(picker::Address::from_lsp(line,col)),false);
-                            } else { self.fallback_go_to_definition(); }
-                        } else { self.fallback_go_to_definition(); }
+                        self.receive_locations(&event.value["locations"]);
                     }
                 }
                 "registerDocumentSymbolProvider" => {
@@ -10485,10 +10252,10 @@ fn semantic_token_color(kind: &str) -> Color32 {
         "struct" | "enum" | "type" | "typeAlias" | "builtinType" | "namespace" | "module" => Color32::from_rgb(0x4e, 0xc9, 0xb0),
         "function" | "method" | "macro" | "attribute" => SYN_FUNCTION(),
         "number" => if current_palette()==THEME_2026_DARK {Color32::from_rgb(181,206,168)} else {SYN_NUMBER()},
-        "enumMember" => Color32::from_rgb(0x79, 0xc0, 0xff),
+        "enumMember" | "readonly" => if current_palette()==THEME_2026_DARK{Color32::from_rgb(0x79, 0xc0, 0xff)}else{SYN_NUMBER()},
         "property" => Color32::from_rgb(0xc9, 0xd1, 0xd9),
         "selfKeyword" | "selfType" => SYN_KEYWORD(),
-        "parameter" => Color32::from_rgb(0xff, 0xa7, 0x57),
+        "parameter" => if current_palette()==THEME_2026_DARK{Color32::from_rgb(0xff, 0xa6, 0x57)}else{SYN_PROPERTY()},
         "variable" => SYN_VARIABLE(),
         "punctuation" | "operator" => Color32::from_rgb(0xd4, 0xd4, 0xd4),
         _ => EDITOR_FG(),

@@ -1,3 +1,4 @@
+pub const REFERENCES: char = '\u{eb36}';
 pub const FILES: char = '\u{eaf0}';
 pub const SEARCH: char = '\u{ea6d}';
 pub const SOURCE_CONTROL: char = '\u{ea68}';

@@ -249,7 +249,7 @@ fn command_score(needle: &str, title: &str) -> Option<usize> {
     fuzzy_score(needle, &title).map(|s| s + 120)
 }
 
-fn declaration(text: &str, markdown: bool) -> Option<(String, u64)> {
+pub(super) fn declaration(text: &str, markdown: bool) -> Option<(String, u64)> {
     let mut text = text.trim_start();
     if markdown {
         let level = text.chars().take_while(|c| *c == '#').count();
@@ -414,7 +414,16 @@ impl VSCodeClone {
             }
             self.editor_cursor_restore = true;
             self.editor_focus_request = true;
-            self.editor_scroll_target = Some(((line as f32 - 6.) * editor_line_height()).max(0.));
+            let top = tab.viewport.offset.y;
+            let y = tab.viewport.visual_line(line) as f32 * editor_line_height();
+            if tab.viewport_height <= 0.
+                || y < top
+                || y + editor_line_height() > top + tab.viewport_height
+            {
+                self.editor_scroll_target = Some((y - 6. * editor_line_height()).max(0.));
+            } else {
+                self.editor_scroll_target = None;
+            }
             self.record_navigation();
         }
     }
@@ -1292,7 +1301,8 @@ impl VSCodeClone {
                 }
                 Target::Folder(_) => Some((icons::FOLDER, dim, font(16.))),
                 Target::Document(document::Action::Language(_, id)) => {
-                    let (glyph, color) = self.workbench_file_icon(&format!("file.{}", document::extension(id)));
+                    let (glyph, color) =
+                        self.workbench_file_icon(&format!("file.{}", document::extension(id)));
                     Some((glyph, color, seti_font(18.)))
                 }
                 Target::Symbol(_, _, kind) => Some((
@@ -1404,7 +1414,7 @@ fn input_id() -> egui::Id {
     egui::Id::unique("quick-input")
 }
 
-fn symbol_icon(kind: u64) -> char {
+pub(super) fn symbol_icon(kind: u64) -> char {
     match kind {
         2..=4 => icons::SYMBOL_MODULE,
         5 => icons::SYMBOL_CLASS,

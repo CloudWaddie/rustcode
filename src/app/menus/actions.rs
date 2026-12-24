@@ -193,27 +193,7 @@ impl VSCodeClone {
                     }
                 }
             }
-            "go-declaration" => {
-                if let Some(tab) = self.tabs.get(self.active_tab)
-                    && let Some(path) = &tab.path
-                    && let Some(client) = &mut self.lsp
-                {
-                    let col = tab
-                        .content
-                        .split('\n')
-                        .nth(tab.cursor_line)
-                        .unwrap_or_default()
-                        .chars()
-                        .take(tab.cursor_col)
-                        .map(char::len_utf16)
-                        .sum();
-                    if let Some(id) = client.declaration(path, tab.cursor_line, col) {
-                        self.lsp_definition_request = Some((id, Instant::now()));
-                        return;
-                    }
-                }
-                self.fallback_go_to_definition();
-            }
+            "go-declaration" => self.go_to_declaration(),
             "launch-config" => self.create_or_open_launch_json(),
             "debug-next" => self.debug_control("next"),
             "debug-step" => self.debug_control("step"),

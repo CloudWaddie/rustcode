@@ -1,5 +1,6 @@
 use super::*;
 use std::sync::mpsc::{self, TryRecvError};
+use std::time::Duration;
 
 impl VSCodeClone {
     pub(in crate::app) fn stop_language_servers(&mut self) {

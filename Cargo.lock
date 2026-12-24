@@ -3474,6 +3474,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "similar",
+ "svgtypes",
  "tempfile",
  "tree-sitter",
  "tree-sitter-bash",

@@ -182,6 +182,7 @@ class TextEditor {
     send({type:'editorSelection',view:this._view,version:this.document.version,file:this.document._key,selections});
     selectionEmitter.fire({textEditor:this,selections:this.selections,kind:3});
   }
+  setDecorations(type, ranges) { setDecorations(this,type,ranges); }
   revealRange(range, how = 0) {
     send({type:'editorReveal',view:this._view,file:this.document._key,range:rangeValue(range),how});
   }

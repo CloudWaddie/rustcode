@@ -840,3 +840,39 @@ test('breakpoints ignore stale snapshots while adds and removes are in flight',(
   assert.deepEqual(v.debug.breakpoints,[]);
   assert.deepEqual(changes,[[1,0,0],[0,0,1],[0,1,0]]);
 });
+test('editor decorations preserve view identity, range options, hover and disposal', () => {
+  const {vscode:v,updateEditors,sent}=host('updateEditors');
+  const file = path.join(__dirname,'sample.ts');
+  const row = view => ({view,column:view,file,selections:[new v.Selection(0,0,0,0)]});
+  updateEditors({documents:[{file,language:'typescript',text:'a😀b',version:2}],editors:[row(1),row(2)],active:1});
+  const [left,right] = v.window.visibleTextEditors;
+  const style = v.window.createTextEditorDecorationType({
+    rangeBehavior:v.DecorationRangeBehavior.OpenClosed,overviewRulerLane:v.OverviewRulerLane.Full,
+    color:new v.ThemeColor('editorWarning.foreground'),light:{color:'#802200'},after:{contentText:'!'}
+  });
+  assert.equal(sent.at(-1).type,'defineDecorations');
+  assert.deepEqual(sent.at(-1).options,{rangeBehavior:2,overviewRulerLane:7,color:{id:'editorWarning.foreground'},
+    light:{color:'#802200'},after:{contentText:'!'}});
+  const range = new v.Range(0,1,0,3);
+  left.setDecorations(style,[range]);
+  assert.equal(sent.at(-1).view,1);
+  assert.equal(sent.at(-1).items[0].range.end.character,3);
+  right.setDecorations(style,[{range,hoverMessage:[new v.MarkdownString('**a**'),'b'],
+    renderOptions:{after:{contentText:'(emoji)',margin:'0 1em'}}}]);
+  assert.equal(sent.at(-1).file,file);
+  assert.equal(sent.at(-1).key,style.key);
+  assert.equal(sent.at(-1).version,2);
+  assert.equal(sent.at(-1).view,2);
+  assert.equal(sent.at(-1).items[0].hover,'**a**\n\nb');
+  assert.equal(sent.at(-1).items[0].options.after.margin,'0 1em');
+  assert.throws(()=>right.setDecorations(style,[{}]));
+  left.setDecorations(style,[]);
+  assert.deepEqual(sent.at(-1).items,[]);
+  updateEditors({editors:[row(1)],active:1});
+  const n=sent.length;
+  right.setDecorations(style,[range]);
+  style.dispose(); style.dispose();
+  left.setDecorations(style,[range]);
+  assert.equal(sent.length,n+1);
+  assert.deepEqual(sent.at(-1),{type:'disposeDecorations',key:style.key});
+});

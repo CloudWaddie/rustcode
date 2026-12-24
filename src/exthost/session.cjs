@@ -45,6 +45,7 @@ function receiveMessage(line) {
   let message;
   try { message = JSON.parse(line); } catch (_) { return; }
   if (message.type === 'initialize') {
+    for (const id of message.languages || []) knownLanguages.add(id);
     applyConfiguration(message.configuration);
     setWorkspaceFolders(message.folders, message.configuration?.workspaceFile);
     updateEditors(message.model || {});

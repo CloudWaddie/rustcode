@@ -159,7 +159,7 @@ impl Options {
         doc: &syntax::Snapshot,
         tokens: &[(usize, usize, usize, String)],
     ) -> Arc<egui::Galley> {
-        self.layout_spaced(ui, doc, tokens, &[])
+        self.layout_spaced(ui, doc, tokens, &[], None)
     }
 
     pub fn layout_spaced(
@@ -168,8 +168,12 @@ impl Options {
         doc: &syntax::Snapshot,
         tokens: &[(usize, usize, usize, String)],
         spaces: &[(usize, f32)],
+        decorations: Option<&extension_api::DecorationPlan>,
     ) -> Arc<egui::Galley> {
         let mut job = doc.layout(tokens);
+        if let Some(plan) = decorations {
+            plan.apply(&mut job);
+        }
         indentation::apply_tab_stops(&mut job, self.tab);
         job.wrap.max_width = self.wrap_width;
         job.keep_trailing_whitespace = true;

@@ -389,6 +389,12 @@ pub(super) const ITEMS: &[Item] = &[
     ),
     (
         "Text Editor",
+        "editor.hover.delay",
+        "Editor: Hover Delay",
+        "Controls the delay in milliseconds after which the hover is shown.",
+    ),
+    (
+        "Text Editor",
         "editor.links",
         "Editor: Links",
         "Controls whether the editor should detect links and make them clickable.",
@@ -1190,6 +1196,7 @@ pub(super) fn kind(id: &str) -> Kind {
         "editor.codeActionWidget.showHeaders" => Toggle(true),
         "debug.showInStatusBar" => Select(&["onFirstSessionStart", "always", "never"]),
         "editor.maxTokenizationLineLength" => Number(20000., 1., 10000000.),
+        "editor.hover.delay" => Number(300., 0., 60000.),
         "editor.cursorWidth" => Number(2., 1., 20.),
         "files.autoSaveDelay" => Number(1000., 0., 3600000.),
         "editor.wordWrapColumn" => Number(80., 1., 10000.),

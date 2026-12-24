@@ -2,6 +2,8 @@
 //! A document is identified by URI. Views have independent selections and
 //! scroll positions even when two columns share the same text and version.
 mod commands;
+mod decorations;
+pub(super) use decorations::{Decorations, Plan as DecorationPlan};
 mod files;
 mod providers;
 mod quick;
@@ -172,6 +174,8 @@ impl VSCodeClone {
                 }
             }
         }
+        self.decorations
+            .update(&self.extension_host.model, &editors, &changes);
         if let Some(delta) =
             self.extension_host
                 .model

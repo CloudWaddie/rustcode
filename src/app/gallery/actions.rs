@@ -55,6 +55,7 @@ impl VSCodeClone {
         self.extension_host.stop(id);
         self.clear_extension_problems(id, None);
         self.features.remove(id);
+        self.decorations.remove(id);
         self.drop_task_provider(id);
         self.drop_debug_provider(id);
         if self.extension_quick.as_ref().is_some_and(|q| q.owner == id) {

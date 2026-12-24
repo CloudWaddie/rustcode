@@ -357,6 +357,7 @@ impl VSCodeClone {
         let ruler_y = |line: usize| {
             rect.top() + (tab.viewport.visual_line(line) as f32 * lh / content) * visible
         };
+        if let Some(plan)=self.decorations.plan(ui,tab){plan.ruler(&p,scroll_rect,ruler_y);}
         let cy = ruler_y(tab.cursor_line);
         p.rect_filled(
             Rect::from_min_size(

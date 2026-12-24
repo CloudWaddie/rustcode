@@ -3,6 +3,7 @@ mod commands;
 mod diagnostics;
 mod model;
 use crate::extensions::{Local, scan};
+pub(crate) use model::Model;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 #[cfg(test)]
@@ -20,6 +21,8 @@ const HOST_SCRIPT: &str = concat!(
     include_str!("exthost/api.cjs"),
     "\n",
     include_str!("exthost/documents.cjs"),
+    "\n",
+    include_str!("exthost/decorations.cjs"),
     "\n",
     include_str!("exthost/diagnostics.cjs"),
     "\n",
@@ -106,8 +109,8 @@ impl ExtensionHostManager {
             diagnostics: Default::default(),
             generation: 0,
             terminals: Value::Null,
-            task_snapshot:Value::Null,
-            debug_snapshot:Vec::new(),
+            task_snapshot: Value::Null,
+            debug_snapshot: Vec::new(),
             configuration: Value::Null,
             folders: Value::Null,
             catalog: Vec::new(),
@@ -264,7 +267,7 @@ impl ExtensionHostManager {
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
         let _=input.try_send(serde_json::json!({
-            "type":"initialize","id":info.id,"terminals":self.terminals,"tasks":self.task_snapshot,"debug":self.debug_snapshot,"extensions":self.extension_catalog(),"configuration":self.configuration,"folders":self.folders,"model":self.model.snapshot(),"diagnostics":self.diagnostics.snapshot(&info.id)
+            "type":"initialize","id":info.id,"languages":crate::textmate::LANGUAGES.iter().map(|(_,id)|*id).collect::<Vec<_>>(),"terminals":self.terminals,"tasks":self.task_snapshot,"debug":self.debug_snapshot,"extensions":self.extension_catalog(),"configuration":self.configuration,"folders":self.folders,"model":self.model.snapshot(),"diagnostics":self.diagnostics.snapshot(&info.id)
         }).to_string());
         if let Some(stderr) = child.stderr.take() {
             let tx = self.tx.clone();
@@ -399,7 +402,7 @@ impl ExtensionHostManager {
         self.workspace = None;
         self.model = Default::default();
         self.terminals = Value::Null;
-        self.task_snapshot=Value::Null;
+        self.task_snapshot = Value::Null;
         self.debug_snapshot.clear();
         self.diagnostics = Default::default();
         for host in self.hosts.values_mut() {
@@ -519,16 +522,28 @@ fn info(local: &Local) -> ExtensionInfo {
             }
         }
     }
-    for item in json["contributes"]["debuggers"].as_array().into_iter().flatten() {
-        if let Some(kind)=item["type"].as_str().filter(|s|!s.is_empty()) {
-            let event=format!("onDebugResolve:{kind}");
-            if !activation_events.contains(&event){activation_events.push(event);}
+    for item in json["contributes"]["debuggers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        if let Some(kind) = item["type"].as_str().filter(|s| !s.is_empty()) {
+            let event = format!("onDebugResolve:{kind}");
+            if !activation_events.contains(&event) {
+                activation_events.push(event);
+            }
         }
     }
-    for item in json["contributes"]["taskDefinitions"].as_array().into_iter().flatten() {
-        if let Some(id)=item["type"].as_str() {
-            let event=format!("onTaskType:{id}");
-            if !activation_events.contains(&event){activation_events.push(event);}
+    for item in json["contributes"]["taskDefinitions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        if let Some(id) = item["type"].as_str() {
+            let event = format!("onTaskType:{id}");
+            if !activation_events.contains(&event) {
+                activation_events.push(event);
+            }
         }
     }
     let tree_views = json

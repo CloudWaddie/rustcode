@@ -1590,6 +1590,7 @@ pub struct VSCodeClone {
     extensions_collapsed: HashSet<String>,
     ghost_text: Option<extension_api::Inline>,
     features: extension_api::Features,
+    decorations: extension_api::Decorations,
     hierarchy_open: bool,
     hierarchy_kind: String,
     hierarchy_symbol: String,
@@ -1990,6 +1991,7 @@ impl VSCodeClone {
             extensions_collapsed: HashSet::new(),
             ghost_text: None,
             features: Default::default(),
+            decorations: Default::default(),
             hierarchy_open: false,
             hierarchy_kind: "call".into(),
             hierarchy_symbol: String::new(),
@@ -4071,8 +4073,13 @@ impl VSCodeClone {
             self.lsp_versions.get(*path).is_some_and(|(_,hash)|self.lsp_semantic_requested.get(*path)==Some(hash)))
             .and_then(|path|self.lsp_semantic_tokens.get(path)).map_or(&[][..],Vec::as_slice);
         let mut label_action=None;
-        let adornments=self.adornments(ui,tab,&code,&options.hidden,comparison.is_none());
-        let galley=options.layout_spaced(ui,&code,tokens,&adornments.spaces);
+        let mut adornments=self.adornments(ui,tab,&code,&options.hidden,comparison.is_none());
+        let decorations=self.decorations.plan(ui,tab);
+        if let Some(plan)=&decorations{
+            adornments.spaces.extend_from_slice(plan.gaps());
+            adornments.spaces.sort_by_key(|g|g.0);
+        }
+        let galley=options.layout_spaced(ui,&code,tokens,&adornments.spaces,decorations.as_deref());
         let mut rows=if let Some(frame)=comparison {
             frame.modified_rows(galley)
         }else{
@@ -4263,6 +4270,8 @@ impl VSCodeClone {
         let mut test_action=None;
         let test_gutter=comparison.is_none() && self.testing.visible() && self.custom_setting("testing.gutterEnabled",true);
         let test_inline=comparison.is_none() && self.custom_setting("testing.showAllMessages", true);
+        let over_decoration=decorations.as_ref().is_some_and(|plan|plan.paint(ui,&rows,text_rect,chrome.gutter,
+            Pos2::new(text_left,rect.top()-self.editor_scroll),first_line,if self.custom_setting("editor.hover.enabled",true){self.num_setting("editor.hover.delay",300.)}else{-1.}));
         let mut toggle_breakpoint = None;
         let mut gutter_menu=None;
         let mut line_number_select = None;
@@ -4846,7 +4855,7 @@ impl VSCodeClone {
                         }
                     }
                 }
-                if !self.suggest.visible() {
+                if !over_decoration && !self.suggest.visible() {
                     let keyboard_hover_pos = self.keyboard_hover_until.filter(|until| until.elapsed() < std::time::Duration::from_secs(4)).map(|_| {
                         Pos2::new(
                             text_left + cursor_x,
@@ -7308,6 +7317,7 @@ impl eframe::App for VSCodeClone {
                 "configurationUpdate" => self.extension_setting_update(&event.extension,&event.value),
                 "documentRequest"=>self.extension_document_request(&event.extension,&event.value),
                 "virtualDocument"=>self.update_virtual_document(&event.extension,&event.value),
+                "defineDecorations" | "disposeDecorations" | "editorDecorations" => self.decoration_message(&event.extension,&event.value),
                 "editorSelection" | "editorReveal" => self.extension_selection(&event.value,kind=="editorReveal"),
                 "editActive" => self.apply_extension_edit(&event.extension, &event.value),
                 "workspaceEdit" => self.apply_extension_workspace_edit(&event.extension,&event.value),

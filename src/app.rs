@@ -1,5 +1,6 @@
 mod chat;
 mod workspace;
+mod trust;
 mod menus;
 mod comments;
 mod welcome;
@@ -1166,6 +1167,7 @@ struct EditorTab {
     saved: String,
     welcome: bool,
     settings_ui: bool,
+    trust_ui: bool,
     keybindings_ui: bool,
     read_only: bool,
     pinned: bool,
@@ -1206,6 +1208,7 @@ impl EditorTab {
             saved: String::new(),
             welcome: true,
             settings_ui: false,
+            trust_ui: false,
             keybindings_ui: false,
             read_only: false,
             pinned: false,
@@ -1265,6 +1268,7 @@ impl EditorTab {
             content,
             welcome: false,
             settings_ui: false,
+            trust_ui: false,
             keybindings_ui: false,
             read_only: failed || image_data.is_some() || is_binary,
             pinned: false,
@@ -1305,6 +1309,7 @@ impl EditorTab {
             saved: String::new(),
             welcome: false,
             settings_ui: false,
+            trust_ui: false,
             keybindings_ui: false,
             read_only: false,
             pinned: false,
@@ -1345,6 +1350,7 @@ impl EditorTab {
             saved: String::new(),
             welcome: false,
             settings_ui: true,
+            trust_ui: false,
             keybindings_ui: false,
             read_only: false,
             pinned: false,
@@ -1385,6 +1391,7 @@ impl EditorTab {
             saved: String::new(),
             welcome: false,
             settings_ui: false,
+            trust_ui: false,
             keybindings_ui: true,
             read_only: false,
             pinned: false,
@@ -1728,6 +1735,7 @@ pub struct VSCodeClone {
     info_visible: bool,
     workspace_trusted: bool,
     trust_dialog_open: bool,
+    trust: trust::State,
     task_picker_open: bool,
     task_picker_selected: usize,
 
@@ -2250,7 +2258,7 @@ impl VSCodeClone {
         let workspace=scope.main_path();
         let workspace_name=scope.name();
         let tree=scope.read_tree(&[".git","node_modules","target"],"default");
-        let terminal_cwd=workspace.clone();
+        let terminal_cwd=trust::terminal_directory(&scope);
         let mut expanded=HashSet::from([workspace.clone()]);
         expanded.extend(scope.folders.iter().map(|f|f.path.clone()));
         let (fs_tx, fs_rx) = std::sync::mpsc::channel();
@@ -2274,6 +2282,7 @@ impl VSCodeClone {
             info_visible: true,
             workspace_trusted: false,
             trust_dialog_open: false,
+            trust: trust::State::default(),
             task_picker_open: false,
             tabs: vec![EditorTab::welcome()],
             active_tab: 0,
@@ -2687,6 +2696,7 @@ impl VSCodeClone {
         // workspace options, starting extensions or launching a language server.
         app.claim_state();
         app.load_workspace_state();
+        app.restore_trust();
         app.load_user_settings();
         if app.inspect_setting(true,None,"files.exclude").0.is_some() || app.string_settings.contains_key("explorer.sortOrder"){
             app.refresh_files();
@@ -2778,6 +2788,7 @@ impl VSCodeClone {
         self.panel_maximized=value.get("panelMaximized").and_then(serde_json::Value::as_bool).unwrap_or(false);
         self.bottom_tab=value.get("panelTab").and_then(serde_json::Value::as_u64).unwrap_or(3).min(4) as usize;
         self.panel_height = value.get("panelHeight").and_then(serde_json::Value::as_f64).unwrap_or(self.panel_height as f64) as f32;
+        self.trust.managed=value.get("workspaceTrustManaged").and_then(serde_json::Value::as_bool).unwrap_or(false);
         self.workspace_trusted = value.get("workspaceTrusted").and_then(serde_json::Value::as_bool).unwrap_or(false);
         self.launch_configuration_selected = value.get("launchConfigurationSelected").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
         self.activity = match value.get("activity").and_then(serde_json::Value::as_str).unwrap_or("explorer") {
@@ -2905,6 +2916,7 @@ impl VSCodeClone {
             "focusedEditorGroup": self.focused_editor_group,
             "welcomeVisible": self.tabs.iter().any(|tab| tab.welcome),
             "workspaceTrusted": self.workspace_trusted,
+            "workspaceTrustManaged": self.trust.managed,
             "launchConfigurationSelected": self.launch_configuration_selected,
             "breakpoints": breakpoints,
             "disabledBreakpoints": disabled_breakpoints,
@@ -2959,7 +2971,7 @@ impl VSCodeClone {
     }
 
     fn dock_settings(&mut self) {
-        if let Some(index) = self.tabs.iter().position(|tab| tab.settings_ui) {
+        if let Some(index) = self.tabs.iter().position(|tab| tab.settings_ui && !tab.trust_ui) {
             self.active_tab = index;
         } else {
             self.tabs.push(EditorTab::settings());
@@ -4933,7 +4945,6 @@ impl VSCodeClone {
         self.draw_tab_menu(ui, rect);
         self.draw_folder_dialog(ui, rect);
         self.draw_about_dialog(ui, rect);
-        self.draw_trust_dialog(ui, rect);
         self.draw_confirm_close(ui, rect);
         self.draw_delete_dialog(ui, rect);
         self.draw_task_picker(ui, rect);
@@ -7223,6 +7234,8 @@ impl VSCodeClone {
             self.draw_empty_editor(ui,editor_body);
         } else if self.tabs.get(self.active_tab).map(|t| t.welcome).unwrap_or(false) {
             self.draw_welcome(ui, editor_body);
+        } else if self.tabs.get(self.active_tab).is_some_and(|tab|tab.trust_ui) {
+            self.draw_trust_editor(ui,editor_body);
         } else if settings_tab {
             self.draw_settings_editor(ui, editor_body);
         } else if keybindings_tab {
@@ -9399,7 +9412,7 @@ impl VSCodeClone {
         let scrollback = self.num_setting("terminal.integrated.scrollback", 1000.0).clamp(100.0, 50_000.0) as usize;
         self.terminal_parser = std::sync::Arc::new(std::sync::Mutex::new(vt100::Parser::new(rows.max(1), cols.max(1), scrollback)));
         self.terminal_scrollback = 0;
-        self.terminal_cwd = self.workspace.clone();
+        self.terminal_cwd = trust::terminal_directory(&self.scope);
         self.terminal_shell = default_terminal_shell();
     }
 
@@ -9434,13 +9447,18 @@ impl VSCodeClone {
     }
 
     fn create_terminal_with_shell(&mut self, shell: String) {
-        self.create_terminal_at(shell,self.workspace.clone());
+        self.create_terminal_at(shell,trust::terminal_directory(&self.scope));
     }
 
     fn create_terminal_at(&mut self, shell: String, cwd:PathBuf) {
         self.terminal_explicitly_closed = false;
+        if !self.terminal_permitted(){
+            self.terminal_cwd=cwd;
+            self.terminal_shell=shell;
+            return;
+        }
         self.terminal_focused = true;
-        self.store_active_terminal();
+        if self.terminal_child.is_some(){self.store_active_terminal();}
         self.clear_active_terminal_state();
         self.terminal_shell = shell;
         self.terminal_cwd = cwd;
@@ -9493,7 +9511,7 @@ impl VSCodeClone {
     }
 
     fn ensure_terminal(&mut self) {
-        if self.terminal_explicitly_closed { return; }
+        if self.terminal_explicitly_closed || !self.terminal_permitted() { return; }
         if let Some(child) = &mut self.terminal_child {
             if matches!(child.try_wait(), Ok(Some(_))) {
                 self.terminal_child = None;
@@ -9576,6 +9594,9 @@ impl VSCodeClone {
         self.terminal_master = Some(pair.master);
         self.terminal_child = Some(child);
         self.terminal_rx = Some(rx);
+        if self.terminal_sessions.len()<=self.active_terminal{
+            self.terminal_sessions.resize_with(self.active_terminal+1,||None);
+        }
     }
 
     fn scan_terminal_task_problems(&mut self) {
@@ -9762,6 +9783,7 @@ impl VSCodeClone {
     }
 
     fn terminal_write_bytes(&mut self, bytes: &[u8]) {
+        if !self.terminal_permitted(){return;}
         self.ensure_terminal();
         if let Some(stdin) = &mut self.terminal_stdin {
             use std::io::Write;
@@ -11543,47 +11565,6 @@ impl VSCodeClone {
         }
     }
 
-    fn draw_trust_dialog(&mut self, ui: &mut Ui, root: Rect) {
-        let t = ui.ctx().animate_bool(ui.scope_id().with("trust-dialog"), self.trust_dialog_open);
-        if t <= 0.01 { return; }
-        let rect = Rect::from_center_size(root.center() + Vec2::new(0.0, (1.0 - t) * 9.0), Vec2::new(510.0, 205.0) * (0.965 + 0.035 * t));
-        let p = ui.painter().clone();
-        p.rect_filled(root, CornerRadius::ZERO, Color32::from_black_alpha((70.0 * t) as u8));
-        p.rect_filled(rect, CornerRadius::same(6), PANEL_ALT());
-        p.rect_stroke(rect, CornerRadius::same(6), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
-        let (question, paths) = if self.scope.multi() {
-            ("Do you trust the authors of all folders in this workspace?", self.scope.folders.iter().map(|f|f.path.display().to_string()).collect::<Vec<_>>())
-        } else if self.scope.is_empty(){
-            ("Do you trust the authors of the files in this window?",self.tabs.iter().chain(&self.right_tabs).filter_map(|t|t.path.as_ref()).map(|p|p.display().to_string()).collect())
-        } else {
-            ("Do you trust the authors of the files in this folder?",vec![self.workspace.display().to_string()])
-        };
-        p.text(rect.left_top() + Vec2::new(22.0, 30.0),Align2::LEFT_CENTER,question,bold(13.),FG());
-        let names=Rect::from_min_size(rect.min+Vec2::new(22.,44.),Vec2::new(rect.width()-44.,40.));
-        let mut list=paths.join("\n");
-        if paths.len()>2 {list=format!("{} locations · {}",paths.len(),paths.join(", "));}
-        if controls::label(&p,names,&list,font(11.5),FG_DIM()) || paths.len()>2 {
-            ui.interact(names,ui.scope_id().with("trust-paths"),Sense::hover()).on_hover_text(paths.join("\n"));
-        }
-        p.text(rect.left_top() + Vec2::new(22.0, 98.0), Align2::LEFT_CENTER, "Trusting this workspace enables all rust-code features, including", font(11.5), FG());
-        p.text(rect.left_top() + Vec2::new(22.0, 118.0), Align2::LEFT_CENTER, "tasks, debugging, terminal commands, and language intelligence.", font(11.5), FG());
-        let trust = Rect::from_min_size(Pos2::new(rect.right() - 180.0, rect.bottom() - 47.0), Vec2::new(78.0, 29.0));
-        let cancel = Rect::from_min_size(Pos2::new(rect.right() - 91.0, rect.bottom() - 47.0), Vec2::new(70.0, 29.0));
-        if Self::text_button(ui, trust, "Trust", "trust-workspace", true) {
-            self.workspace_trusted = true;
-            self.git_status_dirty = true;
-            self.load_user_settings();
-            self.activate_workspace_services();
-            self.info_visible = false;
-            self.trust_dialog_open = false;
-            self.notify("Workspace trusted");
-            self.save_workspace_state();
-        }
-        if Self::text_button(ui, cancel, "Cancel", "trust-cancel", false) || ui.input(|i| i.key_pressed(Key::Escape)) {
-            self.trust_dialog_open = false;
-        }
-    }
-
     fn draw_folder_dialog(&mut self, ui: &mut Ui, root: Rect) {
         let t = ui.ctx().animate_bool(ui.scope_id().with("folder-dialog"), self.folder_dialog_open);
         if t <= 0.01 { return; }
@@ -12652,9 +12633,11 @@ impl VSCodeClone {
     }
 
     fn open_external_terminal(&mut self) {
+        if !self.workspace_trusted&&!self.scope.is_empty(){self.trust_dialog_open=true;return;}
+        let directory=trust::terminal_directory(&self.scope);
         let candidates = ["x-terminal-emulator", "gnome-terminal", "konsole", "xfce4-terminal", "xterm"];
         for term in candidates {
-            if std::process::Command::new(term).current_dir(&self.workspace).spawn().is_ok() {
+            if std::process::Command::new(term).current_dir(&directory).spawn().is_ok() {
                 self.notify(format!("Launched external terminal ({term})"));
                 return;
             }
@@ -14098,6 +14081,7 @@ impl eframe::App for VSCodeClone {
         self.sync_split_editor_documents();
         self.sync_extension_editor_state();
         if self.last_file_watch.elapsed() > std::time::Duration::from_millis(1500) {
+            self.refresh_trust();
             self.watch_workspace_files();
             self.last_file_watch = std::time::Instant::now();
         }

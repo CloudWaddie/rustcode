@@ -77,6 +77,8 @@ impl EditorTab {
             return None;
         } else if self.welcome {
             "welcome"
+        } else if self.trust_ui {
+            "trust"
         } else if self.settings_ui {
             "settings"
         } else if self.keybindings_ui {
@@ -109,6 +111,7 @@ impl EditorTab {
     fn restore(entry: &Value) -> Option<Self> {
         let mut tab = match entry.get("kind").and_then(Value::as_str).unwrap_or("file") {
             "welcome" => Self::welcome(),
+            "trust" => Self::trust(),
             "settings" => Self::settings(),
             "keybindings" => Self::keybindings(),
             "untitled" => Self::untitled(

@@ -392,7 +392,9 @@ impl VSCodeClone {
                     );
                 }
             } else {
-                let (icon, color, face) = if tab.settings_ui {
+                let (icon, color, face) = if tab.trust_ui {
+                    (icons::SHIELD, FG_DIM(), font(16.))
+                } else if tab.settings_ui {
                     (icons::SETTINGS_GEAR, FG_DIM(), font(16.))
                 } else if tab.keybindings_ui {
                     (icons::KEYBOARD, FG_DIM(), font(16.))

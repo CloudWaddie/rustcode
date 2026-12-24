@@ -19,7 +19,7 @@ pub(super) struct Scope {
 }
 
 impl Scope {
-    fn add(&mut self, path: &Path, name: Option<&str>) -> Result<(), String> {
+    pub(super) fn add(&mut self, path: &Path, name: Option<&str>) -> Result<(), String> {
         let root = path
             .canonicalize()
             .map_err(|e| format!("Cannot open {}. {e}", path.display()))?;

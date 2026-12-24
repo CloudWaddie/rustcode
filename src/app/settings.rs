@@ -12,6 +12,7 @@ mod widgets;
 enum Pane {
     Settings,
     Keys,
+    Trust,
 }
 
 #[derive(Clone, Copy)]
@@ -118,6 +119,9 @@ impl VSCodeClone {
         self.settings
             .show(Menu::Sync, root.center() - Vec2::new(150., 38.));
     }
+    pub(super) fn open_trust_editor(&mut self) {
+        self.open_preferences(Pane::Trust);
+    }
     pub(super) fn open_keybindings(&mut self) {
         self.open_preferences(Pane::Keys);
     }
@@ -136,17 +140,16 @@ impl VSCodeClone {
             self.str_setting("workbench.editor.useModal", "some")
                 .as_str(),
             "none" | "never" | "off"
-        ) || self.tabs.iter().any(|t| {
-            if pane == Pane::Settings {
-                t.settings_ui
-            } else {
-                t.keybindings_ui
-            }
+        ) || self.tabs.iter().any(|t| match pane {
+            Pane::Settings => t.settings_ui && !t.trust_ui,
+            Pane::Trust => t.trust_ui,
+            Pane::Keys => t.keybindings_ui,
         }) {
             self.settings.pane = None;
             match pane {
                 Pane::Settings => self.dock_settings(),
                 Pane::Keys => self.dock_keybindings(),
+                Pane::Trust => self.dock_trust(),
             }
         } else {
             if self.settings.pane.is_none() {
@@ -207,7 +210,11 @@ impl VSCodeClone {
         // read raw events in addition to egui Responses. While a modal owns
         // the frame those events must reach only that modal.
         let has_menu = self.open_menu.is_some();
-        if self.settings.is_open() || has_menu {
+        if self.trust_dialog_open && !self.trust.terminal {
+            self.trust_dialog_open = false;
+            self.open_trust_editor();
+        }
+        if self.settings.is_open() || has_menu || self.trust_dialog_open {
             let input = ui.input_mut(|i| {
                 let original = i.clone();
                 i.events.clear();
@@ -227,6 +234,10 @@ impl VSCodeClone {
             ui.input_mut(|i| *i = input);
         } else {
             self.draw_root(ui, root);
+        }
+        if self.trust.terminal {
+            self.draw_terminal_trust(ui, root);
+            return;
         }
         self.draw_menu_overlay(ui, root);
         if self.developer_tools {
@@ -289,6 +300,7 @@ impl VSCodeClone {
             let (name, icon) = match pane {
                 Pane::Settings => ("Settings", '\u{eb52}'),
                 Pane::Keys => ("Keyboard Shortcuts", icons::KEYBOARD),
+                Pane::Trust => ("Workspace Trust", icons::SHIELD),
             };
             p.text(
                 top.left_center() + Vec2::X * 20.,
@@ -334,23 +346,25 @@ impl VSCodeClone {
             ) {
                 dock = true;
             }
-            p.line_segment(
-                [point(87.5) - Vec2::Y * 8., point(87.5) + Vec2::Y * 8.],
-                Stroke::new(1., INPUT_BORDER()),
-            );
-            if tool_button(
-                ui,
-                point(104.),
-                icons::GO_TO_FILE,
-                if pane == Pane::Keys {
-                    "Open Keyboard Shortcuts (JSON)"
-                } else {
-                    "Open Settings (JSON)"
-                },
-                false,
-                true,
-            ) {
-                show_json = true;
+            if pane != Pane::Trust {
+                p.line_segment(
+                    [point(87.5) - Vec2::Y * 8., point(87.5) + Vec2::Y * 8.],
+                    Stroke::new(1., INPUT_BORDER()),
+                );
+                if tool_button(
+                    ui,
+                    point(104.),
+                    icons::GO_TO_FILE,
+                    if pane == Pane::Keys {
+                        "Open Keyboard Shortcuts (JSON)"
+                    } else {
+                        "Open Settings (JSON)"
+                    },
+                    false,
+                    true,
+                ) {
+                    show_json = true;
+                }
             }
             ui.scope_builder(
                 UiBuilder::new()
@@ -361,6 +375,7 @@ impl VSCodeClone {
                     match pane {
                         Pane::Settings => self.draw_settings_editor(ui, body),
                         Pane::Keys => self.draw_keybindings_editor(ui, body),
+                        Pane::Trust => self.draw_trust_editor(ui, body),
                     }
                 },
             );
@@ -385,10 +400,10 @@ impl VSCodeClone {
             if dock {
                 self.settings.focus = true;
                 self.editor_focus_request = false;
-                if pane == Pane::Settings {
-                    self.dock_settings();
-                } else {
-                    self.dock_keybindings();
+                match pane {
+                    Pane::Settings => self.dock_settings(),
+                    Pane::Keys => self.dock_keybindings(),
+                    Pane::Trust => self.dock_trust(),
                 }
             } else if show_json {
                 if pane == Pane::Settings {

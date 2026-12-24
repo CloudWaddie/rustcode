@@ -411,3 +411,86 @@ test('an extension pseudoterminal can output, resize, accept input and stop list
   assert.equal(sent.at(-1).name,'Next');
   assert.deepEqual(events,[{columns:80,rows:15},{columns:51,rows:15},'input','closed']);
 });
+test('quick pick awaits items, keeps original objects and resolves multiple selections',async()=>{
+  const {vscode:v,receiveQuickEvent:event,sent} = host('receiveQuickEvent');
+  const items = [{label:'Header',kind:v.QuickPickItemKind.Separator},
+    {label:'One',picked:true,privateData:{answer:42}},{label:'Two'}];
+  const selected=[];
+  const pending=v.window.showQuickPick(Promise.resolve(items),{
+    onDidSelectItem:item=>selected.push(item), canPickMany:true, placeHolder:'Filter'
+  });
+  assert.ok(sent[0].data.busy);
+  await new Promise(resolve=>setImmediate(resolve));
+  const {id,version,data} = sent.at(-1);
+  assert.equal(data.busy,false);
+  assert.ok(data.items[0].separator);
+  assert.equal(data.items[1].privateData,undefined);
+  assert.deepEqual(data.selectedItems,[1]);
+  event({id,version,action:'active',indices:[2]});
+  assert.equal(selected[0],items[2]);
+  event({id,version,action:'accept',indices:[0,1,2]});
+  const result=await pending;
+  assert.equal(result.length,2);
+  assert.equal(result[0],items[1]);
+  assert.equal(result[1],items[2]);
+  assert.equal(sent.at(-1).action,'hide');
+  const source=new v.CancellationTokenSource();
+  const cancelled=v.window.showQuickPick(new Promise(()=>{}),{},source.token);
+  source.cancel();
+  assert.equal(await cancelled,undefined);
+});
+
+test('input accepts warnings, blocks errors and ignores validation for stale text',async()=>{
+  const {vscode:v,receiveQuickEvent:event,sent} = host('receiveQuickEvent');
+  const wait={};
+  const pending=v.window.showInputBox({
+    value:'A',password:true,valueSelection:[0,1],
+    validateInput:value=>new Promise(r=>{wait[value]=r;})
+  });
+  const {id,version}=sent[0];
+  assert.equal(sent[0].data.password,true);
+  event({id,version,action:'value',value:'B'});
+  event({id,version,action:'accept'});
+  await Promise.resolve();
+  wait.B('Check value');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(sent.at(-1).data.validationMessage,'Check value');
+  event({id,version,action:'value',value:'C'});
+  event({id,version,action:'accept'});
+  await Promise.resolve();
+  wait.C({message:'Caution',severity:v.InputBoxValidationSeverity.Warning});
+  wait.A('Stale');
+  assert.equal(await pending,'C');
+  assert.equal(sent.at(-1).action,'hide');
+});
+
+test('dynamic pickers maintain identity through refresh, buttons, hide and re-show',async()=>{
+  const {vscode:v,receiveQuickEvent:event,sent} = host('receiveQuickEvent');
+  const q=v.window.createQuickPick();
+  const button={iconPath:new v.ThemeIcon('close'),tooltip:'Remove'};
+  const items = [{label:'One',buttons:[button]},{label:'Two'}];
+  q.items=items;
+  q.buttons=[v.QuickInputButtons.Back];
+  const log=[];
+  q.onDidTriggerButton(b=>log.push(b));
+  q.onDidTriggerItemButton(e=>log.push(e.item,e.button));
+  q.onDidAccept(()=>log.push(q.selectedItems[0]));
+  q.onDidChangeValue(value=>{q.items=[{label:value}];});
+  q.onDidHide(()=>log.push('hide'));
+  q.show();
+  const {id,version} = sent[0];
+  event({id,version,action:'button',button:0});
+  event({id,version,action:'itemButton',item:0,button:0});
+  event({id,version,action:'value',value:'Three'});
+  event({id,version,action:'accept',indices:[1]});
+  await Promise.resolve();
+  const updated=sent.at(-1);
+  assert.equal(updated.data.items[0].label,'Three');
+  assert.notEqual(updated.version,version);
+  event({id,version:updated.version,action:'accept',indices:[0]});
+  event({id,action:'hide'});
+  q.show();
+  assert.notEqual(sent.at(-1).id,id);
+  q.dispose();
+  assert.deepEqual(log,[v.QuickInputButtons.Back,items[0],button,q.items[0],'hide','hide']);
+});

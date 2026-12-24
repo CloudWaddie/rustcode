@@ -189,8 +189,6 @@ const vscode = {
     onDidChangeActiveTextEditor: activeEditorEmitter.event,
     get visibleTextEditors() { return visibleEditors.slice(); },
     showTextDocument(...args) { return showDocument(...args); },
-    showInputBox(options) { const id = nextUiRequestId++; send({ type: 'inputBox', id, prompt: options && options.prompt || '', placeHolder: options && options.placeHolder || '', value: options && options.value || '' }); return new Promise((resolve) => pendingUiRequests.set(id, resolve)); },
-    showQuickPick(items, options) { const id = nextUiRequestId++; const labels = (items || []).map((item) => typeof item === 'string' ? item : (item && (item.label || item.description || item.detail) || String(item))); send({ type: 'quickPick', id, items: labels, placeHolder: options && options.placeHolder || '' }); return new Promise((resolve) => pendingUiRequests.set(id, (index) => index == null || index < 0 ? undefined : (items || [])[index])); },
     showInformationMessage(message, ...items) { return showMessage('info', message, items); },
     showWarningMessage(message, ...items) { return showMessage('warning', message, items); },
     showErrorMessage(message, ...items) { return showMessage('error', message, items); },
@@ -205,32 +203,6 @@ const vscode = {
       return makeDisposable(() => { treeProviders.delete(viewId); if (subscription && subscription.dispose) subscription.dispose(); send({ type: 'unregisterTreeProvider', viewId }); });
     },
     createStatusBarItem() { return new ExtensionStatusBarItem(); },
-    createQuickPick() {
-      const acceptEmitter = new EventEmitter();
-      const hideEmitter = new EventEmitter();
-      const changeEmitter = new EventEmitter();
-      const qp = {
-        items: [], value: '', placeholder: '', title: '', busy: false, canSelectMany: false, selectedItems: [], activeItems: [],
-        onDidAccept: acceptEmitter.event, onDidHide: hideEmitter.event, onDidChangeValue: changeEmitter.event,
-        show() { send({ type: 'quickPickShow', title: qp.title, placeholder: qp.placeholder }); },
-        hide() { hideEmitter.fire(); },
-        dispose() { acceptEmitter.dispose(); hideEmitter.dispose(); changeEmitter.dispose(); }
-      };
-      return qp;
-    },
-    createInputBox() {
-      const acceptEmitter = new EventEmitter();
-      const hideEmitter = new EventEmitter();
-      const changeEmitter = new EventEmitter();
-      const ib = {
-        value: '', placeholder: '', prompt: '', title: '', password: false,
-        onDidAccept: acceptEmitter.event, onDidHide: hideEmitter.event, onDidChangeValue: changeEmitter.event,
-        show() { send({ type: 'inputBoxShow', title: ib.title, prompt: ib.prompt }); },
-        hide() { hideEmitter.fire(); },
-        dispose() { acceptEmitter.dispose(); hideEmitter.dispose(); changeEmitter.dispose(); }
-      };
-      return ib;
-    },
     createWebviewPanel(viewType, title, _column, _options) {
       const msgEmitter = new EventEmitter();
       const disposeEmitter = new EventEmitter();

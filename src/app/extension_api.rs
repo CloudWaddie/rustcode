@@ -4,9 +4,11 @@
 mod commands;
 mod files;
 mod providers;
+mod quick;
 use super::*;
 pub(super) use files::FileChanges;
 pub(super) use providers::{Features, Inline, Label};
+pub(super) use quick::Quick;
 use serde_json::{Value, json};
 
 const MAX_DOCUMENT: usize = 2 * 1024 * 1024;

@@ -1399,8 +1399,7 @@ pub struct VSCodeClone {
     file_icons: file_icons::State,
     theme_before_picker: String,
     extension_host: ExtensionHostManager,
-    extension_input_box: Option<(String, u64, String, String)>,
-    extension_quick_pick: Option<(String, u64, Vec<String>, usize)>,
+    extension_quick: Option<extension_api::Quick>,
     extension_completion_providers: Vec<(String, u64, Vec<String>)>,
     extension_completion_sequence: u64,
     extension_hover_providers: Vec<(String, u64, Vec<String>)>,
@@ -1812,8 +1811,7 @@ impl VSCodeClone {
             extension_installed: HashMap::new(),
             gallery: gallery::State::default(),
             extension_host: ExtensionHostManager::new(extensions_dir().unwrap_or_default()),
-            extension_input_box: None,
-            extension_quick_pick: None,
+            extension_quick: None,
             extension_completion_providers: Vec::new(),
             extension_completion_sequence: 0,
             extension_hover_providers: Vec::new(),
@@ -3561,69 +3559,11 @@ impl VSCodeClone {
         self.draw_about_dialog(ui, rect);
         self.draw_confirm_close(ui, rect);
         self.draw_delete_dialog(ui, rect);
-        self.draw_extension_ui_requests(ui, rect);
         self.draw_notifications(ui, rect);
         self.draw_notification_center(ui, rect);
         self.draw_command_palette(ui, rect);
+        self.draw_extension_quick(ui,rect);
         self.draw_layout_picker(ui, rect);
-    }
-
-    fn draw_extension_ui_requests(&mut self, ui: &mut Ui, root: Rect) {
-        let escape = ui.input(|i| i.key_pressed(Key::Escape));
-        let enter = ui.input(|i| i.key_pressed(Key::Enter));
-        let width = 590.0_f32.min(root.width() - 120.0);
-        let x = root.center().x - width / 2.0;
-        let y = root.top() + 5.0;
-        if let Some((extension, id, prompt, mut value)) = self.extension_input_box.take() {
-            let height = if prompt.is_empty() { 62.0 } else { 82.0 };
-            let rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(width, height));
-            ui.painter().rect_filled(rect, CornerRadius::same(5), PANEL_ALT());
-            ui.painter().rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
-            let mut text_y = rect.top() + 10.0;
-            if !prompt.is_empty() {
-                ui.painter().text(Pos2::new(rect.left() + 10.0, text_y + 8.0), Align2::LEFT_CENTER, &prompt, font(11.0), FG_DIM());
-                text_y += 20.0;
-            }
-            let input = Rect::from_min_size(Pos2::new(rect.left() + 8.0, text_y), Vec2::new(rect.width() - 16.0, 28.0));
-            ui.scope_builder(UiBuilder::new().max_rect(input.shrink2(Vec2::new(7.0, 4.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
-                let response = ui.add(egui::TextEdit::singleline(&mut value).frame(Frame::NONE).margin(Margin::ZERO).font(font(12.5)).text_color(FG()).desired_width(input.width()));
-                response.request_focus();
-            });
-            ui.painter().rect_stroke(input, CornerRadius::same(2), Stroke::new(1.0, ACCENT()), StrokeKind::Inside);
-            if enter || escape {
-                let result = if enter { serde_json::Value::String(value) } else { serde_json::Value::Null };
-                self.extension_host.send_to(&extension, &serde_json::json!({"type":"uiResult","id":id,"value":result}));
-            } else {
-                self.extension_input_box = Some((extension, id, prompt, value));
-            }
-            return;
-        }
-        if let Some((extension, id, items, mut selected)) = self.extension_quick_pick.take() {
-            let visible = items.len().min(10);
-            let height = 36.0 + visible as f32 * 22.0 + 5.0;
-            let rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(width, height));
-            ui.painter().rect_filled(rect, CornerRadius::same(5), PANEL_ALT());
-            ui.painter().rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
-            if ui.input(|i| i.key_pressed(Key::ArrowDown)) { selected = (selected + 1).min(items.len().saturating_sub(1)); }
-            if ui.input(|i| i.key_pressed(Key::ArrowUp)) { selected = selected.saturating_sub(1); }
-            let mut chosen = None;
-            for (index, item) in items.iter().enumerate().take(10) {
-                let row = Rect::from_min_size(Pos2::new(rect.left() + 3.0, rect.top() + 34.0 + index as f32 * 22.0), Vec2::new(rect.width() - 6.0, 22.0));
-                if index == selected { ui.painter().rect_filled(row, CornerRadius::ZERO, BUTTON()); }
-                let response = Self::hover_response(ui, row, &format!("extension-pick-{index}"));
-                if response.hovered() { selected = index; }
-                ui.painter().text(row.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, item, font(12.0), FG());
-                if response.clicked() { chosen = Some(index); }
-            }
-            ui.painter().text(Pos2::new(rect.left() + 10.0, rect.top() + 17.0), Align2::LEFT_CENTER, "Select an option", font(11.0), FG_DIM());
-            if enter { chosen = Some(selected); }
-            if escape || chosen.is_some() {
-                let result = chosen.map(|index| serde_json::json!(index)).unwrap_or(serde_json::Value::Null);
-                self.extension_host.send_to(&extension, &serde_json::json!({"type":"uiResult","id":id,"value":result}));
-            } else {
-                self.extension_quick_pick = Some((extension, id, items, selected));
-            }
-        }
     }
 
     fn toggle_zen_mode(&mut self) {
@@ -4818,7 +4758,7 @@ impl VSCodeClone {
                 let content_before_edit = tab.content.clone();
                 let restore_cursor_position = if tab.restore_position || (focused_group && self.editor_cursor_restore) { Some((tab.cursor_line, tab.cursor_col)) } else { None };
                 let origin=Pos2::new(text_left,rect.top()-self.editor_scroll);
-                if focused_group && !over_peek && !self.command_palette && !self.trust_dialog_open && !self.search.modal() && self.confirm_close.is_none() && self.editor_context_menu.is_none() {
+                if focused_group && !over_peek && self.extension_quick.is_none() && !self.command_palette && !self.trust_dialog_open && !self.search.modal() && self.confirm_close.is_none() && self.editor_context_menu.is_none() {
                     tab.cursor_pointer(ui,text_rect,origin,&rows,(self.editor_selection_start,self.editor_selection_end),multi_pressed,column_mode);
                 }
                 tab.paint_selections(ui,text_rect,origin,&rows,focused_group && self.editor_focused);
@@ -4832,7 +4772,7 @@ impl VSCodeClone {
                         egui::TextEdit::multiline(buffer)
                             .event_filter(egui::EventFilter{horizontal_arrows:true,vertical_arrows:true,tab:true,escape:true,..Default::default()})
                             .id(input_id)
-                            .interactive(!over_peek && !self.command_palette && !self.trust_dialog_open && !self.search.modal() && self.confirm_close.is_none() && self.layout_picker.is_none() && self.editor_context_menu.is_none() && self.tab_menu.is_none() && self.breadcrumb_file_menu.is_none() && !self.inline_chat_open && !(self.terminal_focused && self.panel_visible && self.bottom_tab == 3))
+                            .interactive(!over_peek && self.extension_quick.is_none() && !self.command_palette && !self.trust_dialog_open && !self.search.modal() && self.confirm_close.is_none() && self.layout_picker.is_none() && self.editor_context_menu.is_none() && self.tab_menu.is_none() && self.breadcrumb_file_menu.is_none() && !self.inline_chat_open && !(self.terminal_focused && self.panel_visible && self.bottom_tab == 3))
                             .frame(Frame::NONE)
                             .margin(Margin::ZERO)
                             .font(editor_mono())
@@ -7460,7 +7400,9 @@ impl eframe::App for VSCodeClone {
         let typing=ctx.input(|i| i.events.iter().any(|e|matches!(e,egui::Event::Text(_) | egui::Event::Key {key:Key::Backspace | Key::Delete | Key::Enter,pressed:true,..})));
         self.poll_chat(ctx);
         self.poll_gallery(ctx);
-        if self.rename_symbol_open {
+        if self.extension_quick.is_some() {
+            // Preserve the active extension input's keyboard and clipboard events.
+        } else if self.rename_symbol_open {
             // The inline rename widget handles its own text and selection keys.
         } else if self.settings.is_open() {
             self.settings_keys(ctx);
@@ -7751,17 +7693,7 @@ impl eframe::App for VSCodeClone {
                     }
                 }
                 "completionResult" => self.suggest.receive_extension(&event.value),
-                "inputBox" => {
-                    let id = event.value.get("id").and_then(serde_json::Value::as_u64).unwrap_or(0);
-                    let prompt = event.value.get("prompt").and_then(serde_json::Value::as_str).unwrap_or("").to_string();
-                    let value = event.value.get("value").and_then(serde_json::Value::as_str).unwrap_or_default().to_string();
-                    self.extension_input_box = Some((event.extension.clone(), id, prompt, value));
-                }
-                "quickPick" => {
-                    let id = event.value.get("id").and_then(serde_json::Value::as_u64).unwrap_or(0);
-                    let items = event.value.get("items").and_then(serde_json::Value::as_array).map(|items| items.iter().filter_map(|item| item.as_str().map(str::to_string)).collect()).unwrap_or_default();
-                    self.extension_quick_pick = Some((event.extension.clone(), id, items, 0));
-                }
+                "quickInput" => self.extension_quick_event(ctx,&event.extension,&event.value),
                 "contextChanged" => {
                     let key = event.value.get("key").and_then(serde_json::Value::as_str).unwrap_or_default().to_string();
                     if !key.is_empty() {

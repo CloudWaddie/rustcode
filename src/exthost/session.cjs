@@ -264,6 +264,7 @@ function receiveMessage(line) {
     pendingEdits.delete(message.id);
     if (resolve) resolve(Boolean(message.success));
   }
+  if (message.type === 'quickEvent') return receiveQuickEvent(message);
   if (message.type === 'uiResult') {
     const resolve = pendingUiRequests.get(message.id);
     pendingUiRequests.delete(message.id);

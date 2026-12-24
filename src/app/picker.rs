@@ -236,7 +236,7 @@ fn file_rank(needle: &str, relative: &str, name: &str) -> Option<usize> {
         .or_else(|| fuzzy_score(needle, &normalized).map(|n| n + 100))
 }
 
-fn command_score(needle: &str, title: &str) -> Option<usize> {
+pub(super) fn command_score(needle: &str, title: &str) -> Option<usize> {
     if needle.is_empty() {
         return Some(0);
     }
@@ -1089,7 +1089,7 @@ impl VSCodeClone {
         }
     }
 
-    fn dismiss_picker(&mut self, ctx: &egui::Context, restore: bool) {
+    pub(super) fn dismiss_picker(&mut self, ctx: &egui::Context, restore: bool) {
         if restore {
             self.tasks.cancel_prompt();
         }

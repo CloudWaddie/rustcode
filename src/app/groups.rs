@@ -78,6 +78,7 @@ impl VSCodeClone {
         if self.editor_split && self.tabs.is_empty() && !self.right_tabs.is_empty() {
             self.swap_editor_groups();
             self.groups_swapped = false;
+            self.group_locked.swap(0, 1);
             self.focused_editor_group = 0;
             self.editor_focus_request = true;
         }
@@ -86,6 +87,7 @@ impl VSCodeClone {
             self.editor_focus_request = true;
         }
         if !self.editor_split {
+            self.group_locked[1] = false;
             if !self.right_tabs.is_empty() {
                 let active = if self.focused_editor_group == 1 {
                     self.right_tabs.get(self.right_active_tab)
@@ -150,7 +152,7 @@ impl VSCodeClone {
         self.continue_closing();
     }
 
-    fn continue_closing(&mut self) {
+    pub(super) fn continue_closing(&mut self) {
         while self.confirm_close.is_none() {
             let Some(id) = self.close_queue.pop() else {
                 break;

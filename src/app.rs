@@ -8,6 +8,7 @@ mod explorer;
 mod file_ops;
 mod editor_layout;
 mod tabs;
+mod editor_menus;
 mod customize;
 mod titlebar;
 mod session;
@@ -2219,8 +2220,9 @@ pub struct VSCodeClone {
     editor_menu: Option<Pos2>,
     peek_definition: Option<(PathBuf, usize, Vec<String>)>,
     color_picker: Option<(usize, usize, Color32, Pos2)>,
-    tab_menu: Option<(usize, Pos2)>,
-    breadcrumb_file_menu: Option<Pos2>,
+    tab_menu: Option<editor_menus::TabMenu>,
+    group_locked: [bool; 2],
+    breadcrumb_file_menu: Option<editor_menus::BreadcrumbMenu>,
     language_menu_open: bool,
     encoding_menu_open: bool,
     eol_menu_open: bool,
@@ -2874,6 +2876,7 @@ impl VSCodeClone {
             peek_definition: None,
             color_picker: None,
             tab_menu: None,
+            group_locked: [false;2],
             language_menu_open: false,
             encoding_menu_open: false,
             eol_menu_open: false,
@@ -3668,6 +3671,17 @@ impl VSCodeClone {
     }
 
     fn open_editor(&mut self, path: PathBuf, preview: bool) {
+        let side = self.groups_swapped as usize;
+        if self.editor_split && self.group_locked[side] && !self.group_locked[1-side]
+            && !self.tabs.iter().any(|t|t.path.as_ref()==Some(&path)) {
+            self.swap_editor_groups();
+            self.focused_editor_group=1-side;
+            self.open_editor(path,preview);
+            self.swap_editor_groups();
+            return;
+        }
+        self.terminal_focused=false;
+        self.active_extension_detail=None;
         let preview = preview && self.custom_setting("workbench.editor.enablePreview", true);
         self.activate_language_extensions(&path);
         self.record_navigation();
@@ -9264,7 +9278,10 @@ impl VSCodeClone {
         let mut p = ui.painter().clone();
         if ui.input(|i| i.pointer.secondary_pressed()) {
             if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
-                if rect.contains(pos) { self.editor_context_menu = Some(pos); }
+                if rect.contains(pos) && self.editor_context_menu.is_none() && self.tab_menu.is_none() && !self.command_palette {
+                    self.editor_context_menu = Some(pos);
+                    self.mark_popup_open(ui.ctx());
+                }
             }
         }
         p.set_clip_rect(rect.intersect(ui.clip_rect()));
@@ -10136,7 +10153,7 @@ impl VSCodeClone {
                 let scroll_output = scroll_area.show(ui, |ui| {
                         egui::TextEdit::multiline(&mut tab.content)
                             .id(ui.scope_id().with(("editor-input",tab.view_id)))
-                            .interactive(!tab.read_only && !self.command_palette && self.confirm_close.is_none() && self.layout_picker.is_none() && !(self.terminal_focused && self.panel_visible && self.bottom_tab == 3))
+                            .interactive(!tab.read_only && !self.command_palette && !self.trust_dialog_open && self.confirm_close.is_none() && self.layout_picker.is_none() && self.editor_context_menu.is_none() && self.tab_menu.is_none() && self.breadcrumb_file_menu.is_none() && !self.inline_chat_open && !(self.terminal_focused && self.panel_visible && self.bottom_tab == 3))
                             .frame(Frame::NONE)
                             .margin(Margin::ZERO)
                             .font(editor_mono())
@@ -13954,125 +13971,6 @@ impl VSCodeClone {
         true
     }
 
-    fn draw_tab_menu(&mut self, ui: &mut Ui, root: Rect) {
-        let Some((tab_index, pos)) = self.tab_menu else { return; };
-        if ui.input(|i| i.key_pressed(Key::Escape)) { self.tab_menu = None; return; }
-        let pinned = self.tabs.get(tab_index).is_some_and(|tab| tab.pinned);
-        let has_right = tab_index + 1 < self.tabs.len();
-        let entries: Vec<(&str, &str, &str, bool)> = vec![
-            ("Close", "close", "Ctrl+W", true),
-            ("Close Others", "close-others", "", true),
-            ("Close to the Right", "close-right", "", has_right),
-            ("Close Saved", "close-saved", "Ctrl+K U", true),
-            ("Close All", "close-all", "Ctrl+K W", true),
-            ("", "sep", "", false),
-            ("Copy Path", "copy-path", "Ctrl+Alt+C", true),
-            ("Copy Relative Path", "copy-relative-path", "Ctrl+Shift+Alt+C", true),
-            ("", "sep", "", false),
-            ("Reopen Editor With...", "reopen-with", "", true),
-            ("Add File to Chat", "add-to-chat", "", true),
-            ("", "sep", "", false),
-            ("Open Containing Folder", "open-containing", "Ctrl+Alt+R", true),
-            ("Reveal in Explorer View", "reveal", "", true),
-            ("", "sep", "", false),
-            ("Keep Open", "keep-open", "Ctrl+K Enter", self.tabs.get(tab_index).is_some_and(EditorTab::replaceable)),
-            (if pinned { "Unpin" } else { "Pin" }, "pin", "Ctrl+K Shift+Enter", true),
-            ("", "sep", "", false),
-            ("Split Right", "split-right", "Ctrl+\\", true),
-            ("Split & Move", "split-move", "", true),
-            ("", "sep", "", false),
-            ("Move into New Window", "move-new-window", "", false),
-            ("Copy into New Window", "copy-new-window", "Ctrl+K O", false),
-        ];
-        let width = 235.0;
-        let height = entries.len() as f32 * 23.0 + 10.0;
-        let menu_rect = Rect::from_min_size(Pos2::new(pos.x.min(root.right() - width - 8.0), pos.y.min(root.bottom() - height - 8.0)), Vec2::new(width, height));
-        let p = ui.painter().clone();
-        p.rect_filled(menu_rect, CornerRadius::same(4), PANEL_ALT());
-        p.rect_stroke(menu_rect, CornerRadius::same(4), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
-        let mut action = None;
-        for (index, (label, id, keybinding, enabled)) in entries.iter().enumerate() {
-            let row_y = menu_rect.top() + 5.0 + index as f32 * 23.0;
-            if *id == "sep" {
-                p.line_segment([Pos2::new(menu_rect.left() + 10.0, row_y + 11.0), Pos2::new(menu_rect.right() - 10.0, row_y + 11.0)], Stroke::new(1.0, BORDER()));
-                continue;
-            }
-            let row = Rect::from_min_size(Pos2::new(menu_rect.left() + 4.0, row_y), Vec2::new(width - 8.0, 22.0));
-            let response = Self::hover_response(ui, row, &format!("tab-menu-{id}"));
-            if *enabled { Self::paint_hover(ui, &response, row, 3, 0x14); }
-            let color = if *enabled { FG() } else { FG_DISABLED() };
-            p.text(row.left_center() + Vec2::new(12.0, 0.0), Align2::LEFT_CENTER, *label, font(11.5), color);
-            if !keybinding.is_empty() {
-                p.text(row.right_center() + Vec2::new(-10.0, 0.0), Align2::RIGHT_CENTER, *keybinding, font(9.5), FG_DIM());
-            }
-            if *id == "split-move" {
-                p.text(row.right_center() + Vec2::new(-8.0, 0.0), Align2::RIGHT_CENTER, icons::CHEVRON_RIGHT.to_string(), font(9.5), color);
-            }
-            if response.clicked() && *enabled { action = Some(*id); }
-        }
-        if let Some(action) = action {
-            match action {
-                "close" => self.close_tab(tab_index),
-                "pin" => self.pin_tab(tab_index),
-                "close-others" => { self.active_tab = tab_index.min(self.tabs.len().saturating_sub(1)); self.close_other_tabs(); }
-                "close-right" => { self.active_tab = tab_index.min(self.tabs.len().saturating_sub(1)); self.close_tabs_to_right(); }
-                "close-all" => self.close_all_editors(),
-                "copy-path" => {
-                    if let Some(path) = self.tabs.get(tab_index).and_then(|tab| tab.path.clone()) {
-                        ui.ctx().copy_text(path.to_string_lossy().to_string());
-                    }
-                }
-                "copy-relative-path" => {
-                    if let Some(path) = self.tabs.get(tab_index).and_then(|tab| tab.path.clone()) {
-                        let relative = path.strip_prefix(&self.workspace).unwrap_or(&path).to_string_lossy().to_string();
-                        ui.ctx().copy_text(relative);
-                    }
-                }
-                "close-saved" => {
-                    let dirty: HashSet<usize> = self.tabs.iter().enumerate().filter(|(_, tab)| tab.content != tab.saved).map(|(index, _)| index).collect();
-                    let mut index = self.tabs.len();
-                    while index > 0 {
-                        index -= 1;
-                        if !dirty.contains(&index) && !self.tabs[index].pinned { self.close_tab(index); }
-                    }
-                }
-                "open-containing" => {
-                    if let Some(path) = self.tabs.get(tab_index).and_then(|tab| tab.path.clone()) {
-                        if let Some(parent) = path.parent() {
-                            #[cfg(all(unix, not(target_os = "macos")))]
-                            let _ = crate::quiet_command("xdg-open").arg(parent).spawn();
-                            #[cfg(target_os = "macos")]
-                            let _ = crate::quiet_command("open").arg(parent).spawn();
-                            #[cfg(windows)]
-                            let _ = crate::quiet_command("explorer").arg(parent).spawn();
-                        }
-                    }
-                }
-                "split-right" | "split-move" => {
-                    self.select_tab(tab_index);
-                    self.split_active_editor();
-                    if action=="split-move" { self.remove_tab(tab_index); }
-                },
-                "keep-open" => { if let Some(tab) = self.tabs.get_mut(tab_index) { tab.preview = false; } }
-                "add-to-chat" => self.attach_chat_tab(tab_index),
-                "reopen-with" => { self.select_tab(tab_index); self.language_menu_open=true;self.mark_popup_open(ui.ctx()); }
-                "move-new-window" | "copy-new-window" => {}
-                "reveal" => {
-                    if let Some(path) = self.tabs.get(tab_index).and_then(|tab| tab.path.clone()) {
-                        self.reveal_in_explorer(&path);
-                        self.open_file(path);
-                    }
-                }
-                _ => {}
-            }
-            self.tab_menu = None;
-        } else if ui.input(|i| i.pointer.any_click()) {
-            if let Some(pointer) = ui.input(|i| i.pointer.interact_pos()) {
-                if !menu_rect.contains(pointer) { self.tab_menu = None; }
-            }
-        }
-    }
-
     fn draw_color_picker(&mut self, ui: &mut Ui, root: Rect) {
         let Some((target_line, target_col, current, pos)) = self.color_picker else { return; };
         let colors = [
@@ -14115,46 +14013,6 @@ impl VSCodeClone {
         else if ui.input(|i| i.pointer.any_click()) && !self.popup_opening_this_frame(ui.ctx()) {
             if let Some(pointer) = ui.input(|i| i.pointer.interact_pos()) {
                 if !rect.contains(pointer) { self.color_picker = None; }
-            }
-        }
-    }
-
-    fn draw_breadcrumb_file_menu(&mut self, ui: &mut Ui, _root: Rect) {
-        let Some(pos) = self.breadcrumb_file_menu else { return; };
-        let Some(active_path) = self.tabs.get(self.active_tab).and_then(|tab| tab.path.clone()) else {
-            self.breadcrumb_file_menu = None;
-            return;
-        };
-        let parent = active_path.parent().unwrap_or(&self.workspace);
-        let mut entries: Vec<PathBuf> = fs::read_dir(parent).ok().into_iter().flatten().flatten().map(|entry| entry.path()).filter(|path| path.is_file()).collect();
-        entries.sort();
-        entries.truncate(14);
-        if entries.is_empty() { self.breadcrumb_file_menu = None; return; }
-        let width = 285.0;
-        let height = entries.len() as f32 * 24.0 + 8.0;
-        let rect = Rect::from_min_size(pos, Vec2::new(width, height));
-        let p = ui.painter().clone();
-        p.rect_filled(rect, CornerRadius::same(4), PANEL_ALT());
-        p.rect_stroke(rect, CornerRadius::same(4), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
-        let mut open = None;
-        for (index, path) in entries.iter().enumerate() {
-            let row = Rect::from_min_size(Pos2::new(rect.left() + 2.0, rect.top() + 4.0 + index as f32 * 24.0), Vec2::new(rect.width() - 4.0, 23.0));
-            let response = Self::hover_response(ui, row, &format!("breadcrumb-file-{index}"));
-            Self::paint_hover(ui, &response, row, 3, 0x16);
-            let name = path.file_name().unwrap_or_default().to_string_lossy();
-            let (icon, color) = file_icon(&name);
-            p.text(row.left_center() + Vec2::new(15.0, 0.0), Align2::CENTER_CENTER, icon.to_string(), seti_font(14.0), color);
-            p.text(row.left_center() + Vec2::new(31.0, 0.0), Align2::LEFT_CENTER, name.to_string(), font(11.5), if *path == active_path { FG() } else { FG_DIM() });
-            if response.clicked() { open = Some(path.clone()); }
-        }
-        if let Some(path) = open {
-            self.open_file(path);
-            self.breadcrumb_file_menu = None;
-        }
-        if ui.input(|i| i.key_pressed(Key::Escape)) { self.breadcrumb_file_menu = None; }
-        if ui.input(|i| i.pointer.any_click()) && !self.popup_opening_this_frame(ui.ctx()) {
-            if let Some(pointer) = ui.input(|i| i.pointer.interact_pos()) {
-                if !rect.contains(pointer) { self.breadcrumb_file_menu = None; }
             }
         }
     }
@@ -14806,99 +14664,6 @@ impl VSCodeClone {
         if Self::text_button(ui, replace, "Replace All", "confirm-replace-all", true) || (self.confirm_replace_all && ui.input(|i| i.key_pressed(Key::Enter))) {
             self.replace_all_files();
             self.confirm_replace_all = false;
-        }
-    }
-
-    fn draw_editor_context_menu(&mut self, ui: &mut Ui, root: Rect) {
-        let Some(pos) = self.editor_context_menu else { return; };
-        let items: [(&str, &str); 27] = [
-            ("Go to Definition", "definition"),
-            ("Go to Declaration", "declaration"),
-            ("Go to Type Definition", "type-definition"),
-            ("Go to Implementations", "implementations"),
-            ("Go to References", "references"),
-            ("-", ""),
-            ("Peek", "peek"),
-            ("Find All References", "references"),
-            ("Find All Implementations", "implementations"),
-            ("Show Call Hierarchy", "call-hierarchy"),
-            ("-", ""),
-            ("Add File to Chat", "add-to-chat"),
-            ("Open Inline Chat", "inline-chat"),
-            ("Explain", "explain"),
-            ("Fix", "fix"),
-            ("Code Review", "code-review"),
-            ("-", ""),
-            ("Rename Symbol", "rename"),
-            ("Change All Occurrences", "change-all"),
-            ("Format Document", "format"),
-            ("Refactor...", "refactor"),
-            ("-", ""),
-            ("Cut", "cut"),
-            ("Copy", "copy"),
-            ("Paste", "paste"),
-            ("-", ""),
-            ("Command Palette...", "palette"),
-        ];
-        let width = 258.0;
-        let row_h = 24.0;
-        let height = items.len() as f32 * row_h + 10.0;
-        let x = pos.x.min(root.right() - width - 6.0);
-        let y = pos.y.min(root.bottom() - height - 6.0);
-        let menu = Rect::from_min_size(Pos2::new(x, y), Vec2::new(width, height));
-        let p = ui.painter().clone();
-        p.rect_filled(menu, CornerRadius::same(5), PANEL_ALT());
-        p.rect_stroke(menu, CornerRadius::same(5), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
-        let keys: [(&str, &str); 27] = [
-            ("F12", ""), ("", ""), ("", ""), ("Ctrl+F12", ""), ("Shift+F12", ""), ("", ""),
-            ("Alt+F12", ""), ("Shift+Alt+F12", ""), ("", ""), ("Shift+Alt+H", ""), ("", ""),
-            ("", ""), ("Ctrl+I", ""), ("", ""), ("", ""), ("", ""), ("", ""),
-            ("F2", ""), ("Ctrl+F2", ""), ("Ctrl+Shift+I", ""), ("Ctrl+Shift+R", ""), ("", ""),
-            ("Ctrl+X", ""), ("Ctrl+C", ""), ("Ctrl+V", ""), ("", ""),
-            ("Ctrl+Shift+P", ""),
-        ];
-        let mut action: Option<&str> = None;
-        let mut my = menu.top() + 5.0;
-        for (index, (label, id)) in items.iter().enumerate() {
-            if *label == "-" {
-                let line_y = my + row_h / 2.0;
-                p.line_segment([Pos2::new(menu.left() + 10.0, line_y), Pos2::new(menu.right() - 10.0, line_y)], Stroke::new(1.0, BORDER()));
-                my += row_h;
-                continue;
-            }
-            let row = Rect::from_min_size(Pos2::new(menu.left() + 4.0, my), Vec2::new(width - 8.0, row_h));
-            let response = Self::hover_response(ui, row, &format!("editor-ctx-{index}-{id}"));
-            if response.hovered() { p.rect_filled(row, CornerRadius::same(3), BUTTON()); }
-            p.text(row.left_center() + Vec2::new(12.0, 0.0), Align2::LEFT_CENTER, *label, font(11.5), FG());
-            if !keys[index].0.is_empty() {
-                p.text(row.right_center() + Vec2::new(-10.0, 0.0), Align2::RIGHT_CENTER, keys[index].0, font(10.5), FG_DIM());
-            }
-            if response.clicked() { action = Some(id); }
-            my += row_h;
-        }
-        if ui.input(|i| i.key_pressed(Key::Escape)) || (ui.input(|i| i.pointer.primary_pressed()) && ui.input(|i| i.pointer.interact_pos()).is_some_and(|click| !menu.contains(click))) {
-            self.editor_context_menu = None;
-        }
-        if let Some(id) = action {
-            self.editor_context_menu = None;
-            match id {
-                "definition" => self.go_to_definition(),
-                "references" => self.find_references(),
-                "peek" => self.peek_definition_at_cursor(),
-                "rename" => self.open_symbol_rename(),
-                "format" => self.format_active_document(),
-                "symbol" => { self.command_palette = true; self.command_query = "@".into(); self.command_selected = 0; }
-                "palette" => { self.command_palette = true; self.command_query = ">".into(); self.command_selected = 0; }
-                "declaration" | "type-definition" | "implementations" => self.go_to_definition(),
-                "call-hierarchy" => self.find_references(),
-                "change-all" => { self.select_all_occurrences_pending = true; }
-                "refactor" => self.open_symbol_rename(),
-                "cut" => self.editor_copy_selection(true),
-                "copy" => self.editor_copy_selection(false),
-                "paste" => self.editor_paste(),
-                "add-to-chat" | "inline-chat" | "explain" | "fix" | "code-review" => { self.chat_visible = true; }
-                _ => {}
-            }
         }
     }
 
@@ -17894,7 +17659,7 @@ impl eframe::App for VSCodeClone {
         if self.layout_picker.is_some() {
             self.layout_keys(ctx);
         } else {
-            if !self.trust_dialog_open && self.confirm_close.is_none() && self.tab_menu.is_none() && !self.chat_keys(ctx) && !self.explorer_keys(ctx) {self.handle_keys(ctx);}
+            if !self.trust_dialog_open && self.confirm_close.is_none() && self.tab_menu.is_none() && self.editor_context_menu.is_none() && self.breadcrumb_file_menu.is_none() && !self.chat_keys(ctx) && !self.explorer_keys(ctx) {self.handle_keys(ctx);}
         }
         self.poll_terminal();
         self.poll_lsp();

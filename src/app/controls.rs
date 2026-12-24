@@ -176,12 +176,17 @@ pub(super) fn context_menu<'a>(
     } else {
         ui.data(|d| d.get_temp::<ListState>(id)).unwrap_or_default()
     };
-    let mut width = 205.0_f32;
+    let mut width = match salt {
+        "tab-context" => 348.,
+        "editor-context" => 339.,
+        "group-actions" => 313.,
+        _ => 205.0_f32,
+    };
     let mut height = 0.0_f32;
     let mut rows = Vec::with_capacity(items.len());
     for (title, action, keys, _) in items {
-        let row_height = if *action == "sep" { 9. } else { 25. };
-        width = width.max(text_width(&p, title, font(13.)) + text_width(&p, keys, font(12.)) + 78.);
+        let row_height = if *action == "sep" { 11. } else { 24. };
+        width = width.max(text_width(&p, title, font(13.)) + text_width(&p, keys, font(13.)) + 80.);
         rows.push((height, row_height));
         height += row_height;
     }
@@ -213,7 +218,9 @@ pub(super) fn context_menu<'a>(
     }
     let next = ui.input(|i| i.key_pressed(Key::ArrowDown));
     let previous = ui.input(|i| i.key_pressed(Key::ArrowUp));
-    if next || previous {
+    let home = ui.input(|i| i.key_pressed(Key::Home));
+    let end = ui.input(|i| i.key_pressed(Key::End));
+    if next || previous || home || end {
         let indices = items
             .iter()
             .enumerate()
@@ -224,7 +231,11 @@ pub(super) fn context_menu<'a>(
             let index = state
                 .selected
                 .and_then(|i| indices.iter().position(|j| *j == i));
-            let selected = if next {
+            let selected = if home {
+                0
+            } else if end {
+                indices.len() - 1
+            } else if next {
                 index.map_or(0, |j| (j + 1) % indices.len())
             } else {
                 index
@@ -270,18 +281,38 @@ pub(super) fn context_menu<'a>(
         } else {
             FG_DISABLED()
         };
-        let keys_w = text_width(&p, keys, font(12.));
+        let keys_w = text_width(&p, keys, font(13.));
+        let title = if let Some(title) = title.strip_prefix("✓ ") {
+            p.text(
+                row.left_center() + Vec2::X * 12.,
+                Align2::CENTER_CENTER,
+                icons::CHECK.to_string(),
+                font(14.),
+                color,
+            );
+            title
+        } else {
+            *title
+        };
         let title_rect = Rect::from_min_max(
-            row.min + Vec2::new(18., -1.),
-            row.max - Vec2::new(23. + keys_w, 1.),
+            row.min + Vec2::new(26., -1.),
+            row.max - Vec2::new(37. + keys_w, 1.),
         );
         label(&p, title_rect, title, font(13.), color);
-        if !keys.is_empty() {
+        if *keys == ">" {
             p.text(
-                row.right_center() - Vec2::new(12., 1.),
+                row.right_center() - Vec2::X * 15.,
+                Align2::CENTER_CENTER,
+                icons::CHEVRON_RIGHT.to_string(),
+                font(13.),
+                color,
+            );
+        } else if !keys.is_empty() {
+            p.text(
+                row.right_center() - Vec2::new(25., 1.),
                 Align2::RIGHT_CENTER,
                 *keys,
-                font(12.),
+                font(13.),
                 if *enabled { FG_DIM() } else { FG_DISABLED() },
             );
         }

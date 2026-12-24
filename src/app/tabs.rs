@@ -456,7 +456,7 @@ impl VSCodeClone {
             self.pin_tab(index);
         }
         if let Some((index, pos)) = menu {
-            self.tab_menu = Some((index, pos));
+            self.open_tab_menu(ui.ctx(), index, pos, false);
         }
         if let Some(index) = close {
             self.close_tab(index);
@@ -491,7 +491,7 @@ impl VSCodeClone {
             );
             if response.clicked() {
                 match i {
-                    0 => self.tab_menu = Some((self.active_tab, r.left_bottom())),
+                    0 => self.open_tab_menu(ui.ctx(), self.active_tab, r.right_bottom(), true),
                     1 => self.split_active_editor(),
                     2 => self.toggle_markdown_preview(false),
                     _ => self.toggle_markdown_preview(true),
@@ -608,9 +608,7 @@ impl VSCodeClone {
             font(13.),
             FG_DIM(),
         );
-        if file.clicked() {
-            self.breadcrumb_file_menu = Some(fh.left_bottom());
-        }
+        let open_siblings = file.clicked().then(|| (fh.left_bottom(), tab.path.clone()));
         x += file_w;
         if self.str_setting("breadcrumbs.symbolPath", "on") != "off" && x + 28. < port.right() {
             let mut chain = Vec::new();
@@ -686,6 +684,9 @@ impl VSCodeClone {
                 }
                 x += w;
             }
+        }
+        if let Some((pos, Some(path))) = open_siblings {
+            self.open_breadcrumb_menu(ui.ctx(), pos, &path);
         }
         if let Some(prefix) = quick {
             self.show_picker(&prefix);

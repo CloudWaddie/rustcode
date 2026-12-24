@@ -18,6 +18,7 @@ mod multicursor;
 mod find;
 mod syntax;
 mod token_inspector;
+mod context;
 mod hover;
 mod signature;
 mod typing;
@@ -486,48 +487,6 @@ fn parse_keybinding_key(text: &str) -> Option<(egui::Modifiers, Key)> {
         _ => Key::from_name(&key_name.to_uppercase())?,
     };
     Some((modifiers, key))
-}
-
-fn keybinding_context_value(name: &str, editor: bool, terminal: bool, quick_open: bool, sidebar: bool, panel: bool) -> Option<bool> {
-    match name {
-        "editorTextFocus" | "editorFocus" => Some(editor),
-        "terminalFocus" => Some(terminal),
-        "inQuickOpen" | "inCommandPalette" => Some(quick_open),
-        "sideBarVisible" => Some(sidebar),
-        "panelVisible" => Some(panel),
-        _ => None,
-    }
-}
-
-fn keybinding_when_matches(expression: &str, editor: bool, terminal: bool, quick_open: bool, sidebar: bool, panel: bool, custom: &HashMap<String, serde_json::Value>) -> bool {
-    if expression.trim().is_empty() { return true; }
-    expression.split("||").any(|or_part| {
-        or_part.split("&&").map(str::trim).all(|clause| {
-            let (negated, name) = clause.strip_prefix('!').map(|name| (true, name.trim())).unwrap_or((false, clause));
-            if let Some((left, right)) = name.split_once("==") {
-                let name = left.trim();
-                let expected = right.trim().trim_matches(|ch| ch == '\'' || ch == '"');
-                let matches = custom.get(name).is_some_and(|value| match value {
-                    serde_json::Value::String(actual) => actual == expected,
-                    serde_json::Value::Bool(_) | serde_json::Value::Number(_) => value.to_string() == expected,
-                    _ => false,
-                });
-                return matches != negated;
-            }
-            if let Some((left, right)) = name.split_once("!=") {
-                let name = left.trim();
-                let expected = right.trim().trim_matches(|ch| ch == '\'' || ch == '"');
-                let matches = custom.get(name).is_some_and(|value| match value {
-                    serde_json::Value::String(actual) => actual == expected,
-                    serde_json::Value::Bool(_) | serde_json::Value::Number(_) => value.to_string() == expected,
-                    _ => false,
-                });
-                return matches == negated;
-            }
-            let value = keybinding_context_value(name, editor, terminal, quick_open, sidebar, panel).unwrap_or_else(|| custom.get(name).and_then(|value| value.as_bool()).unwrap_or(false));
-            value != negated
-        })
-    })
 }
 
 fn indentation_width(line: &str) -> usize {

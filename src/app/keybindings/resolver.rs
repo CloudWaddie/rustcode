@@ -196,13 +196,29 @@ fn decide(
 
 impl VSCodeClone {
     fn binding_matches(&self, when: &str) -> bool {
-        if when.is_empty() {
-            return true;
-        }
+        when.is_empty() || context::When::parse(when).matches(&self.context_keys())
+    }
+    pub(in crate::app) fn context_keys(&self) -> context::Keys {
         let tab = self.tabs.get(self.active_tab);
         let mut context = self.extension_context.clone();
         let ghost = self.inline_visible();
         for (name, value) in [
+            ("editorTextFocus", self.editor_focused),
+            ("editorFocus", self.editor_focused),
+            ("textInputFocus", self.editor_focused),
+            ("inputFocus", self.editor_focused || self.command_palette),
+            ("terminalFocus", self.terminal_focused),
+            ("inQuickOpen", self.command_palette),
+            ("inCommandPalette", self.command_palette),
+            ("sideBarVisible", self.sidebar_visible),
+            ("panelVisible", self.panel_visible),
+            ("filesExplorerFocus", self.explorer.focused),
+            (
+                "explorerViewletVisible",
+                self.sidebar_visible && self.activity == Activity::Explorer,
+            ),
+            ("editorIsOpen", tab.is_some()),
+            ("isWeb", false),
             (
                 "notebookEditorFocused",
                 tab.is_some_and(|t| {
@@ -242,15 +258,23 @@ impl VSCodeClone {
                 ),
             );
         }
-        keybinding_when_matches(
-            when,
-            self.editor_focused,
-            self.terminal_focused,
-            self.command_palette,
-            self.sidebar_visible,
-            self.panel_visible,
-            &context,
-        )
+        if let Some(path) = tab.and_then(|t| t.path.as_ref()) {
+            context::set_resource(&mut context, path);
+            context.insert("resourceLangId".into(), context["editorLangId"].clone());
+        }
+        context.insert(
+            "workspaceFolderCount".into(),
+            serde_json::json!(self.scope.folders.len()),
+        );
+        context.insert(
+            "workbenchState".into(),
+            Value::from(match self.scope.folders.len() {
+                0 => "empty",
+                1 => "folder",
+                _ => "workspace",
+            }),
+        );
+        context
     }
 
     pub(in crate::app) fn resolve_bindings(&mut self, ctx: &egui::Context) -> Vec<String> {

@@ -195,11 +195,6 @@ const vscode = {
     showWarningMessage(message, ...items) { return showMessage('warning', message, items); },
     showErrorMessage(message, ...items) { return showMessage('error', message, items); },
     createOutputChannel: outputChannel,
-    createTerminal(options) {
-      const name = typeof options === 'string' ? options : (options && options.name || 'Extension Terminal');
-      send({ type: 'terminal', name });
-      return { name, dispose() {}, hide() {}, show() {}, sendText(text) { send({ type: 'terminalText', name, message: String(text) }); } };
-    },
     registerTreeDataProvider(viewId, provider) {
       treeProviders.set(viewId, provider);
       send({ type: 'registerTreeProvider', viewId });

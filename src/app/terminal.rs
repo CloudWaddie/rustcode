@@ -10,6 +10,7 @@ use emulator::term::{Config, Osc52, Term, TermMode, cell::Flags};
 use emulator::vte::ansi::{Color, NamedColor, Processor, Rgb};
 use std::sync::mpsc;
 
+mod extension;
 mod find;
 mod input;
 mod process;
@@ -22,6 +23,7 @@ mod view;
 struct Profile {
     shell: String,
     cwd: PathBuf,
+    options: process::Options,
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Size {
@@ -74,6 +76,8 @@ struct Session {
     profile: Profile,
     process: Option<process::Process>,
     task: Option<task::Run>,
+    virtual_pty: Option<extension::Pseudoterminal>,
+    interacted: bool,
     // Start at the measured pane size. A shell launched at the previous
     // width may redraw a wrapped prompt twice on its first SIGWINCH.
     pending_start: Option<bool>,
@@ -103,6 +107,8 @@ impl Session {
             profile,
             process: None,
             task: None,
+            virtual_pty: None,
+            interacted: false,
             pending_start: None,
             term: Term::new(config, &size, Sink(sink)),
             parser: Processor::new(),
@@ -167,7 +173,16 @@ impl Session {
         self.term.scroll_display(Scroll::Bottom);
         self.term.selection = None;
         self.input.last_selection = None;
-        self.process.as_ref().is_some_and(|proc| proc.send(bytes))
+        self.interacted = true;
+        self.send_to_process(bytes)
+    }
+
+    fn send_to_process(&mut self, bytes: Vec<u8>) -> bool {
+        if let Some(pty) = &mut self.virtual_pty {
+            pty.queue(bytes)
+        } else {
+            self.process.as_ref().is_some_and(|proc| proc.send(bytes))
+        }
     }
     fn feed(&mut self, bytes: &[u8]) {
         self.stream.feed(
@@ -200,9 +215,7 @@ impl Session {
                 }
                 _ => continue,
             };
-            if let Some(process) = &self.process {
-                process.send(answer.into_bytes());
-            }
+            self.send_to_process(answer.into_bytes());
         }
     }
 }
@@ -253,7 +266,9 @@ impl VSCodeClone {
         self.terminals
             .sessions
             .get(self.active_terminal)
-            .is_some_and(|s| s.process.is_some() || s.pending_start.is_some())
+            .is_some_and(|s| {
+                s.process.is_some() || s.pending_start.is_some() || s.virtual_pty.is_some()
+            })
     }
 
     pub(super) fn terminal_title(&self) -> (String, PathBuf) {
@@ -291,7 +306,11 @@ impl VSCodeClone {
         self.panel_visible = true;
         self.bottom_tab = 3;
         self.terminal_explicitly_closed = false;
-        let profile = Profile { shell, cwd };
+        let profile = Profile {
+            shell,
+            cwd,
+            options: Default::default(),
+        };
         if self.terminal_permitted() {
             self.launch_terminal(profile, false);
         } else {
@@ -347,6 +366,7 @@ impl VSCodeClone {
         let profile = self.terminals.pending.take().unwrap_or_else(|| Profile {
             shell: default_terminal_shell(),
             cwd: trust::terminal_directory(&self.scope),
+            options: Default::default(),
         });
         self.launch_terminal(profile, false);
     }
@@ -371,10 +391,17 @@ impl VSCodeClone {
     }
 
     fn kill_terminal_at(&mut self, index: usize) {
+        self.close_terminal_at(index, None, extension::USER);
+    }
+
+    fn close_terminal_at(&mut self, index: usize, code: Option<u32>, reason: u8) {
         if index >= self.terminals.count() {
             return;
         }
         let removed = self.terminals.sessions.remove(index);
+        self.extension_host.broadcast(&serde_json::json!({
+            "type":"terminalClosed","id":removed.id,"code":code,"reason":reason
+        }));
         if removed.task.is_some() && removed.process.is_some() {
             self.tasks.finished(removed.id, 130);
         }
@@ -432,6 +459,10 @@ impl VSCodeClone {
             self.ensure_terminal();
             return;
         };
+        if old.virtual_pty.is_some() {
+            self.notify("This terminal is managed by an extension.");
+            return;
+        }
         let mut session = Session::new(
             old.id,
             old.group,
@@ -461,7 +492,7 @@ impl VSCodeClone {
             .terminals
             .sessions
             .get(self.active_terminal)
-            .is_some_and(|s| s.task.is_some())
+            .is_some_and(|s| s.task.is_some() || s.virtual_pty.is_some())
         {
             self.create_terminal();
         }
@@ -535,7 +566,7 @@ impl VSCodeClone {
             if code != 0 {
                 self.notify(format!("The terminal process exited with code {code}."));
             }
-            self.kill_terminal_at(index);
+            self.close_terminal_at(index, Some(code), extension::PROCESS);
         }
         if more {
             ctx.request_repaint();
@@ -560,6 +591,7 @@ impl Session {
             Profile {
                 shell: "mock".into(),
                 cwd: "".into(),
+                options: Default::default(),
             },
             Size {
                 rows: 5,

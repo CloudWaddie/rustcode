@@ -344,3 +344,70 @@ test('visible features resolve provider commands and cancel obsolete inline requ
   assert.deepEqual(sent.at(-1).items,[]);
   inline.dispose();
 });
+test('terminals preserve identity, queued operations and exit status independent of name and focus',async () => {
+  const {vscode:v,receiveTerminal:receive,sent} = host('receiveTerminal');
+  const win = v.window;
+  const events = [];
+  win.onDidOpenTerminal(t=>events.push(['open',t]));
+  win.onDidCloseTerminal(t=>events.push(['close',t]));
+  win.onDidChangeActiveTerminal(t=>events.push(['active',t]));
+  win.onDidChangeTerminalState(t=>events.push(['state',t]));
+  const one = win.createTerminal('Shared','/bin/sh',['-i']);
+  const two = win.createTerminal({name:'Shared',cwd:v.Uri.file(__dirname),location:{parentTerminal:one}});
+  one.sendText('text',false);
+  two.show(true);
+  assert.equal(sent.length,1);
+  assert.deepEqual(sent[0].args,['-i']);
+  const first = {id:10,name:'Shared',pid:678,ready:true};
+  const second = {id:34,name:'Shared',pid:123,ready:true};
+  receive({type:'terminalCreated',request:1,data:first});
+  assert.equal(sent[1].parent,10);
+  assert.equal(sent[1].cwd,__dirname);
+  assert.deepEqual(sent[2],{type:'terminalRequest',action:'text',id:10,text:'text',execute:false});
+  receive({type:'terminalCreated',request:2,data:second});
+  assert.equal(sent.at(-1).id,34);
+  assert.equal(sent.at(-1).preserveFocus,true);
+  receive({type:'terminalState',active:34,sessions:[{...first,interacted:true},second]});
+  assert.deepEqual(win.terminals,[one,two]);
+  assert.equal(win.activeTerminal,two);
+  assert.equal(await one.processId,678);
+  assert.deepEqual(events,[['open',one],['open',two],['state',one],['active',two]]);
+  one.sendText('line');
+  assert.equal(sent.at(-1).id,10);
+  assert.equal(sent.at(-1).execute,true);
+  receive({type:'terminalClosed',id:10,code:3,reason:v.TerminalExitReason.Process});
+  assert.deepEqual(win.terminals,[two]);
+  assert.deepEqual(events.at(-1),['close',one]);
+  assert.deepEqual(one.exitStatus,{code:3,reason:2});
+  assert.throws(()=>one.show(),/disposed/);
+  two.dispose();
+  two.dispose();
+  assert.equal(sent.filter(e=>e.action==='dispose').length,1);
+});
+
+test('an extension pseudoterminal can output, resize, accept input and stop listening on close',async () => {
+  const {vscode:v,receiveTerminal:receive,sent} = host('receiveTerminal');
+  const write = new v.EventEmitter(), rename = new v.EventEmitter();
+  const events = [];
+  const terminal = v.window.createTerminal({name:'Demo',pty:{
+    onDidWrite:write.event,onDidChangeName:rename.event,
+    open(size){events.push(size);write.fire('Hello');},
+    close(){events.push('closed');},
+    setDimensions(size){events.push(size);},
+    handleInput(s){events.push(s);write.fire(s.toUpperCase());}
+  }});
+  const data={name:'Demo',id:42,ready:true,columns:80,rows:15};
+  receive({type:'terminalCreated',request:sent[0].request,data});
+  assert.equal(sent[0].virtual,true);
+  assert.equal(sent[1].text,'Hello');
+  receive({type:'terminalState',active:42,sessions:[{...data,columns:51}]});
+  receive({type:'terminalInput',id:42,text:'input'});
+  assert.equal(sent.at(-1).text,'INPUT');
+  assert.equal(await terminal.processId,undefined);
+  rename.fire('Next');
+  assert.equal(sent.at(-1).name,'Next');
+  receive({type:'terminalClosed',id:42,reason:v.TerminalExitReason.User});
+  write.fire('stale');
+  assert.equal(sent.at(-1).name,'Next');
+  assert.deepEqual(events,[{columns:80,rows:15},{columns:51,rows:15},'input','closed']);
+});

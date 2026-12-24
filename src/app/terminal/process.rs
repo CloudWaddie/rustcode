@@ -39,7 +39,17 @@ fn init_script(shell: &str, enabled: bool) -> Option<tempfile::NamedTempFile> {
     Some(file)
 }
 
+#[derive(Clone, Default, Debug)]
+pub(super) struct Options {
+    pub args: Vec<String>,
+    pub env: std::collections::BTreeMap<String, Option<String>>,
+    pub strict_env: bool,
+}
+
 impl Process {
+    pub(super) fn id(&self) -> Option<u32> {
+        self.child.process_id()
+    }
     pub(super) fn start(profile: &Profile, size: Size, integrate: bool) -> Result<Self, String> {
         Self::spawn(profile, size, integrate, None)
     }
@@ -64,8 +74,13 @@ impl Process {
         let mut command = CommandBuilder::new(task.map(|t| &t.command).unwrap_or(&profile.shell));
         if let Some(call) = task {
             command.args(&call.args);
+        } else {
+            command.args(&profile.options.args);
         }
-        let script = init_script(&profile.shell, integrate);
+        let script = init_script(
+            &profile.shell,
+            integrate && profile.options.args.is_empty() && !profile.options.strict_env,
+        );
         if let Some(init) = &script {
             command.arg("--init-file");
             command.arg(init.path());
@@ -75,6 +90,16 @@ impl Process {
         command.env("COLORTERM", "truecolor");
         command.env("TERM_PROGRAM", "rust-code");
         command.env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"));
+        if profile.options.strict_env {
+            command.env_clear();
+        }
+        for (key, value) in &profile.options.env {
+            if let Some(value) = value {
+                command.env(key, value);
+            } else {
+                command.env_remove(key);
+            }
+        }
         if let Some(call) = task {
             for (key, value) in &call.env {
                 if let Some(value) = value {

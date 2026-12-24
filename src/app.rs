@@ -7540,16 +7540,7 @@ impl eframe::App for VSCodeClone {
                         self.extension_progress.remove(&id);
                     }
                 }
-                "terminal" => {
-                    self.panel_visible = true;
-                    self.bottom_tab = 3;
-                    self.create_terminal();
-                }
-                "terminalText" => {
-                    let message = event.value.get("message").and_then(serde_json::Value::as_str).unwrap_or_default();
-                    self.terminal_write_bytes(message.as_bytes());
-                    self.terminal_write_bytes(b"\n");
-                }
+                "terminalRequest" => self.extension_terminal_request(ctx, &event.extension,&event.value),
                 "clipboardWrite" => {
                     let text = event.value.get("text").and_then(serde_json::Value::as_str).unwrap_or_default();
                     if let Ok(mut clipboard) = arboard::Clipboard::new() { let _ = clipboard.set_text(text); }
@@ -7832,6 +7823,7 @@ impl eframe::App for VSCodeClone {
         self.sync_split_editor_documents();
         self.synchronize_markdown(ctx);
         self.sync_extension_editor_state();
+        self.sync_extension_terminals();
         if self.last_file_watch.elapsed() > std::time::Duration::from_millis(1500) {
             self.refresh_trust();
             self.watch_workspace_files();

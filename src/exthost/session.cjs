@@ -49,12 +49,14 @@ function receiveMessage(line) {
     setWorkspaceFolders(message.folders, message.configuration?.workspaceFile);
     updateEditors(message.model || {});
     for (const event of message.diagnostics || []) receiveDiagnostics(event);
+    if (message.terminals) receiveTerminal(message.terminals);
     currentExtension = message.id;
     setExtensionCatalog(message.extensions || []);
     activation = Promise.resolve().then(() => activate(message.id));
     activation.catch(reportError);
     return;
   }
+  if (message.type.startsWith('terminal')) return receiveTerminal(message);
   if (message.type === 'configuration') applyConfiguration(message.configuration);
   if (message.type === 'configurationResult') {
     const pending = pendingConfiguration.get(message.id);

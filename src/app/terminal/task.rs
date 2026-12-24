@@ -58,6 +58,7 @@ impl VSCodeClone {
         let profile = Profile {
             shell: default_terminal_shell(),
             cwd: call.cwd.clone(),
+            options: Default::default(),
         };
         let size = self
             .terminals

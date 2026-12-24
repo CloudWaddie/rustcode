@@ -55,6 +55,7 @@ impl VSCodeClone {
         self.extension_host.stop(id);
         self.clear_extension_problems(id, None);
         self.features.remove(id);
+        self.remove_extension_terminals(id);
         self.ghost_text = None;
         self.test_event(id, &serde_json::json!({"type":"hostExited"}));
         for entries in [

@@ -33,6 +33,8 @@ const HOST_SCRIPT: &str = concat!(
     "\n",
     include_str!("exthost/providers.cjs"),
     "\n",
+    include_str!("exthost/terminal.cjs"),
+    "\n",
     include_str!("exthost/testing.cjs"),
     "\n",
     include_str!("exthost/session.cjs")
@@ -76,6 +78,7 @@ pub struct ExtensionHostManager {
     scan: Option<activation::Scan>,
     commands: commands::Commands,
     profile: Option<PathBuf>,
+    terminals: Value,
     configuration: Value,
     folders: Value,
     tx: Sender<HostEvent>,
@@ -90,6 +93,7 @@ impl ExtensionHostManager {
             model: Default::default(),
             diagnostics: Default::default(),
             generation: 0,
+            terminals: Value::Null,
             configuration: Value::Null,
             folders: Value::Null,
             catalog: Vec::new(),
@@ -246,7 +250,7 @@ impl ExtensionHostManager {
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
         let _=input.try_send(serde_json::json!({
-            "type":"initialize","id":info.id,"extensions":self.extension_catalog(),"configuration":self.configuration,"folders":self.folders,"model":self.model.snapshot(),"diagnostics":self.diagnostics.snapshot(&info.id)
+            "type":"initialize","id":info.id,"terminals":self.terminals,"extensions":self.extension_catalog(),"configuration":self.configuration,"folders":self.folders,"model":self.model.snapshot(),"diagnostics":self.diagnostics.snapshot(&info.id)
         }).to_string());
         if let Some(stderr) = child.stderr.take() {
             let tx = self.tx.clone();
@@ -317,6 +321,13 @@ impl ExtensionHostManager {
             let _ = host.input.try_send(value.to_string());
         }
     }
+    pub fn set_terminals(&mut self, snapshot: Value) {
+        if self.terminals != snapshot {
+            self.broadcast(&snapshot);
+            self.terminals = snapshot;
+        }
+    }
+
     pub fn broadcast(&mut self, value: &Value) {
         if self.hosts.is_empty() {
             return;
@@ -373,6 +384,7 @@ impl ExtensionHostManager {
         self.commands = Default::default();
         self.workspace = None;
         self.model = Default::default();
+        self.terminals = Value::Null;
         self.diagnostics = Default::default();
         for host in self.hosts.values_mut() {
             let _ = host.child.kill();

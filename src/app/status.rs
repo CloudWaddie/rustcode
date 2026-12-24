@@ -69,8 +69,18 @@ fn position_text(tab: &EditorTab, tab_size: usize, selected: usize) -> String {
         tab_size,
     );
     let mut text = format!("Ln {}, Col {}", tab.cursor_line + 1, col);
-    if !tab.extra_cursors.is_empty() {
-        text = format!("{} selections", tab.extra_cursors.len() + 1);
+    if tab.multi.active() {
+        text = format!("{} selections", tab.multi.extra.len() + 1);
+        let count = selected
+            + tab
+                .multi
+                .extra
+                .iter()
+                .map(|&(a, b)| a.abs_diff(b))
+                .sum::<usize>();
+        if count > 0 {
+            text.push_str(&format!(" ({count} characters selected)"));
+        }
     } else if selected > 0 {
         text.push_str(&format!(" ({selected} selected)"));
     }
@@ -378,7 +388,7 @@ impl VSCodeClone {
                 x += 24. + text_width(&p, &n.to_string(), font(12.)).ceil();
             }
             if resp.clicked() {
-                self.toggle_panel_tab(ui.ctx(),0);
+                self.toggle_panel_tab(ui.ctx(), 0);
             }
         }
         if let Some(tab) = self.tabs.get(self.active_tab).filter(|t| {

@@ -107,15 +107,11 @@ impl VSCodeClone {
             "shrink-selection" => self.shrink_selection_pending = true,
             "duplicate-selection" => self.duplicate_selection_or_line(),
             "next-occurrence" | "previous-occurrence" | "select-occurrences" => {
-                if self.editor_selection_len == 0 {
-                    self.select_word_pending = true;
-                }
-                if id == "select-occurrences" {
-                    self.select_all_occurrences_pending = true;
-                } else if self.editor_selection_len > 0 {
-                    self.select_next_occurrence_pending = id == "next-occurrence";
-                    self.select_previous_occurrence_pending = id == "previous-occurrence";
-                }
+                self.pick_occurrence(match id {
+                    "next-occurrence"=>multicursor::Pick::Next,
+                    "previous-occurrence"=>multicursor::Pick::Previous,
+                    _=>multicursor::Pick::All
+                });
                 self.editor_focus_request = true;
             }
             "cursor-modifier" => {

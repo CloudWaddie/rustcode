@@ -146,8 +146,7 @@ impl Transaction {
             tab.finish_edit();
             tab.content = next;
             tab.preview = false;
-            tab.extra_selections.clear();
-            tab.extra_cursors.clear();
+            tab.multi.clear();
             let caret = char_index_at_line_col(&tab.content, tab.cursor_line, tab.cursor_col)
                 .min(tab.content.chars().count());
             tab.selection_request = Some((caret, caret));

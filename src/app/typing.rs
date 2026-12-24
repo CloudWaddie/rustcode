@@ -50,7 +50,7 @@ impl Pairs {
         self.splice(left..old.len() - tail, new.len() - left - tail);
         self.validate(new);
     }
-    fn validate(&mut self, text: &str) {
+    pub(super) fn validate(&mut self, text: &str) {
         self.0.retain(|m| {
             text.as_bytes().get(m.left) == Some(&m.opener)
                 && text.as_bytes().get(m.right) == Some(&m.closer)
@@ -84,7 +84,7 @@ fn policy(value: Option<&str>, enabled: bool) -> Policy {
     }
 }
 
-struct Rules {
+pub(super) struct Rules {
     ext: String,
     tab: usize,
     spaces: bool,
@@ -100,13 +100,13 @@ struct Rules {
 }
 
 #[derive(Clone, Debug)]
-enum Action {
+pub(super) enum Action {
     Input(char),
     Enter,
     Backspace,
 }
 #[derive(Debug)]
-struct Edit {
+pub(super) struct Edit {
     bytes: Range<usize>,
     replacement: String,
     // Character selection relative to the start of the change.
@@ -115,7 +115,10 @@ struct Edit {
 }
 
 impl Edit {
-    fn plain(bytes: Range<usize>, replacement: String) -> Self {
+    pub(super) fn set_caret(&mut self, n: usize) {
+        self.selection = (n, n);
+    }
+    pub(super) fn plain(bytes: Range<usize>, replacement: String) -> Self {
         let col = replacement.chars().count();
         Self {
             bytes,
@@ -137,7 +140,7 @@ fn closer(c: char) -> Option<char> {
 }
 
 impl Rules {
-    fn for_document(app: &VSCodeClone, tab: &EditorTab) -> Self {
+    pub(super) fn for_document(app: &VSCodeClone, tab: &EditorTab) -> Self {
         let mode = |id: &str| {
             policy(
                 app.language_setting(id)
@@ -375,7 +378,7 @@ impl Rules {
         Some(edit)
     }
 
-    fn plan(
+    pub(super) fn plan(
         &self,
         text: &str,
         range: Range<usize>,
@@ -390,6 +393,54 @@ impl Rules {
             Action::Input(ch) => self.character(text, range, ch, marks, cache),
         }
     }
+}
+
+/// Compose simultaneous replacements in one pass over the source. Every
+/// edit was planned against the same immutable input. Return the resulting
+/// selections in creation order, independent of the order in the file.
+pub(super) fn apply_many(
+    source: &mut String,
+    mut edits: Vec<Edit>,
+    marks: &mut Pairs,
+) -> Vec<(usize, usize)> {
+    let mut indexed = edits.drain(..).enumerate().collect::<Vec<_>>();
+    indexed.sort_by_key(|(_, e)| (e.bytes.start, e.bytes.end));
+    let mut selected = vec![None; indexed.len()];
+    let mut new = String::with_capacity(source.len());
+    let mut at = 0;
+    let mut scalar = 0;
+    for (i, edit) in indexed {
+        let span = edit.bytes;
+        if span.start < at {
+            // Two word deletes may remove overlapping text. Delete their
+            // union only once and coalesce the affected carets.
+            if edit.replacement.is_empty() {
+                at = at.max(span.end);
+            }
+            continue;
+        }
+        let chunk = &source[at..span.start];
+        scalar += chunk.chars().count();
+        new.push_str(chunk);
+        selected[i] = Some((scalar + edit.selection.0, scalar + edit.selection.1));
+        let start = new.len();
+        if span.is_empty() && edit.replacement.is_empty() {
+            marks.0.retain(|m| m.right != start);
+        } else {
+            marks.splice(start..start + span.len(), edit.replacement.len());
+            if let Some(mut pair) = edit.pair {
+                pair.left = start + (pair.left - span.start);
+                pair.right = start + (pair.right - span.start);
+                marks.insert(pair);
+            }
+            scalar += edit.replacement.chars().count();
+            new.push_str(&edit.replacement);
+        }
+        at = span.end;
+    }
+    new.push_str(&source[at..]);
+    *source = new;
+    selected.into_iter().flatten().collect()
 }
 
 fn apply(source: &mut String, edit: Edit, marks: &mut Pairs) -> (usize, usize) {
@@ -449,9 +500,11 @@ impl VSCodeClone {
         {
             return;
         }
-        let Some(tab) = self.tabs.get(self.active_tab).filter(|t| {
-            t.editable() && t.extra_cursors.is_empty() && t.extra_selections.is_empty()
-        }) else {
+        let Some(tab) = self
+            .tabs
+            .get(self.active_tab)
+            .filter(|t| t.editable() && !t.multi.active())
+        else {
             return;
         };
         let rules = Rules::for_document(self, tab);

@@ -391,8 +391,7 @@ impl VSCodeClone {
             let (line, col) = at.resolve(&tab.content);
             tab.cursor_line = line;
             tab.cursor_col = col;
-            tab.extra_cursors.clear();
-            tab.extra_selections.clear();
+            tab.multi.clear();
             tab.restore_position = true;
             if !tab.folded_lines.is_empty() {
                 let lines = tab.content.split('\n').collect::<Vec<_>>();

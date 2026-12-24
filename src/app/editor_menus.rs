@@ -436,7 +436,7 @@ impl VSCodeClone {
             "rename" => self.open_symbol_rename(),
             "format" => self.format_active_document(),
             "commands" => self.show_picker(">"),
-            "occurrences" => self.select_all_occurrences_pending = true,
+            "occurrences" => self.pick_occurrence(multicursor::Pick::All),
             "refactor" | "source" => self.request_code_actions(),
             "cut" => self.editor_copy_selection(true),
             "copy" => self.editor_copy_selection(false),

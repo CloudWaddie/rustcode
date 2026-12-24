@@ -171,8 +171,7 @@ impl EditorTab {
                         .chars()
                         .count(),
                 );
-                self.extra_cursors.clear();
-                self.extra_selections.clear();
+                self.multi.clear();
             }
         }
         self.modified_time = Some(modified);

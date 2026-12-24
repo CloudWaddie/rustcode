@@ -259,8 +259,7 @@ impl VSCodeClone {
         tab.selection_request = self.find.selected;
         tab.restore_position = false;
         self.editor_cursor_restore = false;
-        tab.extra_cursors.clear();
-        tab.extra_selections.clear();
+        tab.multi.clear();
         (tab.cursor_line, tab.cursor_col) = hit.end;
         if !tab.folded_lines.is_empty() {
             let lines = tab.content.lines().collect::<Vec<_>>();
@@ -402,8 +401,8 @@ impl VSCodeClone {
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
             if let Some(first) = self.find.hits.first() {
                 tab.selection_request = Some((first.chars.start, first.chars.end));
-                tab.extra_cursors.clear();
-                tab.extra_selections = self
+                tab.multi.clear();
+                tab.multi.extra = self
                     .find
                     .hits
                     .iter()

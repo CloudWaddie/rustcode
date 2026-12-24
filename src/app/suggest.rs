@@ -460,7 +460,7 @@ impl VSCodeClone {
             || self.open_menu.is_some()
             || self.editor_selection_len != 0
             || !self.tabs.get(self.active_tab).is_some_and(|t| {
-                t.editable() && t.extra_cursors.is_empty() && t.extra_selections.is_empty()
+                t.editable() && !t.multi.active()
             })
         {
             self.suggest.close();

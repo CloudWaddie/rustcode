@@ -814,7 +814,14 @@ impl VSCodeClone {
         }
         for (k, v) in &self.string_settings {
             let value = match k.as_str() {
+                "terminal.integrated.lineHeight" | "editor.mouseWheelScrollSensitivity" => v
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|n| n.is_finite())
+                    .map(|n| json!(n))
+                    .unwrap_or_else(|| json!(v)),
                 "editor.wordWrapColumn"
+                | "editor.multiCursorLimit"
                 | "terminal.integrated.fontSize"
                 | "terminal.integrated.scrollback"
                 | "editor.cursorWidth" => v

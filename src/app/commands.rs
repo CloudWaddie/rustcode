@@ -3,8 +3,50 @@ use super::*;
 
 pub(super) const COMMANDS: &[(&str, &str, &str)] = &[
     ("Accounts: Manage Accounts", "accounts", ""),
-    ("Add Cursor Above", "add-cursor-above", "Shift+Alt+↑"),
-    ("Add Cursor Below", "add-cursor-below", "Shift+Alt+↓"),
+    (
+        "Add Cursor Above",
+        "add-cursor-above",
+        if cfg!(target_os = "linux") {
+            "Shift+Alt+↑"
+        } else {
+            "Ctrl+Alt+↑"
+        },
+    ),
+    (
+        "Add Cursor Below",
+        "add-cursor-below",
+        if cfg!(target_os = "linux") {
+            "Shift+Alt+↓"
+        } else {
+            "Ctrl+Alt+↓"
+        },
+    ),
+    (
+        "Add Selection To Next Find Match",
+        "next-occurrence",
+        "Ctrl+D",
+    ),
+    (
+        "Add Selection To Previous Find Match",
+        "previous-occurrence",
+        "",
+    ),
+    (
+        "Move Last Selection To Next Find Match",
+        "skip-occurrence",
+        "Ctrl+K Ctrl+D",
+    ),
+    (
+        "Move Last Selection To Previous Find Match",
+        "skip-back-occurrence",
+        "",
+    ),
+    (
+        "Select All Occurrences of Find Match",
+        "select-occurrences",
+        "Ctrl+Shift+L",
+    ),
+    ("Undo Cursor", "undo-cursor", "Ctrl+U"),
     ("Add Cursors to Bottom", "add-cursors-bottom", ""),
     (
         "Add Cursors to Line Ends",
@@ -52,8 +94,24 @@ pub(super) const COMMANDS: &[(&str, &str, &str)] = &[
         "",
     ),
     ("Copy GitHub Permalink", "copy-github-permalink", ""),
-    ("Copy Line Down", "copy-line-down", "Shift+Alt+↓"),
-    ("Copy Line Up", "copy-line-up", "Shift+Alt+↑"),
+    (
+        "Copy Line Down",
+        "copy-line-down",
+        if cfg!(target_os = "linux") {
+            "Ctrl+Shift+Alt+↓"
+        } else {
+            "Shift+Alt+↓"
+        },
+    ),
+    (
+        "Copy Line Up",
+        "copy-line-up",
+        if cfg!(target_os = "linux") {
+            "Ctrl+Shift+Alt+↑"
+        } else {
+            "Shift+Alt+↑"
+        },
+    ),
     ("Delete Line", "delete-line", "Ctrl+Shift+K"),
     ("Dev Containers: Reopen in Container", "remote-window", ""),
     ("Developer: Open Process Explorer", "process-explorer", ""),
@@ -685,7 +743,7 @@ impl VSCodeClone {
                 self.active_tab = self.tabs.len() - 1;
             }
             "show-logs" => {
-                self.focus_panel(ui.ctx(),1);
+                self.focus_panel(ui.ctx(), 1);
                 self.show_all_output();
             }
             "bookmark-toggle" => self.toggle_bookmark_at_cursor(),
@@ -789,6 +847,12 @@ impl VSCodeClone {
                 self.save_user_settings();
             }
             "select-line" => self.select_line_pending = true,
+            "next-occurrence" => self.pick_occurrence(multicursor::Pick::Next),
+            "previous-occurrence" => self.pick_occurrence(multicursor::Pick::Previous),
+            "skip-occurrence" => self.pick_occurrence(multicursor::Pick::Skip),
+            "skip-back-occurrence" => self.pick_occurrence(multicursor::Pick::SkipBack),
+            "select-occurrences" => self.pick_occurrence(multicursor::Pick::All),
+            "undo-cursor" => self.undo_cursor(),
             "add-cursor-above" => self.add_cursor_direction(-1),
             "add-cursor-below" => self.add_cursor_direction(1),
             "add-cursors-bottom" => self.add_cursors_to_top_bottom(true),

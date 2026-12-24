@@ -15,6 +15,7 @@ pub(super) struct History(Rc<RefCell<Log>>);
 struct Snapshot {
     text: String,
     selection: Selection,
+    extra: Vec<Selection>,
     format: Format,
 }
 
@@ -24,14 +25,72 @@ struct Change {
     inserted: String,
     before: (Selection, Format),
     after: (Selection, Format),
+    before_extra: Vec<Selection>,
+    after_extra: Vec<Selection>,
+    kind: Option<MultiChange>,
+}
+
+/// The document delta for one multi-cursor keystroke can span several
+/// lines, even when the inserted text is just one character. Classify it
+/// using the leftmost selection, independent of all earlier displacements.
+#[derive(PartialEq, Clone, Copy)]
+enum MultiChange {
+    Insert,
+    Space,
+    Backspace,
+    Delete,
+}
+
+fn multi_kind(
+    old: &Snapshot,
+    text: &str,
+    cursor: Selection,
+    extra: &[Selection],
+) -> Option<MultiChange> {
+    if old.extra.is_empty()
+        || old.extra.len() != extra.len()
+        || cursor.0 != cursor.1
+        || extra.iter().any(|(a, b)| a != b)
+    {
+        return None;
+    }
+    let before = std::iter::once(&old.selection)
+        .chain(&old.extra)
+        .map(|(a, b)| (*a).min(*b))
+        .min()?;
+    let after = std::iter::once(&cursor).chain(extra).map(|p| p.1).min()?;
+    if after < before {
+        return Some(MultiChange::Backspace);
+    }
+    if after == before {
+        return Some(MultiChange::Delete);
+    }
+    let mut typed = text.chars().skip(before).take(after - before);
+    let first = typed.next()?;
+    if first == '\n' || typed.any(|c| c == '\n') {
+        return None;
+    }
+    Some(if first == ' ' {
+        MultiChange::Space
+    } else {
+        MultiChange::Insert
+    })
 }
 
 impl Change {
     fn size(&self) -> usize {
-        self.removed.len() + self.inserted.len()
+        self.removed.len()
+            + self.inserted.len()
+            + (self.before_extra.len() + self.after_extra.len()) * std::mem::size_of::<Selection>()
     }
 
-    fn between(old: &Snapshot, new: &str, cursor: Selection, format: Format) -> Self {
+    fn between(
+        old: &Snapshot,
+        new: &str,
+        cursor: Selection,
+        extra: &[Selection],
+        format: Format,
+    ) -> Self {
         let a = old.text.as_bytes();
         let b = new.as_bytes();
         let mut prefix = a.iter().zip(b).take_while(|(x, y)| x == y).count();
@@ -87,10 +146,38 @@ impl Change {
             inserted: new[prefix..b.len() - suffix].to_string(),
             before: (old.selection, old.format),
             after: (cursor, format),
+            kind: multi_kind(old, new, cursor, extra),
+            before_extra: old.extra.clone(),
+            after_extra: extra.to_vec(),
         }
     }
 
-    fn extend(&mut self, next: &Change) -> bool {
+    fn extend(&mut self, next: &Change, mid: &str, text: &str) -> bool {
+        if self.after != next.before
+            || self.after_extra != next.before_extra
+            || self.after.1 != next.after.1
+        {
+            return false;
+        }
+        if !self.after_extra.is_empty() || !next.after_extra.is_empty() {
+            if self.kind.is_none() || self.kind != next.kind {
+                return false;
+            }
+            // Both intervals are measured in the intermediate snapshot.
+            // Include unchanged gaps between cursors exactly once.
+            let left = self.offset.min(next.offset);
+            let right = (self.offset + self.inserted.len()).max(next.offset + next.removed.len());
+            self.removed.insert_str(0, &mid[left..self.offset]);
+            self.removed
+                .push_str(&mid[self.offset + self.inserted.len()..right]);
+            self.inserted.clear();
+            self.inserted
+                .push_str(&text[left..right - next.removed.len() + next.inserted.len()]);
+            self.offset = left;
+            self.after = next.after;
+            self.after_extra.clone_from(&next.after_extra);
+            return true;
+        }
         if self.after != next.before || self.after.1 != next.after.1 || next.inserted.contains('\n')
         {
             return false;
@@ -136,34 +223,49 @@ struct Log {
 }
 
 impl Log {
-    fn observe(&mut self, text: &str, selection: Option<Selection>, format: Format, typing: bool) {
+    fn observe(
+        &mut self,
+        text: &str,
+        selection: Option<Selection>,
+        extra: &[Selection],
+        format: Format,
+        typing: bool,
+    ) {
         let Some(latest) = self.latest.as_mut() else {
             self.latest = Some(Snapshot {
                 text: text.to_owned(),
                 selection: selection.unwrap_or_default(),
+                extra: extra.to_vec(),
                 format,
             });
             return;
         };
         let cursor = selection.unwrap_or(latest.selection);
         if latest.text == text && latest.format == format {
-            if latest.selection != cursor {
+            if latest.selection != cursor || selection.is_some() && latest.extra != extra {
                 self.typing = false;
+            }
+            if selection.is_some() && latest.extra != extra {
+                latest.extra.clear();
+                latest.extra.extend_from_slice(extra);
             }
             latest.selection = cursor;
             return;
         }
-        let change = Change::between(latest, text, cursor, format);
+        let change = Change::between(latest, text, cursor, extra, format);
         let can_group = typing && self.typing;
-        self.bytes += change.size();
         self.future.clear();
         self.typing = typing;
-        if !(can_group
-            && self
-                .past
-                .back_mut()
-                .is_some_and(|prev| prev.extend(&change)))
-        {
+        let mut extended = false;
+        if can_group && let Some(previous) = self.past.back_mut() {
+            let before = previous.size();
+            extended = previous.extend(&change, &latest.text, text);
+            if extended {
+                self.bytes = self.bytes - before + previous.size();
+            }
+        }
+        if !extended {
+            self.bytes += change.size();
             self.past.push_back(change);
         }
         while self.past.len() > 1 && (self.past.len() > MAX_CHANGES || self.bytes > MAX_BYTES) {
@@ -175,6 +277,8 @@ impl Log {
         latest.text.push_str(text);
         latest.selection = cursor;
         latest.format = format;
+        latest.extra.clear();
+        latest.extra.extend_from_slice(extra);
     }
 
     fn step(&mut self, redo: bool) -> Option<&Snapshot> {
@@ -198,6 +302,11 @@ impl Log {
         }
         snapshot.text.replace_range(range, insert);
         (snapshot.selection, snapshot.format) = after;
+        snapshot.extra.clone_from(if redo {
+            &change.after_extra
+        } else {
+            &change.before_extra
+        });
         self.typing = false;
         if redo {
             self.bytes += change.size();
@@ -229,7 +338,13 @@ impl EditorTab {
                 None
             }
         });
-        log.observe(&self.content, selection, (self.crlf, self.encoding), typing);
+        log.observe(
+            &self.content,
+            selection,
+            &self.multi.extra,
+            (self.crlf, self.encoding),
+            typing,
+        );
     }
 
     pub(super) fn finish_edit(&self) {
@@ -250,8 +365,9 @@ impl EditorTab {
         (self.crlf, self.encoding) = snapshot.format;
         self.selection_request = Some(snapshot.selection);
         (self.cursor_line, self.cursor_col) = line_col_at_char(&self.content, snapshot.selection.1);
-        self.extra_selections.clear();
-        self.extra_cursors.clear();
+        self.multi.clear();
+        self.multi.extra.clone_from(&snapshot.extra);
+        self.pairs = typing::Pairs::default();
         self.restore_position = false;
         self.preview = false;
         true
@@ -262,8 +378,15 @@ impl VSCodeClone {
     pub(super) fn record_editor_frame(&self, typing: bool) {
         if let Some(tab) = self.tabs.get(self.active_tab).filter(|t| t.editable()) {
             let selected = tab.selection_request.or_else(|| {
-                (self.editor_focused && !self.editor_cursor_restore && !tab.restore_position)
-                    .then_some((self.editor_selection_start, self.editor_selection_end))
+                (self.editor_focused && !self.editor_cursor_restore && !tab.restore_position).then(
+                    || {
+                        if self.editor_selection_start == self.editor_selection_end {
+                            (self.editor_selection_start, self.editor_selection_end)
+                        } else {
+                            tab.primary_span(self.editor_selection_start, self.editor_selection_end)
+                        }
+                    },
+                )
             });
             tab.record_edit(selected, typing && self.editor_focused);
         }
@@ -288,6 +411,28 @@ impl VSCodeClone {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn undo_and_redo_restore_all_ranges_during_grouped_edits() {
+        let mut tab = EditorTab::untitled(1);
+        tab.content = "a → alpha".into();
+        tab.multi.extra = vec![(1, 0)];
+        tab.record_edit(Some((4, 9)), false);
+        for word in ["h", "hé", "héy"] {
+            let n = word.chars().count();
+            tab.content = format!("{word} → {word}");
+            tab.multi.extra = vec![(n, n)];
+            tab.record_edit(Some((2 * n + 3, 2 * n + 3)), true);
+        }
+        assert!(tab.undo_edit(false));
+        assert_eq!(tab.content, "a → alpha");
+        assert_eq!(tab.selection_request, Some((4, 9)));
+        assert_eq!(tab.multi.extra, [(1, 0)]);
+        assert!(tab.undo_edit(true));
+        assert_eq!(tab.content, "héy → héy");
+        assert_eq!(tab.multi.extra, [(3, 3)]);
+        assert_eq!(tab.selection_request, Some((9, 9)));
+    }
+
     #[test]
     fn delta_boundaries_do_not_split_a_codepoint() {
         let mut doc = EditorTab::untitled(1);

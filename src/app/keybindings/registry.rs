@@ -12,14 +12,22 @@ pub(super) const DEFAULTS: &[(&str, &str, &str)] = &[
         "ctrl+right",
     ),
     (
-        "editor.action.addCursorUp",
+        "editor.action.insertCursorAbove",
         "Add Cursor Above",
-        "ctrl+alt+up",
+        if cfg!(target_os = "linux") {
+            "shift+alt+up"
+        } else {
+            "ctrl+alt+up"
+        },
     ),
     (
-        "editor.action.addCursorDown",
+        "editor.action.insertCursorBelow",
         "Add Cursor Below",
-        "ctrl+alt+down",
+        if cfg!(target_os = "linux") {
+            "shift+alt+down"
+        } else {
+            "ctrl+alt+down"
+        },
     ),
     (
         "editor.action.addCursorsToLineEnds",
@@ -35,6 +43,21 @@ pub(super) const DEFAULTS: &[(&str, &str, &str)] = &[
         "editor.action.addSelectionToNextFindMatch",
         "Add Selection To Next Find Match",
         "ctrl+d",
+    ),
+    (
+        "editor.action.addSelectionToPreviousFindMatch",
+        "Add Selection To Previous Find Match",
+        "",
+    ),
+    (
+        "editor.action.moveSelectionToNextFindMatch",
+        "Move Last Selection To Next Find Match",
+        "ctrl+k ctrl+d",
+    ),
+    (
+        "editor.action.moveSelectionToPreviousFindMatch",
+        "Move Last Selection To Previous Find Match",
+        "",
     ),
     (
         "editor.action.changeAll",
@@ -80,12 +103,20 @@ pub(super) const DEFAULTS: &[(&str, &str, &str)] = &[
     (
         "editor.action.copyLinesDownAction",
         "Copy Line Down",
-        "shift+alt+down",
+        if cfg!(target_os = "linux") {
+            "ctrl+shift+alt+down"
+        } else {
+            "shift+alt+down"
+        },
     ),
     (
         "editor.action.copyLinesUpAction",
         "Copy Line Up",
-        "shift+alt+up",
+        if cfg!(target_os = "linux") {
+            "ctrl+shift+alt+up"
+        } else {
+            "shift+alt+up"
+        },
     ),
     ("editor.action.clipboardCutAction", "Cut", "ctrl+x"),
     (
@@ -447,7 +478,7 @@ pub(super) const DEFAULTS: &[(&str, &str, &str)] = &[
         "ctrl+k ctrl+x",
     ),
     ("undo", "Undo", "ctrl+z"),
-    ("editor.action.undoCursor", "Undo Cursor", "ctrl+u"),
+    ("cursorUndo", "Undo Cursor", "ctrl+u"),
     ("editor.action.unfold", "Unfold", "ctrl+shift+]"),
     ("editor.action.unfoldAll", "Unfold All", "ctrl+k ctrl+j"),
     (

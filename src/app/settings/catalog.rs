@@ -293,6 +293,42 @@ pub(super) const ITEMS: &[Item] = &[
     ),
     (
         "Text Editor",
+        "editor.multiCursorModifier",
+        "Editor: Multi Cursor Modifier",
+        "Choose the modifier for adding cursors with the mouse. Go to Definition uses the other modifier.",
+    ),
+    (
+        "Text Editor",
+        "editor.multiCursorPaste",
+        "Editor: Multi Cursor Paste",
+        "Distribute lines when their count matches the cursor count, or paste the full text at each cursor.",
+    ),
+    (
+        "Text Editor",
+        "editor.multiCursorLimit",
+        "Editor: Multi Cursor Limit",
+        "Maximum number of simultaneous cursors in the editor.",
+    ),
+    (
+        "Text Editor",
+        "editor.columnSelection",
+        "Editor: Column Selection",
+        "Use rectangular selection when dragging the mouse.",
+    ),
+    (
+        "Text Editor",
+        "editor.emptySelectionClipboard",
+        "Editor: Empty Selection Clipboard",
+        "Copy the current line when there is no selection.",
+    ),
+    (
+        "Text Editor",
+        "editor.wordSeparators",
+        "Editor: Word Separators",
+        "Characters that mark word boundaries when selecting or moving by word.",
+    ),
+    (
+        "Text Editor",
         "editor.links",
         "Editor: Links",
         "Controls whether the editor should detect links and make them clickable.",
@@ -470,6 +506,24 @@ pub(super) const ITEMS: &[Item] = &[
         "search.followSymlinks",
         "Search: Follow Symlinks",
         "Controls whether to follow symlinks while searching.",
+    ),
+    (
+        "Features",
+        "terminal.integrated.lineHeight",
+        "Terminal › Integrated: Line Height",
+        "Adjust the terminal line height as a multiplier of the default height.",
+    ),
+    (
+        "Features",
+        "terminal.integrated.tabs.enabled",
+        "Terminal › Integrated › Tabs: Enabled",
+        "Show the terminal list when more than one terminal is open.",
+    ),
+    (
+        "Features",
+        "terminal.integrated.copyOnSelection",
+        "Terminal › Integrated: Copy On Selection",
+        "Copy text when a terminal selection is made.",
     ),
     (
         "Features",
@@ -714,6 +768,15 @@ pub(super) fn kind(id: &str) -> Kind {
         "editor.fontSize" => Number(14., 6., 72.),
         "editor.lineHeight" => Number(0., 0., 120.),
         "editor.tabSize" => Number(4., 1., 16.),
+        "editor.multiCursorModifier" => Select(&["alt", "ctrlCmd"]),
+        "editor.multiCursorPaste" => Select(&["spread", "full"]),
+        "editor.multiCursorLimit" => Number(10000., 1., 10000.),
+        "editor.columnSelection" => Toggle(false),
+        "editor.emptySelectionClipboard" => Toggle(true),
+        "editor.wordSeparators" => Text(crate::app::multicursor::SEPARATORS),
+        "terminal.integrated.lineHeight" => Number(1., 1., 3.),
+        "terminal.integrated.tabs.enabled" => Toggle(true),
+        "terminal.integrated.copyOnSelection" => Toggle(false),
         "editor.cursorWidth" => Number(2., 1., 20.),
         "files.autoSaveDelay" => Number(1000., 0., 3600000.),
         "editor.wordWrapColumn" => Number(80., 1., 10000.),
@@ -840,7 +903,10 @@ pub(super) fn parse(id: &str, text: &str) -> Result<Value, String> {
             }
             if !matches!(
                 id,
-                "editor.mouseWheelScrollSensitivity" | "editor.fontSize" | "editor.lineHeight"
+                "terminal.integrated.lineHeight"
+                    | "editor.mouseWheelScrollSensitivity"
+                    | "editor.fontSize"
+                    | "editor.lineHeight"
             ) {
                 return Err("Enter a whole number.".into());
             }

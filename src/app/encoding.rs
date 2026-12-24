@@ -246,8 +246,7 @@ impl EditorTab {
                 .count(),
         );
         self.restore_position = true;
-        self.extra_cursors.clear();
-        self.extra_selections.clear();
+        self.multi.clear();
         Ok(())
     }
 }

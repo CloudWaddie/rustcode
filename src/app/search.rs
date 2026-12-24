@@ -363,8 +363,7 @@ impl Search {
                         ((hit.line as f32 - 6.) * editor_line_height()).max(0.)
                     },
                 );
-                tab.extra_cursors.clear();
-                tab.extra_selections.clear();
+                tab.multi.clear();
                 self.list_focus = false;
             } else {
                 self.invalidate();

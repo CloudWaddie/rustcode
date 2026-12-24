@@ -255,10 +255,16 @@ impl VSCodeClone {
                     .when(self.workspace.join(".vscode/launch.json").is_file()),
                 command("launch-config", "&Add Configuration...").when(open),
                 sep(),
-                cmd("Step Over", "debug-next", "F10").when(self.debug_active),
-                cmd("Step Into", "debug-step", "F11").when(self.debug_active),
-                cmd("Step Out", "debug-finish", "Shift+F11").when(self.debug_active),
-                cmd("Continue", "debug-continue", "F5").when(self.debug_active),
+                cmd("Step Over", "debug-next", "F10").when(self.debug_stopped),
+                cmd("Step Into", "debug-step", "F11").when(self.debug_stopped),
+                cmd("Step Out", "debug-finish", "Shift+F11").when(self.debug_stopped),
+                if self.debug_active && !self.debug_stopped {
+                    cmd("Pause", "debug-pause", "F6")
+                } else {
+                    cmd("Continue", "debug-continue", "F5").when(self.debug_stopped)
+                },
+                cmd("Run to Cursor", "run-to-cursor", "Ctrl+F10")
+                    .when(self.debug_stopped && file.is_some()),
                 sep(),
                 cmd("Toggle &Breakpoint", "breakpoint", "F9").when(file.is_some()),
                 group("New Breakpoint", "New Breakpoint"),

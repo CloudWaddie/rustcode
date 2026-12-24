@@ -289,13 +289,15 @@ impl VSCodeClone {
             }
         }
 
-        let active_repo=self.scm.active().cloned();
+        let active_repo = self.scm.active().cloned();
         let (errors, warnings) = self.problem_totals();
         let problems_width = 56.
             + text_width(&p, &errors.to_string(), font(12.)).ceil()
             + text_width(&p, &warnings.to_string(), font(12.)).ceil();
-        if let Some(repo)=active_repo.as_ref() && strip.0.width() > problems_width + 172. {
-            let name=repo.branch_label();
+        if let Some(repo) = active_repo.as_ref()
+            && strip.0.width() > problems_width + 172.
+        {
+            let name = repo.branch_label();
             let maximum = (strip.0.width() - problems_width - 126.).min(192.);
             let width = (text_width(&p, &name, font(12.)).ceil() + 36.).min(maximum);
             if let Some(branch) = strip.reserve(width, false) {
@@ -372,6 +374,45 @@ impl VSCodeClone {
             }
             if resp.clicked() {
                 self.toggle_panel_tab(ui.ctx(), 0);
+            }
+        }
+        if self.debug_active
+            && let Some(launch) = &self.debugger.session
+            && strip.0.width() > 240.
+        {
+            let label_text = format!(
+                "{} ({})",
+                launch.name,
+                launch
+                    .root
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+            );
+            let width = (text_width(&p, &label_text, font(12.)) + 36.).min(strip.0.width() - 190.);
+            if let Some(area) = strip.reserve(width, false) {
+                let response = hover(ui, area, "debug", "Show Run and Debug");
+                p.text(
+                    area.left_center() + Vec2::new(15., 0.),
+                    Align2::CENTER_CENTER,
+                    icons::RUN.to_string(),
+                    font(16.),
+                    fg,
+                );
+                label(
+                    &p,
+                    Rect::from_min_max(
+                        area.min + Vec2::new(28., -2.),
+                        area.max - Vec2::new(4., 2.),
+                    ),
+                    &label_text,
+                    font(12.),
+                    fg,
+                );
+                if response.clicked() {
+                    self.activity = Activity::Run;
+                    self.sidebar_visible = true;
+                }
             }
         }
         if let Some(tab) = self.tabs.get(self.active_tab).filter(|t| {
@@ -455,7 +496,10 @@ impl VSCodeClone {
                 && strip.0.width() > 110.
             {
                 if let Some(path) = path {
-                    let root=self.scm.for_file(&path).map_or(self.workspace.as_path(),|r|r.root.as_path());
+                    let root = self
+                        .scm
+                        .for_file(&path)
+                        .map_or(self.workspace.as_path(), |r| r.root.as_path());
                     let text = self.blame.current(ui.ctx(), root, &path, line);
                     if !text.is_empty()
                         && strip.item(

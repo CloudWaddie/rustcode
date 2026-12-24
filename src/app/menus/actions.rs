@@ -165,36 +165,6 @@ impl VSCodeClone {
                 }
             }
             "go-declaration" => self.go_to_declaration(),
-            "launch-config" => self.create_or_open_launch_json(),
-            "debug-next" => self.debug_control("next"),
-            "debug-step" => self.debug_control("step"),
-            "debug-finish" => self.debug_control("finish"),
-            "debug-continue" => self.debug_control("continue"),
-            "restart-debugging" => self.debug_control("restart"),
-            "stop-debugging" => self.debug_control("quit"),
-            "breakpoint" => self.toggle_breakpoint(),
-            "conditional-breakpoint" => {
-                if let Some(tab) = self.tabs.get(self.active_tab)
-                    && let Some(path) = tab.path.clone()
-                {
-                    let line = tab.cursor_line + 1;
-                    self.breakpoint_condition_input = self
-                        .breakpoint_conditions
-                        .get(&path)
-                        .and_then(|m| m.get(&line))
-                        .cloned()
-                        .unwrap_or_default();
-                    self.breakpoint_condition_edit = Some((path, line));
-                }
-            }
-            "enable-breakpoints" => self.disabled_breakpoints.clear(),
-            "disable-breakpoints" => self.disabled_breakpoints.clone_from(&self.breakpoints),
-            "remove-breakpoints" => {
-                self.disabled_breakpoints.clear();
-                self.breakpoints.clear();
-                self.breakpoint_conditions.clear();
-                self.function_breakpoints.clear();
-            }
             "debug-extensions" => {
                 self.extensions_query = "@category:debuggers".into();
                 self.run_command(ui, "extensions");

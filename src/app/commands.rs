@@ -300,6 +300,25 @@ pub(super) const COMMANDS: &[(&str, &str, &str)] = &[
         "Ctrl+F5",
     ),
     ("Run: Start Debugging", "start-debugging", "F5"),
+    ("Debug: Continue", "debug-continue", "F5"),
+    ("Debug: Pause", "debug-pause", "F6"),
+    ("Debug: Step Over", "debug-next", "F10"),
+    ("Debug: Step Into", "debug-step", "F11"),
+    ("Debug: Step Out", "debug-finish", "Shift+F11"),
+    ("Debug: Restart", "restart-debugging", "Ctrl+Shift+F5"),
+    ("Debug: Stop", "stop-debugging", "Shift+F5"),
+    ("Debug: Run to Cursor", "run-to-cursor", "Ctrl+F10"),
+    ("Debug: Open launch.json", "launch-config", ""),
+    ("Debug: Add Watch", "add-watch", ""),
+    (
+        "Debug: Add Conditional Breakpoint…",
+        "conditional-breakpoint",
+        "",
+    ),
+    ("Debug: Disable All Breakpoints", "disable-breakpoints", ""),
+    ("Debug: Enable All Breakpoints", "enable-breakpoints", ""),
+    ("Debug: Remove All Breakpoints", "remove-breakpoints", ""),
+    ("Debug: Toggle Breakpoint", "breakpoint", "F9"),
     ("Search Editor: Open New Search Editor", "search-editor", ""),
     ("Search: Find in Files", "search", "Ctrl+Shift+F"),
     ("Search: Replace in Files", "replace-files", "Ctrl+Shift+H"),
@@ -444,7 +463,7 @@ impl VSCodeClone {
             "go-workspace-symbol" => self.show_picker("#"),
             "recent" => self.show_recent(),
             "workspace-json" => self.open_settings_json(true),
-            id if groups::COMMANDS.iter().any(|c| c.2==id)=>self.run_group_action(id),
+            id if groups::COMMANDS.iter().any(|c| c.2 == id) => self.run_group_action(id),
             "terminal-toggle" => self.toggle_terminal_panel(ui.ctx()),
             "breadcrumbs" => {
                 let key = "breadcrumbs.enabled";
@@ -755,7 +774,30 @@ impl VSCodeClone {
                 self.activity = Activity::Run;
                 self.sidebar_visible = true;
             }
+            "start-debugging" if self.debug_stopped => self.debug_control("continue"),
             "start-debugging" => self.start_debugging(),
+            "launch-config" => self.create_or_open_launch_json(),
+            "debug-next" => self.debug_control("next"),
+            "debug-step" => self.debug_control("step"),
+            "debug-finish" => self.debug_control("finish"),
+            "debug-continue" => self.debug_control("continue"),
+            "debug-pause" => self.debug_control("pause"),
+            "restart-debugging" if self.debug_active => self.debug_control("restart"),
+            "stop-debugging" => self.debug_control("quit"),
+            "run-to-cursor" => self.run_to_cursor(),
+            "breakpoint" => self.toggle_breakpoint(),
+            "conditional-breakpoint" => {
+                if let Some(tab) = self.tabs.get(self.active_tab)
+                    && let Some(path) = tab.path.clone()
+                {
+                    self.edit_condition(path, tab.cursor_line + 1);
+                }
+            }
+            "add-watch" => self.edit_watch(None),
+            "enable-breakpoints" | "disable-breakpoints" => {
+                self.enable_all_breakpoints(action == "enable-breakpoints")
+            }
+            "remove-breakpoints" => self.remove_all_breakpoints(),
             "run-without-debugging" => self.run_without_debugging(),
             "run-task" => {
                 self.task_picker_open = true;
@@ -804,11 +846,7 @@ impl VSCodeClone {
             "add-cursors-bottom" => self.add_cursors_to_top_bottom(true),
             "add-cursors-top" => self.add_cursors_to_top_bottom(false),
             "add-cursors-line-ends" => self.add_cursors_to_line_ends(),
-            "add-function-breakpoint" => {
-                self.activity = Activity::Run;
-                self.sidebar_visible = true;
-                self.function_breakpoint_input_open = true;
-            }
+            "add-function-breakpoint" => self.begin_function_breakpoint(),
             "fold" => self.fold_at_cursor(true),
             "unfold" => self.fold_at_cursor(false),
             "fold-all" => self.fold_all_regions(),

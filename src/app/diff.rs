@@ -5,6 +5,27 @@ use engine::{Folding, Highlight, Layout as Alignment, Script};
 use std::{rc::Rc, sync::Arc};
 
 mod engine;
+
+// Anchors (breakpoints, bookmarks) are one-based. A replacement block keeps
+// offsets within the block. A deleted line moves to the next surviving line.
+pub(super) fn line_map(old: &str, new: &str) -> impl Fn(usize) -> usize + use<> {
+    let edits = Script::new(old, new, false);
+    move |line| {
+        let i = line.saturating_sub(1);
+        let count = edits.changes.partition_point(|c| c.old.start <= i);
+        let next = if count == 0 {
+            i
+        } else {
+            let c = &edits.changes[count - 1];
+            if c.old.contains(&i) {
+                c.new.start + (i - c.old.start).min(c.new.len().saturating_sub(1))
+            } else {
+                c.new.end + i - c.old.end
+            }
+        };
+        (next + 1).min(edits.new_count)
+    }
+}
 mod files;
 mod multi;
 pub(super) use multi::Multi;

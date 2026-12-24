@@ -208,7 +208,8 @@ impl VSCodeClone {
                 let token = client.evaluate(&expression);
                 self.debug_eval_requests.insert(token, expression);
             } else if let Some(client) = &mut self.dap_client {
-                client.evaluate(&expression, self.dap_frame_id);
+                let seq = client.evaluate(&expression, self.dap_frame_id, "repl");
+                self.debug_eval_requests.insert(seq, expression);
             } else {
                 self.panel.console.push("No active debug session.".into());
             }

@@ -1,113 +1,155 @@
-use serde_json::Value;
-use std::io::{BufRead, BufReader, Read, Write};
+//! A DAP client owns one child process. Initialization, configuration and
+//! suspended-frame state are coordinated in app/debugging/protocol.rs.
+use crate::stdio::Wire;
+use serde_json::{Value, json};
+use std::io::{self, BufRead, BufReader, Read};
 use std::path::Path;
-use std::process::{Child, ChildStdin, Stdio};
-use std::sync::mpsc::{channel, Receiver};
+use std::process::{Child, Stdio};
+use std::sync::mpsc::{Receiver, TryRecvError, sync_channel};
+use std::time::{Duration, Instant};
 
 pub struct DapClient {
-    child: Child,
-    stdin: ChildStdin,
-    rx: Receiver<Value>,
+    child: Option<Child>,
+    wire: Wire,
+    stderr: Receiver<String>,
     sequence: u64,
+    error: Option<String>,
+    ended: bool,
+    disconnect_sent: bool,
+    started: Instant,
 }
 
 impl DapClient {
-    pub fn spawn(program: &str, args: &[String], cwd: &Path) -> std::io::Result<Self> {
-        let mut command = crate::quiet_command(program);
-        command.args(args).current_dir(cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
-        let mut child = command.spawn()?;
-        let stdin = child.stdin.take().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "missing debug adapter stdin"))?;
-        let stdout = child.stdout.take().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "missing debug adapter stdout"))?;
-        let (tx, rx) = channel();
-        std::thread::spawn(move || {
-            let mut reader = BufReader::new(stdout);
-            loop {
-                let mut content_length = None;
+    pub fn spawn(program: &str, args: &[String], cwd: &Path) -> io::Result<Self> {
+        let mut child = crate::quiet_command(program)
+            .args(args)
+            .current_dir(cwd)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let wire = match Wire::attach(&mut child) {
+            Ok(w) => w,
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(io::Error::other(e));
+            }
+        };
+        let (send, stderr) = sync_channel(128);
+        if let Some(err) = child.stderr.take() {
+            std::thread::spawn(move || {
+                let mut input = BufReader::new(err);
+                let mut bytes = Vec::new();
                 loop {
-                    let mut line = String::new();
-                    if reader.read_line(&mut line).is_err() || line.is_empty() { return; }
-                    let line = line.trim_end_matches(['\r', '\n']);
-                    if line.is_empty() { break; }
-                    if let Some((name, value)) = line.split_once(':') {
-                        if name.eq_ignore_ascii_case("content-length") {
-                            content_length = value.trim().parse::<usize>().ok();
+                    bytes.clear();
+                    match input.by_ref().take(8192).read_until(b'\n', &mut bytes) {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {
+                            let _ = send
+                                .try_send(String::from_utf8_lossy(&bytes).trim_end().to_owned());
                         }
                     }
                 }
-                let Some(length) = content_length else { continue; };
-                let mut bytes = vec![0; length];
-                if reader.read_exact(&mut bytes).is_err() { return; }
-                if let Ok(value) = serde_json::from_slice::<Value>(&bytes) {
-                    if tx.send(value).is_err() { return; }
-                }
-            }
-        });
-        Ok(Self { child, stdin, rx, sequence: 0 })
+            });
+        }
+        Ok(Self {
+            child: Some(child),
+            wire,
+            stderr,
+            sequence: 0,
+            error: None,
+            ended: false,
+            disconnect_sent: false,
+            started: Instant::now(),
+        })
     }
-
-    pub fn request(&mut self, command: &str, arguments: Value) -> u64 {
+    fn send(&mut self, mut message: Value) -> u64 {
         self.sequence += 1;
-        let sequence = self.sequence;
-        let message = serde_json::json!({"seq":sequence,"type":"request","command":command,"arguments":arguments});
-        let body = message.to_string();
-        let _ = write!(self.stdin, "Content-Length: {}\r\n\r\n{}", body.len(), body);
-        let _ = self.stdin.flush();
-        sequence
+        message["seq"] = self.sequence.into();
+        if let Err(e) = self.wire.write(message) {
+            self.error = Some(e);
+        }
+        self.sequence
     }
-
-    pub fn initialize(&mut self) -> u64 {
-        self.request("initialize", serde_json::json!({
-            "clientID":"rust-code","clientName":"rust-code","adapterID":"generic",
+    pub fn request(&mut self, command: &str, arguments: Value) -> u64 {
+        self.send(json!({"type":"request","command":command,"arguments":arguments}))
+    }
+    pub fn unsupported(&mut self, message: &Value) {
+        self.send(
+            json!({"type":"response","command":message["command"],"request_seq":message["seq"],
+            "success":false,"message":"This client does not support that reverse request."}),
+        );
+    }
+    pub fn initialize(&mut self, adapter: &str) -> u64 {
+        self.request("initialize",json!({
+            "clientID":"rust-code","clientName":"RustCode","adapterID":adapter,
             "linesStartAt1":true,"columnsStartAt1":true,"pathFormat":"path",
             "supportsVariableType":true,"supportsVariablePaging":true,
-            "supportsRunInTerminalRequest":false,"supportsProgressReporting":true
+            "supportsRunInTerminalRequest":false,"supportsProgressReporting":false,
+            "supportsMemoryReferences":false,"supportsInvalidatedEvent":true,"supportsANSIStyling":false
         }))
     }
-
-    pub fn launch(&mut self, arguments: Value) -> u64 { self.request("launch", arguments) }
-    pub fn attach(&mut self, arguments: Value) -> u64 { self.request("attach", arguments) }
-    pub fn configuration_done(&mut self) -> u64 { self.request("configurationDone", Value::Null) }
-    pub fn continue_execution(&mut self, thread_id: u64) -> u64 { self.request("continue", serde_json::json!({"threadId":thread_id})) }
-    pub fn next(&mut self, thread_id: u64) -> u64 { self.request("next", serde_json::json!({"threadId":thread_id})) }
-    pub fn step_in(&mut self, thread_id: u64) -> u64 { self.request("stepIn", serde_json::json!({"threadId":thread_id})) }
-    pub fn step_out(&mut self, thread_id: u64) -> u64 { self.request("stepOut", serde_json::json!({"threadId":thread_id})) }
-    pub fn pause(&mut self, thread_id: u64) -> u64 { self.request("pause", serde_json::json!({"threadId":thread_id})) }
-    pub fn disconnect(&mut self) -> u64 { self.request("disconnect", serde_json::json!({"terminateDebuggee":true})) }
-    pub fn threads(&mut self) -> u64 { self.request("threads", Value::Null) }
-    pub fn stack_trace(&mut self, thread_id: u64) -> u64 { self.request("stackTrace", serde_json::json!({"threadId":thread_id,"startFrame":0,"levels":30})) }
-    pub fn scopes(&mut self, frame_id: u64) -> u64 { self.request("scopes", serde_json::json!({"frameId":frame_id})) }
-    pub fn variables(&mut self, variables_reference: u64) -> u64 { self.request("variables", serde_json::json!({"variablesReference":variables_reference})) }
-    pub fn evaluate(&mut self, expression: &str, frame_id: Option<u64>) -> u64 {
-        self.request("evaluate", serde_json::json!({"expression":expression,"frameId":frame_id,"context":"repl"}))
+    pub fn evaluate(&mut self, expression: &str, frame: Option<u64>, context: &str) -> u64 {
+        let mut args = json!({"expression":expression,"context":context});
+        if let Some(id) = frame {
+            args["frameId"] = id.into();
+        }
+        self.request("evaluate", args)
     }
-    pub fn set_breakpoints(&mut self, file: &Path, lines: &[usize]) -> u64 {
-        self.request("setBreakpoints", serde_json::json!({
-            "source":{"path":file.to_string_lossy()},
-            "breakpoints":lines.iter().map(|line| serde_json::json!({"line":line})).collect::<Vec<_>>()
-        }))
+    pub fn disconnect(&mut self, terminate: bool) {
+        if !self.ended && !self.disconnect_sent {
+            self.request("disconnect", json!({"terminateDebuggee":terminate}));
+            self.disconnect_sent = true;
+        }
     }
-
     pub fn poll(&mut self) -> Vec<Value> {
         let mut messages = Vec::new();
-        while let Ok(message) = self.rx.try_recv() { messages.push(message); }
+        for line in self.stderr.try_iter().take(128) {
+            messages.push(json!({"type":"event","event":"output","body":{"category":"stderr","output":format!("{line}\n")}}));
+        }
+        if !self.ended {
+            for _ in 0..512 {
+                match self.wire.rx.try_recv() {
+                    Ok(message) => messages.push(message),
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        self.error = Some("The debug adapter closed its connection.".into());
+                        break;
+                    }
+                }
+            }
+            if let Some(reason) = self.error.take() {
+                self.ended = true;
+                messages
+                    .push(json!({"type":"event","event":"adapterClosed","body":{"reason":reason}}));
+            }
+        }
         messages
     }
-
-    pub fn kill(&mut self) { let _ = self.child.kill(); }
-}
-
-impl Drop for DapClient {
-    fn drop(&mut self) { self.kill(); }
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn frames_dap_messages() {
-        let body = r#"{"seq":1,"type":"event","event":"initialized"}"#;
-        let raw = format!("Content-Length: {}\r\n\r\n{}", body.len(), body);
-        let header_end = raw.find("\r\n\r\n").unwrap();
-        let length: usize = raw[..header_end].split(':').nth(1).unwrap().trim().parse().unwrap();
-        assert_eq!(&raw[header_end + 4..header_end + 4 + length], body);
+    pub fn timed_out(&self) -> bool {
+        self.started.elapsed() > Duration::from_secs(30)
     }
 }
+impl Drop for DapClient {
+    fn drop(&mut self) {
+        let Some(mut child) = self.child.take() else {
+            return;
+        };
+        // Draining the pending disconnect on the writer and waiting on the
+        // child must not block input or a subsequent restart.
+        std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_millis(1500);
+            while Instant::now() < deadline {
+                if child.try_wait().is_ok_and(|s| s.is_some()) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+        });
+    }
+}
+#[cfg(test)]
+mod tests;

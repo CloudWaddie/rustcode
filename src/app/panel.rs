@@ -26,7 +26,7 @@ enum Target {
 }
 #[derive(Default)]
 pub(super) struct State {
-    focused: bool,
+    pub(super) focused: bool,
     request: Option<Target>,
     port: Option<Rect>,
     popup: Option<(Pos2, header::Popup)>,

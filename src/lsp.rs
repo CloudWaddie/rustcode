@@ -9,7 +9,7 @@ use std::{
 };
 mod document;
 mod session;
-mod wire;
+use crate::stdio as wire;
 pub(crate) use session::from_uri;
 
 pub struct LspClient {

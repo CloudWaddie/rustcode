@@ -186,6 +186,14 @@ impl VSCodeClone {
                 path
             })
             .collect();
+        self.breakpoint_conditions = self
+            .breakpoint_conditions
+            .drain()
+            .map(|(mut path, conditions)| {
+                relocate(&mut path, from, to);
+                (path, conditions)
+            })
+            .collect();
         for map in [&mut self.breakpoints, &mut self.disabled_breakpoints] {
             *map = map
                 .drain()

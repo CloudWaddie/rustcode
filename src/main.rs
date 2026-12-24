@@ -12,6 +12,7 @@ mod icons;
 mod lsp;
 mod mcp;
 mod storage;
+mod stdio;
 mod sync;
 mod textmate;
 mod theme;

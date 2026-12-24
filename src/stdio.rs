@@ -1,7 +1,8 @@
-//! JSON-RPC framing for language servers over stdio. Keep both streams
-//! off the UI thread, including serialization of didOpen and didChange.
-use super::*;
+//! Shared Content-Length transport for language servers and debug adapters.
+//! Both pipe directions use bounded queues and run off the GUI thread.
+use serde_json::Value;
 use std::io::{self, BufRead, BufReader, Read, Write};
+use std::process::Child;
 use std::sync::{
     Arc, OnceLock,
     mpsc::{SyncSender, TrySendError, sync_channel},
@@ -23,7 +24,7 @@ fn receive(reader: &mut impl BufRead) -> io::Result<Value> {
         }
         remaining -= size as u64;
         if remaining == 0 {
-            return Err(io::Error::other("Language server header is too large."));
+            return Err(io::Error::other("Protocol peer header is too large."));
         }
         let line = header.trim();
         if line.is_empty() {
@@ -34,12 +35,12 @@ fn receive(reader: &mut impl BufRead) -> io::Result<Value> {
         {
             let count = value.trim().parse::<usize>().map_err(io::Error::other)?;
             if count > MAX_BODY || length.is_some() {
-                return Err(io::Error::other("Invalid language server message length."));
+                return Err(io::Error::other("Invalid protocol message length."));
             }
             length = Some(count);
         }
     }
-    let count = length.ok_or_else(|| io::Error::other("Language server message has no length."))?;
+    let count = length.ok_or_else(|| io::Error::other("Protocol peer message has no length."))?;
     let mut data = vec![0; count];
     reader.read_exact(&mut data)?;
     serde_json::from_slice(&data).map_err(io::Error::other)
@@ -50,18 +51,15 @@ fn send(out: &mut impl Write, msg: &Value) -> io::Result<()> {
     out.write_all(&bytes)?;
     out.flush()
 }
-pub(super) struct Wire {
+pub(crate) struct Wire {
     writer: SyncSender<Value>,
     pub wake: Wake,
     pub rx: std::sync::mpsc::Receiver<Value>,
 }
 impl Wire {
     pub fn attach(child: &mut Child) -> Result<Self, String> {
-        let mut input = child.stdin.take().ok_or("Language server has no input.")?;
-        let output = child
-            .stdout
-            .take()
-            .ok_or("Language server has no output.")?;
+        let mut input = child.stdin.take().ok_or("Protocol peer has no input.")?;
+        let output = child.stdout.take().ok_or("Protocol peer has no output.")?;
         let (tx, rx) = sync_channel(256);
         let wake = Wake::default();
         let on_receive = wake.clone();
@@ -88,8 +86,8 @@ impl Wire {
     }
     pub fn write(&self, msg: Value) -> Result<(), String> {
         self.writer.try_send(msg).map_err(|error| match error {
-            TrySendError::Full(_) => "Language server is no longer reading messages.".into(),
-            TrySendError::Disconnected(_) => "Language server closed the connection.".into(),
+            TrySendError::Full(_) => "Protocol peer is no longer reading messages.".into(),
+            TrySendError::Disconnected(_) => "Protocol peer closed the connection.".into(),
         })
     }
 }
@@ -99,7 +97,7 @@ mod tests {
     use super::*;
     #[test]
     fn utf8_length_and_consecutive_messages() {
-        let value = json!({"id":"1","result":"α😺"});
+        let value = serde_json::json!({"id":"1","result":"α😺"});
         let mut data = Vec::new();
         send(&mut data, &value).unwrap();
         let body = value.to_string();

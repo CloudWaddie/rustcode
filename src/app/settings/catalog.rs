@@ -611,6 +611,24 @@ pub(super) const ITEMS: &[Item] = &[
     ),
     (
         "Features",
+        "debug.toolBarLocation",
+        "Debug: Tool Bar Location",
+        "Controls the location of the debug toolbar during a debug session.",
+    ),
+    (
+        "Features",
+        "debug.internalConsoleOptions",
+        "Debug: Internal Console Options",
+        "Controls when the Debug Console opens.",
+    ),
+    (
+        "Features",
+        "debug.saveBeforeStart",
+        "Debug: Save Before Start",
+        "Save changed files before starting a debug session.",
+    ),
+    (
+        "Features",
         "terminal.integrated.fontSize",
         "Terminal: Integrated: Font Size",
         "Controls the font size in pixels of the terminal.",
@@ -875,6 +893,11 @@ pub(super) fn kind(id: &str) -> Kind {
         "git.openDiffOnClick" => Toggle(true),
         "git.showActionButton" => Toggle(true),
         "git.autofetchPeriod" => Number(180., 30., 86400.),
+        "debug.toolBarLocation" => Select(&["floating", "docked", "hidden"]),
+        "debug.internalConsoleOptions" => {
+            Select(&["openOnSessionStart", "openOnFirstSessionStart", "neverOpen"])
+        }
+        "debug.saveBeforeStart" => Toggle(true),
         "editor.cursorWidth" => Number(2., 1., 20.),
         "files.autoSaveDelay" => Number(1000., 0., 3600000.),
         "editor.wordWrapColumn" => Number(80., 1., 10000.),

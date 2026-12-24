@@ -411,6 +411,7 @@ pub(super) const DEFAULTS: &[(&str, &str, &str)] = &[
     ),
     ("editor.action.rename", "Rename Symbol", "f2"),
     ("editor.action.startFindReplaceAction", "Replace", "ctrl+h"),
+    ("workbench.action.debug.pause", "Debug: Pause", "f6"),
     ("workbench.action.debug.continue", "Run: Continue", "f5"),
     (
         "workbench.action.debug.restart",

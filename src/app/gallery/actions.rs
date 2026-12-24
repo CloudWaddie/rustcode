@@ -53,6 +53,7 @@ impl VSCodeClone {
 
     pub(in crate::app) fn drop_extension_contributions(&mut self, id: &str) {
         self.extension_host.stop(id);
+        self.clear_extension_problems(id,None);
         self.test_event(id, &serde_json::json!({"type":"hostExited"}));
         for entries in [
             &mut self.extension_completion_providers,

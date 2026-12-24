@@ -42,6 +42,10 @@ impl VSCodeClone {
         for client in self.lsp_suspended.values_mut() {
             for message in client.poll() {
                 if let Some((path, diagnostics)) = lsp_publish_diagnostics(&message) {
+                    if self.workspace_trusted && self.scope.root(&path).is_some() {
+                        self.extension_host
+                            .lsp_diagnostics(&path, &message["params"]["diagnostics"]);
+                    }
                     self.lsp_diagnostics.insert(path, diagnostics);
                 } else if message["method"] == "workspace/applyEdit"
                     && let Some(id) = message.get("id")
@@ -85,6 +89,10 @@ impl VSCodeClone {
                 continue;
             }
             if let Some((path, diagnostics)) = lsp_publish_diagnostics(&message) {
+                if self.workspace_trusted && self.scope.root(&path).is_some() {
+                    self.extension_host
+                        .lsp_diagnostics(&path, &message["params"]["diagnostics"]);
+                }
                 self.lsp_diagnostics.insert(path, diagnostics);
             }
             let id = message.get("id").and_then(Value::as_u64);

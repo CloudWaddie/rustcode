@@ -430,25 +430,6 @@ const vscode = {
       send({ type: 'registerFormattingProvider', id, languages });
       return makeDisposable(() => { formattingProviders.delete(id); send({ type: 'unregisterFormattingProvider', id }); });
     },
-    createDiagnosticCollection(name) {
-      const serializeDiagnostic = (diagnostic) => ({
-        range: rangeValue(diagnostic.range),
-        message: String(diagnostic.message || ''),
-        severity: typeof diagnostic.severity === 'number' ? diagnostic.severity : 0,
-        source: diagnostic.source || name || ''
-      });
-      return {
-        name,
-        set(uri, diagnostics) {
-          if (diagnostics === undefined && uri && Array.isArray(uri.entries ? [...uri.entries()] : [])) return;
-          send({ type: 'diagnosticsSet', name, file: uri && uri.fsPath || '', diagnostics: (diagnostics || []).map(serializeDiagnostic) });
-        },
-        delete(uri) { send({ type: 'diagnosticsSet', file: uri && uri.fsPath || '', diagnostics: [] }); },
-        clear() { send({ type: 'diagnosticsClear', name }); },
-        dispose() { send({ type: 'diagnosticsClear', name }); },
-        forEach() {}, entries() { return []; }
-      };
-    }
   },
   debug: { registerDebugConfigurationProvider() { return makeDisposable(() => {}); }, registerDebugAdapterDescriptorFactory() { return makeDisposable(() => {}); } },
   env: { machineId: 'rust-code', sessionId: String(process.pid), language: 'en', uiKind: 1, appName: 'rust-code', shell: process.env.SHELL || '', openExternal(uri) { send({ type: 'openExternal', uri: uri && uri.toString ? uri.toString() : String(uri || '') }); return Promise.resolve(true); }, clipboard: { writeText(text) { send({ type: 'clipboardWrite', text: String(text) }); return Promise.resolve(); }, readText() { const id = nextClipboardId++; send({ type: 'clipboardRead', id }); return new Promise((resolve) => pendingClipboardReads.set(id, resolve)); } } },

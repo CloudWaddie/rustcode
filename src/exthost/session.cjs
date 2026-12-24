@@ -53,6 +53,7 @@ pendingLines.on('line', (line) => {
       vscode.workspace.workspaceFolders = message.folders.map(({path:folder,name},index)=>({uri:Uri.file(folder),name,index}));
     }
     updateEditors(message.model || {});
+    for (const event of message.diagnostics || []) receiveDiagnostics(event);
     activate(message.id);
     return;
   }
@@ -71,6 +72,7 @@ pendingLines.on('line', (line) => {
     const entry = webviewPanels.get(message.viewType);
     if (entry && entry.msgEmitter) entry.msgEmitter.fire(message.message);
   }
+  if (message.type === 'diagnosticChange') receiveDiagnostics(message);
   if (message.type === 'editorState') updateEditors(message);
   if (message.type === 'documentResponse') resolveDocumentRequest(message);
   if (message.type === 'treeChildrenRequest') {
@@ -102,9 +104,13 @@ pendingLines.on('line', (line) => {
       send({ type: 'codeActionResult', requestId: message.requestId, actions: [] });
     } else {
       const document = getDocument(message);
-      const range = rangeValue(message.range || { start: { line: message.line || 0, character: message.character || 0 }, end: { line: message.line || 0, character: message.character || 0 } });
+      const range = Range.of(message.range || { start: { line: message.line || 0, character: message.character || 0 }, end: { line: message.line || 0, character: message.character || 0 } });
       const token = { isCancellationRequested: false, onCancellationRequested() { return makeDisposable(() => {}); } };
-      const context = { diagnostics: message.diagnostics || [], triggerKind: message.triggerKind || 1, only: message.only };
+      const diagnostics = getDiagnostics(document.uri).filter(d=>range.intersection(d.range));
+      if (!diagnostics.length) {
+        for (const d of message.diagnostics || []) diagnostics.push(fromDiagnostic({...d,severity:Math.max(0,(d.severity||1)-1)}));
+      }
+      const context = { diagnostics, triggerKind: message.triggerKind || 1, only: message.only ? new CodeActionKind(message.only) : undefined };
       const serializeAction = (action) => ({
         title: action.title || '', kind: action.kind && action.kind.value || action.kind || '',
         entries: workspaceEntries(action.edit),

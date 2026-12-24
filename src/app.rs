@@ -5413,6 +5413,7 @@ impl VSCodeClone {
             self.extension_completion_sequence += 1;
             let request_id = self.extension_completion_sequence;
             self.extension_code_action_request = Some(request_id);
+            let col=content.split('\n').nth(line).unwrap_or("").chars().take(col).map(char::len_utf16).sum::<usize>();
             for (extension, provider_id) in providers {
                 self.extension_host.send_to(&extension, &serde_json::json!({
                     "type":"codeActionRequest",
@@ -7602,27 +7603,8 @@ impl eframe::App for VSCodeClone {
                     let id = event.value.get("id").and_then(serde_json::Value::as_u64).unwrap_or(0);
                     self.extension_status_items.remove(&format!("{}:{id}", event.extension));
                 }
-                "diagnosticsSet" => {
-                    let file = event.value.get("file").and_then(serde_json::Value::as_str).unwrap_or_default();
-                    if !file.is_empty() {
-                        let path = PathBuf::from(file);
-                        let mut diagnostics = Vec::new();
-                        for diagnostic in event.value.get("diagnostics").and_then(serde_json::Value::as_array).into_iter().flatten() {
-                            let range = diagnostic.get("range").cloned().unwrap_or_default();
-                            let start = range.get("start").cloned().unwrap_or_default();
-                            let end = range.get("end").cloned().unwrap_or_default();
-                            let line = start.get("line").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
-                            let col = start.get("character").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
-                            let end_line = end.get("line").and_then(serde_json::Value::as_u64).unwrap_or(line as u64) as usize;
-                            let end_col = end.get("character").and_then(serde_json::Value::as_u64).unwrap_or(col as u64 + 1) as usize;
-                            let message = diagnostic.get("message").and_then(serde_json::Value::as_str).unwrap_or_default().to_string();
-                            let severity = match diagnostic.get("severity").and_then(serde_json::Value::as_u64).unwrap_or(0) { 0 => 1, 1 => 2, 2 => 3, _ => 4 };
-                            diagnostics.push((line, col, end_line, end_col, message, severity));
-                        }
-                        if diagnostics.is_empty() { self.extension_diagnostics.remove(&path); } else { self.extension_diagnostics.insert(path, diagnostics); }
-                    }
-                }
-                "diagnosticsClear" => self.extension_diagnostics.clear(),
+                "diagnosticsSet" => self.set_extension_problems(&event.extension,&event.value),
+                "diagnosticsClear" => self.clear_extension_problems(&event.extension,event.value["id"].as_u64()),
                 "registerTreeProvider" => {
                     let view_id = event.value.get("viewId").and_then(serde_json::Value::as_str).unwrap_or_default().to_string();
                     if !view_id.is_empty() {

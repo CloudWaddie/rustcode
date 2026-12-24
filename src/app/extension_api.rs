@@ -525,3 +525,54 @@ impl VSCodeClone {
         }
     }
 }
+impl VSCodeClone {
+    fn merge_extension_problems(&mut self, path: PathBuf) {
+        let items = self.extension_host.diagnostics.extension_problems(&path);
+        if items.is_empty() {
+            self.extension_diagnostics.remove(&path);
+        } else {
+            self.extension_diagnostics.insert(path, items);
+        }
+    }
+    pub(super) fn clear_extension_problems(&mut self, extension: &str, id: Option<u64>) {
+        for path in self.extension_host.clear_diagnostics(extension, id) {
+            self.merge_extension_problems(path);
+        }
+    }
+    pub(super) fn set_extension_problems(&mut self, extension: &str, event: &Value) {
+        if !self.workspace_trusted {
+            return;
+        }
+        let Some(file) = event["file"].as_str() else {
+            return;
+        };
+        let path = PathBuf::from(file);
+        if self.scope.root(&path).is_none()
+            || path
+                .canonicalize()
+                .is_ok_and(|p| self.scope.root(&p).is_none())
+        {
+            return;
+        }
+        let items = event["diagnostics"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|item| {
+                ["start", "end"].iter().all(|k| {
+                    let point = &item["range"][k];
+                    point["line"].as_u64().is_some() && point["character"].as_u64().is_some()
+                })
+            })
+            .take(10000)
+            .cloned()
+            .collect();
+        self.extension_host.set_diagnostics(
+            extension,
+            event["id"].as_u64().unwrap_or(0),
+            &path,
+            Value::Array(items),
+        );
+        self.merge_extension_problems(path);
+    }
+}

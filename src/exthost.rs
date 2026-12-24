@@ -1,3 +1,4 @@
+mod diagnostics;
 mod model;
 use crate::extensions::{Local, scan};
 use serde_json::Value;
@@ -17,6 +18,8 @@ const HOST_SCRIPT: &str = concat!(
     include_str!("exthost/api.cjs"),
     "\n",
     include_str!("exthost/documents.cjs"),
+    "\n",
+    include_str!("exthost/diagnostics.cjs"),
     "\n",
     include_str!("exthost/configuration.cjs"),
     "\n",
@@ -52,6 +55,7 @@ struct HostProcess {
 pub struct ExtensionHostManager {
     root: PathBuf,
     pub model: model::Model,
+    pub diagnostics: diagnostics::Diagnostics,
     generation: u64,
     pub infos: Vec<ExtensionInfo>,
     pub catalog: Vec<Local>,
@@ -72,6 +76,7 @@ impl ExtensionHostManager {
         let mut manager = Self {
             root,
             model: Default::default(),
+            diagnostics: Default::default(),
             generation: 0,
             configuration: Value::Null,
             folders: Value::Null,
@@ -217,7 +222,7 @@ impl ExtensionHostManager {
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
         let _=input.try_send(serde_json::json!({
-            "type":"initialize","id":info.id,"configuration":self.configuration,"folders":self.folders,"model":self.model.snapshot()
+            "type":"initialize","id":info.id,"configuration":self.configuration,"folders":self.folders,"model":self.model.snapshot(),"diagnostics":self.diagnostics.snapshot(&info.id)
         }).to_string());
         if let Some(stderr) = child.stderr.take() {
             let tx = self.tx.clone();
@@ -357,6 +362,7 @@ impl ExtensionHostManager {
     pub fn shutdown(&mut self) {
         self.workspace = None;
         self.model = Default::default();
+        self.diagnostics = Default::default();
         for host in self.hosts.values_mut() {
             let _ = host.child.kill();
             let _ = host.child.wait();

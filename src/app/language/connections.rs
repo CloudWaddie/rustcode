@@ -12,6 +12,7 @@ impl VSCodeClone {
         self.lsp_active_document = None;
         self.lsp_versions.clear();
         self.lsp_diagnostics.clear();
+        self.extension_host.clear_lsp_diagnostics();
         self.lsp_symbols.clear();
         self.lsp_symbols_requested.clear();
         self.lsp_inlay_hints.clear();
@@ -26,6 +27,7 @@ impl VSCodeClone {
     fn forget_document(&mut self, path: &Path) {
         self.lsp_versions.remove(path);
         self.lsp_diagnostics.remove(path);
+        self.extension_host.lsp_diagnostics(path, &Value::Null);
         self.lsp_symbols.remove(path);
         self.lsp_symbols_requested.remove(path);
         self.lsp_inlay_hints.remove(path);
@@ -135,8 +137,7 @@ impl VSCodeClone {
         };
         if self.lsp_failed_languages.contains(language)
             || self.lsp_startup.contains_key(language)
-            || (language == "rust"
-                && !self.extension_enabled("rust-lang.rust-analyzer"))
+            || (language == "rust" && !self.extension_enabled("rust-lang.rust-analyzer"))
         {
             return;
         }

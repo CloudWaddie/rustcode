@@ -56,24 +56,7 @@ impl DocumentPicker {
     }
 }
 
-pub(in crate::app) fn extension(id: &str) -> &str {
-    match id {
-        "rust" => "rs",
-        "javascript" => "js",
-        "typescript" => "ts",
-        "javascriptreact" => "jsx",
-        "typescriptreact" => "tsx",
-        "shellscript" => "sh",
-        "python" => "py",
-        "ruby" => "rb",
-        "csharp" => "cs",
-        "markdown" => "md",
-        "plaintext" => "txt",
-        "powershell" => "ps1",
-        "kotlin" => "kt",
-        other => other,
-    }
-}
+pub(in crate::app) use crate::textmate::{LANGUAGES, mode_extension as extension};
 
 pub(in crate::app) fn language_label(id: &str) -> Option<String> {
     LANGUAGES
@@ -84,6 +67,14 @@ pub(in crate::app) fn language_label(id: &str) -> Option<String> {
 }
 
 pub(in crate::app) fn language_id(name: &str) -> Option<String> {
+    // Accept the labels saved by older versions in restored tabs.
+    let name = match name {
+        "TypeScript React" => "TypeScript JSX",
+        "JavaScript React" => "JavaScript JSX",
+        "Dockerfile" => "Docker",
+        "SQL" => "MS SQL",
+        name => name,
+    };
     LANGUAGES
         .iter()
         .find(|(label, _)| *label == name)
@@ -493,56 +484,3 @@ impl VSCodeClone {
         }
     }
 }
-const LANGUAGES: &[(&str, &str)] = &[
-    ("Agent", "chatagent"),
-    ("Batch", "bat"),
-    ("BibTeX", "bibtex"),
-    ("Binary", "code-text-binary"),
-    ("C", "c"),
-    ("C#", "csharp"),
-    ("C++", "cpp"),
-    ("Clojure", "clojure"),
-    ("Code Snippets", "snippets"),
-    ("CoffeeScript", "coffeescript"),
-    ("Compose", "dockercompose"),
-    ("CSS", "css"),
-    ("CUDA C++", "cuda-cpp"),
-    ("Dart", "dart"),
-    ("Diff", "diff"),
-    ("Dockerfile", "dockerfile"),
-    ("F#", "fsharp"),
-    ("Go", "go"),
-    ("Groovy", "groovy"),
-    ("Handlebars", "handlebars"),
-    ("HTML", "html"),
-    ("Ini", "ini"),
-    ("Java", "java"),
-    ("JavaScript", "javascript"),
-    ("JavaScript React", "javascriptreact"),
-    ("JSON", "json"),
-    ("JSON with Comments", "jsonc"),
-    ("Julia", "julia"),
-    ("Kotlin", "kotlin"),
-    ("Less", "less"),
-    ("Lua", "lua"),
-    ("Makefile", "makefile"),
-    ("Markdown", "markdown"),
-    ("Objective-C", "objective-c"),
-    ("Perl", "perl"),
-    ("PHP", "php"),
-    ("Plain Text", "plaintext"),
-    ("PowerShell", "powershell"),
-    ("Python", "python"),
-    ("R", "r"),
-    ("Ruby", "ruby"),
-    ("Rust", "rust"),
-    ("SCSS", "scss"),
-    ("Shell Script", "shellscript"),
-    ("SQL", "sql"),
-    ("Swift", "swift"),
-    ("TOML", "toml"),
-    ("TypeScript", "typescript"),
-    ("TypeScript React", "typescriptreact"),
-    ("XML", "xml"),
-    ("YAML", "yaml"),
-];

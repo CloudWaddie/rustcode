@@ -2,10 +2,10 @@
 //! without specifying a grammar, or a grammar for a language from a peer.
 use super::TextMateGrammar;
 use crate::extensions::{self, Local, read_small, resource};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{
-    Arc, OnceLock, RwLock,
+    Arc, Mutex, OnceLock, RwLock,
     atomic::{AtomicU64, Ordering},
 };
 
@@ -21,6 +21,8 @@ struct Source {
     package: PathBuf,
     relative: String,
     parsed: OnceLock<Option<TextMateGrammar>>,
+    scope: String,
+    targets: Vec<String>,
 }
 
 impl Source {
@@ -28,18 +30,22 @@ impl Source {
         self.parsed
             .get_or_init(|| {
                 let path = resource(&self.package, &self.relative)?;
-                TextMateGrammar::from_json(&read_small(&path, LIMIT)?)
+                TextMateGrammar::read(&read_small(&path, LIMIT)?, &self.scope, &self.targets)
             })
             .as_ref()
     }
 }
 
 #[derive(Default)]
-struct Registry {
+pub(super) struct Registry {
     languages: HashMap<String, Language>,
     by_name: HashMap<String, String>,
     by_ext: HashMap<String, String>,
     grammars: HashMap<String, Arc<Source>>,
+    scopes: HashMap<String, Arc<Source>>,
+    injectors: HashMap<String, Vec<Arc<Source>>>,
+    engine: OnceLock<Option<irosashi::Highlighter>>,
+    loaded: Mutex<HashSet<String>>,
 }
 
 fn usable(key: &str) -> bool {
@@ -93,10 +99,30 @@ impl Registry {
                 package: package.root.clone(),
                 relative: relative.into(),
                 parsed: OnceLock::new(),
+                scope: grammar["scopeName"]
+                    .as_str()
+                    .filter(|s| usable(s))
+                    .unwrap_or_default()
+                    .to_owned(),
+                targets: extensions::strings(&grammar["injectTo"])
+                    .into_iter()
+                    .filter(|s| usable(s))
+                    .take(128)
+                    .collect(),
             });
+            if !source.scope.is_empty() {
+                self.scopes.insert(source.scope.clone(), source.clone());
+            }
+            for target in &source.targets {
+                self.injectors
+                    .entry(target.clone())
+                    .or_default()
+                    .push(source.clone());
+            }
             let language = grammar["language"].as_str().unwrap_or_default();
             if !language.is_empty() {
-                self.grammars.insert(language.to_owned(), source.clone());
+                self.grammars
+                    .insert(language.to_ascii_lowercase(), source.clone());
             }
             if let Some(info) = self
                 .languages
@@ -132,10 +158,11 @@ impl Registry {
             if kind.is_dir() {
                 self.workspace(root, &path, depth + 1, budget);
             } else if kind.is_file()
-                && entry
+                && (entry
                     .file_name()
                     .to_string_lossy()
                     .ends_with(".tmLanguage.json")
+                    || entry.file_name().to_string_lossy().ends_with(".tmLanguage"))
                 && let Ok(rel) = path.strip_prefix(root)
                 && let Some(relative) = rel.to_str()
             {
@@ -143,8 +170,12 @@ impl Registry {
                     package: root.to_owned(),
                     relative: relative.into(),
                     parsed: OnceLock::new(),
+                    scope: String::new(),
+                    targets: vec![],
                 });
                 if let Some(grammar) = source.get() {
+                    self.scopes
+                        .insert(grammar.scope_name.clone(), source.clone());
                     for ext in &grammar.file_types {
                         self.grammars.insert(ext.clone(), source.clone());
                     }
@@ -161,9 +192,9 @@ impl Registry {
     }
 }
 
-static REGISTRY: OnceLock<RwLock<Registry>> = OnceLock::new();
+static REGISTRY: OnceLock<RwLock<Arc<Registry>>> = OnceLock::new();
 static REVISION: AtomicU64 = AtomicU64::new(0);
-fn get() -> &'static RwLock<Registry> {
+fn get() -> &'static RwLock<Arc<Registry>> {
     REGISTRY.get_or_init(Default::default)
 }
 pub fn revision() -> u64 {
@@ -189,7 +220,7 @@ pub fn reload<'a>(
         }
     }
     if let Ok(mut old) = get().write() {
-        *old = result;
+        *old = Arc::new(result);
         REVISION.fetch_add(1, Ordering::Release);
     }
 }
@@ -216,14 +247,14 @@ pub fn language_id(name: &str) -> Option<String> {
         .find(|(_, l)| l.label == name)
         .map(|(id, _)| id.clone())
 }
-pub fn language_name(extension: &str) -> Option<String> {
+pub(super) fn language_for_extension(extension: &str) -> Option<String> {
     let db = get().read().ok()?;
     let id = db
         .by_ext
         .get(extension)
         .map(String::as_str)
         .unwrap_or(extension);
-    Some(db.languages.get(id)?.label.clone())
+    db.languages.contains_key(id).then(|| id.to_owned())
 }
 pub fn custom_extension(label: &str) -> Option<String> {
     let db = get().read().ok()?;
@@ -247,20 +278,177 @@ pub fn file_extension(path: &Path) -> Option<String> {
             .to_owned(),
     )
 }
-pub(super) fn with_grammar<R>(ext: &str, f: impl FnOnce(&TextMateGrammar) -> R) -> Option<R> {
-    let source = get()
-        .read()
-        .ok()?
-        .grammars
-        .get(&ext.to_lowercase())?
-        .clone();
-    Some(f(source.get()?))
+pub(super) fn has_rules_for(ext: &str) -> bool {
+    let Some(db) = snapshot() else {
+        return false;
+    };
+    let id = super::languages::builtin_id(ext).unwrap_or(ext);
+    let scope = match id {
+        "markdown" => "text.html.markdown",
+        "diff" => "source.diff",
+        "plaintext" => "text.plain",
+        "mdx" => "source.mdx",
+        _ => return false,
+    };
+    db.grammars.contains_key(ext)
+        || db.grammars.contains_key(id)
+        || db.injectors.contains_key(scope)
+}
+pub(super) fn snapshot() -> Option<Arc<Registry>> {
+    Some(get().read().ok()?.clone())
 }
 
+impl Registry {
+    fn register_rules(
+        &self,
+        engine: &irosashi::Highlighter,
+        source: &Source,
+        loaded: &mut HashSet<String>,
+        budget: &mut usize,
+    ) -> Option<String> {
+        let grammar = source.get()?;
+        let scope = &grammar.scope_name;
+        let id = format!("contribution.{}", scope.to_lowercase());
+        if loaded.contains(scope) {
+            return Some(id);
+        }
+        if *budget == 0 || loaded.len() >= 1024 {
+            return None;
+        }
+        *budget -= 1;
+        engine.load_language(&id, grammar.bytes.clone()).ok()?;
+        loaded.insert(scope.clone());
+        // Register the current grammar before descending into dependencies so
+        // recursive includes can refer back to it without walking a cycle.
+        for dep in &grammar.dependencies {
+            if let Some(peer) = self.scopes.get(dep) {
+                self.register_rules(engine, peer, loaded, budget);
+            }
+            self.inject(engine, dep, loaded, budget);
+        }
+        self.inject(engine, scope, loaded, budget);
+        Some(id)
+    }
+    fn inject(
+        &self,
+        engine: &irosashi::Highlighter,
+        scope: &str,
+        loaded: &mut HashSet<String>,
+        budget: &mut usize,
+    ) {
+        if let Some(list) = self.injectors.get(scope) {
+            for source in list {
+                if *budget == 0 {
+                    break;
+                }
+                self.register_rules(engine, source, loaded, budget);
+            }
+        }
+    }
+    pub(super) fn session(&self, ext: &str) -> Option<irosashi::Session> {
+        let engine = self
+            .engine
+            .get_or_init(|| {
+                let engine = irosashi::Highlighter::new().ok()?;
+                // Keep the native Rust editor aligned with the current Rust
+                // grammar. Extension contributions may override it as usual.
+                let rust = include_bytes!("../../assets/grammars/rust.tmLanguage.json");
+                let _ = engine.load_language("rust", &rust[..]);
+                Some(engine)
+            })
+            .as_ref()?;
+        let mut loaded = self.loaded.lock().ok()?;
+        let mut budget = 64;
+        let registry = engine.registry();
+        let ext = ext.to_ascii_lowercase();
+        let name = super::languages::grammar_id(&ext);
+        let language = self.by_ext.get(&ext).map(|id| id.to_ascii_lowercase());
+        let selected = self
+            .grammars
+            .get(&ext)
+            .or_else(|| language.as_ref().and_then(|s| self.grammars.get(s)))
+            .or_else(|| super::languages::builtin_id(&ext).and_then(|id| self.grammars.get(id)))
+            .or_else(|| self.grammars.get(name));
+        let custom = selected
+            .and_then(|source| self.register_rules(engine, source, &mut loaded, &mut budget));
+        let id = if let Some(custom) = custom {
+            custom
+        } else {
+            let built_in = registry
+                .resolve_language(name)
+                .or_else(|| registry.detect_by_filename(&format!("file.{ext}")))?;
+            if let Some(meta) = registry.grammar_meta(built_in) {
+                self.inject(engine, &meta.scope_name, &mut loaded, &mut budget);
+            }
+            built_in.to_owned()
+        };
+        drop(loaded);
+        engine.session(&id).ok()
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
+    #[test]
+    fn grammar_can_include_a_peer_repository_and_an_injected_language() {
+        let tmp = tempfile::tempdir().unwrap();
+        for (id, language, scope, targets, body) in [
+            (
+                "ember",
+                "ember",
+                "source.ember",
+                vec![],
+                r#"{"patterns":[{"begin":"<","end":">","name":"comment.block.ember"},{"include":"source.words#keywords"}]}"#,
+            ),
+            (
+                "words",
+                "",
+                "source.words",
+                vec![],
+                r#"{"patterns":[],"repository":{"keywords":{"match":"when","name":"keyword.control.ember"}}}"#,
+            ),
+            (
+                "todo",
+                "",
+                "ember.todo",
+                vec!["source.ember"],
+                r#"{"injectionSelector":"L:comment.block.ember","patterns":[{"match":"TODO","name":"keyword.todo"}]}"#,
+            ),
+        ] {
+            let dir = tmp.path().join(id);
+            fs::create_dir(&dir).unwrap();
+            let manifest = serde_json::json!({"name":id,"version":"1.0.0","publisher":"example","contributes":{
+                "grammars":[{"language":language,"path":"syntax.json","scopeName":scope,"injectTo":targets}]
+            }});
+            fs::write(dir.join("package.json"), manifest.to_string()).unwrap();
+            fs::write(dir.join("syntax.json"), body).unwrap();
+        }
+        let mut db = Registry::default();
+        for package in extensions::scan(tmp.path()) {
+            db.load_grammars(&package);
+        }
+        for _ in 0..2 {
+            let mut s = db.session("ember").unwrap();
+            let src = "when <TODO> TODO";
+            let row = s.tokenize_line(src, &s.initial_state(), true, Default::default());
+            let scopes = |pos| {
+                s.scope_names(
+                    row.tokens
+                        .iter()
+                        .find(|t| t.start <= pos && pos < t.end)
+                        .unwrap()
+                        .scopes,
+                )
+            };
+            assert_eq!(scopes(1), ["source.ember", "keyword.control.ember"]);
+            assert_eq!(
+                scopes(7),
+                ["source.ember", "comment.block.ember", "keyword.todo"]
+            );
+            assert_eq!(scopes(13), ["source.ember"]);
+        }
+    }
     #[test]
     fn declared_grammar_uses_peer_language_and_does_not_scan_other_files() {
         let tmp = tempfile::tempdir().unwrap();

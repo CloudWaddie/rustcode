@@ -383,6 +383,12 @@ pub(super) const ITEMS: &[Item] = &[
     ),
     (
         "Text Editor",
+        "editor.maxTokenizationLineLength",
+        "Editor: Max Tokenization Line Length",
+        "Lines longer than this limit will not be tokenized for performance reasons.",
+    ),
+    (
+        "Text Editor",
         "editor.links",
         "Editor: Links",
         "Controls whether the editor should detect links and make them clickable.",
@@ -1183,6 +1189,7 @@ pub(super) fn kind(id: &str) -> Kind {
         "editor.lightbulb.enabled" => Select(&["onCode", "on", "off"]),
         "editor.codeActionWidget.showHeaders" => Toggle(true),
         "debug.showInStatusBar" => Select(&["onFirstSessionStart", "always", "never"]),
+        "editor.maxTokenizationLineLength" => Number(20000., 1., 10000000.),
         "editor.cursorWidth" => Number(2., 1., 20.),
         "files.autoSaveDelay" => Number(1000., 0., 3600000.),
         "editor.wordWrapColumn" => Number(80., 1., 10000.),

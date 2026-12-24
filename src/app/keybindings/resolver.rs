@@ -430,6 +430,7 @@ pub(in crate::app) fn palette_action(command: &str) -> Option<&'static str> {
         "testing.goToPreviousMessage" => "testing-prev-failure",
         "workbench.action.tasks.runTask" => "run-task",
         "workbench.action.chat.open" => "focus-chat",
+        "editor.action.inspectTMScopes" => "inspect-tokens",
         "workbench.action.reloadWindow" => "reload",
         "editor.action.goToTypeDefinition" => "go-type-definition",
         "editor.action.addCursorsToLineEnds" => "add-cursors-line-ends",

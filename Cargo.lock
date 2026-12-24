@@ -1288,6 +1288,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferroni"
+version = "2.9.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "052c4bfb36aac0fe1f4bdbab276e14c9eca89067e598ecd0331a8684cbc21df6"
+dependencies = [
+ "aho-corasick",
+ "bitflags 2.13.2",
+ "memchr",
+ "regex-automata",
+ "regex-syntax",
+ "smallvec",
+]
+
+[[package]]
 name = "filedescriptor"
 version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2015,6 +2029,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c033f80b2c113cdf91ab7a33faa9cbc014726dcad99880c8609af2a370edf37d"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "irosashi"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eb3f58ab88ed81c184a7c726aaa49c59129083a7ec6b150809a39023a0e724d5"
+dependencies = [
+ "bitflags 2.13.2",
+ "ferroni",
+ "miniz_oxide 0.9.1",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -3431,6 +3459,7 @@ dependencies = [
  "globset",
  "ignore",
  "image",
+ "irosashi",
  "jsonc-parser",
  "notify",
  "portable-pty",
@@ -3438,6 +3467,7 @@ dependencies = [
  "regex",
  "resvg",
  "rfd",
+ "roxmltree",
  "rustix 1.1.6",
  "semver",
  "serde",
@@ -3727,6 +3757,8 @@ version = "1.0.154"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
 dependencies = [
+ "foldhash 0.2.0",
+ "indexmap",
  "itoa",
  "memchr",
  "serde",

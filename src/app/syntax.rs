@@ -10,13 +10,25 @@ mod grammar;
 pub(super) use grammar::parse as parse_tree;
 mod markdown;
 mod styles;
+mod textmate;
 use styles::{ColorScheme, Role};
 
 #[derive(Clone, Default)]
-pub(super) struct Cache(Rc<RefCell<Option<Cached>>>);
+pub(super) struct Cache(
+    Rc<RefCell<Option<Cached>>>,
+    Rc<RefCell<crate::textmate::Document>>,
+);
+
+thread_local! {
+    static OPTIONS: std::cell::Cell<(usize,bool)> = const{std::cell::Cell::new((20_000,false))};
+}
+pub(super) fn set_options(max_line: usize, inspect: bool) {
+    OPTIONS.set((max_line, inspect));
+}
 
 #[derive(PartialEq)]
 struct Style {
+    options: (usize, bool),
     grammars: u64,
     theme: u64,
     palette: Palette,
@@ -50,6 +62,14 @@ pub(super) struct Snapshot {
 }
 
 impl Cache {
+    pub(super) fn inspect(
+        &self,
+        text: &str,
+        ext: &str,
+        byte: usize,
+    ) -> Option<crate::textmate::Inspected> {
+        self.1.borrow().inspect(text, ext, byte)
+    }
     pub(super) fn current(&self, text: &str, ext: &str) -> Option<Rc<Snapshot>> {
         self.0
             .borrow()
@@ -66,6 +86,7 @@ impl Cache {
     pub fn get(&self, text: &str, ext: &str, colorize: bool) -> Rc<Snapshot> {
         let mut entry = self.0.borrow_mut();
         let style = Style {
+            options: OPTIONS.get(),
             grammars: crate::textmate::revision(),
             theme: theme_revision(),
             palette: current_palette(),
@@ -78,6 +99,14 @@ impl Cache {
         if let Some(last) = previous {
             let old = &last.snapshot.job.text;
             if old == text && style == last.style {
+                if let Some(report) = self.1.borrow_mut().poll() {
+                    last.snapshot = Rc::new(textmate::render(
+                        &last.snapshot,
+                        &style,
+                        report,
+                        last.tree.is_some(),
+                    ));
+                }
                 return last.snapshot.clone();
             }
             if let Some(mut tree) = last.tree.take() {
@@ -87,6 +116,14 @@ impl Cache {
                 old_tree = Some(tree);
             }
         }
+        self.1.borrow_mut().request(
+            text,
+            ext,
+            style.grammars,
+            style.theme,
+            style.options.0,
+            style.options.1,
+        );
         let (snapshot, tree) = render(text, ext, &style, old_tree.as_ref());
         let snapshot = Rc::new(snapshot);
         *entry = Some(Cached {
@@ -336,6 +373,7 @@ impl Painter<'_> {
         if let Some(last) = sections.last_mut()
             && last.format.color == color
             && last.format.font_id == self.style.font
+            && last.format.background == Color32::TRANSPARENT
             && !last.format.italics
             && last.format.underline == Stroke::NONE
             && last.format.strikethrough == Stroke::NONE
@@ -496,18 +534,7 @@ fn render(
         grammar::paint(&mut p, ext, &tree, 0);
         Some(tree)
     } else {
-        if let Some(spans) =
-            crate::textmate::tokenize_with_global(text, ext).filter(|spans| !spans.is_empty())
-        {
-            for (s, e, color) in spans {
-                if s < p.cursor || e <= s || text.get(s..e).is_none() {
-                    continue;
-                }
-                p.plain(p.cursor..s);
-                p.append(e, color);
-            }
-            p.plain(p.cursor..text.len());
-        } else if ext == "sql" {
+        if ext == "sql" {
             grammar::sql(&mut p);
         } else {
             p.plain(0..text.len());
@@ -533,6 +560,7 @@ pub(super) fn preview_job(text: &str, extension: &str, size: f32, height: f32) -
         text,
         extension,
         &Style {
+            options: OPTIONS.get(),
             grammars: crate::textmate::revision(),
             theme: theme_revision(),
             palette,
@@ -550,6 +578,7 @@ pub(super) fn highlight_job(text: &str, extension: &str) -> LayoutJob {
         text,
         extension,
         &Style {
+            options: OPTIONS.get(),
             grammars: crate::textmate::revision(),
             theme: theme_revision(),
             palette: current_palette(),

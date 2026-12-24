@@ -17,6 +17,7 @@ mod extension_api;
 mod multicursor;
 mod find;
 mod syntax;
+mod token_inspector;
 mod typing;
 mod suggest;
 mod viewport;
@@ -1635,6 +1636,7 @@ pub struct VSCodeClone {
     settings_scope_workspace: bool,
     mcp_manager: crate::mcp::McpManager,
     rename_symbol_open: bool,
+    inspect_tokens: Option<u64>,
     editor_cursor_pos: Option<Pos2>,
     rename_symbol_name: String,
     rename_symbol_origin: Option<(PathBuf, usize, usize)>,
@@ -2034,6 +2036,7 @@ impl VSCodeClone {
             settings_scope_workspace: false,
             mcp_manager: crate::mcp::McpManager::new(),
             rename_symbol_open: false,
+            inspect_tokens: None,
             editor_cursor_pos: None,
             rename_symbol_name: String::new(),
             rename_symbol_origin: None,
@@ -2509,14 +2512,9 @@ impl VSCodeClone {
         }
     }
 
-    fn extension_language(path:&Path)->String {
-        let ext=crate::textmate::file_extension(path).or_else(|| path.extension()?.to_str().map(str::to_ascii_lowercase)).unwrap_or_default();
-        if let Some(id)=crate::textmate::language_name(&ext).and_then(|name|crate::textmate::language_id(&name)){return id;}
-        match ext.as_str(){
-            "js"|"mjs"|"cjs"=>"javascript","jsx"=>"javascriptreact","tsx"=>"typescriptreact",
-            "jsonc"=>"jsonc","less"=>"less","scss"=>"scss",
-            _=>path_lsp_language(path).unwrap_or("plaintext")
-        }.into()
+    fn extension_language(path: &Path) -> String {
+        crate::textmate::mode_id(&crate::textmate::syntax_key(path))
+            .unwrap_or_else(||"plaintext".into())
     }
 
     fn activate_language_extensions(&mut self, path: &Path) {
@@ -3517,6 +3515,7 @@ impl VSCodeClone {
         self.draw_explorer_menu(ui, rect);
         self.draw_chat_menu(ui, rect);
         self.draw_panel_menu(ui, rect);
+        self.draw_token_inspector(ui,rect);
         self.draw_symbol_rename(ui, rect);
         self.draw_code_actions(ui, rect);
         self.draw_peek(ui);
@@ -5234,77 +5233,19 @@ impl VSCodeClone {
 
     fn language_for(tab: &EditorTab) -> String {
         if let Some(language) = &tab.language_override { return language.clone(); }
-        match Self::syntax_extension_for(tab).as_str() {
-            "rs" => "Rust",
-            "md" | "markdown" => "Markdown",
-            "py" | "pyi" => "Python",
-            "js" | "mjs" | "cjs" => "JavaScript",
-            "jsx" => "JavaScript React",
-            "ts" | "mts" | "cts" => "TypeScript",
-            "tsx" => "TypeScript React",
-            "json" => "JSON",
-            "jsonc" | "code-snippets" => "JSON with Comments",
-            "toml" => "TOML",
-            "yaml" | "yml" => "YAML",
-            "html" | "htm" => "HTML",
-            "xml" | "svg" => "XML",
-            "css" => "CSS",
-            "scss" => "SCSS",
-            "less" => "Less",
-            "c" | "h" => "C",
-            "cpp" | "cc" | "cxx" | "hpp" => "C++",
-            "cs" => "C#",
-            "go" => "Go",
-            "java" => "Java",
-            "sh" | "bash" | "zsh" => "Shell Script",
-            "sql" => "SQL",
-            "lua" => "Lua",
-            "php" | "phtml" => "PHP",
-            "diff" | "patch" => "Diff",
-            ext => return crate::textmate::language_name(ext).unwrap_or_else(||"Plain Text".to_owned()),
-        }.to_string()
+        crate::textmate::mode_id(&Self::syntax_extension_for(tab))
+            .as_deref()
+            .and_then(picker::language_label)
+            .unwrap_or_else(||"Plain Text".into())
     }
 
     fn syntax_extension_for(tab: &EditorTab) -> String {
         if let Some(language) = &tab.language_override {
-            return match language.as_str() {
-                "Rust" => "rs",
-                "Markdown" => "md",
-                "Python" => "py",
-                "JavaScript" => "js",
-                "TypeScript" => "ts",
-                "JSON" => "json",
-                "TOML" => "toml",
-                "YAML" => "yaml",
-                "HTML" => "html",
-                "XML" => "xml",
-                "CSS" => "css",
-                "SCSS" => "scss",
-                "Less" => "less",
-                "C" => "c",
-                "C++" => "cpp",
-                "C#" => "cs",
-                "Go" => "go",
-                "Java" => "java",
-                "Shell Script" => "sh",
-                "SQL" => "sql",
-                "Lua" => "lua",
-                "PHP" => "php",
-                "JavaScript React" => "jsx",
-                "TypeScript React" => "tsx",
-                "JSON with Comments" => "jsonc",
-                "Diff" => "diff",
-                _ => return crate::textmate::custom_extension(language).unwrap_or_else(||"txt".into()),
-            }.to_string();
+            return crate::textmate::custom_extension(language)
+                .or_else(|| picker::language_id(language).map(|id|crate::textmate::mode_extension(&id).to_owned()))
+                .unwrap_or_else(||"txt".into());
         }
-        let Some(path)=tab.path.as_deref() else {return String::new();};
-        let name=path.file_name().and_then(|s|s.to_str()).unwrap_or_default();
-        if path_lsp_language(path)==Some("markdown") {return "md".into();}
-        if name.ends_with(".code-snippets") || matches!(name, "tsconfig.json" | "jsconfig.json" | "keybindings.json" | "settings.json" | "launch.json" | "tasks.json" | "extensions.json") {
-            return "jsonc".into();
-        }
-        let ext = path.extension().map(|ext|ext.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-        if ext=="markdown" { "md".into() } else { crate::textmate::file_extension(path).unwrap_or(ext) }
+        tab.path.as_deref().map(crate::textmate::syntax_key).unwrap_or_default()
     }
 
     fn open_symbol_rename(&mut self) {
@@ -7012,7 +6953,13 @@ impl eframe::App for VSCodeClone {
             });
         }
         self.frame_counter += 1;
+        if self.frame_counter==1 { crate::textmate::install_wake(root_ui.ctx()); }
         self.sync_theme(root_ui.ctx(),false);
+        if self.inspect_tokens.is_some() && (root_ui.input(|i|i.key_pressed(Key::Escape))
+            || self.tabs.get(self.active_tab).map(|t|t.view_id)!=self.inspect_tokens) {
+            self.inspect_tokens=None;
+        }
+        syntax::set_options(self.num_setting("editor.maxTokenizationLineLength",20000.).clamp(1.,10000000.) as usize,self.inspect_tokens.is_some());
         if !self.command_palette { self.file_icons.restore(); }
         self.file_icons.sync(root_ui.ctx());
         if root_ui.input(|i|i.viewport().close_requested())

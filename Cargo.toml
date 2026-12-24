@@ -12,6 +12,8 @@ pulldown-cmark = { version = "0.13", default-features = false }
 portable-pty = "0.9"
 alacritty_terminal = { version = "0.26", default-features = false }
 regex = "1.11"
+irosashi = "0.5.0"
+roxmltree = "0.21"
 arboard = "3.7"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0"

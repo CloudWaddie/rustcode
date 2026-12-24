@@ -1,66 +1,7 @@
 use super::*;
 
 fn language(filename: &str) -> String {
-    if let Some(id) = crate::textmate::file_extension(Path::new(filename))
-        .and_then(|ext| crate::textmate::language_name(&ext))
-        .and_then(|name| crate::textmate::language_id(&name))
-    {
-        return id;
-    }
-    if matches!(filename, "dockerfile" | "containerfile") || filename.starts_with("dockerfile.") {
-        return "dockerfile".into();
-    }
-    if matches!(filename, "makefile" | "gnumakefile") {
-        return "makefile".into();
-    }
-    let ext = filename.rsplit_once('.').map_or("", |(_, ext)| ext);
-    match ext {
-        "gitignore" | "ignore" | "hgignore" | "git-blame-ignore-revs" => "ignore",
-        "rs" => "rust",
-        "md" | "mdown" | "markdown" => "markdown",
-        "mdx" => "mdx",
-        "jsonc" | "code-snippets" | "code-workspace" => "jsonc",
-        "json" | "jsonl" | "ipynb" => "json",
-        "py" | "pyi" | "pyw" => "python",
-        "ts" | "mts" | "cts" => "typescript",
-        "tsx" => "typescriptreact",
-        "js" | "mjs" | "cjs" => "javascript",
-        "jsx" => "javascriptreact",
-        "yml" | "yaml" => "yaml",
-        "html" | "htm" => "html",
-        "css" => "css",
-        "scss" => "scss",
-        "less" => "less",
-        "c" | "h" => "c",
-        "cpp" | "cc" | "cxx" | "hpp" | "hh" | "hxx" => "cpp",
-        "cs" => "csharp",
-        "go" => "go",
-        "sh" | "bash" | "zsh" | "bashrc" | "zshrc" | "bash_profile" | "profile" => "shellscript",
-        "ps1" | "psm1" | "psd1" => "powershell",
-        "cmd" | "bat" => "bat",
-        "java" => "java",
-        "xml" | "xsd" | "xsl" | "xaml" | "svg" => "xml",
-        "php" | "phtml" => "php",
-        "rb" => "ruby",
-        "swift" => "swift",
-        "lua" => "lua",
-        "pl" | "pm" => "perl",
-        "sql" => "sql",
-        "ini" | "conf" | "cfg" | "editorconfig" | "properties" => "properties",
-        "toml" => "toml",
-        "m" => "objective-c",
-        "mm" => "objective-cpp",
-        "dockerfile" => "dockerfile",
-        "diff" | "patch" => "diff",
-        "fs" | "fsx" => "fsharp",
-        "r" => "r",
-        "dart" => "dart",
-        "vue" => "vue",
-        "tex" => "tex",
-        "kt" | "kts" => "kotlin",
-        _ => "plaintext",
-    }
-    .into()
+    VSCodeClone::extension_language(Path::new(filename))
 }
 
 pub(super) struct Associations<'a> {

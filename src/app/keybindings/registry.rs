@@ -560,6 +560,11 @@ pub(super) const DEFAULTS: &[(&str, &str, &str)] = &[
         "Select All Occurrences of Find Match",
         "ctrl+shift+l",
     ),
+    (
+        "editor.action.inspectTMScopes",
+        "Developer: Inspect Editor Tokens and Scopes",
+        "",
+    ),
     ("editor.action.showHover", "Show Hover", "ctrl+k ctrl+i"),
     (
         "editor.action.smartSelect.shrink",

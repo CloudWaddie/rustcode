@@ -502,6 +502,59 @@ pub fn colors_over(background: Color32, foreground: Color32) -> Color32 {
     )
 }
 
+/// Compile the active rule list at most once per theme change. Receive the
+/// expected revision from the syntax worker so obsolete jobs cannot install
+/// an earlier palette after the user switches themes.
+pub(crate) fn textmate_theme(revision: u64) -> Option<Arc<irosashi::Theme>> {
+    static CACHE: std::sync::Mutex<Option<(u64, Arc<irosashi::Theme>)>> =
+        std::sync::Mutex::new(None);
+    let mut cached = CACHE.lock().ok()?;
+    if revision != theme_revision() {
+        return None;
+    }
+    if let Some((n, theme)) = &*cached
+        && *n == revision
+    {
+        return Some(theme.clone());
+    }
+    let (palette, kind, sheet) = {
+        let active = CURRENT.read().ok()?;
+        (active.palette, active.kind, active.sheet.clone())
+    };
+    let css = |c: Color32| format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b());
+    let mut rules = sheet.token_rules.clone();
+    if rules.is_empty() {
+        for (scope, color) in [
+            ("comment", palette.syn_comment),
+            ("string", palette.syn_string),
+            ("entity.name.function", palette.syn_function),
+            ("entity.name.type", palette.syn_type),
+            ("keyword", palette.syn_keyword),
+            ("keyword.control", palette.syn_control),
+            ("constant.numeric", palette.syn_number),
+            ("variable", palette.syn_variable),
+        ] {
+            rules.push(serde_json::json!({"scope":scope,"settings":{"foreground":css(color)}}));
+        }
+    }
+    let data = serde_json::json!({"type":if matches!(kind,"vs"|"hc-light"){"light"}else{"dark"},
+        "colors":{"editor.foreground":css(palette.editor_fg),"editor.background":css(palette.editor_bg)},
+        "tokenColors":rules});
+    let theme = Arc::new(irosashi::Theme::parse(&serde_json::to_vec(&data).ok()?).ok()?);
+    if revision != theme_revision() {
+        return None;
+    }
+    *cached = Some((revision, theme.clone()));
+    Some(theme)
+}
+pub(crate) fn textmate_rule(scopes: &[String], color: Color32) -> Option<(String, String)> {
+    catalog::foreground_rule(&CURRENT.read().ok()?.sheet, scopes, color)
+}
+pub(crate) fn has_custom_tokens() -> bool {
+    CURRENT
+        .read()
+        .is_ok_and(|active| !active.sheet.scopes.is_empty())
+}
 pub fn token_color(scope: &str) -> Option<Color32> {
     CURRENT.read().ok()?.sheet.scope(scope)
 }

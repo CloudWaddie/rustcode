@@ -2,6 +2,11 @@
 use super::*;
 
 pub(super) const COMMANDS: &[(&str, &str, &str)] = &[
+    (
+        "Developer: Inspect Editor Tokens and Scopes",
+        "inspect-tokens",
+        "",
+    ),
     ("Developer: Restart Language Server", "lsp-restart", ""),
     ("Diff Editor: Go to Next Change", "diff-next", "Alt+F5"),
     (
@@ -753,6 +758,15 @@ impl VSCodeClone {
             "user-snippets" => self.open_user_snippets_file(),
             "terminal-profile" => {
                 self.show_terminal_profiles(ui.ctx());
+            }
+            "inspect-tokens" => {
+                self.inspect_tokens = self
+                    .tabs
+                    .get(self.active_tab)
+                    .filter(|t| t.editable())
+                    .map(|t| t.view_id);
+                self.editor_focus_request = self.inspect_tokens.is_some();
+                ui.ctx().request_repaint();
             }
             "screencast-mode" => {
                 self.screencast_mode = !self.screencast_mode;

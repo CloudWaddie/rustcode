@@ -85,6 +85,9 @@ fn include_file(root: &Path, from: &Path, rel: &str) -> Option<PathBuf> {
 pub(super) struct Sheet {
     pub colors: HashMap<String, Color32>,
     pub scopes: HashMap<String, Color32>,
+    // Keep the original ordered rule list for TextMate parent selectors and
+    // font styles. The flat color map serves tree-sitter fallback rendering.
+    pub token_rules: Vec<Value>,
     pub semantic: HashMap<String, Color32>,
     pub semantic_enabled: Option<bool>,
 }
@@ -183,6 +186,9 @@ impl Sheet {
     }
     fn tokens(&mut self, data: &Value) {
         for entry in data.as_array().into_iter().flatten().take(4096) {
+            if entry["settings"].is_object() && self.token_rules.len() < 16384 {
+                self.token_rules.push(entry.clone());
+            }
             let Some(fg) = color_value(&entry["settings"]) else {
                 continue;
             };
@@ -232,6 +238,15 @@ impl Sheet {
                 ] {
                     if let Some(value) = color_value(&config[key]) {
                         self.scopes.insert(scope.to_owned(), value);
+                        let mut settings = config[key].clone();
+                        if settings.is_string() {
+                            settings = serde_json::json!({"foreground":settings});
+                        }
+                        self.token_rules
+                            .push(serde_json::json!({"scope":scope,"settings":settings}));
+                    } else if config[key]["fontStyle"].is_string() {
+                        self.token_rules
+                            .push(serde_json::json!({"scope":scope,"settings":config[key]}));
                     }
                 }
                 self.tokens(&config["textMateRules"]);
@@ -608,4 +623,70 @@ mod tests {
         assert!(hex("#éa").is_none());
         assert_eq!(hex("#1237"), hex("#11223377"));
     }
+}
+/// Locate the selector responsible for the displayed TextMate foreground.
+/// Keep the declaration so the token inspector can show the actual rule.
+pub(super) fn foreground_rule(
+    sheet: &Sheet,
+    scopes: &[String],
+    color: Color32,
+) -> Option<(String, String)> {
+    fn prefix(rule: &str, scope: &str) -> bool {
+        scope == rule
+            || scope
+                .strip_prefix(rule)
+                .is_some_and(|rest| rest.starts_with('.'))
+    }
+    fn score(selector: &str, scopes: &[String]) -> Option<(usize, usize, usize)> {
+        let mut selectors = selector.split_whitespace().rev();
+        let last = selectors.next()?;
+        let mut head = scopes.iter().rposition(|s| prefix(last, s))?;
+        let pos = head;
+        let mut exact = false;
+        for outer in selectors {
+            if outer == ">" {
+                exact = true;
+                continue;
+            }
+            let parent = scopes[..head].iter().rposition(|s| prefix(outer, s))?;
+            if exact && parent + 1 != head {
+                return None;
+            }
+            exact = false;
+            head = parent;
+        }
+        Some((pos, last.len(), selector.len()))
+    }
+    let mut best = None;
+    for entry in &sheet.token_rules {
+        let settings = &entry["settings"];
+        if color_value(settings) != Some(color) {
+            continue;
+        }
+        let value = &entry["scope"];
+        let groups = value
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_else(|| std::slice::from_ref(value));
+        for selector in groups
+            .iter()
+            .filter_map(Value::as_str)
+            .flat_map(|s| s.split(','))
+            .map(str::trim)
+        {
+            if let Some(rank) = score(selector, scopes)
+                && best.is_none_or(|(r, _, _)| rank >= r)
+            {
+                best = Some((rank, selector, settings));
+            }
+        }
+    }
+    let (_, selector, settings) = best?;
+    let properties = settings
+        .as_object()?
+        .iter()
+        .map(|(k, v)| format!("\"{k}\": {v}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Some((selector.to_owned(), format!("{{ {properties} }}")))
 }

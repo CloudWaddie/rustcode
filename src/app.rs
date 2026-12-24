@@ -43,6 +43,7 @@ mod session;
 mod settings;
 mod keybindings;
 mod status;
+mod notifications;
 mod panel;
 mod terminal;
 mod tasks;
@@ -1382,11 +1383,8 @@ pub struct VSCodeClone {
     hover_stable_since: Option<((usize, usize), std::time::Instant)>,
     picker: picker::Picker,
     search: search::Search,
-    notifications: Vec<(String, std::time::Instant)>,
-    extension_notifications: Vec<(String, u64, String, Vec<String>, std::time::Instant)>,
-    extension_progress: HashMap<u64, (String, String, String)>,
+    notices: notifications::Center,
     extension_context: HashMap<String, serde_json::Value>,
-    notification_history: Vec<String>,
     output_log: Vec<String>,
     notification_center_open: bool,
     command_query: String,
@@ -1426,7 +1424,7 @@ pub struct VSCodeClone {
     extension_tree_collapsed_nodes: HashSet<(String, String, u64)>,
     extension_tree_collapsed_views: HashSet<(String, String)>,
     extension_diagnostics: HashMap<PathBuf, Vec<(usize, usize, usize, usize, String, u64)>>,
-    extension_status_items: HashMap<String, (String, String, bool, String)>,
+    extension_status_items: HashMap<(String,u64),serde_json::Value>,
     preferences: preferences::Preferences,
     custom_settings: HashMap<String, bool>,
     editor_font_size: f32,
@@ -1797,11 +1795,8 @@ impl VSCodeClone {
             hover_stable_since: None,
             picker: picker::Picker::default(),
             search: search::Search::default(),
-            notifications: Vec::new(),
-            extension_notifications: Vec::new(),
-            extension_progress: HashMap::new(),
+            notices: Default::default(),
             extension_context: HashMap::new(),
-            notification_history: Vec::new(),
             output_log: vec!["rust-code workbench started".into()],
             notification_center_open: false,
             command_query: String::new(),
@@ -2202,6 +2197,8 @@ impl VSCodeClone {
             self.expanded = paths.iter().filter_map(serde_json::Value::as_str).map(PathBuf::from)
                 .filter(|p| self.scope.root(p).is_some() && p.is_dir()).collect();
         }
+        self.notices.quiet=value["doNotDisturb"].as_bool().unwrap_or(false);
+        self.notices.muted=serde_json::from_value(value["quietSources"].clone()).unwrap_or_default();
         self.explorer.collapsed = value.get("explorerCollapsed").and_then(serde_json::Value::as_bool).unwrap_or(false);
         self.info_visible = value.get("infoVisible").and_then(serde_json::Value::as_bool).unwrap_or(true);
         self.recent_commands = value.get("recentCommands").and_then(serde_json::Value::as_array)
@@ -2314,6 +2311,8 @@ impl VSCodeClone {
             "watchExpressions": self.watch_expressions,
             "runSections": self.run_section_expanded,
         });
+        value["doNotDisturb"]=self.notices.quiet.into();
+        value["quietSources"]=serde_json::json!(self.notices.muted);
         value["extensionsWorkspace"]=serde_json::json!(self.gallery.workspace);
         serde_json::to_vec_pretty(&value).is_ok_and(|data|crate::storage::write_private(&file,&data).is_ok())
     }
@@ -3559,11 +3558,10 @@ impl VSCodeClone {
         self.draw_about_dialog(ui, rect);
         self.draw_confirm_close(ui, rect);
         self.draw_delete_dialog(ui, rect);
-        self.draw_notifications(ui, rect);
-        self.draw_notification_center(ui, rect);
         self.draw_command_palette(ui, rect);
         self.draw_extension_quick(ui,rect);
         self.draw_layout_picker(ui, rect);
+        self.draw_notifications(ui,rect);
     }
 
     fn toggle_zen_mode(&mut self) {
@@ -4758,7 +4756,7 @@ impl VSCodeClone {
                 let content_before_edit = tab.content.clone();
                 let restore_cursor_position = if tab.restore_position || (focused_group && self.editor_cursor_restore) { Some((tab.cursor_line, tab.cursor_col)) } else { None };
                 let origin=Pos2::new(text_left,rect.top()-self.editor_scroll);
-                if focused_group && !over_peek && self.extension_quick.is_none() && !self.command_palette && !self.trust_dialog_open && !self.search.modal() && self.confirm_close.is_none() && self.editor_context_menu.is_none() {
+                if focused_group && !over_peek && self.extension_quick.is_none() && !self.notices.modal() && !self.command_palette && !self.trust_dialog_open && !self.search.modal() && self.confirm_close.is_none() && self.editor_context_menu.is_none() {
                     tab.cursor_pointer(ui,text_rect,origin,&rows,(self.editor_selection_start,self.editor_selection_end),multi_pressed,column_mode);
                 }
                 tab.paint_selections(ui,text_rect,origin,&rows,focused_group && self.editor_focused);
@@ -4772,7 +4770,7 @@ impl VSCodeClone {
                         egui::TextEdit::multiline(buffer)
                             .event_filter(egui::EventFilter{horizontal_arrows:true,vertical_arrows:true,tab:true,escape:true,..Default::default()})
                             .id(input_id)
-                            .interactive(!over_peek && self.extension_quick.is_none() && !self.command_palette && !self.trust_dialog_open && !self.search.modal() && self.confirm_close.is_none() && self.layout_picker.is_none() && self.editor_context_menu.is_none() && self.tab_menu.is_none() && self.breadcrumb_file_menu.is_none() && !self.inline_chat_open && !(self.terminal_focused && self.panel_visible && self.bottom_tab == 3))
+                            .interactive(!over_peek && self.extension_quick.is_none() && !self.notices.modal() && !self.command_palette && !self.trust_dialog_open && !self.search.modal() && self.confirm_close.is_none() && self.layout_picker.is_none() && self.editor_context_menu.is_none() && self.tab_menu.is_none() && self.breadcrumb_file_menu.is_none() && !self.inline_chat_open && !(self.terminal_focused && self.panel_visible && self.bottom_tab == 3))
                             .frame(Frame::NONE)
                             .margin(Margin::ZERO)
                             .font(editor_mono())
@@ -5630,66 +5628,6 @@ impl VSCodeClone {
         }
     }
 
-    fn notify(&mut self, message: impl Into<String>) {
-        let message = message.into();
-        self.notification_history.push(message.clone());
-        self.output_log.push(message.clone());
-        if self.notification_history.len()>30 {self.notification_history.remove(0);}
-        self.notifications.push((message, std::time::Instant::now()));
-        if self.notifications.len()>4 {self.notifications.remove(0);}
-    }
-
-    fn draw_notification_center(&mut self, ui: &mut Ui, root: Rect) {
-        if !self.notification_center_open { return; }
-        let width = 450.0_f32.min(root.width() - 24.0);
-        let empty = self.notification_history.is_empty();
-        let row_h = 34.0;
-        let visible_rows = self.notification_history.len().min(7);
-        let height = if empty { 35.0 } else { 35.0 + visible_rows as f32 * row_h };
-        let rect = Rect::from_min_size(Pos2::new(root.right() - width - 7.0, root.bottom() - height - 29.0), Vec2::new(width, height));
-        let p = ui.painter().clone();
-        // Drop shadow matching VS Code notifications-center
-        p.rect_filled(rect.expand(2.0).translate(Vec2::new(0.0, 2.0)), CornerRadius::same(5), Color32::from_black_alpha(85));
-        p.rect_filled(rect, CornerRadius::same(4), PANEL_ALT());
-        p.rect_stroke(rect, CornerRadius::same(4), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
-        let header_rect = Rect::from_min_size(rect.min, Vec2::new(width, 35.0));
-        let title = if empty { "NO NEW NOTIFICATIONS" } else { "NOTIFICATIONS" };
-        p.text(header_rect.left_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER, title, font(11.0), FG());
-        // Right toolbar icons: Clear All (when non-empty), Do Not Disturb (bell-slash), Hide (chevron-down)
-        let hide_r = Rect::from_center_size(header_rect.right_center() + Vec2::new(-16.0, 0.0), Vec2::splat(22.0));
-        if Self::draw_icon_button_sized(ui, hide_r, icons::CHEVRON_DOWN, "notif-hide", false, 12.5) {
-            self.notification_center_open = false;
-        }
-        let dnd_r = Rect::from_center_size(header_rect.right_center() + Vec2::new(-40.0, 0.0), Vec2::splat(22.0));
-        Self::draw_icon_button_sized(ui, dnd_r, icons::BELL_SLASH, "notif-dnd", false, 12.5);
-        if !empty {
-            let clear_r = Rect::from_center_size(header_rect.right_center() + Vec2::new(-64.0, 0.0), Vec2::splat(22.0));
-            if Self::draw_icon_button_sized(ui, clear_r, icons::CLEAR_ALL, "clear-notifications", false, 12.5) {
-                self.notification_history.clear();
-                self.notifications.clear();
-            }
-            p.line_segment([Pos2::new(rect.left() + 1.0, header_rect.bottom()), Pos2::new(rect.right() - 1.0, header_rect.bottom())], Stroke::new(1.0, BORDER()));
-            let mut dismiss_idx: Option<usize> = None;
-            let total = self.notification_history.len();
-            for (vi, (orig_idx, message)) in self.notification_history.iter().enumerate().rev().take(7).enumerate() {
-                let rr = Rect::from_min_size(Pos2::new(rect.left() + 1.0, header_rect.bottom() + vi as f32 * row_h), Vec2::new(width - 2.0, row_h));
-                if vi > 0 {
-                    p.line_segment([Pos2::new(rr.left(), rr.top()), Pos2::new(rr.right(), rr.top())], Stroke::new(1.0, BORDER()));
-                }
-                p.text(rr.left_center() + Vec2::new(14.0, 0.0), Align2::CENTER_CENTER, icons::INFO.to_string(), font(13.0), ACCENT());
-                p.text(rr.left_center() + Vec2::new(28.0, 0.0), Align2::LEFT_CENTER, message.chars().take(58).collect::<String>(), font(11.5), FG());
-                let xr = Rect::from_center_size(rr.right_center() + Vec2::new(-16.0, 0.0), Vec2::splat(20.0));
-                if Self::draw_icon_button_sized(ui, xr, icons::CLOSE, &format!("notif-dismiss-{vi}-{total}"), false, 11.0) {
-                    dismiss_idx = Some(orig_idx);
-                }
-            }
-            if let Some(idx) = dismiss_idx {
-                self.notification_history.remove(idx);
-            }
-        }
-        if ui.input(|i| i.key_pressed(Key::Escape)) { self.notification_center_open = false; }
-    }
-
     fn draw_extension_tree_views(&mut self, ui: &mut Ui, rect: Rect, p: &egui::Painter, y: &mut f32) {
         let views: Vec<(crate::exthost::ExtensionInfo, String, String)> = self.extension_host.infos.iter()
             .flat_map(|info| info.tree_views.iter().map(|(view_id, name, _)| (info.clone(), view_id.clone(), name.clone())).collect::<Vec<_>>())
@@ -5752,89 +5690,6 @@ impl VSCodeClone {
                 }
             }
             *y += 6.0;
-        }
-    }
-
-    fn draw_notifications(&mut self, ui: &mut Ui, root: Rect) {
-        self.notifications.retain(|(_, at)| at.elapsed() < std::time::Duration::from_secs(5));
-        self.extension_notifications.retain(|(_, _, _, _, at)| at.elapsed() < std::time::Duration::from_secs(8));
-        if !self.notifications.is_empty() || !self.extension_notifications.is_empty() { ui.ctx().request_repaint(); }
-        let p = ui.painter().clone();
-        let mut close_index = None;
-        fn faded(color: Color32, opacity: f32) -> Color32 {
-            Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), (color.a() as f32 * opacity).round() as u8)
-        }
-        for (index, (message, at)) in self.notifications.iter().enumerate() {
-            let elapsed = at.elapsed().as_secs_f32();
-            let enter = (elapsed / 0.18).clamp(0.0, 1.0);
-            let exit = ((5.0 - elapsed) / 0.35).clamp(0.0, 1.0);
-            let opacity = enter * exit;
-            let width = 285.0;
-            let height = 48.0;
-            let slide = (1.0 - enter) * 26.0;
-            let rect = Rect::from_min_size(Pos2::new(root.right() - width - 18.0 + slide, root.bottom() - 42.0 - (index + 1) as f32 * 56.0), Vec2::new(width, height));
-            p.rect_filled(rect, CornerRadius::same(5), faded(PANEL_ALT(), opacity));
-            p.rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, faded(BORDER(), opacity)), StrokeKind::Inside);
-            p.text(rect.left_center() + Vec2::new(14.0, -9.0), Align2::LEFT_CENTER, message.chars().take(48).collect::<String>(), font(11.0), faded(FG(), opacity));
-            p.text(rect.left_center() + Vec2::new(14.0, 10.0), Align2::LEFT_CENTER, "rust-code", font(9.5), faded(FG_DIM(), opacity));
-            let close = Rect::from_center_size(rect.right_center() + Vec2::new(-15.0, -11.0), Vec2::splat(18.0));
-            let response = Self::hover_response(ui, close, &format!("notification-close-{index}"));
-            if opacity > 0.95 { Self::paint_hover(ui, &response, close, 3, 0x18); }
-            p.text(close.center(), Align2::CENTER_CENTER, icons::CLOSE.to_string(), font(10.0), faded(FG_DIM(), opacity));
-            if response.clicked() { close_index = Some(index); }
-        }
-        if let Some(index) = close_index { self.notifications.remove(index); }
-        let mut notification_action: Option<(usize, Option<usize>)> = None;
-        let base_index = self.notifications.len();
-        for (index, (_, _, message, items, at)) in self.extension_notifications.iter().enumerate() {
-            let elapsed = at.elapsed().as_secs_f32();
-            let enter = (elapsed / 0.18).clamp(0.0, 1.0);
-            let exit = ((8.0 - elapsed) / 0.35).clamp(0.0, 1.0);
-            let opacity = enter * exit;
-            let width = 330.0;
-            let height = 74.0;
-            let slide = (1.0 - enter) * 26.0;
-            let rect = Rect::from_min_size(Pos2::new(root.right() - width - 18.0 + slide, root.bottom() - 42.0 - (base_index + index + 1) as f32 * 82.0), Vec2::new(width, height));
-            p.rect_filled(rect, CornerRadius::same(5), faded(PANEL_ALT(), opacity));
-            p.rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, faded(BORDER(), opacity)), StrokeKind::Inside);
-            p.text(rect.left_top() + Vec2::new(14.0, 18.0), Align2::LEFT_CENTER, message.chars().take(54).collect::<String>(), font(11.0), faded(FG(), opacity));
-            let mut button_x = rect.left() + 12.0;
-            for (item_index, item) in items.iter().take(3).enumerate() {
-                let width = item.chars().count() as f32 * 6.2 + 18.0;
-                let button = Rect::from_min_size(Pos2::new(button_x, rect.bottom() - 31.0), Vec2::new(width, 21.0));
-                let response = Self::hover_response(ui, button, &format!("extension-notification-{index}-{item_index}"));
-                if opacity > 0.95 { Self::paint_hover(ui, &response, button, 3, 0x18); }
-                p.rect_stroke(button, CornerRadius::same(3), Stroke::new(1.0, faded(BORDER(), opacity)), StrokeKind::Inside);
-                p.text(button.center(), Align2::CENTER_CENTER, item, font(9.8), faded(FG(), opacity));
-                if response.clicked() { notification_action = Some((index, Some(item_index))); }
-                button_x += width + 7.0;
-            }
-            let close = Rect::from_center_size(rect.right_top() + Vec2::new(-15.0, 15.0), Vec2::splat(18.0));
-            let response = Self::hover_response(ui, close, &format!("extension-notification-close-{index}"));
-            if opacity > 0.95 { Self::paint_hover(ui, &response, close, 3, 0x18); }
-            p.text(close.center(), Align2::CENTER_CENTER, icons::CLOSE.to_string(), font(10.0), faded(FG_DIM(), opacity));
-            if response.clicked() { notification_action = Some((index, None)); }
-        }
-        if let Some((index, item_index)) = notification_action {
-            if let Some((extension, id, _, _, _)) = self.extension_notifications.get(index).cloned() {
-                let result = item_index.map(|index| serde_json::json!(index)).unwrap_or(serde_json::Value::Null);
-                self.extension_host.send_to(&extension, &serde_json::json!({"type":"uiResult","id":id,"value":result}));
-            }
-            self.extension_notifications.remove(index);
-        }
-        if !self.extension_progress.is_empty() {
-            let width = 300.0;
-            let height = 48.0;
-            let top = root.bottom() - 42.0 - (self.notifications.len() + self.extension_notifications.len()) as f32 * 82.0 - 60.0;
-            let rect = Rect::from_min_size(Pos2::new(root.right() - width - 18.0, top), Vec2::new(width, height));
-            p.rect_filled(rect, CornerRadius::same(5), PANEL_ALT());
-            p.rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
-            let mut y = rect.top() + 17.0;
-            for (_, title, message) in self.extension_progress.values().take(2) {
-                let label = if message.is_empty() { title.clone() } else { format!("{title}: {message}") };
-                p.text(rect.left_center() + Vec2::new(14.0, y - rect.center().y), Align2::LEFT_CENTER, format!("{} {}", icons::SYNC, label.chars().take(48).collect::<String>()), font(10.5), FG());
-                y += 17.0;
-            }
         }
     }
 
@@ -7400,7 +7255,7 @@ impl eframe::App for VSCodeClone {
         let typing=ctx.input(|i| i.events.iter().any(|e|matches!(e,egui::Event::Text(_) | egui::Event::Key {key:Key::Backspace | Key::Delete | Key::Enter,pressed:true,..})));
         self.poll_chat(ctx);
         self.poll_gallery(ctx);
-        if self.extension_quick.is_some() {
+        if self.extension_quick.is_some() || self.notices.modal() || (self.notification_center_open && ctx.input(|i|i.key_pressed(Key::Escape))) {
             // Preserve the active extension input's keyboard and clipboard events.
         } else if self.rename_symbol_open {
             // The inline rename widget handles its own text and selection keys.
@@ -7437,16 +7292,7 @@ impl eframe::App for VSCodeClone {
                 "hostExited" => self.drop_extension_contributions(&event.extension),
                 "editorFeatures" => self.receive_features(&event.extension,&event.value),
                 "testTree"|"testInvalidated"|"testEvent"=>self.test_event(&event.extension,&event.value),
-                "message" => {
-                    let message = event.value.get("message").and_then(serde_json::Value::as_str).unwrap_or("Extension message").to_string();
-                    let items = event.value.get("items").and_then(serde_json::Value::as_array).map(|items| items.iter().filter_map(|item| item.as_str().map(str::to_string)).collect::<Vec<_>>()).unwrap_or_default();
-                    let id = event.value.get("id").and_then(serde_json::Value::as_u64);
-                    if let Some(id) = id.filter(|_| !items.is_empty()) {
-                        self.extension_notifications.push((event.extension.clone(), id, message, items, std::time::Instant::now()));
-                    } else {
-                        self.notify(message);
-                    }
-                }
+                "message"|"progressStart"|"progressReport"|"progressEnd"=>self.notification_event(ctx,&event.extension,&event.value),
                 "webviewHtml" => {
                     let view_type = event.value.get("viewType").and_then(serde_json::Value::as_str).unwrap_or("webview").to_string();
                     let title = event.value.get("title").and_then(serde_json::Value::as_str).unwrap_or("Webview").to_string();
@@ -7465,24 +7311,6 @@ impl eframe::App for VSCodeClone {
                     }
                 }
                 "outputLog" => self.output_event(ctx, &event.value),
-                "progressStart" => {
-                    if let Some(id) = event.value.get("id").and_then(serde_json::Value::as_u64) {
-                        let title = event.value.get("title").and_then(serde_json::Value::as_str).unwrap_or("Extension progress").to_string();
-                        self.extension_progress.insert(id, (event.extension.clone(), title, String::new()));
-                    }
-                }
-                "progressReport" => {
-                    if let Some(id) = event.value.get("id").and_then(serde_json::Value::as_u64) {
-                        if let Some((_, _, message)) = self.extension_progress.get_mut(&id) {
-                            *message = event.value.get("message").and_then(serde_json::Value::as_str).unwrap_or_default().to_string();
-                        }
-                    }
-                }
-                "progressEnd" => {
-                    if let Some(id) = event.value.get("id").and_then(serde_json::Value::as_u64) {
-                        self.extension_progress.remove(&id);
-                    }
-                }
                 "terminalRequest" => self.extension_terminal_request(ctx, &event.extension,&event.value),
                 "clipboardWrite" => {
                     let text = event.value.get("text").and_then(serde_json::Value::as_str).unwrap_or_default();
@@ -7502,18 +7330,12 @@ impl eframe::App for VSCodeClone {
                     let id = event.value.get("id").and_then(serde_json::Value::as_u64).unwrap_or(0);
                     self.extension_completion_providers.retain(|(extension, provider, _)| !(extension == &event.extension && *provider == id));
                 }
-                "statusBarItem" => {
-                    let id = event.value.get("id").and_then(serde_json::Value::as_u64).unwrap_or(0);
-                    let key = format!("{}:{id}", event.extension);
-                    let text = event.value.get("text").and_then(serde_json::Value::as_str).unwrap_or_default().to_string();
-                    let tooltip = event.value.get("tooltip").and_then(serde_json::Value::as_str).unwrap_or_default().to_string();
-                    let command = event.value.get("command").and_then(serde_json::Value::as_str).unwrap_or_default().to_string();
-                    let visible = event.value.get("visible").and_then(serde_json::Value::as_bool).unwrap_or(false);
-                    self.extension_status_items.insert(key, (text, tooltip, visible, command));
-                }
-                "statusBarItemDisposed" => {
-                    let id = event.value.get("id").and_then(serde_json::Value::as_u64).unwrap_or(0);
-                    self.extension_status_items.remove(&format!("{}:{id}", event.extension));
+                "statusBarItem" | "statusBarItemDisposed" => {
+                    if let Some(id)=event.value["id"].as_u64() {
+                        let key=(event.extension.clone(),id);
+                        if kind=="statusBarItemDisposed"{ self.extension_status_items.remove(&key); }
+                        else {self.extension_status_items.insert(key,event.value);}
+                    }
                 }
                 "diagnosticsSet" => self.set_extension_problems(&event.extension,&event.value),
                 "diagnosticsClear" => self.clear_extension_problems(&event.extension,event.value["id"].as_u64()),
@@ -7767,8 +7589,7 @@ impl eframe::App for VSCodeClone {
             self.last_state_save = std::time::Instant::now();
         }
         let needs_fast_tick = self.debug_active
-            || !self.notifications.is_empty()
-            || !self.extension_notifications.is_empty()
+            || self.notices.animating()
             || (self.panel_visible && self.bottom_tab == 3);
         let tick_ms = if self.debug_active {32} else if needs_fast_tick { 160 } else { 450 };
         ctx.request_repaint_after(std::time::Duration::from_millis(tick_ms));

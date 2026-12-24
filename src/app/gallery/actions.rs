@@ -75,7 +75,7 @@ impl VSCodeClone {
             entries.retain(|(owner, _, _)| owner != id);
         }
         self.extension_status_items
-            .retain(|key, _| !key.starts_with(&format!("{id}:")));
+            .retain(|(owner, _), _| owner != id);
         self.extension_tree_providers
             .retain(|(owner, _)| owner != id);
         self.extension_tree_nodes
@@ -88,10 +88,7 @@ impl VSCodeClone {
             .retain(|(owner, _, _)| owner != id);
         self.extension_tree_collapsed_views
             .retain(|(owner, _)| owner != id);
-        self.extension_notifications
-            .retain(|(owner, ..)| owner != id);
-        self.extension_progress
-            .retain(|_, (owner, _, _)| owner != id);
+        self.notices.remove_owner(id);
     }
 
     pub(super) fn enable_packages(

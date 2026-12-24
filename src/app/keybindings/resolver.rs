@@ -355,6 +355,13 @@ pub(in crate::app) fn palette_action(command: &str) -> Option<&'static str> {
         return Some(entry.2);
     }
     Some(match command {
+        "notifications.showList" => "notice-show",
+        "notifications.hideList" => "notice-hide",
+        "notifications.toggleList" => "notice-toggle",
+        "notifications.hideToasts" => "notice-hide-toasts",
+        "notifications.clearAll" => "notice-clear",
+        "notifications.toggleDoNotDisturbMode" => "notice-dnd",
+        "notification.acceptPrimaryAction" => "notice-accept",
         "workbench.action.terminal.focusNextPane" => "terminal-pane-next",
         "workbench.action.terminal.focusPreviousPane" => "terminal-pane-prev",
         "workbench.action.terminal.resizePaneLeft" => "terminal-resize-left",

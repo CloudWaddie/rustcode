@@ -265,6 +265,8 @@ function receiveMessage(line) {
     if (resolve) resolve(Boolean(message.success));
   }
   if (message.type === 'quickEvent') return receiveQuickEvent(message);
+  if (message.type === 'statusClick') return statusClick(message.id);
+  if (message.type === 'progressCancel') return activeProgress.get(message.id)?.cancel();
   if (message.type === 'uiResult') {
     const resolve = pendingUiRequests.get(message.id);
     pendingUiRequests.delete(message.id);

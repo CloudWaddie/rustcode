@@ -280,7 +280,7 @@ impl VSCodeClone {
             .and_then(|t| t.image.as_ref())
             .map(media::ImageView::status);
         for (i, icon, title) in [
-            (0, icons::BELL, "Notifications"),
+            (0, self.notices.bell(), "Notifications"),
             (1, icons::COPILOT, "Toggle Chat (Ctrl+Alt+B)"),
         ] {
             if i == 1
@@ -613,22 +613,70 @@ impl VSCodeClone {
             controls::label(&p, strip.0.shrink2(Vec2::new(8., 0.)), &hint, font(12.), fg);
             return;
         }
+        if let Some(text) = self.notices.window_status() {
+            let short = text.chars().take(36).collect::<String>();
+            if strip.item(
+                ui,
+                false,
+                &format!("{} {}", icons::SYNC, short),
+                text,
+                "extension-progress",
+                fg,
+            ) {
+                self.notification_center_open = true;
+            }
+        }
         let mut items: Vec<_> = self.extension_status_items.iter().collect();
-        items.sort_by_key(|(id, _)| *id);
-        for (i, (_, (text, tip, visible, command))) in items.into_iter().enumerate() {
-            if *visible
-                && !text.is_empty()
-                && strip.item(
-                    ui,
-                    false,
-                    &codicon_markup(text),
-                    tip,
-                    &format!("ext-{i}"),
-                    fg,
-                )
-                && !command.is_empty()
-            {
-                self.extension_host.execute_command(command);
+        items.sort_by(|(a, x), (b, y)| {
+            let right = x["right"] == true;
+            let other = y["right"] == true;
+            let order = x["priority"]
+                .as_f64()
+                .unwrap_or(0.)
+                .total_cmp(&y["priority"].as_f64().unwrap_or(0.));
+            right
+                .cmp(&other)
+                .then(if right { order } else { order.reverse() })
+                .then(a.cmp(b))
+        });
+        for ((owner, id), item) in items {
+            let text = codicon_markup(item["text"].as_str().unwrap_or_default());
+            if text.is_empty() || item["visible"] == false {
+                continue;
+            }
+            let width = text_width(&p, &text, font(12.)).ceil() + 16.;
+            let Some(rect) = strip.reserve(width, item["right"] == true) else {
+                continue;
+            };
+            let tip = item["tooltip"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .or_else(|| item["name"].as_str())
+                .unwrap_or_default();
+            let mut color = fg;
+            if let Some(key) = item["background"].as_str() {
+                let bg = match key {
+                    "statusBarItem.errorBackground" => ERROR(),
+                    "statusBarItem.warningBackground" => WARNING(),
+                    _ => bg,
+                };
+                p.rect_filled(rect, 2, themed(key, bg));
+                color = Color32::WHITE;
+            }
+            if let Some(value) = item["color"].as_str() {
+                color = parse_theme_color(value).unwrap_or_else(|| themed(value, color));
+            }
+            let response = hover(ui, rect, &format!("status-{owner}-{id}"), tip);
+            p.text(
+                rect.left_center() + Vec2::new(8., -2.),
+                Align2::LEFT_CENTER,
+                text,
+                font(12.),
+                color,
+            );
+            if response.clicked() && item["clickable"] == true {
+                self.extension_host
+                    .send_to(owner, &serde_json::json!({"type":"statusClick","id":id}));
             }
         }
     }

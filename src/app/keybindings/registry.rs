@@ -345,6 +345,41 @@ pub(super) const DEFAULTS: &[(&str, &str, &str)] = &[
         "Diff Editor: Show Previous Accessible Change",
         "shift+f7",
     ),
+    (
+        "notifications.showList",
+        "Notifications: Show Notifications",
+        "ctrl+k ctrl+shift+n",
+    ),
+    (
+        "notifications.hideList",
+        "Notifications: Hide Notifications",
+        "",
+    ),
+    (
+        "notifications.toggleList",
+        "Notifications: Toggle Notifications",
+        "",
+    ),
+    (
+        "notifications.hideToasts",
+        "Notifications: Hide Notification Toasts",
+        "",
+    ),
+    (
+        "notifications.clearAll",
+        "Notifications: Clear All Notifications",
+        "",
+    ),
+    (
+        "notifications.toggleDoNotDisturbMode",
+        "Notifications: Toggle Do Not Disturb Mode",
+        "",
+    ),
+    (
+        "notification.acceptPrimaryAction",
+        "Notifications: Accept Notification Primary Action",
+        "",
+    ),
     ("workbench.action.navigateBack", "Go Back", "alt+left"),
     (
         "workbench.action.navigateForward",

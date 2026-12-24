@@ -133,35 +133,6 @@ class WorkspaceEdit {
   }
 }
 function workspaceEntries(edit) { return edit?._entries?.() || []; }
-class ExtensionStatusBarItem {
-  constructor() {
-    this.id = nextStatusBarItemId++;
-    this._text = '';
-    this._tooltip = '';
-    this._command = '';
-    this._visible = false;
-  }
-  update() { send({ type: 'statusBarItem', id: this.id, text: this._text, tooltip: this._tooltip, command: typeof this._command === 'string' ? this._command : (this._command && this._command.command || ''), visible: this._visible }); }
-  get text() { return this._text; }
-  set text(value) { this._text = String(value); this.update(); }
-  get tooltip() { return this._tooltip; }
-  set tooltip(value) { this._tooltip = value && value.value || String(value || ''); this.update(); }
-  get command() { return this._command; }
-  set command(value) { this._command = value; this.update(); }
-  show() { this._visible = true; this.update(); }
-  hide() { this._visible = false; this.update(); }
-  dispose() { this._visible = false; send({ type: 'statusBarItemDisposed', id: this.id }); }
-}
-function showMessage(level, message, items) {
-  const labels = (items || []).map((item) => typeof item === 'string' ? item : (item && item.title || String(item)));
-  if (labels.length === 0) {
-    send({ type: 'message', level, message: String(message), items: [] });
-    return Promise.resolve(undefined);
-  }
-  const id = nextUiRequestId++;
-  send({ type: 'message', level, message: String(message), items: labels, id });
-  return new Promise((resolve) => pendingUiRequests.set(id, (index) => index == null || index < 0 ? undefined : (items || [])[index]));
-}
 const vscode = {
   version: '1.151.1',
   EventEmitter,
@@ -202,7 +173,6 @@ const vscode = {
       }
       return makeDisposable(() => { treeProviders.delete(viewId); if (subscription && subscription.dispose) subscription.dispose(); send({ type: 'unregisterTreeProvider', viewId }); });
     },
-    createStatusBarItem() { return new ExtensionStatusBarItem(); },
     createWebviewPanel(viewType, title, _column, _options) {
       const msgEmitter = new EventEmitter();
       const disposeEmitter = new EventEmitter();
@@ -232,12 +202,6 @@ const vscode = {
       send({ type: 'registerWebviewViewProvider', viewId });
       return makeDisposable(() => {});
     },
-    withProgress(options, task) {
-      const id = nextUiRequestId++;
-      const progress = { report(value) { send({ type: 'progressReport', id, message: value && value.message, increment: value && value.increment }); } };
-      send({ type: 'progressStart', id, title: options && options.title || '', location: options && options.location || 15, cancellable: !!(options && options.cancellable) });
-      return Promise.resolve(task(progress, new vscode.CancellationTokenSource().token)).finally(() => send({ type: 'progressEnd', id }));
-    }
   },
   workspace: {
     workspaceFolders: [{ uri: Uri.file(workspaceRoot), name: path.basename(workspaceRoot), index: 0 }],

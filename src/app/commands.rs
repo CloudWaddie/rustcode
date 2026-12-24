@@ -353,6 +353,29 @@ pub(super) const COMMANDS: &[(&str, &str, &str)] = &[
     ("Tasks: Terminate Task", "stop-task", ""),
     ("Tasks: Run Task", "run-task", ""),
     ("Tasks: Run Test Task", "test-task", ""),
+    (
+        "Notifications: Show Notifications",
+        "notice-show",
+        "ctrl+k ctrl+shift+n",
+    ),
+    ("Notifications: Hide Notifications", "notice-hide", ""),
+    ("Notifications: Toggle Notifications", "notice-toggle", ""),
+    (
+        "Notifications: Hide Notification Toasts",
+        "notice-hide-toasts",
+        "",
+    ),
+    ("Notifications: Clear All Notifications", "notice-clear", ""),
+    (
+        "Notifications: Toggle Do Not Disturb Mode",
+        "notice-dnd",
+        "",
+    ),
+    (
+        "Notifications: Accept Notification Primary Action",
+        "notice-accept",
+        "",
+    ),
     ("Terminal: Clear", "terminal-clear", ""),
     ("Terminal: Create New Terminal", "terminal", ""),
     (
@@ -526,6 +549,10 @@ pub(super) const COMMANDS: &[(&str, &str, &str)] = &[
 
 impl VSCodeClone {
     pub(super) fn run_command(&mut self, ui: &mut Ui, action: &str) {
+        if action.starts_with("notice-") {
+            self.notification_action(action);
+            return;
+        }
         if action.starts_with("nb-") {
             self.book_action(ui.ctx(), action, None);
             return;

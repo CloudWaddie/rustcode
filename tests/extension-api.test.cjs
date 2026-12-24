@@ -494,3 +494,72 @@ test('dynamic pickers maintain identity through refresh, buttons, hide and re-sh
   q.dispose();
   assert.deepEqual(log,[v.QuickInputButtons.Back,items[0],button,q.items[0],'hide','hide']);
 });
+test('message options never become actions and resolve the original selected item or modal close affordance',async()=>{
+  const {vscode:{window:win},pendingUiRequests:requests,sent}=host('pendingUiRequests');
+  const choice={title:'Open',result:{file:1}};
+  const ok=win.showInformationMessage('Done',choice,'Cancel');
+  const shown=sent.at(-1);
+  assert.deepEqual(shown.items,['Open','Cancel']);
+  requests.get(shown.id)(0);
+  assert.equal(await ok,choice);
+  const close={title:'No',isCloseAffordance:true};
+  const question=win.showWarningMessage('Replace?',{modal:true,detail:'A file exists.'},'Yes',close);
+  const modal=sent.at(-1);
+  assert.equal(modal.modal,true);
+  assert.equal(modal.detail,'A file exists.');
+  assert.deepEqual(modal.items,['Yes','No']);
+  requests.get(modal.id)(null);
+  assert.equal(await question,close);
+  const dismissed=win.showErrorMessage('Dismiss');
+  requests.get(sent.at(-1).id)(null);
+  assert.equal(await dismissed,undefined);
+});
+
+test('progress reporters return callback results and dispose cancellation sources even when the callback throws',async()=>{
+  const {vscode:v,sent,activeProgress:active}=host('activeProgress');
+  const result=v.window.withProgress({location:v.ProgressLocation.Notification,title:'Build',cancellable:true},
+    (progress,token)=>new Promise(resolve=>{
+      progress.report({message:'Checking',increment:43});
+      token.onCancellationRequested(()=>resolve('cancelled'));
+    }));
+  const id=sent[0].id;
+  assert.equal(sent.at(-1).increment,43);
+  active.get(id).cancel();
+  assert.equal(await result,'cancelled');
+  assert.equal(sent.at(-1).type,'progressEnd');
+  assert.equal(active.size,0);
+  await assert.rejects(v.window.withProgress({location:10},()=>{throw new Error('test');}),/test/);
+  assert.equal(sent.at(-1).type,'progressEnd');
+});
+
+test('status items retain command arguments, priorities and stacked status messages',async()=>{
+  const {vscode:v,sent,statusClick}=host('statusClick');
+  const calls=[];
+  v.commands.registerCommand('test.status',arg=>calls.push(arg));
+  const item=v.window.createStatusBarItem('project',v.StatusBarAlignment.Right,31);
+  item.text='$(check) Ready';
+  item.tooltip=new v.MarkdownString('Good');
+  item.command={command:'test.status',arguments:[item]};
+  item.show();
+  await Promise.resolve();
+  const event=sent.at(-1);
+  assert.equal(event.right,true);
+  assert.equal(event.priority,31);
+  assert.equal(event.tooltip,'Good');
+  statusClick(event.id);
+  await Promise.resolve();
+  assert.equal(calls[0],item);
+  item.dispose();
+  item.show();
+  await Promise.resolve();
+  assert.equal(sent.at(-1).type,'statusBarItemDisposed');
+  const first=v.window.setStatusBarMessage('base');
+  const second=v.window.setStatusBarMessage('next');
+  await Promise.resolve();
+  assert.equal(sent.at(-1).text,'next');
+  second.dispose();
+  await Promise.resolve();
+  assert.equal(sent.at(-1).text,'base');
+  first.dispose();
+  assert.equal(sent.at(-1).type,'statusBarItemDisposed');
+});

@@ -353,6 +353,24 @@ pub(super) const ITEMS: &[Item] = &[
     ),
     (
         "Text Editor",
+        "editor.inlayHints.fontSize",
+        "Editor › Inlay Hints: Font Size",
+        "Sets the font size of inlay hints. A value of 0 uses the editor font size.",
+    ),
+    (
+        "Text Editor",
+        "editor.codeLensFontSize",
+        "Editor: Code Lens Font Size",
+        "Sets the font size of CodeLens. A value of 0 automatically adjusts to the editor font size.",
+    ),
+    (
+        "Text Editor",
+        "editor.showFoldingControls",
+        "Editor: Show Folding Controls",
+        "Controls when the folding controls appear on the gutter.",
+    ),
+    (
+        "Text Editor",
         "editor.links",
         "Editor: Links",
         "Controls whether the editor should detect links and make them clickable.",
@@ -1141,6 +1159,9 @@ pub(super) fn kind(id: &str) -> Kind {
         "notebook.markup.fontSize" => Number(17., 8., 72.),
         "notebook.output.fontSize" => Number(0., 0., 72.),
         "notebook.output.textLineLimit" => Number(30., 1., 5000.),
+        "editor.inlayHints.fontSize" => Number(0., 0., 72.),
+        "editor.codeLensFontSize" => Number(0., 0., 72.),
+        "editor.showFoldingControls" => Select(&["mouseover", "always", "never"]),
         "editor.cursorWidth" => Number(2., 1., 20.),
         "files.autoSaveDelay" => Number(1000., 0., 3600000.),
         "editor.wordWrapColumn" => Number(80., 1., 10000.),
@@ -1155,6 +1176,9 @@ pub(super) fn kind(id: &str) -> Kind {
         "files.exclude" | "files.associations" | "search.exclude" | "editor.rulers" => Json,
         "editor.defaultFormatter" => Select(&["None", "LSP / Built-in"]),
         "editor.renderLineHighlight" => Select(&["line", "all", "gutter", "none"]),
+        "editor.inlayHints.enabled" => {
+            Select(&["on", "off", "onUnlessPressed", "offUnlessPressed"])
+        }
         "editor.occurrencesHighlight" => Select(&["singleFile", "off"]),
         "editor.renderWhitespace" => Select(&["selection", "none", "boundary", "trailing", "all"]),
         "editor.wordBasedSuggestions" => Select(&[

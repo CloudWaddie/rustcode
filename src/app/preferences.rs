@@ -854,7 +854,7 @@ impl VSCodeClone {
             .unwrap_or(self.minimap_enabled);
         self.inlay_hints_enabled = value
             .get("editor.inlayHints.enabled")
-            .and_then(serde_json::Value::as_bool)
+            .and_then(|v| v.as_bool().or_else(|| v.as_str().map(|s| s != "off")))
             .unwrap_or(self.inlay_hints_enabled);
         self.line_numbers_enabled = value
             .get("editor.lineNumbers")
@@ -966,6 +966,8 @@ impl VSCodeClone {
                     .map(|n| json!(n))
                     .unwrap_or_else(|| json!(v)),
                 "editor.wordWrapColumn"
+                | "editor.inlayHints.fontSize"
+                | "editor.codeLensFontSize"
                 | "editor.multiCursorLimit"
                 | "terminal.integrated.fontSize"
                 | "terminal.integrated.scrollback"
@@ -983,7 +985,14 @@ impl VSCodeClone {
         );
         root.insert(
             "editor.inlayHints.enabled".into(),
-            serde_json::json!(self.inlay_hints_enabled),
+            serde_json::json!(self.str_setting(
+                "editor.inlayHints.enabled",
+                if self.inlay_hints_enabled {
+                    "on"
+                } else {
+                    "off"
+                }
+            )),
         );
         let ln_mode = self.str_setting(
             "editor.lineNumbers",

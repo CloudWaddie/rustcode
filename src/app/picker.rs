@@ -515,6 +515,7 @@ impl VSCodeClone {
     }
 
     pub(super) fn goto_address(&mut self, at: Address) {
+        let folds = self.active_folds();
         self.record_navigation();
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
             let (line, col) = at.resolve(&tab.content);
@@ -527,18 +528,9 @@ impl VSCodeClone {
             tab.restore_position = true;
             if !tab.folded_lines.is_empty() {
                 let lines = tab.content.split('\n').collect::<Vec<_>>();
-                let folds = tab
-                    .path
-                    .as_ref()
-                    .and_then(|p| self.lsp_folding_ranges.get(p));
                 tab.folded_lines.retain(|start| {
                     *start >= line
-                        || folds
-                            .and_then(|ranges| {
-                                ranges.iter().find(|(i, _)| i == start).map(|(_, end)| *end)
-                            })
-                            .or_else(|| fold_region_end(&lines, *start))
-                            .is_none_or(|end| end <= line)
+                        || folding_region_end(&lines, *start, &folds).is_none_or(|end| end <= line)
                 });
             }
             self.editor_cursor_restore = true;

@@ -159,13 +159,55 @@ impl Options {
         doc: &syntax::Snapshot,
         tokens: &[(usize, usize, usize, String)],
     ) -> Arc<egui::Galley> {
+        self.layout_spaced(ui, doc, tokens, &[])
+    }
+
+    pub fn layout_spaced(
+        &self,
+        ui: &Ui,
+        doc: &syntax::Snapshot,
+        tokens: &[(usize, usize, usize, String)],
+        spaces: &[(usize, f32)],
+    ) -> Arc<egui::Galley> {
         let mut job = doc.layout(tokens);
         indentation::apply_tab_stops(&mut job, self.tab);
         job.wrap.max_width = self.wrap_width;
         job.keep_trailing_whitespace = true;
         self.format_rows(&mut job);
+        insert_spaces(&mut job, spaces);
         ui.fonts_mut(|fonts| fonts.layout_job(job))
     }
+}
+
+/// Allocate space for inlay hints at UTF-8 boundaries. Splitting a layout
+/// section keeps the text, caret indices and syntax styles unchanged.
+fn insert_spaces(job: &mut LayoutJob, spaces: &[(usize, f32)]) {
+    if spaces.is_empty() {
+        return;
+    }
+    let mut positions = spaces.iter().copied().peekable();
+    let mut output = Vec::with_capacity(job.sections.len() + spaces.len());
+    for mut section in job.sections.drain(..) {
+        while let Some(&(at, width)) = positions.peek() {
+            if at >= section.byte_range.end.0 {
+                break;
+            }
+            positions.next();
+            if at < section.byte_range.start.0 || !job.text.is_char_boundary(at) {
+                continue;
+            }
+            if at > section.byte_range.start.0 {
+                let mut left = section.clone();
+                left.byte_range.end = ByteIndex(at);
+                output.push(left);
+                section.leading_space = 0.;
+                section.byte_range.start = ByteIndex(at);
+            }
+            section.leading_space += width;
+        }
+        output.push(section);
+    }
+    job.sections = output;
 }
 
 #[derive(Clone, Copy, Default, Debug)]
@@ -247,6 +289,43 @@ impl Rows {
             first: first.into(),
         }
     }
+    /// Reserve one display row per visible CodeLens group in a single pass.
+    /// A synthetic row has no source line and never enters TextEdit's buffer.
+    pub fn reserve_lenses(&mut self, lines: &std::collections::BTreeSet<usize>) {
+        if lines.is_empty() {
+            return;
+        }
+        let mut added = 0usize;
+        let mut next = Vec::with_capacity(self.lines.len() + lines.len());
+        let mut rows = Vec::with_capacity(next.capacity());
+        let galley = Arc::make_mut(&mut self.galley);
+        let first = Arc::make_mut(&mut self.first);
+        for (line, start) in first.iter_mut().enumerate() {
+            let visible = self.lines.get(*start) == Some(&line);
+            if visible && lines.contains(&line) {
+                added += 1;
+            }
+            *start += added;
+        }
+        let mut previous = None;
+        let mut extra = 0usize;
+        for (&line, row) in self.lines.iter().zip(self.rows.iter()) {
+            if previous != Some(line) && lines.contains(&line) {
+                extra += 1;
+                next.push(first.len());
+                rows.push(Row::default());
+            }
+            previous = Some(line);
+            galley.rows[row.index].pos.y += extra as f32 * editor_line_height();
+            next.push(line);
+            rows.push(*row);
+        }
+        galley.rect.max.y += added as f32 * editor_line_height();
+        galley.mesh_bounds = galley.rect.expand(editor_line_height());
+        self.rows = rows;
+        self.lines = next.into();
+    }
+
     /// Reserve a display-only zone after a logical line without adding
     /// characters to the editor. This also handles wrapped continuation rows.
     pub fn reserve_after(&mut self, line: usize, count: usize) -> Option<usize> {
@@ -389,21 +468,17 @@ impl State {
 }
 impl VSCodeClone {
     pub(super) fn fold_at_cursor(&mut self, fold: bool) {
+        let ranges = self.active_folds();
         let Some(tab) = self.tabs.get_mut(self.active_tab) else {
             return;
         };
         let lines: Vec<_> = tab.content.split('\n').collect();
-        let ranges = tab
-            .path
-            .as_ref()
-            .and_then(|path| self.lsp_folding_ranges.get(path))
-            .map_or(&[][..], Vec::as_slice);
         let line = tab.cursor_line.min(lines.len() - 1);
         let target = (0..=line).rev().find(|i| {
             if tab.folded_lines.contains(i) == fold {
                 return false;
             }
-            folding_region_end(&lines, *i, ranges).is_some_and(|end| end > line)
+            folding_region_end(&lines, *i, &ranges).is_some_and(|end| end > line)
         });
         if let Some(index) = target {
             if fold {
@@ -509,10 +584,11 @@ impl Rows {
             return None;
         }
         let down = old_line < line && nearest < self.lines.len();
+        let source = |n: &usize| self.lines[*n] < self.first.len();
         let row = if down {
-            nearest
+            (nearest..self.lines.len()).find(source)?
         } else {
-            nearest.saturating_sub(1)
+            (0..nearest).rev().find(source)?
         };
         let dest = *self.lines.get(row)?;
         let cols = self.columns(row);
@@ -753,6 +829,46 @@ mod tests {
         assert_eq!(rows.sticky_headers(&scopes, 5. * h, 5), vec![(0, 0)]);
         assert!(rows.sticky_headers(&scopes, 8. * h, 5).is_empty());
     }
+    #[test]
+    fn inlay_spacing_keeps_utf8_and_pointer_offsets() {
+        let text = "éa😀: z";
+        let after = "éa😀".len();
+        let ctx = egui::Context::default();
+        let mut frame = ctx.run_ui(Default::default(), |ui| {
+            let job = LayoutJob::simple(
+                text.into(),
+                FontId::monospace(14.),
+                Color32::WHITE,
+                f32::INFINITY,
+            );
+            let original = Rows::new(ui.fonts_mut(|f| f.layout_job(job.clone())), &HashSet::new());
+            let mut spaced = job;
+            insert_spaces(&mut spaced, &[(after, 42.)]);
+            assert_eq!(spaced.sections[0].byte_range.end.0, after);
+            assert_eq!(spaced.sections[1].leading_space, 42.);
+            let shifted = Rows::new(ui.fonts_mut(|f| f.layout_job(spaced)), &HashSet::new());
+            assert_eq!(shifted.galley.job.text, text);
+            assert_eq!(shifted.x(0, 2), original.x(0, 2));
+            assert!((shifted.x(0, 3) - original.x(0, 3) - 42.).abs() < 0.1);
+            assert_eq!(shifted.column_at(0, shifted.x(0, 4)), 4);
+        });
+        frame.textures_delta.clear();
+    }
+
+    #[test]
+    fn lens_rows_do_not_change_text_indices_or_resurrect_folded_lines() {
+        let text = "one\ntwo\nthree\nfour";
+        let mut rows = layout(text, 200., &[1]);
+        rows.reserve_lenses(&std::collections::BTreeSet::from([0, 1, 3]));
+        assert_eq!(rows.galley.job.text, text);
+        assert_eq!(&*rows.lines, &[4, 0, 2, 4, 3]);
+        assert_eq!(rows.first(0), Some(1));
+        assert_eq!(rows.first(1), None);
+        assert_eq!(rows.first(2), Some(2));
+        assert_eq!(rows.at(3, 1), Some(4));
+        assert_eq!(rows.galley.rows[3].pos.y, 4. * editor_line_height());
+    }
+
     #[test]
     fn nested_folds_do_not_double_count_and_rust_attributes_are_not_headings() {
         let lines = [

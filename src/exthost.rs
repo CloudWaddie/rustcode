@@ -31,6 +31,8 @@ const HOST_SCRIPT: &str = concat!(
     "\n",
     include_str!("exthost/commands.cjs"),
     "\n",
+    include_str!("exthost/providers.cjs"),
+    "\n",
     include_str!("exthost/testing.cjs"),
     "\n",
     include_str!("exthost/session.cjs")

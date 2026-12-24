@@ -268,6 +268,7 @@ function updateEditors(message) {
   activeEditor = active;
   if (changed) visibleEditorsEmitter.fire(next.slice());
   if (previous !== active) activeEditorEmitter.fire(active);
+  refreshFeatures();
 }
 Object.defineProperty(vscode.workspace,'textDocuments',{get:()=> [...documents.values()]});
 Object.assign(vscode.workspace,{

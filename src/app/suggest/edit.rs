@@ -227,7 +227,23 @@ fn apply(
     })
 }
 
+pub(in crate::app) fn preview_snippet(source: &str) -> String {
+    Snippet::parse(source).text
+}
+
 impl VSCodeClone {
+    pub(in crate::app) fn insert_inline(
+        &mut self,
+        source: &str,
+        span: Range<usize>,
+        cursor: usize,
+        snippet: bool,
+    ) {
+        let mut item = Item::new("", "inline");
+        item.insert = Some(source.to_owned());
+        item.snippet = snippet;
+        self.apply_item(&item, span, cursor, true);
+    }
     pub(super) fn accept_suggestion(&mut self, ctx: &egui::Context, invert_mode: bool) {
         let Some(session) = self.suggest.session.take() else {
             return;

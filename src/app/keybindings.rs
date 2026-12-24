@@ -103,7 +103,11 @@ fn system_rows() -> &'static [Row] {
                     "workbench.action.debug.start" | "workbench.action.toggleFullScreen" => {
                         "!inDebugMode"
                     }
-                    "editor.action.inlineSuggest.commit" => {
+                    "editor.action.inlineSuggest.trigger" => "editorTextFocus && !editorReadonly",
+                    "editor.action.inlineSuggest.showNext"
+                    | "editor.action.inlineSuggest.showPrevious"
+                    | "editor.action.inlineSuggest.hide"
+                    | "editor.action.inlineSuggest.commit" => {
                         "inlineSuggestionVisible && !suggestWidgetVisible && !editorReadonly"
                     }
                     "editor.action.inlineSuggest.acceptNextWord" => {

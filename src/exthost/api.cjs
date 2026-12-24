@@ -301,72 +301,7 @@ const vscode = {
     fetchTasks() { return Promise.resolve([]); },
     executeTask(task) { return Promise.resolve({ task, terminate() {} }); }
   },
-  languages: {
-    registerCompletionItemProvider(selector, provider) {
-      const id = nextProviderId++;
-      const selectors = Array.isArray(selector) ? selector : [selector];
-      const languages = selectors.map((item) => typeof item === 'string' ? item : (item && item.language || '*')).filter(Boolean);
-      completionProviders.set(id, { provider, languages });
-      send({ type: 'registerCompletionProvider', id, languages });
-      return makeDisposable(() => { completionProviders.delete(id); send({ type: 'unregisterCompletionProvider', id }); });
-    },
-    registerCodeActionsProvider(selector, provider) {
-      const id = nextProviderId++;
-      const selectors = Array.isArray(selector) ? selector : [selector];
-      const languages = selectors.map((item) => typeof item === 'string' ? item : (item && item.language || '*')).filter(Boolean);
-      codeActionProviders.set(id, { provider, languages });
-      send({ type: 'registerCodeActionProvider', id, languages });
-      return makeDisposable(() => { codeActionProviders.delete(id); send({ type: 'unregisterCodeActionProvider', id }); });
-    },
-    registerRenameProvider(selector, provider) {
-      const id = nextProviderId++;
-      const selectors = Array.isArray(selector) ? selector : [selector];
-      const languages = selectors.map((item) => typeof item === 'string' ? item : (item && item.language || '*')).filter(Boolean);
-      renameProviders.set(id, { provider, languages });
-      send({ type: 'registerRenameProvider', id, languages });
-      return makeDisposable(() => { renameProviders.delete(id); send({ type: 'unregisterRenameProvider', id }); });
-    },
-    registerReferenceProvider(selector, provider) {
-      const id = nextProviderId++;
-      const selectors = Array.isArray(selector) ? selector : [selector];
-      const languages = selectors.map((item) => typeof item === 'string' ? item : (item && item.language || '*')).filter(Boolean);
-      referenceProviders.set(id, { provider, languages });
-      send({ type: 'registerReferenceProvider', id, languages });
-      return makeDisposable(() => { referenceProviders.delete(id); send({ type: 'unregisterReferenceProvider', id }); });
-    },
-    registerDefinitionProvider(selector, provider) {
-      const id = nextProviderId++;
-      const selectors = Array.isArray(selector) ? selector : [selector];
-      const languages = selectors.map((item) => typeof item === 'string' ? item : (item && item.language || '*')).filter(Boolean);
-      definitionProviders.set(id, { provider, languages });
-      send({ type: 'registerDefinitionProvider', id, languages });
-      return makeDisposable(() => { definitionProviders.delete(id); send({ type: 'unregisterDefinitionProvider', id }); });
-    },
-    registerDocumentSymbolProvider(selector, provider) {
-      const id = nextProviderId++;
-      const selectors = Array.isArray(selector) ? selector : [selector];
-      const languages = selectors.map((item) => typeof item === 'string' ? item : (item && item.language || '*')).filter(Boolean);
-      documentSymbolProviders.set(id, { provider, languages });
-      send({ type: 'registerDocumentSymbolProvider', id, languages });
-      return makeDisposable(() => { documentSymbolProviders.delete(id); send({ type: 'unregisterDocumentSymbolProvider', id }); });
-    },
-    registerHoverProvider(selector, provider) {
-      const id = nextProviderId++;
-      const selectors = Array.isArray(selector) ? selector : [selector];
-      const languages = selectors.map((item) => typeof item === 'string' ? item : (item && item.language || '*')).filter(Boolean);
-      hoverProviders.set(id, { provider, languages });
-      send({ type: 'registerHoverProvider', id, languages });
-      return makeDisposable(() => { hoverProviders.delete(id); send({ type: 'unregisterHoverProvider', id }); });
-    },
-    registerDocumentFormattingEditProvider(selector, provider) {
-      const id = nextProviderId++;
-      const selectors = Array.isArray(selector) ? selector : [selector];
-      const languages = selectors.map((item) => typeof item === 'string' ? item : (item && item.language || '*')).filter(Boolean);
-      formattingProviders.set(id, { provider, languages });
-      send({ type: 'registerFormattingProvider', id, languages });
-      return makeDisposable(() => { formattingProviders.delete(id); send({ type: 'unregisterFormattingProvider', id }); });
-    },
-  },
+  languages: {},
   debug: { registerDebugConfigurationProvider() { return makeDisposable(() => {}); }, registerDebugAdapterDescriptorFactory() { return makeDisposable(() => {}); } },
   env: { machineId: 'rust-code', sessionId: String(process.pid), language: 'en', uiKind: 1, appName: 'rust-code', shell: process.env.SHELL || '', openExternal(uri) { send({ type: 'openExternal', uri: uri && uri.toString ? uri.toString() : String(uri || '') }); return Promise.resolve(true); }, clipboard: { writeText(text) { send({ type: 'clipboardWrite', text: String(text) }); return Promise.resolve(); }, readText() { const id = nextClipboardId++; send({ type: 'clipboardRead', id }); return new Promise((resolve) => pendingClipboardReads.set(id, resolve)); } } },
   Disposable, CancellationError, CancellationTokenSource,

@@ -3,8 +3,10 @@
 //! scroll positions even when two columns share the same text and version.
 mod commands;
 mod files;
+mod providers;
 use super::*;
 pub(super) use files::FileChanges;
+pub(super) use providers::{Features, Inline, Label};
 use serde_json::{Value, json};
 
 const MAX_DOCUMENT: usize = 2 * 1024 * 1024;
@@ -75,16 +77,19 @@ impl VSCodeClone {
             .collect::<Vec<_>>();
         let vp = &tab.viewport;
         let row = (vp.offset.y / editor_line_height()).floor() as usize;
-        let first = vp.lines.get(row).copied().unwrap_or(0);
-        let last = vp
-            .lines
-            .get(
-                row + ((tab.viewport_height / editor_line_height()).ceil() as usize)
-                    .saturating_sub(1),
-            )
-            .or(vp.lines.last())
+        // CodeLens and multiline suggestions reserve display rows without
+        // source positions. Keep the public range in document coordinates.
+        let height = (tab.viewport_height / editor_line_height()).ceil() as usize;
+        let bottom = row.saturating_add(height.max(1)).min(vp.lines.len());
+        let real_line = |line: &usize| *line < vp.first.len();
+        let last = vp.lines[..bottom].iter().rev().copied().find(real_line);
+        let first = vp.lines[row.min(bottom)..bottom]
+            .iter()
             .copied()
-            .unwrap_or(first);
+            .find(real_line)
+            .or(last)
+            .unwrap_or(0);
+        let last = last.unwrap_or(first);
         let end = text
             .split('\n')
             .nth(last)
@@ -170,6 +175,7 @@ impl VSCodeClone {
                 .model
                 .update(present, changes, Value::Array(editors), active)
         {
+            self.features.forget(&delta["closed"]);
             self.extension_host.broadcast(&delta);
         }
     }

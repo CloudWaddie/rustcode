@@ -381,7 +381,20 @@ impl VSCodeClone {
                                     .unwrap_or_default()
                             };
                             if !text.is_empty() {
-                                hints.push((line, col, text));
+                                hints.push(extension_api::Label {
+                                    line,
+                                    utf16: col,
+                                    label: text,
+                                    parameter: hint["kind"] == 2,
+                                    left: hint["paddingLeft"] == true,
+                                    right: hint["paddingRight"] == true,
+                                    tip: hint["tooltip"]
+                                        .as_str()
+                                        .or_else(|| hint["tooltip"]["value"].as_str())
+                                        .unwrap_or_default()
+                                        .to_owned(),
+                                    ..Default::default()
+                                });
                             }
                         }
                         if std::env::var_os("RUST_CODE_LSP_LOG").is_some() {

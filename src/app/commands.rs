@@ -85,6 +85,16 @@ pub(super) const COMMANDS: &[(&str, &str, &str)] = &[
     ("Bookmarks: Jump to Next", "bookmark-next", ""),
     ("Bookmarks: Toggle", "bookmark-toggle", ""),
     ("Trigger Suggest", "trigger-suggest", "Ctrl+Space"),
+    ("Trigger Inline Suggestion", "inline-trigger", "Alt+\\"),
+    ("Show Previous Inline Suggestion", "inline-prev", "Alt+["),
+    ("Show Next Inline Suggestion", "inline-next", "Alt+]"),
+    ("Accept Inline Suggestion", "inline-accept", "Tab"),
+    (
+        "Accept Next Word Of Inline Suggestion",
+        "inline-word",
+        "Ctrl+Right",
+    ),
+    ("Hide Inline Suggestion", "inline-hide", "Escape"),
     ("Undo", "undo", "Ctrl+Z"),
     ("Redo", "redo", "Ctrl+Y"),
     ("Change End of Line Sequence", "eol", ""),
@@ -519,6 +529,7 @@ impl VSCodeClone {
         }
         match action {
             id if id.starts_with("diff-") => self.diff_action(id),
+            id if id.starts_with("inline-") && id != "inline-chat" => self.inline_action(id),
             "trigger-suggest" => {
                 self.editor_focus_request = true;
                 self.suggest.trigger();

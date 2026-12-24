@@ -5,6 +5,7 @@ use serde_json::Value;
 use std::{collections::BTreeSet, ops::Range, sync::Arc};
 
 mod edit;
+pub(super) use edit::preview_snippet;
 mod items;
 mod provider;
 mod snippets;

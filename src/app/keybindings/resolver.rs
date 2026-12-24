@@ -162,6 +162,7 @@ fn decide(
         // Most single-stroke defaults are handled in the workbench and editor
         // to preserve focus-sensitive behavior (terminal, snippets and IME).
         if chord
+            || r.id.starts_with("editor.action.inlineSuggest.")
             || groups::COMMANDS
                 .iter()
                 .chain(gallery::COMMANDS)
@@ -169,8 +170,6 @@ fn decide(
             || matches!(
                 r.id.as_str(),
                 "editor.action.addCursorsToLineEnds"
-                    | "editor.action.inlineSuggest.commit"
-                    | "editor.action.inlineSuggest.acceptNextWord"
                     | "editor.action.changeAll"
                     | "editor.action.formatDocument"
                     | "editor.action.peekDefinition"
@@ -197,8 +196,7 @@ impl VSCodeClone {
         }
         let tab = self.tabs.get(self.active_tab);
         let mut context = self.extension_context.clone();
-        let ghost =
-            self.ghost_text.is_some() && self.editor_focused && self.snippet_tabstops.is_empty();
+        let ghost = self.inline_visible();
         for (name, value) in [
             (
                 "notebookEditorFocused",
@@ -339,33 +337,6 @@ impl VSCodeClone {
         }
         actions
     }
-
-    pub(in crate::app) fn accept_inline(&mut self, word: bool) {
-        let Some((line, col, mut insert)) = self.ghost_text.take() else {
-            return;
-        };
-        let Some(tab) = self
-            .tabs
-            .get_mut(self.active_tab)
-            .filter(|t| t.text_editable() && t.cursor_line == line && t.cursor_col == col)
-        else {
-            return;
-        };
-        if word {
-            if let Some((end, _)) = insert
-                .char_indices()
-                .skip(1)
-                .find(|(_, c)| !c.is_alphanumeric() && *c != '_')
-            {
-                insert.truncate(end);
-            }
-        }
-        let start = char_index_at_line_col(&tab.content, line, col);
-        tab.content = replace_char_range(&tab.content, start, start, &insert);
-        let after = start + insert.chars().count();
-        (tab.cursor_line, tab.cursor_col) = line_col_at_char(&tab.content, after);
-        tab.selection_request = Some((after, after));
-    }
 }
 
 pub(in crate::app) fn palette_action(command: &str) -> Option<&'static str> {
@@ -378,6 +349,12 @@ pub(in crate::app) fn palette_action(command: &str) -> Option<&'static str> {
         return Some(entry.2);
     }
     Some(match command {
+        "editor.action.inlineSuggest.commit" => "inline-accept",
+        "editor.action.inlineSuggest.acceptNextWord" => "inline-word",
+        "editor.action.inlineSuggest.trigger" => "inline-trigger",
+        "editor.action.inlineSuggest.showNext" => "inline-next",
+        "editor.action.inlineSuggest.showPrevious" => "inline-prev",
+        "editor.action.inlineSuggest.hide" => "inline-hide",
         "workbench.extensions.installExtension" => "ext-install",
         "workbench.extensions.action.focusExtensionsView" | "workbench.view.extensions" => {
             "extensions"

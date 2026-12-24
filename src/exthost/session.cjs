@@ -1,9 +1,4 @@
 vscode.workspace.onDidChangeConfiguration = configurationChanges.event;
-vscode.languages.registerInlineCompletionItemProvider = (_sel, _prov) => makeDisposable(() => {});
-vscode.languages.registerCodeLensProvider = (_sel, _prov) => makeDisposable(() => {});
-vscode.languages.registerInlayHintsProvider = (_sel, _prov) => makeDisposable(() => {});
-vscode.languages.registerFoldingRangeProvider = (_sel, _prov) => makeDisposable(() => {});
-vscode.languages.getLanguages = () => Promise.resolve(['rust', 'typescript', 'javascript', 'python', 'json', 'markdown', 'html', 'css', 'toml', 'yaml', 'shellscript']);
 vscode.env = Object.assign(vscode.env || {}, {
   appName: 'Visual Studio Code',
   appRoot: extensionRoot,
@@ -80,6 +75,14 @@ function receiveMessage(line) {
   }
   if (message.type === 'diagnosticChange') receiveDiagnostics(message);
   if (message.type === 'editorState') updateEditors(message);
+  if (message.type === 'featureCommand') featureCommand(message);
+  if (message.type === 'inlineTrigger') updateFeatures(new Set(),'inline');
+  if (message.type === 'inlineHide') {
+    for (const entry of editorProviders.values()) if (entry.kind==='inline') {
+      for (const state of entry.previous.values()) stopFeature(state,false);
+      entry.previous.clear();
+    }
+  }
   if (message.type === 'documentResponse') resolveDocumentRequest(message);
   if (message.type === 'treeChildrenRequest') {
     const provider = treeProviders.get(message.viewId);
@@ -105,7 +108,7 @@ function receiveMessage(line) {
     runCommand(message.command, element === undefined ? [] : [element]).catch(reportError);
   }
   if (message.type === 'codeActionRequest') {
-    const entry = codeActionProviders.get(message.providerId);
+    const entry = matchingProvider(codeActionProviders,message);
     if (!entry || !entry.provider || typeof entry.provider.provideCodeActions !== 'function') {
       send({ type: 'codeActionResult', requestId: message.requestId, actions: [] });
     } else {
@@ -122,26 +125,26 @@ function receiveMessage(line) {
         entries: workspaceEntries(action.edit),
         command: typeof action.command === 'object' && action.command ? { command: action.command.command || '', arguments: action.command.arguments || [] } : (typeof action.command === 'string' ? { command: action.command, arguments: [] } : null)
       });
-      Promise.resolve(entry.provider.provideCodeActions(document, range, context, token)).then((result) => {
+      Promise.resolve().then(() => entry.provider.provideCodeActions(document, range, context, token)).then((result) => {
         send({ type: 'codeActionResult', requestId: message.requestId, actions: (Array.isArray(result) ? result : []).map(serializeAction) });
       }).catch(() => send({ type: 'codeActionResult', requestId: message.requestId, actions: [] }));
     }
   }
   if (message.type === 'renameRequest') {
-    const entry = renameProviders.get(message.providerId);
+    const entry = matchingProvider(renameProviders,message);
     if (!entry || !entry.provider || typeof entry.provider.provideRenameEdits !== 'function') {
       send({ type: 'renameResult', requestId: message.requestId, entries: [] });
     } else {
       const document = getDocument(message);
       const position = new vscode.Position(message.line || 0, message.character || 0);
       const token = { isCancellationRequested: false, onCancellationRequested() { return makeDisposable(() => {}); } };
-      Promise.resolve(entry.provider.provideRenameEdits(document, position, message.newName || '', token)).then((result) => {
+      Promise.resolve().then(() => entry.provider.provideRenameEdits(document, position, message.newName || '', token)).then((result) => {
         send({ type: 'renameResult', requestId: message.requestId, entries: workspaceEntries(result) });
       }).catch(() => send({ type: 'renameResult', requestId: message.requestId, entries: [] }));
     }
   }
   if (message.type === 'referencesRequest') {
-    const entry = referenceProviders.get(message.providerId);
+    const entry = matchingProvider(referenceProviders,message);
     if (!entry || !entry.provider || typeof entry.provider.provideReferences !== 'function') {
       send({ type: 'referencesResult', requestId: message.requestId, locations: [] });
     } else {
@@ -150,14 +153,14 @@ function receiveMessage(line) {
       const token = { isCancellationRequested: false, onCancellationRequested() { return makeDisposable(() => {}); } };
       const context = { includeDeclaration: message.includeDeclaration !== false };
       const serializeLocation = (location) => ({ file: location.uri && location.uri.fsPath || '', range: rangeValue(location.range) });
-      Promise.resolve(entry.provider.provideReferences(document, position, context, token)).then((result) => {
+      Promise.resolve().then(() => entry.provider.provideReferences(document, position, context, token)).then((result) => {
         const locations = (Array.isArray(result) ? result : []).map(serializeLocation).filter((location) => location.file);
         send({ type: 'referencesResult', requestId: message.requestId, locations });
       }).catch(() => send({ type: 'referencesResult', requestId: message.requestId, locations: [] }));
     }
   }
   if (message.type === 'definitionRequest') {
-    const entry = definitionProviders.get(message.providerId);
+    const entry = matchingProvider(definitionProviders,message);
     if (!entry || !entry.provider || typeof entry.provider.provideDefinition !== 'function') {
       send({ type: 'definitionResult', requestId: message.requestId, locations: [] });
     } else {
@@ -169,20 +172,20 @@ function receiveMessage(line) {
         range: rangeValue(location.targetRange || location.range),
         selectionRange: rangeValue(location.targetSelectionRange || location.range)
       });
-      Promise.resolve(entry.provider.provideDefinition(document, position, token)).then((result) => {
+      Promise.resolve().then(() => entry.provider.provideDefinition(document, position, token)).then((result) => {
         const locations = (Array.isArray(result) ? result : result ? [result] : []).map(serializeLocation).filter((location) => location.file);
         send({ type: 'definitionResult', requestId: message.requestId, locations });
       }).catch(() => send({ type: 'definitionResult', requestId: message.requestId, locations: [] }));
     }
   }
   if (message.type === 'documentSymbolRequest') {
-    const entry = documentSymbolProviders.get(message.providerId);
+    const entry = matchingProvider(documentSymbolProviders,message);
     if (!entry || !entry.provider || typeof entry.provider.provideDocumentSymbols !== 'function') {
       send({ type: 'documentSymbolResult', requestId: message.requestId, symbols: [] });
     } else {
       const document = getDocument(message);
       const token = { isCancellationRequested: false, onCancellationRequested() { return makeDisposable(() => {}); } };
-      Promise.resolve(entry.provider.provideDocumentSymbols(document, token)).then((result) => {
+      Promise.resolve().then(() => entry.provider.provideDocumentSymbols(document, token)).then((result) => {
         const serializeSymbol = (symbol) => ({
           name: symbol.name || '', detail: symbol.detail || '', kind: typeof symbol.kind === 'number' ? symbol.kind + 1 : 13,
           range: rangeValue(symbol.range), selectionRange: rangeValue(symbol.selectionRange || symbol.range),
@@ -193,7 +196,7 @@ function receiveMessage(line) {
     }
   }
   if (message.type === 'completionRequest') {
-    const entry = completionProviders.get(message.providerId);
+    const entry = matchingProvider(completionProviders,message);
     if (!entry || !entry.provider || typeof entry.provider.provideCompletionItems !== 'function') {
       send({ type: 'completionResult', requestId: message.requestId, items: [] });
     } else {
@@ -201,7 +204,7 @@ function receiveMessage(line) {
       const position = new vscode.Position(message.line || 0, message.character || 0);
       const token = { isCancellationRequested: false, onCancellationRequested() { return makeDisposable(() => {}); } };
       const context = { triggerKind: message.triggerKind ?? 0, triggerCharacter: message.triggerCharacter };
-      Promise.resolve(entry.provider.provideCompletionItems(document, position, token, context)).then((result) => {
+      Promise.resolve().then(() => entry.provider.provideCompletionItems(document, position, token, context)).then((result) => {
         const raw = Array.isArray(result) ? result : (result && result.items || []);
         const items = raw.slice(0, 80).map((item) => ({
           label: typeof item.label === 'string' ? item.label : (item.label && item.label.label || String(item.label || '')),
@@ -219,14 +222,14 @@ function receiveMessage(line) {
     }
   }
   if (message.type === 'hoverRequest') {
-    const entry = hoverProviders.get(message.providerId);
+    const entry = matchingProvider(hoverProviders,message);
     if (!entry || !entry.provider || typeof entry.provider.provideHover !== 'function') {
       send({ type: 'hoverResult', requestId: message.requestId, contents: [] });
     } else {
       const document = getDocument(message);
       const position = new vscode.Position(message.line || 0, message.character || 0);
       const token = { isCancellationRequested: false, onCancellationRequested() { return makeDisposable(() => {}); } };
-      Promise.resolve(entry.provider.provideHover(document, position, token)).then((hover) => {
+      Promise.resolve().then(() => entry.provider.provideHover(document, position, token)).then((hover) => {
         const raw = hover && hover.contents ? (Array.isArray(hover.contents) ? hover.contents : [hover.contents]) : [];
         const contents = raw.map((item) => typeof item === 'string' ? item : (item && (item.value || item.code) || String(item)));
         send({ type: 'hoverResult', requestId: message.requestId, contents });
@@ -234,14 +237,14 @@ function receiveMessage(line) {
     }
   }
   if (message.type === 'formattingRequest') {
-    const entry = formattingProviders.get(message.providerId);
+    const entry = matchingProvider(formattingProviders,message);
     if (!entry || !entry.provider || typeof entry.provider.provideDocumentFormattingEdits !== 'function') {
       send({ type: 'formattingResult', requestId: message.requestId, edits: [] });
     } else {
       const document = getDocument(message);
       const options = { tabSize: message.tabSize || 4, insertSpaces: message.insertSpaces !== false };
       const token = { isCancellationRequested: false, onCancellationRequested() { return makeDisposable(() => {}); } };
-      Promise.resolve(entry.provider.provideDocumentFormattingEdits(document, options, token)).then((result) => {
+      Promise.resolve().then(() => entry.provider.provideDocumentFormattingEdits(document, options, token)).then((result) => {
         const edits = (Array.isArray(result) ? result : []).map((edit) => ({ range: rangeValue(edit.range), newText: String(edit.newText || '') })).filter((edit) => edit.range);
         send({ type: 'formattingResult', requestId: message.requestId, edits });
       }).catch(() => send({ type: 'formattingResult', requestId: message.requestId, edits: [] }));

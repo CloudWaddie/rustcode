@@ -12,6 +12,26 @@ pub(super) const DEFAULTS: &[(&str, &str, &str)] = &[
         "ctrl+right",
     ),
     (
+        "editor.action.inlineSuggest.trigger",
+        "Trigger Inline Suggestion",
+        "alt+\\",
+    ),
+    (
+        "editor.action.inlineSuggest.showNext",
+        "Show Next Inline Suggestion",
+        "alt+]",
+    ),
+    (
+        "editor.action.inlineSuggest.showPrevious",
+        "Show Previous Inline Suggestion",
+        "alt+[",
+    ),
+    (
+        "editor.action.inlineSuggest.hide",
+        "Hide Inline Suggestion",
+        "escape",
+    ),
+    (
         "editor.action.insertCursorAbove",
         "Add Cursor Above",
         if cfg!(target_os = "linux") {

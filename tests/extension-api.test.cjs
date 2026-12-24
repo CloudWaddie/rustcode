@@ -292,3 +292,55 @@ test('local commands keep receivers and remote replies resolve independently wit
   commandResponse({id:sent.at(-1).id,value:['one','_internal','one','two']});
   assert.deepEqual(await listing,['one','two']);
 });
+test('language selectors respect scheme, language, relative pattern and wildcard scores',()=>{
+  const {vscode:v,updateDocument}=host('updateDocument');
+  const doc=updateDocument({file:path.join(__dirname,'a.rs'),text:'fn main() {}',language:'rust'});
+  const match=selector=>v.languages.match(selector,doc);
+  assert.equal(match('*'),5);
+  assert.equal(match('rust'),10);
+  assert.equal(match({language:'rust',scheme:'untitled'}),0);
+  assert.equal(match([{language:'c'},{scheme:'file',pattern:'**/*.rs'}]),10);
+  assert.equal(match({pattern:new v.RelativePattern(__dirname,'*.rs')}),10);
+  assert.equal(match({pattern:new v.RelativePattern(path.dirname(__dirname),'*.rs')}),0);
+  assert.equal(match({notebookType:'jupyter-notebook'}),0);
+});
+
+test('visible features resolve provider commands and cancel obsolete inline requests',async()=>{
+  const {vscode:v,updateEditors,sent,featureCommand}=host('updateEditors,featureCommand');
+  const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+  const file=path.join(__dirname,'x.js');
+  const update=(text,version)=>updateEditors({documents:[{file,text,version,language:'javascript'}],
+    editors:[{view:1,column:1,file,selections:[new v.Selection(0,text.length,0,text.length)]}],active:1});
+  update('go',1);
+  let callback,resolve,token;
+  v.commands.registerCommand('check',value=>{callback=value;});
+  const lens=v.languages.registerCodeLensProvider({scheme:'file',pattern:'**/*.js'},{
+    provideCodeLenses(){return [new v.CodeLens(new v.Range(0,0,0,2))];},
+    resolveCodeLens(item){item.command={title:'Go',command:'check',arguments:[42]};return item;}
+  });
+  const inline=v.languages.registerInlineCompletionItemProvider('javascript',{
+    provideInlineCompletionItems(doc,pos,context,cancel){
+      if (doc.version===2) {token=cancel;return new Promise(done=>{resolve=done;});}
+      return new v.InlineCompletionList([new v.InlineCompletionItem(' now',new v.Range(pos,pos))]);
+    }
+  });
+  await wait(80);
+  const initial=sent.find(m=>m.kind==='lens');
+  assert.equal(initial.items[0].label,'Go');
+  featureCommand({...initial,index:0});
+  assert.equal(callback,42);
+  update('good',2);
+  await wait(160);
+  assert.equal(token.isCancellationRequested,false);
+  update('go',3);
+  assert.equal(token.isCancellationRequested,true);
+  resolve([new v.InlineCompletionItem('stale')]);
+  await wait(170);
+  const results=sent.filter(entry=>entry.kind==='inline' && entry.items.length>0);
+  assert.equal(results.length,1);
+  assert.equal(results[0].version,3);
+  assert.equal(results[0].items[0].text,' now');
+  lens.dispose();
+  assert.deepEqual(sent.at(-1).items,[]);
+  inline.dispose();
+});

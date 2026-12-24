@@ -115,7 +115,7 @@ impl EditorTab {
             .chain(self.multi.extra.iter().copied())
             .collect()
     }
-    fn set_spans(&mut self, mut spans: Vec<Span>, reveal: bool) {
+    pub(super) fn set_spans(&mut self, mut spans: Vec<Span>, reveal: bool) {
         if spans.is_empty() {
             return;
         }

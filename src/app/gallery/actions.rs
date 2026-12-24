@@ -84,7 +84,6 @@ impl VSCodeClone {
             .retain(|(owner, ..)| owner != id);
         self.extension_progress
             .retain(|_, (owner, _, _)| owner != id);
-        self.extension_editor_state = None;
     }
 
     pub(super) fn enable_packages(

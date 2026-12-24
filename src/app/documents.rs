@@ -230,7 +230,7 @@ impl EditorTab {
 }
 
 impl VSCodeClone {
-    fn save_document(&mut self, index: usize, save_as: bool, automatic: bool) -> bool {
+    pub(super) fn save_document(&mut self, index: usize, save_as: bool, automatic: bool) -> bool {
         let Some(tab) = self.tabs.get(index).filter(|t| t.editable()) else {
             return false;
         };
@@ -303,7 +303,12 @@ impl VSCodeClone {
         }
         self.status_save_flash = 1.;
         self.git_status_dirty = true;
-        self.extension_host.broadcast(&serde_json::json!({"type":"documentSaved","file":path.to_string_lossy(),"text":tab.content,"language":path_lsp_language(&path).unwrap_or("plaintext")}));
+        if self.workspace_trusted && self.extension_host.running(){
+            self.sync_extension_editor_state();
+            if self.extension_host.model.get(&path.to_string_lossy()).is_some(){
+                self.extension_host.broadcast(&serde_json::json!({"type":"documentSaved","file":path.to_string_lossy()}));
+            }
+        }
         if choose_path {
             self.recent_files.retain(|p| p != &path);
             self.recent_files.insert(0, path.clone());

@@ -69,6 +69,7 @@ fn operations(message: &Value) -> Checked<Vec<Value>> {
         .as_array()
         .ok_or(INVALID)?
         .iter()
+        .filter(|operation| operation["kind"] != "eol")
         .map(|operation| {
             let kind = operation["kind"].as_str().ok_or(INVALID)?;
             let range = match kind {
@@ -327,7 +328,6 @@ impl VSCodeClone {
             history::group_edits(&group);
             self.notify(format!("Applied changes to {count} files."));
         }
-        self.extension_editor_state = None;
         self.last_edit_at = Some(std::time::Instant::now());
         self.suggest.close();
         self.snippet_tabstops.clear();
@@ -352,30 +352,63 @@ impl VSCodeClone {
     }
 
     pub(in crate::app) fn apply_extension_edit(&mut self, extension: &str, value: &Value) {
+        let original = self.grid.loaded;
         let result = operations(value).and_then(|ops| {
-            let tab = self
-                .tabs
-                .get_mut(self.active_tab)
-                .filter(|t| t.editable())
-                .ok_or(INVALID)?;
-            if !self.workspace_trusted
-                || tab
-                    .path
-                    .as_ref()
-                    .is_some_and(|path| self.scope.root(path).is_none())
-            {
+            if !self.workspace_trusted {
                 return Err(OUTSIDE);
             }
-            if let Some(file) = value.get("file").and_then(Value::as_str)
-                && !file.is_empty()
-                && tab.path.as_deref() != Some(Path::new(file))
+            let file = value["file"].as_str().ok_or(INVALID)?;
+            let (group, index) = self
+                .extension_view(file, value["view"].as_u64())
+                .ok_or(CHANGED)?;
+            self.mount(group);
+            let (before, rest) = self.tabs.split_at_mut(index);
+            let (tab, after) = rest.split_first_mut().ok_or(CHANGED)?;
+            if !tab.text_editable() || self.extension_host.model.get(file).is_none() {
+                return Err(OUTSIDE);
+            }
+            if let Some(version) = value["version"].as_u64()
+                && !self
+                    .extension_host
+                    .model
+                    .current(file, version, &tab.content)
             {
                 return Err(CHANGED);
             }
-            Prepared::new(&tab.content, &ops)?.apply(tab);
-            self.extension_editor_state = None;
+            let eol = value["operations"]
+                .as_array()
+                .and_then(|list| list.iter().rev().find(|op| op["kind"] == "eol"))
+                .map(|op| match op["eol"].as_u64() {
+                    Some(1) => Ok(false),
+                    Some(2) => Ok(true),
+                    _ => Err(INVALID),
+                })
+                .transpose()?;
+            let prepared = Prepared::new(&tab.content, &ops)?;
+            tab.selection_request = tab.selection_request.or(tab.viewport.selection);
+            prepared.apply(tab);
+            if let Some(crlf) = eol
+                && crlf != tab.crlf
+            {
+                tab.finish_edit();
+                tab.crlf = crlf;
+                tab.preview = false;
+                tab.finish_edit();
+            }
+            for peer in before
+                .iter_mut()
+                .chain(after)
+                .chain(self.grid.other_tabs_mut())
+            {
+                if tab.same_document(peer) {
+                    tab.update_copy(peer);
+                }
+            }
+            self.last_edit_at = Some(std::time::Instant::now());
             Ok(())
         });
+        self.mount(original);
+        self.sync_extension_editor_state();
         if let Err(error) = result {
             self.notify(format!("Could not apply changes. {error}"));
         }
@@ -390,6 +423,17 @@ impl VSCodeClone {
             let mut batch = Batch::new();
             for entry in value["entries"].as_array().ok_or(INVALID)? {
                 let file = entry["file"].as_str().ok_or(INVALID)?;
+                if let Some(version) = entry["version"].as_u64() {
+                    let (group, index) = self.extension_view(file, None).ok_or(CHANGED)?;
+                    let candidate = &self.group(group).0[index];
+                    if !self
+                        .extension_host
+                        .model
+                        .current(file, version, &candidate.content)
+                    {
+                        return Err(CHANGED);
+                    }
+                }
                 let path = if file.starts_with("file:") {
                     document_path(file)?
                 } else {
@@ -403,7 +447,9 @@ impl VSCodeClone {
             }
             Ok(batch)
         })();
-        self.commit_edits(batch)
+        let applied = self.commit_edits(batch);
+        self.sync_extension_editor_state();
+        applied
     }
 }
 #[cfg(test)]

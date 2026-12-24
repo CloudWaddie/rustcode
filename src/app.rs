@@ -13,6 +13,7 @@ mod media;
 mod gallery;
 mod markdown;
 mod notebook;
+mod extension_api;
 mod multicursor;
 mod find;
 mod syntax;
@@ -809,6 +810,7 @@ struct EditorTab {
     multi_diff: Option<diff::Multi>,
     extension_ui: Option<Box<gallery::Editor>>,
     webview_html: Option<(String, String, String)>,
+    virtual_document: Option<(String,String)>,
     notebook: Option<Box<notebook::View>>,
     notebook_source: bool,
 }
@@ -855,6 +857,7 @@ impl EditorTab {
             multi_diff: None,
             extension_ui: None,
             webview_html: None,
+            virtual_document: None,
             notebook: None,
             notebook_source: false,
         }
@@ -921,6 +924,7 @@ impl EditorTab {
             multi_diff: None,
             extension_ui: None,
             webview_html: None,
+            virtual_document: None,
             notebook: None,
             notebook_source: false,
         }
@@ -967,6 +971,7 @@ impl EditorTab {
             multi_diff: None,
             extension_ui: None,
             webview_html: None,
+            virtual_document: None,
             notebook: None,
             notebook_source: false,
         }
@@ -1013,6 +1018,7 @@ impl EditorTab {
             multi_diff: None,
             extension_ui: None,
             webview_html: None,
+            virtual_document: None,
             notebook: None,
             notebook_source: false,
         }
@@ -1059,6 +1065,7 @@ impl EditorTab {
             multi_diff: None,
             extension_ui: None,
             webview_html: None,
+            virtual_document: None,
             notebook: None,
             notebook_source: false,
         }
@@ -1398,7 +1405,6 @@ pub struct VSCodeClone {
     file_icons: file_icons::State,
     theme_before_picker: String,
     extension_host: ExtensionHostManager,
-    extension_editor_state: Option<(PathBuf, u64)>,
     extension_input_box: Option<(String, u64, String, String)>,
     extension_quick_pick: Option<(String, u64, Vec<String>, usize)>,
     extension_completion_providers: Vec<(String, u64, Vec<String>)>,
@@ -1811,7 +1817,6 @@ impl VSCodeClone {
             extension_installed: HashMap::new(),
             gallery: gallery::State::default(),
             extension_host: ExtensionHostManager::new(extensions_dir().unwrap_or_default()),
-            extension_editor_state: None,
             extension_input_box: None,
             extension_quick_pick: None,
             extension_completion_providers: Vec::new(),
@@ -2125,6 +2130,7 @@ impl VSCodeClone {
     fn activate_workspace_services(&mut self) {
         if !self.workspace_trusted || crate::cli::config().disable_extensions || self.scope.is_empty() {return;}
         self.extension_host.set_workspace(self.workspace.clone());
+        self.sync_extension_editor_state();
         for info in self.extension_host.infos.clone() {
             if info.executable && (info.activation_events.iter().any(|event| event == "*" || event == "onStartupFinished")) {
                 self.extension_host.start(&info);
@@ -2400,42 +2406,6 @@ impl VSCodeClone {
         self.navigation_index = target_index;
     }
 
-    fn sync_extension_editor_state(&mut self) {
-        if !self.workspace_trusted || !self.extension_host.running() {return;}
-        let Some(tab) = self.tabs.get(self.active_tab).filter(|t|t.text_editable()) else { return; };
-        let Some(path) = tab.path.clone().filter(|p|self.scope.root(p).is_some()) else { return; };
-        if tab.content.len() > 2 * 1024 * 1024 { return; }
-        use std::hash::{Hash, Hasher};
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        tab.content.hash(&mut hasher);
-        tab.cursor_line.hash(&mut hasher);
-        tab.cursor_col.hash(&mut hasher);
-        self.editor_selection_start.hash(&mut hasher);
-        self.editor_selection_end.hash(&mut hasher);
-        self.editor_selection_len.hash(&mut hasher);
-        let hash = hasher.finish();
-        if self.extension_editor_state.as_ref() == Some(&(path.clone(), hash)) { return; }
-        self.extension_editor_state = Some((path.clone(), hash));
-        let language = picker::language_id(&Self::language_for(tab)).unwrap_or_else(||Self::extension_language(&path));
-        let selection_start = self.editor_selection_start.min(self.editor_selection_end);
-        let selection_end = self.editor_selection_start.max(self.editor_selection_end);
-        let (selection_start_line, selection_start_character) = line_utf16_col_at_char(&tab.content, selection_start);
-        let (selection_end_line, selection_end_character) = line_utf16_col_at_char(&tab.content, selection_end);
-        self.extension_host.broadcast(&serde_json::json!({
-            "type": "activeEditor",
-            "file": path.to_string_lossy(),
-            "text": tab.content,
-            "line": tab.cursor_line,
-            "character": tab.content.split('\n').nth(tab.cursor_line).unwrap_or("").chars().take(tab.cursor_col).map(char::len_utf16).sum::<usize>(),
-            "selectionStartLine": selection_start_line,
-            "selectionStartCharacter": selection_start_character,
-            "selectionEndLine": selection_end_line,
-            "selectionEndCharacter": selection_end_character,
-            "selectionEmpty": self.editor_selection_len == 0,
-            "language": language
-        }));
-    }
-
     fn request_extension_tree_children(&mut self, extension: &str, view_id: &str, parent: u64) {
         let key = (extension.to_string(), view_id.to_string(), parent);
         if self.extension_tree_children.contains_key(&key) || self.extension_tree_pending.values().any(|value| value == &key) { return; }
@@ -2620,7 +2590,7 @@ impl VSCodeClone {
     fn open_here(&mut self, path: PathBuf, preview: bool) {
         self.terminal_focused=false;
         let preview = preview && self.custom_setting("workbench.editor.enablePreview", true);
-        self.activate_language_extensions(&path);
+        let extension_path=path.clone();
         self.record_navigation();
         self.recent_files.retain(|recent| *recent != path);
         self.recent_files.insert(0, path.clone());
@@ -2631,6 +2601,8 @@ impl VSCodeClone {
             self.active_tab = index;
             if !preview { self.tabs[index].preview = false; }
             self.record_tab_mru();
+            self.sync_extension_editor_state();
+            self.activate_language_extensions(&extension_path);
             return;
         }
         let mut new_tab = if let Some(other)=self.grid.other_tabs().find(|other|other.path.as_ref()==Some(&path) && other.diff_original.is_none()) {
@@ -2668,6 +2640,8 @@ impl VSCodeClone {
         }
         self.record_tab_mru();
         self.editor_scroll = 0.0;
+        self.sync_extension_editor_state();
+        self.activate_language_extensions(&extension_path);
     }
 
     fn move_tab(&mut self, from: usize, to: usize) {
@@ -5357,7 +5331,6 @@ impl VSCodeClone {
             if let Some(mode) = mode {
                 if let Some(tab) = self.tabs.get_mut(self.active_tab) {
                     tab.content = resolve_conflict(&tab.content.clone(), block, mode);
-                    self.extension_editor_state = None;
                 }
             }
         }
@@ -7845,6 +7818,9 @@ impl eframe::App for VSCodeClone {
                     }
                 }
                 "configurationUpdate" => self.extension_setting_update(&event.extension,&event.value),
+                "documentRequest"=>self.extension_document_request(&event.extension,&event.value),
+                "virtualDocument"=>self.update_virtual_document(&event.extension,&event.value),
+                "editorSelection" | "editorReveal" => self.extension_selection(&event.value,kind=="editorReveal"),
                 "editActive" => self.apply_extension_edit(&event.extension, &event.value),
                 "workspaceEdit" => {
                     let success=self.apply_extension_workspace_edit(&event.value);

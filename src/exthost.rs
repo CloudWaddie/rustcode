@@ -1,3 +1,4 @@
+mod model;
 use crate::extensions::{Local, scan};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -11,7 +12,11 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 const HOST_PREFIX: &str = "__RUST_CODE_EXTENSION_HOST__";
 
 const HOST_SCRIPT: &str = concat!(
+    include_str!("exthost/types.cjs"),
+    "\n",
     include_str!("exthost/api.cjs"),
+    "\n",
+    include_str!("exthost/documents.cjs"),
     "\n",
     include_str!("exthost/configuration.cjs"),
     "\n",
@@ -32,11 +37,13 @@ pub struct ExtensionInfo {
 }
 
 pub struct HostEvent {
+    generation: u64,
     pub extension: String,
     pub value: Value,
 }
 
 struct HostProcess {
+    generation: u64,
     child: Child,
     input: std::sync::mpsc::SyncSender<String>,
     _script: tempfile::NamedTempFile,
@@ -44,6 +51,8 @@ struct HostProcess {
 
 pub struct ExtensionHostManager {
     root: PathBuf,
+    pub model: model::Model,
+    generation: u64,
     pub infos: Vec<ExtensionInfo>,
     pub catalog: Vec<Local>,
     disabled: HashSet<String>,
@@ -62,6 +71,8 @@ impl ExtensionHostManager {
         let (tx, rx) = channel();
         let mut manager = Self {
             root,
+            model: Default::default(),
+            generation: 0,
             configuration: Value::Null,
             folders: Value::Null,
             catalog: Vec::new(),
@@ -203,8 +214,10 @@ impl ExtensionHostManager {
                 }
             }
         });
+        self.generation = self.generation.wrapping_add(1);
+        let generation = self.generation;
         let _=input.try_send(serde_json::json!({
-            "type":"initialize","id":info.id,"configuration":self.configuration,"folders":self.folders
+            "type":"initialize","id":info.id,"configuration":self.configuration,"folders":self.folders,"model":self.model.snapshot()
         }).to_string());
         if let Some(stderr) = child.stderr.take() {
             let tx = self.tx.clone();
@@ -213,6 +226,7 @@ impl ExtensionHostManager {
                 for line in BufReader::new(stderr).lines().map_while(Result::ok) {
                     if !line.trim().is_empty() {
                         let _ = tx.send(HostEvent {
+                            generation,
                             extension: id.clone(),
                             value: serde_json::json!({ "type": "output", "name": "Extension Host", "message": line }),
                         });
@@ -230,6 +244,7 @@ impl ExtensionHostManager {
                     };
                     if let Ok(value) = serde_json::from_str::<Value>(payload) {
                         let _ = tx.send(HostEvent {
+                            generation,
                             extension: id.clone(),
                             value,
                         });
@@ -240,6 +255,7 @@ impl ExtensionHostManager {
         self.hosts.insert(
             info.id.clone(),
             HostProcess {
+                generation,
                 child,
                 input,
                 _script: script,
@@ -306,7 +322,11 @@ impl ExtensionHostManager {
     pub fn poll(&mut self) -> Vec<HostEvent> {
         let mut events = Vec::new();
         while let Ok(event) = self.rx.try_recv() {
-            if self.hosts.contains_key(&event.extension) {
+            if self
+                .hosts
+                .get(&event.extension)
+                .is_some_and(|host| host.generation == event.generation)
+            {
                 events.push(event);
             }
             if events.len() >= 256 {
@@ -322,8 +342,11 @@ impl ExtensionHostManager {
             })
             .collect();
         for id in dead {
-            self.hosts.remove(&id);
+            let Some(host) = self.hosts.remove(&id) else {
+                continue;
+            };
             events.push(HostEvent {
+                generation: host.generation,
                 extension: id,
                 value: serde_json::json!({"type":"hostExited"}),
             });
@@ -333,6 +356,7 @@ impl ExtensionHostManager {
 
     pub fn shutdown(&mut self) {
         self.workspace = None;
+        self.model = Default::default();
         for host in self.hosts.values_mut() {
             let _ = host.child.kill();
             let _ = host.child.wait();

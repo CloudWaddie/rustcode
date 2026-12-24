@@ -1,29 +1,3 @@
-'use strict';
-const fs = require('fs');
-const path = require('path');
-const Module = require('module');
-const readline = require('readline');
-const extensionRoot = process.argv[2];
-const workspaceRoot = process.argv[3] || process.cwd();
-const settingsFile = process.argv[4] || '';
-const prefix = '__RUST_CODE_EXTENSION_HOST__';
-function send(value) {
-  try { process.stdout.write(prefix + JSON.stringify(value) + '\n'); } catch (_) {}
-}
-function makeDisposable(dispose) { return { dispose }; }
-class EventEmitter {
-  constructor() { this.listeners = []; this.event = (listener) => { this.listeners.push(listener); return makeDisposable(() => { this.listeners = this.listeners.filter((item) => item !== listener); }); }; }
-  fire(value) { for (const listener of this.listeners.slice()) { try { listener(value); } catch (error) { send({ type: 'error', message: String(error && error.stack || error) }); } } }
-  dispose() { this.listeners = []; }
-}
-class Uri {
-  constructor(scheme, fsPath) { this.scheme = scheme; this.fsPath = fsPath; this.path = fsPath; }
-  static file(value) { return new Uri('file', path.resolve(value)); }
-  static parse(value) { const match = /^([a-zA-Z][a-zA-Z0-9+.-]*):\/\/(.*)$/.exec(value); return new Uri(match ? match[1] : 'file', match ? '/' + match[2] : value); }
-  static joinPath(base, ...segments) { return new Uri(base.scheme || 'file', path.join(base.fsPath || base.path || '', ...segments)); }
-  with(change) { return new Uri(change && change.scheme || this.scheme, change && change.path || this.fsPath); }
-  toString() { return this.scheme === 'file' ? 'file://' + this.fsPath : this.scheme + '://' + this.fsPath; }
-}
 let activeEditor;
 let nextEditId = 1;
 let nextClipboardId = 1;
@@ -52,7 +26,6 @@ const activeEditorEmitter = new EventEmitter();
 const textDocumentEmitter = new EventEmitter();
 const saveDocumentEmitter = new EventEmitter();
 const watchers = new Set();
-const documentTextByFile = new Map();
 const pendingClipboardReads = new Map();
 const pendingEdits = new Map();
 const registeredCommands = new Map();
@@ -132,37 +105,55 @@ function rangeValue(range) {
   return { start: positionValue(range.start), end: positionValue(range.end) };
 }
 function createEditBuilder(operations) {
+  let open = true;
+  function push(operation) {
+    if (!open) throw new Error('Text editor edit is only valid during the callback');
+    operations.push(operation);
+  }
   return {
-    insert(position, value) { operations.push({ kind: 'insert', position: positionValue(position), value: String(value) }); },
-    replace(range, value) { operations.push({ kind: 'replace', range: rangeValue(range), value: String(value) }); },
-    delete(range) { operations.push({ kind: 'delete', range: rangeValue(range) }); },
-    setEndOfLine() {}
+    _finish() { open = false; },
+    insert(position, value) { push({kind:'insert',position:positionValue(position),value:String(value)}); },
+    replace(range, value) {
+      if (Position.isPosition(range)) range = new Range(range,range);
+      push({kind:'replace',range:rangeValue(range),value:String(value)});
+    },
+    delete(range) { push({kind:'delete',range:rangeValue(range)}); },
+    setEndOfLine(eol) { push({kind:'eol',eol}); }
   };
-}
-function applyEditOperations(callback) {
-  const operations = [];
-  try { callback(createEditBuilder(operations)); } catch (error) { send({ type: 'error', message: String(error && error.stack || error) }); }
-  return operations;
 }
 let userSettings = {};
 
 class WorkspaceEdit {
-  constructor() { this.entriesList = []; }
-  fileOperations() { return []; }
-  entries() { return this.entriesList.map((entry) => entry); }
-  add(file, operation) { this.entriesList.push({ file: file && file.fsPath || String(file || ''), operations: [operation] }); }
-  insert(uri, position, value) { this.add(uri, { kind: 'insert', position: positionValue(position), value: String(value) }); }
-  replace(uri, range, value) { this.add(uri, { kind: 'replace', range: rangeValue(range), value: String(value) }); }
-  delete(uri, range) { this.add(uri, { kind: 'delete', range: rangeValue(range) }); }
+  #files = new Map();
+  #resources = [];
+  get size() { return this.#files.size; }
+  entries() { return [...this.#files.values()].map(({uri,edits}) => [uri,edits.slice()]); }
+  has(uri) { return this.#files.has(documentKey(uri)); }
+  get(uri) { return this.#files.get(documentKey(uri))?.edits.slice() || []; }
+  insert(uri, position, value) { this._add(uri,TextEdit.insert(position,value)); }
+  replace(uri, range, value) { this._add(uri,TextEdit.replace(range,value)); }
+  delete(uri, range) { this._add(uri,TextEdit.delete(range)); }
+  _add(uri,edit) {
+    const file=documentKey(uri);
+    if (!this.has(uri)) this.#files.set(file,{uri,edits:[],version:documents.get(file)?._trackedVersion});
+    this.#files.get(file).edits.push(edit);
+  }
   set(uri, edits) {
-    this.entriesList = this.entriesList.filter((entry) => entry.file !== (uri && uri.fsPath));
-    const operations = [];
-    for (const edit of edits || []) {
-      if (edit.range) operations.push({ kind: 'replace', range: rangeValue(edit.range), value: String(edit.newText || '') });
-    }
-    this.entriesList.push({ file: uri && uri.fsPath || String(uri || ''), operations });
+    this.#files.delete(documentKey(uri));
+    for (const entry of edits || []) this._add(uri,Array.isArray(entry) ? entry[0] : entry);
+  }
+  createFile(uri,options) { this.#resources.push({kind:'create',file:documentKey(uri),options}); }
+  deleteFile(uri,options) { this.#resources.push({kind:'delete',file:documentKey(uri),options}); }
+  renameFile(oldUri,newUri,options) { this.#resources.push({kind:'rename',file:documentKey(oldUri),target:documentKey(newUri),options}); }
+  fileOperations() { return this.#resources.slice(); }
+  _entries() {
+    const data = [...this.#files].map(([file,{edits,version}]) => ({file,version,
+      operations:edits.map(edit => edit.newEol ? {kind:'eol',eol:edit.newEol} : {kind:'replace',range:rangeValue(edit.range),value:String(edit.newText ?? '')})
+    }));
+    return [...this.#resources,...data];
   }
 }
+function workspaceEntries(edit) { return edit?._entries?.() || []; }
 class ExtensionStatusBarItem {
   constructor() {
     this.id = nextStatusBarItemId++;
@@ -192,43 +183,24 @@ function showMessage(level, message, items) {
   send({ type: 'message', level, message: String(message), items: labels, id });
   return new Promise((resolve) => pendingUiRequests.set(id, (index) => index == null || index < 0 ? undefined : (items || [])[index]));
 }
-function positionAtText(text, offset) {
-  const before = text.slice(0, offset).split(/\r\n|\r|\n/);
-  return { line: before.length - 1, character: before[before.length - 1].length };
-}
-function documentContentChange(oldText, newText) {
-  let prefix = 0;
-  const maxPrefix = Math.min(oldText.length, newText.length);
-  while (prefix < maxPrefix && oldText[prefix] === newText[prefix]) prefix++;
-  let suffix = 0;
-  while (suffix < Math.min(oldText.length, newText.length) - prefix && oldText[oldText.length - 1 - suffix] === newText[newText.length - 1 - suffix]) suffix++;
-  const oldEnd = oldText.length - suffix;
-  const text = newText.slice(prefix, newText.length - suffix);
-  if (prefix === oldEnd && text.length === 0) return [];
-  return [{
-    range: { start: positionAtText(oldText, prefix), end: positionAtText(oldText, oldEnd) },
-    rangeOffset: prefix,
-    rangeLength: oldEnd - prefix,
-    text
-  }];
-}
 const vscode = {
   version: '1.151.1',
   EventEmitter,
   Uri,
   WorkspaceEdit,
   commands: {
-    registerCommand(command, callback) {
-      registeredCommands.set(command, callback);
+    registerCommand(command, callback, thisArg) {
+      if (registeredCommands.has(command)) throw new Error('Command already registered: ' + command);
+      registeredCommands.set(command, callback.bind(thisArg));
       send({ type: 'registeredCommand', command });
       return makeDisposable(() => { registeredCommands.delete(command); send({ type: 'unregisteredCommand', command }); });
     },
-    registerTextEditorCommand(command, callback) {
-      return vscode.commands.registerCommand(command, (...args) => {
-        if (!activeEditor) return undefined;
-        const operations = [];
-        const result = callback(activeEditor, createEditBuilder(operations), ...args);
-        if (operations.length) send({ type: 'editActive', id: nextEditId++, file: activeEditor.document.fileName, operations });
+    registerTextEditorCommand(command, callback, thisArg) {
+      return vscode.commands.registerCommand(command, async (...args) => {
+        const editor = activeEditor;
+        if (!editor) return undefined;
+        let result;
+        await editor.edit(builder => { result = callback.call(thisArg,editor,builder,...args); });
         return result;
       });
     },
@@ -242,8 +214,8 @@ const vscode = {
   window: {
     get activeTextEditor() { return activeEditor; },
     onDidChangeActiveTextEditor: activeEditorEmitter.event,
-    get visibleTextEditors() { return activeEditor ? [activeEditor] : []; },
-    showTextDocument(document) { const file = typeof document === 'string' ? document : (document && (document.fsPath || document.fileName || (document.uri && document.uri.fsPath)) || ''); send({ type: 'openFile', file }); return Promise.resolve(undefined); },
+    get visibleTextEditors() { return visibleEditors.slice(); },
+    showTextDocument(...args) { return showDocument(...args); },
     showInputBox(options) { const id = nextUiRequestId++; send({ type: 'inputBox', id, prompt: options && options.prompt || '', placeHolder: options && options.placeHolder || '', value: options && options.value || '' }); return new Promise((resolve) => pendingUiRequests.set(id, resolve)); },
     showQuickPick(items, options) { const id = nextUiRequestId++; const labels = (items || []).map((item) => typeof item === 'string' ? item : (item && (item.label || item.description || item.detail) || String(item))); send({ type: 'quickPick', id, items: labels, placeHolder: options && options.placeHolder || '' }); return new Promise((resolve) => pendingUiRequests.set(id, (index) => index == null || index < 0 ? undefined : (items || [])[index])); },
     showInformationMessage(message, ...items) { return showMessage('info', message, items); },
@@ -336,25 +308,11 @@ const vscode = {
     isTrusted: true,
     applyEdit(edit) {
       const id = nextEditId++;
-      send({ type: 'workspaceEdit', id, entries: edit && typeof edit.entries === 'function' ? edit.entries() : [] });
+      send({ type: 'workspaceEdit', id, entries: workspaceEntries(edit) });
       return new Promise((resolve) => pendingEdits.set(id, resolve));
     },
-    createFileSystemWatcher(globPattern) {
-      const createEm = new EventEmitter();
-      const changeEm = new EventEmitter();
-      const deleteEm = new EventEmitter();
-      return {
-        globPattern,
-        onDidCreate: createEm.event,
-        onDidChange: changeEm.event,
-        onDidDelete: deleteEm.event,
-        dispose() { createEm.dispose(); changeEm.dispose(); deleteEm.dispose(); }
-      };
-    },
-    openTextDocument(file) {
-      const filename = typeof file === 'string' ? file : (file && file.fsPath || '');
-      return Promise.resolve().then(() => ({ fileName: filename, uri: Uri.file(filename), getText() { try { return fs.readFileSync(filename, 'utf8'); } catch (_) { return ''; } }, save() { return Promise.resolve(true); } }));
-    },
+    openTextDocument(...args) { return openDocument(...args); },
+    saveAll(includeUntitled) { return callWorkbench('saveAll',{includeUntitled:!!includeUntitled}); },
     fs: {
       readFile(uri) { return Promise.resolve(fs.readFileSync(uri && uri.fsPath || uri)); },
       writeFile(uri, bytes) { fs.writeFileSync(uri && uri.fsPath || uri, Buffer.from(bytes)); return Promise.resolve(); },
@@ -392,7 +350,12 @@ const vscode = {
       fileSystemProviders.set(scheme, provider);
       return makeDisposable(() => fileSystemProviders.delete(scheme));
     },
-    registerTextDocumentContentProvider() { return makeDisposable(() => {}); }
+    registerTextDocumentContentProvider(scheme, provider) {
+      if (contentProviders.has(scheme)) throw new Error('A provider for this scheme already exists');
+      contentProviders.set(scheme,provider);
+      const change = provider.onDidChange?.(uri => refreshVirtualDocument(uri,provider));
+      return makeDisposable(() => { change?.dispose(); contentProviders.delete(scheme); });
+    }
   },
   tasks: {
     registerTaskProvider(type, provider) {
@@ -488,27 +451,28 @@ const vscode = {
     }
   },
   debug: { registerDebugConfigurationProvider() { return makeDisposable(() => {}); }, registerDebugAdapterDescriptorFactory() { return makeDisposable(() => {}); } },
-  tasks: { registerTaskProvider() { return makeDisposable(() => {}); } },
-  extensions: { all: [], getExtension() { return undefined; } },
   env: { machineId: 'rust-code', sessionId: String(process.pid), language: 'en', uiKind: 1, appName: 'rust-code', shell: process.env.SHELL || '', openExternal(uri) { send({ type: 'openExternal', uri: uri && uri.toString ? uri.toString() : String(uri || '') }); return Promise.resolve(true); }, clipboard: { writeText(text) { send({ type: 'clipboardWrite', text: String(text) }); return Promise.resolve(); }, readText() { const id = nextClipboardId++; send({ type: 'clipboardRead', id }); return new Promise((resolve) => pendingClipboardReads.set(id, resolve)); } } },
-  Disposable: class Disposable { constructor(dispose) { this.dispose = dispose || (() => {}); } static from(...items) { return new vscode.Disposable(() => items.forEach((item) => item && item.dispose && item.dispose())); } },
-  CancellationTokenSource: class CancellationTokenSource {
-    constructor() { const emitter = new EventEmitter(); this.token = { isCancellationRequested: false, onCancellationRequested: emitter.event }; this._emitter = emitter; }
-    cancel() { this.token.isCancellationRequested = true; this._emitter.fire(); }
-    dispose() { this._emitter.dispose(); }
-  },
-  Position: class Position { constructor(line, character) { this.line = line; this.character = character; } },
-  Range: class Range { constructor(startLine, startCharacter, endLine, endCharacter) { if (typeof startLine === 'object') { this.start = startLine; this.end = startCharacter; } else { this.start = new vscode.Position(startLine, startCharacter); this.end = new vscode.Position(endLine, endCharacter); } } },
+  Disposable, CancellationError, CancellationTokenSource,
+  Position, Range, Selection, TextEdit, Location, MarkdownString,
+  SnippetString, CompletionList, DocumentSymbol, SymbolInformation, CodeAction, CodeActionKind,
+  CodeActionTriggerKind:{Invoke:1,Automatic:2},
+  CompletionTriggerKind:{Invoke:0,TriggerCharacter:1,TriggerForIncompleteCompletions:2},
+  SymbolTag:{Deprecated:1}, DiagnosticTag:{Unnecessary:1,Deprecated:2}, CompletionItemTag:{Deprecated:1},
+  SymbolKind:Object.fromEntries('File Module Namespace Package Class Method Property Field Constructor Enum Interface Function Variable Constant String Number Boolean Array Object Key Null EnumMember Struct Event Operator TypeParameter'.split(' ').map((v,i)=>[v,i])) ,
+  EndOfLine: { LF: 1, CRLF: 2 },
+  TextEditorSelectionChangeKind: { Keyboard: 1, Mouse: 2, Command: 3 },
+  TextEditorRevealType: { Default: 0, InCenter: 1, InCenterIfOutsideViewport: 2, AtTop: 3 },
+  TextEditorCursorStyle: { Line: 1, Block: 2, Underline: 3, LineThin: 4, BlockOutline: 5, UnderlineThin: 6 },
+  TextEditorLineNumbersStyle: { Off: 0, On: 1, Relative: 2 },
+  TextDocumentChangeReason: { Undo: 1, Redo: 2 },
   ThemeColor: class ThemeColor { constructor(id) { this.id = id; } },
   ThemeIcon: class ThemeIcon { constructor(id, color) { this.id = id; this.color = color; } },
-  MarkdownString: class MarkdownString { constructor(value) { this.value = value || ''; } appendMarkdown(value) { this.value += value; return this; } appendText(value) { this.value += value; return this; } },
   TreeItemCollapsibleState: { None: 0, Collapsed: 1, Expanded: 2 },
   TreeItem: class TreeItem { constructor(label, collapsibleState) { this.label = label; this.collapsibleState = collapsibleState || 0; } },
   CompletionItem: class CompletionItem { constructor(label, kind) { this.label = label; this.kind = kind; } },
   CompletionItemKind: { Text: 0, Method: 1, Function: 2, Constructor: 3, Field: 4, Variable: 5, Class: 6, Interface: 7, Module: 8, Property: 9, Unit: 10, Value: 11, Enum: 12, Keyword: 13, Snippet: 14, Color: 15, File: 16, Reference: 17, Folder: 18, EnumMember: 19, Constant: 20, Struct: 21, Event: 22, Operator: 23, TypeParameter: 24 },
   Diagnostic: class Diagnostic { constructor(range, message, severity) { this.range = range; this.message = message; this.severity = severity || 0; } },
   Hover: class Hover { constructor(contents, range) { this.contents = Array.isArray(contents) ? contents : [contents]; this.range = range; } },
-  Location: class Location { constructor(uri, range) { this.uri = uri; this.range = range; } },
   StatusBarAlignment: { Left: 1, Right: 2 },
   ViewColumn: { Active: -1, Beside: -2, One: 1, Two: 2, Three: 3 },
   ProgressLocation: { SourceControl: 1, Window: 10, Notification: 15 },

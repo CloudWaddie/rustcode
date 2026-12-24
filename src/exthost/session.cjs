@@ -7,9 +7,6 @@ vscode.workspace.fs = {
   delete(uri, opts) { return fs.promises.rm(uri.fsPath || uri.path, { recursive: !!(opts && opts.recursive), force: true }); }
 };
 vscode.workspace.onDidChangeConfiguration = configurationChanges.event;
-vscode.workspace.onDidOpenTextDocument = new EventEmitter().event;
-vscode.workspace.onDidCloseTextDocument = new EventEmitter().event;
-vscode.workspace.textDocuments = [];
 vscode.workspace.getWorkspaceFolder = (uri) => {
   const file = uri?.fsPath;
   if (!file) return undefined;
@@ -55,6 +52,7 @@ pendingLines.on('line', (line) => {
     if (Array.isArray(message.folders) && message.folders.length) {
       vscode.workspace.workspaceFolders = message.folders.map(({path:folder,name},index)=>({uri:Uri.file(folder),name,index}));
     }
+    updateEditors(message.model || {});
     activate(message.id);
     return;
   }
@@ -73,39 +71,8 @@ pendingLines.on('line', (line) => {
     const entry = webviewPanels.get(message.viewType);
     if (entry && entry.msgEmitter) entry.msgEmitter.fire(message.message);
   }
-  if (message.type === 'activeEditor') {
-    const file = message.file || '';
-    const text = message.text || '';
-    const line = message.line || 0;
-    const character = message.character || 0;
-    const document = {
-      fileName: file,
-      uri: Uri.file(file),
-      languageId: message.language || 'plaintext',
-      lineCount: text.split(/\r\n|\r|\n/).length,
-      getText() { return text; },
-      save() { send({ type: 'saveActive' }); return Promise.resolve(true); }
-    };
-    activeEditor = {
-      document,
-      selection: (() => {
-        const start = new vscode.Position(message.selectionStartLine ?? line, message.selectionStartCharacter ?? character);
-        const end = new vscode.Position(message.selectionEndLine ?? line, message.selectionEndCharacter ?? character);
-        return { anchor: start, active: end, start, end, isEmpty: message.selectionEmpty !== false };
-      })(),
-      edit(callback) {
-        const id = nextEditId++;
-        const operations = applyEditOperations(callback);
-        send({ type: 'editActive', id, file, operations });
-        return new Promise((resolve) => pendingEdits.set(id, resolve));
-      }
-    };
-    const oldText = documentTextByFile.get(file);
-    documentTextByFile.set(file, text);
-    const contentChanges = oldText === undefined || oldText === text ? [] : documentContentChange(oldText, text);
-    activeEditorEmitter.fire(activeEditor);
-    textDocumentEmitter.fire({ document, contentChanges });
-  }
+  if (message.type === 'editorState') updateEditors(message);
+  if (message.type === 'documentResponse') resolveDocumentRequest(message);
   if (message.type === 'treeChildrenRequest') {
     const provider = treeProviders.get(message.viewId);
     if (!provider || typeof provider.getChildren !== 'function') {
@@ -134,14 +101,13 @@ pendingLines.on('line', (line) => {
     if (!entry || !entry.provider || typeof entry.provider.provideCodeActions !== 'function') {
       send({ type: 'codeActionResult', requestId: message.requestId, actions: [] });
     } else {
-      const text = message.text || '';
-      const document = { fileName: message.file || '', uri: Uri.file(message.file || ''), languageId: message.language || 'plaintext', getText() { return text; } };
+      const document = getDocument(message);
       const range = rangeValue(message.range || { start: { line: message.line || 0, character: message.character || 0 }, end: { line: message.line || 0, character: message.character || 0 } });
       const token = { isCancellationRequested: false, onCancellationRequested() { return makeDisposable(() => {}); } };
       const context = { diagnostics: message.diagnostics || [], triggerKind: message.triggerKind || 1, only: message.only };
       const serializeAction = (action) => ({
         title: action.title || '', kind: action.kind && action.kind.value || action.kind || '',
-        entries: action.edit && typeof action.edit.entries === 'function' ? action.edit.entries() : [],
+        entries: workspaceEntries(action.edit),
         command: typeof action.command === 'object' && action.command ? { command: action.command.command || '', arguments: action.command.arguments || [] } : (typeof action.command === 'string' ? { command: action.command, arguments: [] } : null)
       });
       Promise.resolve(entry.provider.provideCodeActions(document, range, context, token)).then((result) => {
@@ -154,12 +120,11 @@ pendingLines.on('line', (line) => {
     if (!entry || !entry.provider || typeof entry.provider.provideRenameEdits !== 'function') {
       send({ type: 'renameResult', requestId: message.requestId, entries: [] });
     } else {
-      const text = message.text || '';
-      const document = { fileName: message.file || '', uri: Uri.file(message.file || ''), languageId: message.language || 'plaintext', getText() { return text; } };
+      const document = getDocument(message);
       const position = new vscode.Position(message.line || 0, message.character || 0);
       const token = { isCancellationRequested: false, onCancellationRequested() { return makeDisposable(() => {}); } };
       Promise.resolve(entry.provider.provideRenameEdits(document, position, message.newName || '', token)).then((result) => {
-        send({ type: 'renameResult', requestId: message.requestId, entries: result && typeof result.entries === 'function' ? result.entries() : [] });
+        send({ type: 'renameResult', requestId: message.requestId, entries: workspaceEntries(result) });
       }).catch(() => send({ type: 'renameResult', requestId: message.requestId, entries: [] }));
     }
   }
@@ -168,8 +133,7 @@ pendingLines.on('line', (line) => {
     if (!entry || !entry.provider || typeof entry.provider.provideReferences !== 'function') {
       send({ type: 'referencesResult', requestId: message.requestId, locations: [] });
     } else {
-      const text = message.text || '';
-      const document = { fileName: message.file || '', uri: Uri.file(message.file || ''), languageId: message.language || 'plaintext', getText() { return text; } };
+      const document = getDocument(message);
       const position = new vscode.Position(message.line || 0, message.character || 0);
       const token = { isCancellationRequested: false, onCancellationRequested() { return makeDisposable(() => {}); } };
       const context = { includeDeclaration: message.includeDeclaration !== false };
@@ -185,9 +149,7 @@ pendingLines.on('line', (line) => {
     if (!entry || !entry.provider || typeof entry.provider.provideDefinition !== 'function') {
       send({ type: 'definitionResult', requestId: message.requestId, locations: [] });
     } else {
-      const text = message.text || '';
-      const lines = text.split(/\r\n|\r|\n/);
-      const document = { fileName: message.file || '', uri: Uri.file(message.file || ''), languageId: message.language || 'plaintext', lineCount: lines.length, getText() { return text; }, lineAt(line) { return { text: lines[line] || '', lineNumber: line }; } };
+      const document = getDocument(message);
       const position = new vscode.Position(message.line || 0, message.character || 0);
       const token = { isCancellationRequested: false, onCancellationRequested() { return makeDisposable(() => {}); } };
       const serializeLocation = (location) => ({
@@ -206,8 +168,7 @@ pendingLines.on('line', (line) => {
     if (!entry || !entry.provider || typeof entry.provider.provideDocumentSymbols !== 'function') {
       send({ type: 'documentSymbolResult', requestId: message.requestId, symbols: [] });
     } else {
-      const text = message.text || '';
-      const document = { fileName: message.file || '', uri: Uri.file(message.file || ''), languageId: message.language || 'plaintext', getText() { return text; } };
+      const document = getDocument(message);
       const token = { isCancellationRequested: false, onCancellationRequested() { return makeDisposable(() => {}); } };
       Promise.resolve(entry.provider.provideDocumentSymbols(document, token)).then((result) => {
         const serializeSymbol = (symbol) => ({
@@ -224,15 +185,7 @@ pendingLines.on('line', (line) => {
     if (!entry || !entry.provider || typeof entry.provider.provideCompletionItems !== 'function') {
       send({ type: 'completionResult', requestId: message.requestId, items: [] });
     } else {
-      const text = message.text || '';
-      const lines = text.split(/\r\n|\r|\n/);
-      const document = {
-        fileName: message.file || '', uri: Uri.file(message.file || ''), languageId: message.language || 'plaintext', lineCount: lines.length,
-        getText() { return text; },
-        lineAt(line) { return { text: lines[line] || '', lineNumber: line }; },
-        positionAt() { return new vscode.Position(message.line || 0, message.character || 0); },
-        offsetAt() { return message.offset || 0; }
-      };
+      const document = getDocument(message);
       const position = new vscode.Position(message.line || 0, message.character || 0);
       const token = { isCancellationRequested: false, onCancellationRequested() { return makeDisposable(() => {}); } };
       const context = { triggerKind: message.triggerKind ?? 0, triggerCharacter: message.triggerCharacter };
@@ -258,13 +211,7 @@ pendingLines.on('line', (line) => {
     if (!entry || !entry.provider || typeof entry.provider.provideHover !== 'function') {
       send({ type: 'hoverResult', requestId: message.requestId, contents: [] });
     } else {
-      const text = message.text || '';
-      const lines = text.split(/\r\n|\r|\n/);
-      const document = {
-        fileName: message.file || '', uri: Uri.file(message.file || ''), languageId: message.language || 'plaintext', lineCount: lines.length,
-        getText() { return text; },
-        lineAt(line) { return { text: lines[line] || '', lineNumber: line }; }
-      };
+      const document = getDocument(message);
       const position = new vscode.Position(message.line || 0, message.character || 0);
       const token = { isCancellationRequested: false, onCancellationRequested() { return makeDisposable(() => {}); } };
       Promise.resolve(entry.provider.provideHover(document, position, token)).then((hover) => {
@@ -279,9 +226,7 @@ pendingLines.on('line', (line) => {
     if (!entry || !entry.provider || typeof entry.provider.provideDocumentFormattingEdits !== 'function') {
       send({ type: 'formattingResult', requestId: message.requestId, edits: [] });
     } else {
-      const text = message.text || '';
-      const lines = text.split(/\r\n|\r|\n/);
-      const document = { fileName: message.file || '', uri: Uri.file(message.file || ''), languageId: message.language || 'plaintext', lineCount: lines.length, getText() { return text; }, lineAt(line) { return { text: lines[line] || '', lineNumber: line }; } };
+      const document = getDocument(message);
       const options = { tabSize: message.tabSize || 4, insertSpaces: message.insertSpaces !== false };
       const token = { isCancellationRequested: false, onCancellationRequested() { return makeDisposable(() => {}); } };
       Promise.resolve(entry.provider.provideDocumentFormattingEdits(document, options, token)).then((result) => {
@@ -291,9 +236,8 @@ pendingLines.on('line', (line) => {
     }
   }
   if (message.type === 'documentSaved') {
-    const text = message.text || '';
-    const document = { fileName: message.file || '', uri: Uri.file(message.file || ''), languageId: message.language || 'plaintext', getText() { return text; } };
-    saveDocumentEmitter.fire(document);
+    const doc = documents.get(message.file);
+    if (doc) saveDocumentEmitter.fire(doc);
   }
   if (message.type === 'fileSystemEvent') {
     const uri = Uri.file(message.file || '');

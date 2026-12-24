@@ -252,7 +252,8 @@ impl EditorTab {
             .path
             .as_deref()
             .unwrap_or_else(|| Path::new(&self.title));
-        self.diff_original.is_none()
+        self.virtual_document.is_none()
+            && self.diff_original.is_none()
             && self.multi_diff.is_none()
             && self.webview_html.is_none()
             && !self.welcome

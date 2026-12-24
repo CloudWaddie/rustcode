@@ -229,6 +229,8 @@ fn main() -> eframe::Result<()> {
         }
     }
     let options = eframe::NativeOptions {
+        #[cfg(target_os = "linux")]
+        renderer: eframe::Renderer::Glow,
         viewport: egui::ViewportBuilder::default()
             .with_title("Visual Studio Code")
             .with_inner_size(if launch.request.has_workspace() {

@@ -5,7 +5,7 @@ use super::*;
 fn merge_views(into: &mut Vec<EditorTab>, from: Vec<EditorTab>) {
     for mut tab in from {
         if into.iter().any(|other| {
-            tab.same_document(other)
+            tab.same_view_kind(other)
                 || (tab.welcome && other.welcome)
                 || (tab.settings_ui && other.settings_ui)
                 || (tab.keybindings_ui && other.keybindings_ui)
@@ -30,7 +30,7 @@ impl VSCodeClone {
         copy.preview = false;
         copy.restore_position = true;
         self.editor_split = true;
-        if let Some(existing) = self.right_tabs.iter().position(|t| t.same_document(&copy)) {
+        if let Some(existing) = self.right_tabs.iter().position(|t| t.same_view_kind(&copy)) {
             self.right_active_tab = existing;
             copy.update_copy(&mut self.right_tabs[existing]);
         } else {
@@ -54,17 +54,24 @@ impl VSCodeClone {
 
     pub(super) fn sync_split_editor_documents(&mut self) {
         debug_assert!(!self.groups_swapped);
-        if self.editor_split {
-            let (source, other) = if self.focused_editor_group == 1 {
-                (&self.right_tabs, &mut self.tabs)
-            } else {
-                (&self.tabs, &mut self.right_tabs)
-            };
-            for tab in source {
-                if let Some(target) = other.iter_mut().find(|t| t.same_document(tab)) {
-                    tab.update_copy(target);
+        let (source, index, others) = if self.focused_editor_group == 1 {
+            (&mut self.right_tabs, self.right_active_tab, &mut self.tabs)
+        } else {
+            (&mut self.tabs, self.active_tab, &mut self.right_tabs)
+        };
+        // A comparison and a plain editor can share the modified buffer
+        // even within the same group. Only the active view owns input.
+        if let Some((tab, right)) = source.split_at_mut_checked(index).and_then(|(left, tail)| {
+            let (tab, rest) = tail.split_first_mut()?;
+            Some((tab, left.iter_mut().chain(rest)))
+        }) {
+            for peer in right.chain(others.iter_mut()) {
+                if tab.same_document(peer) {
+                    tab.update_copy(peer);
                 }
             }
+        }
+        if self.editor_split {
             if self.scroll_locked {
                 if self.focused_editor_group == 1 {
                     if (self.editor_scroll - self.right_editor_scroll).abs() > 0.5 {

@@ -2,6 +2,30 @@
 use super::*;
 
 pub(super) const COMMANDS: &[(&str, &str, &str)] = &[
+    ("Diff Editor: Go to Next Change", "diff-next", "Alt+F5"),
+    (
+        "Diff Editor: Go to Previous Change",
+        "diff-prev",
+        "Shift+Alt+F5",
+    ),
+    (
+        "Diff Editor: Open Accessible Diff Viewer",
+        "diff-review",
+        "F7",
+    ),
+    (
+        "Diff Editor: Toggle Collapse Unchanged Regions",
+        "diff-fold",
+        "",
+    ),
+    (
+        "Diff Editor: Toggle Ignore Trim Whitespace",
+        "diff-space",
+        "",
+    ),
+    ("Diff Editor: Show Inline", "diff-inline", ""),
+    ("Diff Editor: Show Side by Side", "diff-side", ""),
+    ("Diff Editor: Swap Left and Right Side", "diff-swap", ""),
     ("Accounts: Manage Accounts", "accounts", ""),
     (
         "Add Cursor Above",
@@ -400,6 +424,7 @@ impl VSCodeClone {
             return;
         }
         match action {
+            id if id.starts_with("diff-") => self.diff_action(id),
             "trigger-suggest" => {
                 self.editor_focus_request = true;
                 self.suggest.trigger();

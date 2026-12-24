@@ -175,9 +175,8 @@ impl Transaction {
             let Some(file) = search.files.get(index) else {
                 continue;
             };
-            let is_doc = |tab: &&mut EditorTab| {
-                tab.path.as_ref() == Some(&file.path) && tab.diff_original.is_none()
-            };
+            let is_doc =
+                |tab: &&mut EditorTab| tab.path.as_ref() == Some(&file.path) && tab.editable();
             let left = app.tabs.iter_mut().find(is_doc);
             let right = app.right_tabs.iter_mut().find(is_doc);
             let (mut open, other) = if left.is_some() {
@@ -195,8 +194,13 @@ impl Transaction {
                 Ok(count) => {
                     self.replaced += count;
                     self.written += 1;
-                    if let (Some(tab), Some(other)) = (open, other) {
-                        tab.update_copy(other);
+                    if let Some(tab) = open {
+                        let edited = tab.clone();
+                        for other in app.tabs.iter_mut().chain(&mut app.right_tabs) {
+                            if edited.view_id != other.view_id && edited.same_document(other) {
+                                edited.update_copy(other);
+                            }
+                        }
                     }
                 }
                 Err(e) => self.failures.push(format!("{} — {e}", file.path.display())),

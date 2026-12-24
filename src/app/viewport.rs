@@ -210,17 +210,49 @@ impl Rows {
             first: first.into(),
         }
     }
+    /// Align an unwrapped galley to a comparison without inserting fake
+    /// newlines into the editable text. A missing visual row is represented
+    /// by an index one past the last source line.
+    pub fn aligned(
+        mut galley: Arc<egui::Galley>,
+        positions: &[Option<usize>],
+        height: usize,
+    ) -> Self {
+        let mut rows = vec![Row::default(); height];
+        let mut lines = vec![positions.len(); height];
+        let mut first = vec![height; positions.len()];
+        let h = editor_line_height();
+        let g = Arc::make_mut(&mut galley);
+        let mut last = 0;
+        for (i, placed) in g.rows.iter_mut().enumerate() {
+            if let Some(y) = positions.get(i).copied().flatten().filter(|&y| y < height) {
+                last = y;
+                rows[y] = Row {
+                    index: i,
+                    start: 0,
+                    end: placed.glyphs.len(),
+                };
+                lines[y] = i;
+                first[i] = y;
+            }
+            placed.pos.y = last as f32 * h;
+        }
+        g.rect.max.y = h * height as f32;
+        g.mesh_bounds = g.rect.expand(h);
+        Self {
+            galley,
+            lines: lines.into(),
+            rows,
+            first: first.into(),
+        }
+    }
     pub fn first(&self, line: usize) -> Option<usize> {
         let row = *self.first.get(line)?;
         (self.lines.get(row) == Some(&line)).then_some(row)
     }
     pub fn count(&self, line: usize) -> usize {
         self.first(line).map_or(0, |at| {
-            self.first
-                .get(line + 1)
-                .copied()
-                .unwrap_or(self.rows.len())
-                .saturating_sub(at)
+            self.lines[at..].iter().take_while(|&&v| v == line).count()
         })
     }
     pub fn at(&self, line: usize, col: usize) -> Option<usize> {

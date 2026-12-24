@@ -158,3 +158,6 @@ pub const TRASH: char = '\u{ea81}';
 pub const LIST_FLAT: char = '\u{eb84}';
 pub const TABLE: char = '\u{ebb7}';
 pub const COPY: char = '\u{ebcc}';
+pub const ARROW_SWAP: char = '\u{ebcb}';
+pub const WHITESPACE: char = '\u{eb7d}';
+pub const MAP: char = '\u{ec05}';

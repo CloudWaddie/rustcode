@@ -73,7 +73,11 @@ impl EditorTab {
 
     fn session_entry(&self) -> Option<Value> {
         // Don't persist generated reports, webviews, or other transient editors as files.
-        let kind = if self.diff_original.is_some() || self.webview_html.is_some() {
+        let compare = self.diff_original.as_ref().and_then(diff::State::path);
+        let kind = if self.diff_original.is_some()
+            && (self.read_only || (compare.is_none() && !self.dirty()))
+            || self.webview_html.is_some()
+        {
             return None;
         } else if self.welcome {
             "welcome"
@@ -96,7 +100,7 @@ impl EditorTab {
             return None;
         };
         Some(json!({
-            "kind":kind,"path": self.path, "title":self.title,
+            "kind":kind,"path": self.path, "title":self.title,"compareWith":compare,
             "line":self.cursor_line, "col":self.cursor_col,
             "indentation":self.indent_override, "language":self.language_override, "crlf":self.crlf, "encoding":encoding_state_name(self.encoding),
             "scrollX":self.viewport.offset.x, "scrollY":self.viewport.offset.y,
@@ -148,6 +152,22 @@ impl EditorTab {
             tab.content = content.replace("\r\n", "\n");
             if let Some(hash) = entry.get("diskFingerprint").and_then(Value::as_u64) {
                 tab.disk_fingerprint = Some(hash);
+            }
+        }
+        if let Some(path) = entry
+            .get("compareWith")
+            .and_then(Value::as_str)
+            .map(PathBuf::from)
+            .filter(|p| p.is_file())
+        {
+            let original = Self::file(path.clone());
+            if original.editable() && tab.editable() {
+                let mut state = diff::State::new(diff::Source::File(path), original.content);
+                state.initial = false;
+                tab.diff_original = Some(state);
+                if let Some(title) = entry.get("title").and_then(Value::as_str) {
+                    tab.title = title.into();
+                }
             }
         }
         let mut lines = tab.content.split('\n');
@@ -225,6 +245,16 @@ pub(super) fn save_group(tabs: &[EditorTab], active: usize) -> (Vec<Value>, usiz
     let mut entries = Vec::new();
     let mut current = 0;
     for (index, tab) in tabs.iter().enumerate() {
+        if tab
+            .diff_original
+            .as_ref()
+            .is_some_and(|d| d.path().is_none())
+            && tabs
+                .iter()
+                .any(|other| other.diff_original.is_none() && tab.same_document(other))
+        {
+            continue;
+        }
         if let Some(item) = tab.session_entry() {
             if index <= active {
                 current = entries.len();

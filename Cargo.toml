@@ -5,7 +5,6 @@ edition = "2024"
 
 [dependencies]
 unicode-segmentation = "1.13"
-eframe = "0.38.0"
 egui = "0.38.0"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 portable-pty = "0.9"
@@ -42,6 +41,15 @@ tree-sitter-c-sharp = "0.25.0"
 tree-sitter-yaml = "0.7.2"
 tree-sitter-php = "0.26.0"
 tree-sitter-lua = "0.5.0"
+similar = { version = "3.3", default-features = false, features = ["std"] }
+
+# The GLES fallback of wgpu on Mesa can leave the bottom of a resized
+# window black. Use glutin on Linux, including software GL on X11.
+[target.'cfg(target_os = "linux")'.dependencies]
+eframe = { version = "0.38.0", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "links", "system_fonts", "wayland", "x11"] }
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+eframe = "0.38.0"
 
 [profile.release]
 opt-level = 2

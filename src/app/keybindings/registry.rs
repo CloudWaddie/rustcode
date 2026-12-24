@@ -239,6 +239,26 @@ pub(super) const DEFAULTS: &[(&str, &str, &str)] = &[
     ("git.stageAll", "Git: Stage All Changes", ""),
     ("git.stash", "Git: Stash", ""),
     ("git.unstageAll", "Git: Unstage All Changes", ""),
+    (
+        "workbench.action.compareEditor.nextChange",
+        "Diff Editor: Go to Next Change",
+        "alt+f5",
+    ),
+    (
+        "workbench.action.compareEditor.previousChange",
+        "Diff Editor: Go to Previous Change",
+        "shift+alt+f5",
+    ),
+    (
+        "editor.action.diffReview.next",
+        "Diff Editor: Open Accessible Diff Viewer",
+        "f7",
+    ),
+    (
+        "editor.action.diffReview.prev",
+        "Diff Editor: Show Previous Accessible Change",
+        "shift+f7",
+    ),
     ("workbench.action.navigateBack", "Go Back", "alt+left"),
     (
         "workbench.action.navigateForward",

@@ -1,0 +1,151 @@
+//! Editable comparisons. The modified side is an ordinary editor, including
+//! its shared document history, input handling, language services and saves.
+use super::*;
+use engine::{Folding, Highlight, Layout as Alignment, Script};
+use std::{rc::Rc, sync::Arc};
+
+mod engine;
+mod files;
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) enum Source {
+    File(PathBuf),
+    Index,
+    Staged,
+    Revision(String),
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Mode {
+    #[default]
+    Auto,
+    Side,
+    Inline,
+}
+
+#[derive(Clone)]
+pub(super) struct State {
+    source: Source,
+    left: Arc<str>,
+    left_syntax: syntax::Cache,
+    compared: Arc<str>,
+    ignore_space: bool,
+    script: Rc<Script>,
+    layout: Option<Rc<Alignment>>,
+    highlights: HashMap<(usize, usize), Rc<Highlight>>,
+    mode: Mode,
+    side: bool,
+    fold: Option<Folding>,
+    expanded: HashSet<usize>,
+    ratio: f32,
+    review: Option<usize>,
+    review_offset: f32,
+    left_selection: Option<(usize, usize)>,
+    left_focused: bool,
+    pub(super) initial: bool,
+}
+
+impl State {
+    pub(super) fn new(source: Source, left: String) -> Self {
+        Self {
+            source,
+            left: left.into(),
+            left_syntax: Default::default(),
+            compared: "".into(),
+            ignore_space: true,
+            script: Default::default(),
+            layout: None,
+            highlights: HashMap::new(),
+            mode: Mode::Auto,
+            side: false,
+            fold: None,
+            expanded: Default::default(),
+            ratio: 0.5,
+            review: None,
+            review_offset: 0.,
+            left_selection: None,
+            left_focused: false,
+            initial: true,
+        }
+    }
+    pub(super) fn path(&self) -> Option<&Path> {
+        if let Source::File(path) = &self.source {
+            Some(path)
+        } else {
+            None
+        }
+    }
+    pub(super) fn same_source(&self, other: &Self) -> bool {
+        self.source == other.source
+    }
+
+    fn update(&mut self, current: &str, ignore: bool) {
+        if self.script.new_count != 0
+            && self.ignore_space == ignore
+            && self.compared.as_ref() == current
+        {
+            return;
+        }
+        self.script = Rc::new(Script::new(&self.left, current, ignore));
+        self.compared = current.into();
+        self.ignore_space = ignore;
+        self.highlights.clear();
+        self.expanded.clear();
+        self.layout = None;
+        self.review = None;
+    }
+    fn align(&mut self, side: bool, fold: Option<Folding>) -> Rc<Alignment> {
+        if side != self.side || fold != self.fold {
+            self.layout = None;
+            self.fold = fold;
+            self.side = side;
+            self.expanded.clear();
+        }
+        self.layout
+            .get_or_insert_with(|| Rc::new(self.script.layout(side, fold, &self.expanded)))
+            .clone()
+    }
+}
+mod actions;
+mod paint;
+mod review;
+mod view;
+pub(super) use view::Frame;
+
+impl VSCodeClone {
+    fn comparison_folding(&self) -> Option<Folding> {
+        self.custom_setting("diffEditor.hideUnchangedRegions.enabled", false)
+            .then(|| Folding {
+                minimum: self
+                    .num_setting("diffEditor.hideUnchangedRegions.minimumLineCount", 3.)
+                    .clamp(1., 10000.) as usize,
+                context: self
+                    .num_setting("diffEditor.hideUnchangedRegions.contextLineCount", 3.)
+                    .clamp(0., 1000.) as usize,
+            })
+    }
+    pub(super) fn draw_diff_editor(&mut self, ui: &mut Ui, rect: Rect) -> Option<Rect> {
+        let ignore = self.custom_setting("diffEditor.ignoreTrimWhitespace", true);
+        let tab = self.tabs.get_mut(self.active_tab)?;
+        let state = tab.diff_original.as_mut()?;
+        state.update(&tab.content, ignore);
+        if std::mem::take(&mut state.initial)
+            && let Some(change) = state.script.changes.first()
+        {
+            tab.cursor_line = change
+                .new
+                .start
+                .min(state.script.new_count.saturating_sub(1));
+            tab.cursor_col = 0;
+            tab.restore_position = true;
+        }
+        if state.review.is_some() {
+            self.draw_review(ui, rect);
+            return None;
+        }
+        let frame = self.comparison_frame(ui, rect)?;
+        self.draw_code_editor(ui, frame.right, Some(&frame));
+        self.comparison_controls(ui, &frame);
+        Some(frame.right)
+    }
+}

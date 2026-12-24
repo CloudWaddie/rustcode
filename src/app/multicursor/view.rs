@@ -54,7 +54,18 @@ impl EditorTab {
                 .min(rows.lines.len().saturating_sub(1))
         };
         let at = |r: usize, x: f32| {
-            let line = rows.lines.get(r).copied().unwrap_or(0);
+            let line = rows
+                .lines
+                .get(r)
+                .copied()
+                .filter(|&l| l <= doc.last())
+                .unwrap_or_else(|| {
+                    rows.lines[r..]
+                        .iter()
+                        .copied()
+                        .find(|&l| l <= doc.last())
+                        .unwrap_or(doc.last())
+                });
             (doc.start(line) + rows.column_at(r, x - origin.x)).min(doc.end(line))
         };
         let a = row(drag.at);
@@ -63,6 +74,9 @@ impl EditorTab {
         if drag.column {
             for i in 0..=a.abs_diff(b).min(MAX - 1) {
                 let line = if a <= b { a + i } else { a - i };
+                if rows.lines.get(line).is_some_and(|&l| l > doc.last()) {
+                    continue;
+                }
                 let col = at(line, point.x);
                 if line != b && col == at(line, drag.at.x) && (point.x - drag.at.x).abs() > 4. {
                     continue;

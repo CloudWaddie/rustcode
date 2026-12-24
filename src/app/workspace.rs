@@ -329,43 +329,6 @@ impl VSCodeClone {
         }
         Ok(())
     }
-    pub(super) fn compare_files(
-        &mut self,
-        left: &Path,
-        right: &Path,
-        title: Option<String>,
-    ) -> Result<(), String> {
-        let load = |path: &Path| -> Result<String, String> {
-            let bytes =
-                fs::read(path).map_err(|e| format!("Cannot read {}. {e}", path.display()))?;
-            decode_file_text(&bytes)
-                .map(|(s, _)| s.replace("\r\n", "\n"))
-                .ok_or_else(|| format!("Cannot compare {} as text.", path.display()))
-        };
-        let original = load(left)?;
-        let current = load(right)?;
-        let name = |path: &Path| {
-            path.file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned()
-        };
-        let mut tab = EditorTab::untitled(0);
-        tab.title = title.unwrap_or_else(|| format!("{} ↔ {}", name(left), name(right)));
-        tab.path = Some(right.to_owned());
-        tab.diff_original = Some(original);
-        tab.content = current;
-        tab.saved.clone_from(&tab.content);
-        tab.read_only = true;
-        tab.preview = false;
-        if self.tabs.len() == 1 && self.tabs[0].welcome && !self.tabs[0].pinned {
-            self.tabs.clear();
-        }
-        self.tabs.push(tab);
-        self.select_tab(self.tabs.len() - 1);
-        Ok(())
-    }
-
     pub(super) fn queue_workspace(&mut self, path: PathBuf) {
         self.pending_workspace = Some(path);
     }

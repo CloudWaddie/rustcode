@@ -249,16 +249,33 @@ impl VSCodeClone {
         };
         p.rect_filled(bar.shrink2(Vec2::new(1., 0.)), top, PANEL_ALT());
         let markdown = Self::syntax_extension_for(&self.tabs[self.active_tab]) == "md";
+        let mut toolbar = vec![
+            (icons::ELLIPSIS, "More Actions…", "more"),
+            (icons::SPLIT_HORIZONTAL, "Split Editor (Ctrl+\\)", "split"),
+        ];
+        let diff = self.diff_actions();
+        if !diff.is_empty() {
+            toolbar.extend(diff);
+        } else if markdown && bar.width() >= 270. {
+            toolbar.extend([
+                (icons::PREVIEW, "Open Preview (Ctrl+Shift+V)", "preview"),
+                (
+                    icons::OPEN_PREVIEW,
+                    "Open Preview to the Side (Ctrl+K V)",
+                    "side",
+                ),
+            ]);
+        }
         let actions = if bar.width() < 92.
             || self.str_setting("workbench.editor.editorActionsLocation", "default") == "hidden"
         {
             0
         } else if bar.width() < 160. {
             1
-        } else if markdown && bar.width() >= 270. {
-            4
         } else {
-            2
+            toolbar
+                .len()
+                .min(((bar.width() - 100.) / 26.).floor() as usize)
         };
         let mut port = bar;
         port.max.x -= actions as f32 * 26. + 4.;
@@ -536,16 +553,7 @@ impl VSCodeClone {
         if self.tabs.is_empty() {
             return 0.;
         }
-        for (i, (glyph, tooltip)) in [
-            (icons::ELLIPSIS, "More Actions…"),
-            (icons::SPLIT_HORIZONTAL, "Split Editor (Ctrl+\\)"),
-            (icons::PREVIEW, "Open Preview (Ctrl+Shift+V)"),
-            (icons::OPEN_PREVIEW, "Open Preview to the Side (Ctrl+K V)"),
-        ]
-        .into_iter()
-        .take(actions)
-        .enumerate()
-        {
+        for (i, (glyph, tooltip, action)) in toolbar.into_iter().take(actions).enumerate() {
             let r = Rect::from_center_size(
                 Pos2::new(bar.right() - 16. - i as f32 * 26., bar.center().y),
                 Vec2::splat(23.),
@@ -562,11 +570,12 @@ impl VSCodeClone {
                 if response.hovered() { FG() } else { FG_DIM() },
             );
             if response.clicked() {
-                match i {
-                    0 => self.open_tab_menu(ui.ctx(), self.active_tab, r.right_bottom(), true),
-                    1 => self.split_active_editor(),
-                    2 => self.toggle_markdown_preview(false),
-                    _ => self.toggle_markdown_preview(true),
+                match action {
+                    "more" => self.open_tab_menu(ui.ctx(), self.active_tab, r.right_bottom(), true),
+                    "split" => self.split_active_editor(),
+                    "preview" => self.toggle_markdown_preview(false),
+                    "side" => self.toggle_markdown_preview(true),
+                    _ => self.diff_action(action),
                 }
             }
         }
@@ -701,7 +710,10 @@ impl VSCodeClone {
         );
         let open_siblings = file.clicked().then(|| (fh.left_bottom(), tab.path.clone()));
         x += file_w;
-        if self.str_setting("breadcrumbs.symbolPath", "on") != "off" && x + 28. < port.right() {
+        if tab.diff_original.is_none()
+            && self.str_setting("breadcrumbs.symbolPath", "on") != "off"
+            && x + 28. < port.right()
+        {
             let mut chain = Vec::new();
             if let Some(symbols) = tab
                 .path

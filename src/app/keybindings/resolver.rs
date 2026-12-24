@@ -324,6 +324,10 @@ impl VSCodeClone {
 
 pub(in crate::app) fn palette_action(command: &str) -> Option<&'static str> {
     Some(match command {
+        "workbench.action.compareEditor.nextChange" => "diff-next",
+        "workbench.action.compareEditor.previousChange" => "diff-prev",
+        "editor.action.diffReview.next" => "diff-review",
+        "editor.action.diffReview.prev" => "diff-review-prev",
         "workbench.action.files.openFile" => "open-file",
         "workbench.action.files.openFolder" => "open-folder",
         "workbench.action.openRecent" => "recent",

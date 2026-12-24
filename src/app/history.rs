@@ -352,7 +352,7 @@ impl EditorTab {
         self.history.0.borrow_mut().typing = false;
     }
 
-    fn undo_edit(&mut self, redo: bool) -> bool {
+    pub(super) fn undo_edit(&mut self, redo: bool) -> bool {
         if !self.editable() {
             return false;
         }

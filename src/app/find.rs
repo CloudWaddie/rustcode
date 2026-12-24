@@ -517,7 +517,13 @@ impl VSCodeClone {
             return;
         }
         let layout = self.editor_layout(editor);
-        let right = if layout.minimap.width() > 0. && layout.minimap.left() > layout.text.left() {
+        let right = if self
+            .tabs
+            .get(self.active_tab)
+            .is_some_and(|t| t.diff_original.is_some())
+        {
+            editor.right() - 28.
+        } else if layout.minimap.width() > 0. && layout.minimap.left() > layout.text.left() {
             layout.text.right() - 14.
         } else {
             layout.text.right() - 4.

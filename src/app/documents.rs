@@ -49,12 +49,11 @@ impl EditorTab {
             && !self.read_only
             && self.image.is_none()
             && self.webview_html.is_none()
-            && self.diff_original.is_none()
     }
 
     pub(super) fn same_document(&self, other: &Self) -> bool {
-        if self.diff_original.is_some()
-            || other.diff_original.is_some()
+        if (self.diff_original.is_some() && self.read_only)
+            || (other.diff_original.is_some() && other.read_only)
             || self.webview_html.is_some()
             || other.webview_html.is_some()
         {
@@ -64,6 +63,14 @@ impl EditorTab {
             return self.path == other.path;
         }
         other.path.is_none() && self.title == other.title && self.title.starts_with("Untitled-")
+    }
+
+    pub(super) fn same_view_kind(&self, other: &Self) -> bool {
+        match (&self.diff_original, &other.diff_original) {
+            (Some(a), Some(b)) => a.same_source(b) && self.path == other.path,
+            (None, None) => self.same_document(other),
+            _ => false,
+        }
     }
 
     pub(super) fn update_copy(&self, other: &mut Self) {
@@ -126,11 +133,16 @@ impl EditorTab {
         self.disk_format = (self.crlf, self.encoding);
         self.disk_fingerprint = Some(fingerprint(&bytes));
         self.modified_time = fs::metadata(path).and_then(|m| m.modified()).ok();
-        self.title = path
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned();
+        if save_as && self.path.as_deref() != Some(path) {
+            self.diff_original = None;
+        }
+        if self.diff_original.is_none() {
+            self.title = path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+        }
         self.path = Some(path.to_owned());
         self.preview = false;
         Ok(())
@@ -140,7 +152,8 @@ impl EditorTab {
         let Some(path) = self.path.clone() else {
             return false;
         };
-        if self.modified_time == Some(modified) || self.diff_original.is_some() {
+        if self.modified_time == Some(modified) || (self.diff_original.is_some() && self.read_only)
+        {
             return false;
         }
         if !self.dirty() {
@@ -224,7 +237,8 @@ impl VSCodeClone {
         if self.format_on_save && self.workspace_trusted && index == self.active_tab && !automatic {
             self.format_active_document();
         }
-        let tab = &mut self.tabs[index];
+        let (before_tabs, rest) = self.tabs.split_at_mut(index);
+        let (tab, after_tabs) = rest.split_first_mut().unwrap();
         if let Err(error) = tab.save_to(&path, rules, choose_path) {
             self.notify(format!("Failed to save '{}'. {error}", path.display()));
             return false;
@@ -232,7 +246,11 @@ impl VSCodeClone {
         if let (Some(path), Some(before)) = (&original, before) {
             Self::record_local_history_snapshot(path, &before);
         }
-        for other in &mut self.right_tabs {
+        for other in before_tabs
+            .iter_mut()
+            .chain(after_tabs)
+            .chain(&mut self.right_tabs)
+        {
             if original.is_none() && other.path.is_none() && old_title == other.title {
                 other.path = tab.path.clone();
                 other.title.clone_from(&tab.title);

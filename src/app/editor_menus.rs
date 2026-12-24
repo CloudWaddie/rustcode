@@ -7,6 +7,7 @@ use controls::{MenuItem, context_menu, label, scrollbar};
 enum Kind {
     Tab,
     Group,
+    Diff,
     Opened,
     Split,
     Reopen,
@@ -150,44 +151,69 @@ impl VSCodeClone {
             Kind::Group => {
                 pos.x -= 313.;
                 let preview = self.custom_setting("workbench.editor.enablePreview", true);
+                let mut actions = Vec::new();
+                if tab.diff_original.is_some() {
+                    actions.extend([
+                        ("Diff View", "diff-view", ">", true),
+                        (
+                            "Open File",
+                            "diff-open",
+                            "",
+                            path.as_ref().is_some_and(|p| p.is_file()),
+                        ),
+                        LINE,
+                        ("Open Accessible Diff Viewer", "diff-review", "F7", true),
+                        LINE,
+                    ]);
+                }
+                actions.extend([
+                    ("Show Opened Editors", "list", "", true),
+                    LINE,
+                    (
+                        "Close All",
+                        "all",
+                        "Ctrl+K W",
+                        self.tabs.iter().any(|t| !t.pinned),
+                    ),
+                    ("Close Saved", "saved", "Ctrl+K U", saved),
+                    LINE,
+                    (
+                        if preview {
+                            "✓ Enable Preview Editors"
+                        } else {
+                            "Enable Preview Editors"
+                        },
+                        "toggle-preview",
+                        "",
+                        true,
+                    ),
+                    LINE,
+                    (
+                        if self.group_locked[group] {
+                            "✓ Lock Group"
+                        } else {
+                            "Lock Group"
+                        },
+                        "lock",
+                        "",
+                        true,
+                    ),
+                    LINE,
+                    ("Configure Editors", "configure", "", true),
+                ]);
+                if tab.diff_original.is_none() {
+                    actions.extend([LINE, ("Reopen Editor With", "reopen", ">", file)]);
+                }
+                ("group-actions", actions)
+            }
+            Kind::Diff => {
+                pos.x -= 275.;
                 (
-                    "group-actions",
+                    "diff-view",
                     vec![
-                        ("Show Opened Editors", "list", "", true),
-                        LINE,
-                        (
-                            "Close All",
-                            "all",
-                            "Ctrl+K W",
-                            self.tabs.iter().any(|t| !t.pinned),
-                        ),
-                        ("Close Saved", "saved", "Ctrl+K U", saved),
-                        LINE,
-                        (
-                            if preview {
-                                "✓ Enable Preview Editors"
-                            } else {
-                                "Enable Preview Editors"
-                            },
-                            "toggle-preview",
-                            "",
-                            true,
-                        ),
-                        LINE,
-                        (
-                            if self.group_locked[group] {
-                                "✓ Lock Group"
-                            } else {
-                                "Lock Group"
-                            },
-                            "lock",
-                            "",
-                            true,
-                        ),
-                        LINE,
-                        ("Configure Editors", "configure", "", true),
-                        LINE,
-                        ("Reopen Editor With", "reopen", ">", file),
+                        ("Inline", "diff-inline", "", true),
+                        ("Side by Side", "diff-side", "", true),
+                        ("Automatic", "diff-auto", "", true),
                     ],
                 )
             }
@@ -271,15 +297,17 @@ impl VSCodeClone {
                     .collect();
                 self.continue_closing();
             }
-            "list" | "split" | "reopen" => {
+            "list" | "split" | "reopen" | "diff-view" => {
                 menu.kind = match action {
                     "list" => Kind::Opened,
+                    "diff-view" => Kind::Diff,
                     "split" => Kind::Split,
                     _ => Kind::Reopen,
                 };
                 self.tab_menu = Some(menu);
                 self.mark_popup_open(ui.ctx());
             }
+            id if id.starts_with("diff-") => self.diff_action(id),
             "keep" => self.tabs[index].preview = false,
             "pin" => self.pin_tab(index),
             "folder" => {

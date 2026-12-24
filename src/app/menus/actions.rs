@@ -313,6 +313,14 @@ impl VSCodeClone {
     }
 
     fn go_to_change(&mut self, previous: bool) {
+        if self
+            .tabs
+            .get(self.active_tab)
+            .is_some_and(|t| t.diff_original.is_some())
+        {
+            self.diff_action(if previous { "diff-prev" } else { "diff-next" });
+            return;
+        }
         let Some(tab) = self.tabs.get(self.active_tab) else {
             return;
         };

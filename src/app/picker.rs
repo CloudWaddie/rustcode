@@ -356,7 +356,7 @@ impl VSCodeClone {
         self.command_palette = true;
         self.theme_picker = false;
         self.picker = Picker::default();
-        self.completion_open = false;
+        self.suggest.close();
         self.terminal_focused = false;
         self.editor_focus_request = false;
         self.chat_focus_request = false;

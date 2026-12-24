@@ -62,7 +62,7 @@ impl LspClient {
             "capabilities": {
                 "textDocument": {
                     "synchronization": {"didOpen": true, "didChange": 1},
-                    "completion": {"completionItem": {"snippetSupport": false, "documentationFormat": ["plaintext", "markdown"], "resolveSupport": {"properties": ["documentation", "detail", "additionalTextEdits"]}}},
+                    "completion": {"completionItem": {"snippetSupport": true, "insertReplaceSupport": true, "documentationFormat": ["plaintext", "markdown"], "resolveSupport": {"properties": ["documentation", "detail", "additionalTextEdits"]}}},
                     "hover": {"contentFormat": ["plaintext", "markdown"]},
                     "documentHighlight": {},
                     "selectionRange": {},

@@ -429,7 +429,7 @@ impl VSCodeClone {
                     pressed: true,
                     modifiers,
                     ..
-                } if modifiers.is_none() && !self.completion_open => Action::Enter,
+                } if modifiers.is_none() && !self.suggest.visible() => Action::Enter,
                 egui::Event::Text(t) if t.len() == 1 && "()[]{}'\"\u{60}*".contains(t.as_str()) => {
                     Action::Input(t.as_bytes()[0] as char)
                 }

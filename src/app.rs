@@ -11,6 +11,7 @@ mod matching;
 mod find;
 mod syntax;
 mod typing;
+mod suggest;
 mod viewport;
 use syntax::highlight_job;
 mod history;
@@ -1513,79 +1514,6 @@ fn json_position(value: &serde_json::Value) -> Option<(usize, usize)> {
     Some((value.get("line")?.as_u64()? as usize, value.get("character")?.as_u64()? as usize))
 }
 
-fn completion_prefix(text: &str, byte_index: usize) -> (usize, String) {
-    let before = &text[..text.floor_char_boundary(byte_index.min(text.len()))];
-    let mut start = before.len();
-    for (index, ch) in before.char_indices().rev() {
-        if ch.is_alphanumeric() || ch == '_' { start = index; } else { break; }
-    }
-    (start, before[start..].to_string())
-}
-
-fn expand_lsp_snippet(text: &str) -> (String, Option<usize>, Vec<(usize, usize, usize)>) {
-    fn parse(text: &str, base: usize, stops: &mut Vec<(usize, usize, usize)>) -> String {
-        let mut out = String::new();
-        let chars: Vec<char> = text.chars().collect();
-        let mut i = 0usize;
-        while i < chars.len() {
-            if chars[i] != '$' {
-                out.push(chars[i]);
-                i += 1;
-                continue;
-            }
-            i += 1;
-            if i < chars.len() && chars[i].is_ascii_digit() {
-                let mut number = 0usize;
-                while i < chars.len() && chars[i].is_ascii_digit() {
-                    number = number * 10 + chars[i].to_digit(10).unwrap_or(0) as usize;
-                    i += 1;
-                }
-                stops.push((number, base + out.len(), 0));
-                continue;
-            }
-            if i >= chars.len() || chars[i] != '{' {
-                out.push('$');
-                continue;
-            }
-            i += 1;
-            let mut number = 0usize;
-            while i < chars.len() && chars[i].is_ascii_digit() {
-                number = number * 10 + chars[i].to_digit(10).unwrap_or(0) as usize;
-                i += 1;
-            }
-            let mut default = String::new();
-            if i < chars.len() && chars[i] == ':' {
-                i += 1;
-                let mut depth = 1usize;
-                while i < chars.len() {
-                    if chars[i] == '{' { depth += 1; }
-                    if chars[i] == '}' {
-                        depth -= 1;
-                        if depth == 0 { i += 1; break; }
-                    }
-                    default.push(chars[i]);
-                    i += 1;
-                }
-            } else {
-                while i < chars.len() && chars[i] != '}' { i += 1; }
-                if i < chars.len() { i += 1; }
-            }
-            let start = base + out.len();
-            let expanded = parse(&default, start, stops);
-            let len = expanded.len();
-            out.push_str(&expanded);
-            stops.push((number, start, len));
-        }
-        out
-    }
-    let mut stops = Vec::new();
-    let expanded = parse(text, 0, &mut stops);
-    stops.sort_by_key(|(number, start, _)| (if *number == 0 { usize::MAX } else { *number }, *start));
-    stops.dedup_by_key(|(number, start, _)| (*number, *start));
-    let cursor = stops.first().map(|(_, start, _)| *start).or(Some(expanded.len()));
-    (expanded, cursor, stops)
-}
-
 fn fuzzy_completion_match(candidate: &str, query: &str) -> bool {
     if query.is_empty() { return true; }
     let mut chars = candidate.chars().flat_map(char::to_lowercase);
@@ -1622,39 +1550,6 @@ fn extension_completion_kind(kind: u64) -> &'static str {
         _ => "value",
     }
 }
-
-fn completion_items(content: &str, prefix: &str, extension: &str, include_words: bool) -> Vec<(String, &'static str)> {
-    let lower = prefix.to_lowercase();
-    let mut out: Vec<(String, &'static str)> = Vec::new();
-    fn push(out: &mut Vec<(String, &'static str)>, name: &str, kind: &'static str, lower: &str) {
-        if fuzzy_completion_match(name, lower) && !out.iter().any(|(existing, _)| existing == name) {
-            out.push((name.to_string(), kind));
-        }
-    }
-    if extension == "rs" {
-        for keyword in ["fn", "let", "mut", "impl", "struct", "enum", "match", "if", "else", "for", "while", "loop", "return", "pub", "use", "mod", "crate", "self", "Self", "super", "where", "trait", "const", "static", "async", "await", "move", "ref", "in"] { push(&mut out, keyword, "keyword", &lower); }
-        for item in ["println!", "format!", "vec!", "String::new", "Some", "None", "Ok", "Err", "Result", "Option", "Vec", "HashMap"] { push(&mut out, item, if item.contains('!') { "macro" } else { "value" }, &lower); }
-    } else if matches!(extension, "css" | "scss" | "less") {
-        for property in ["align-items", "background", "background-color", "border", "border-radius", "color", "display", "flex", "flex-direction", "font", "font-family", "font-size", "gap", "grid", "height", "justify-content", "line-height", "margin", "padding", "position", "width"] { push(&mut out, property, "property", &lower); }
-    } else if matches!(extension, "html" | "xml") {
-        for tag in ["a", "body", "button", "div", "head", "html", "img", "input", "link", "meta", "script", "span", "style", "title"] { push(&mut out, tag, "element", &lower); }
-    } else if matches!(extension, "js" | "ts" | "tsx" | "jsx") {
-        for item in ["console.log", "document", "window", "Promise", "Array", "Object", "JSON.parse", "JSON.stringify", "setTimeout", "fetch", "async", "await", "function", "const", "let", "return"] { push(&mut out, item, if item.chars().next().is_some_and(|ch| ch.is_uppercase()) { "class" } else { "function" }, &lower); }
-    } else if extension == "py" {
-        for item in ["print", "len", "range", "str", "int", "list", "dict", "set", "tuple", "open", "isinstance", "self", "def", "class", "return", "import"] { push(&mut out, item, "function", &lower); }
-    } else if matches!(extension, "json" | "jsonc") {
-        for item in ["true", "false", "null"] { push(&mut out, item, "value", &lower); }
-    }
-    if include_words {
-        for token in content.split(|ch: char| !(ch.is_alphanumeric() || ch == '_')) {
-            if token.len() >= 2 && token != prefix { push(&mut out, token, "symbol", &lower); }
-            if out.len() >= 32 { break; }
-        }
-    }
-    out.truncate(9);
-    out
-}
-
 
 fn word_at(text: &str, line: usize, col: usize) -> String {
     let Some(line_text) = text.lines().nth(line) else { return String::new(); };
@@ -1886,9 +1781,6 @@ pub struct VSCodeClone {
     extension_input_box: Option<(String, u64, String, String)>,
     extension_quick_pick: Option<(String, u64, Vec<String>, usize)>,
     extension_completion_providers: Vec<(String, u64, Vec<String>)>,
-    extension_completion_items: Vec<(String, &'static str)>,
-    extension_completion_request: Option<u64>,
-    extension_completion_position: Option<(PathBuf, usize, usize)>,
     extension_completion_sequence: u64,
     extension_hover_providers: Vec<(String, u64, Vec<String>)>,
     extension_hover_text: Option<(PathBuf, usize, usize, String)>,
@@ -1939,7 +1831,6 @@ pub struct VSCodeClone {
     editor_focus_request: bool,
     snippet_tabstops: Vec<(usize, usize)>,
     snippet_tabstop_index: usize,
-    snippet_advance_pending: bool,
     navigation_history: Vec<(PathBuf, usize, usize)>,
     recent_files: Vec<PathBuf>,
     closed_files: Vec<PathBuf>,
@@ -2115,17 +2006,6 @@ pub struct VSCodeClone {
     lsp_startup: Option<std::sync::mpsc::Receiver<Result<LspClient, String>>>,
     lsp_startup_language: Option<String>,
     lsp_versions: HashMap<PathBuf, (u64, u64)>,
-    lsp_completion_request: Option<(u64, PathBuf, usize, usize)>,
-    lsp_last_completion: Option<(PathBuf, usize, usize)>,
-    lsp_completions: Vec<(String, &'static str)>,
-    lsp_completion_edits: HashMap<String, String>,
-    lsp_completion_additional_edits: HashMap<String, Vec<(usize, usize, usize, usize, String)>>,
-    lsp_completion_ranges: HashMap<String, (usize, usize, usize, usize)>,
-    lsp_completion_items: HashMap<String, serde_json::Value>,
-    lsp_completion_resolve_request: Option<(u64, String)>,
-    lsp_completion_resolved: HashSet<String>,
-    lsp_completion_docs: HashMap<String, String>,
-    lsp_completion_details: HashMap<String, String>,
     lsp_diagnostics: HashMap<PathBuf, Vec<(usize, usize, usize, usize, String, u64)>>,
     task_diagnostics: HashMap<PathBuf, Vec<(usize, usize, usize, usize, String, u64)>>,
     lsp_hover_request: Option<(u64, PathBuf, usize, usize)>,
@@ -2151,8 +2031,6 @@ pub struct VSCodeClone {
     output_scroll: f32,
     diff_inline: bool,
     diff_hide_unchanged: bool,
-    snippet_tab_stops: Vec<(usize, usize)>,
-    snippet_tab_index: usize,
     ghost_text: Option<(usize, usize, String)>,
     hierarchy_open: bool,
     hierarchy_kind: String,
@@ -2243,9 +2121,7 @@ pub struct VSCodeClone {
     code_action_open: bool,
     pending_lsp_signature: Option<(PathBuf, usize, usize)>,
     pending_go_definition: bool,
-    completion_open: bool,
-    completion_selected: usize,
-    completion_explicit: bool,
+    suggest: suggest::State,
     select_all_pending: bool,
     select_word_pending: bool,
     select_all_occurrences_pending: bool,
@@ -2504,9 +2380,6 @@ impl VSCodeClone {
             extension_input_box: None,
             extension_quick_pick: None,
             extension_completion_providers: Vec::new(),
-            extension_completion_items: Vec::new(),
-            extension_completion_request: None,
-            extension_completion_position: None,
             extension_completion_sequence: 0,
             extension_hover_providers: Vec::new(),
             extension_hover_text: None,
@@ -2559,7 +2432,6 @@ impl VSCodeClone {
             editor_focus_request: false,
             snippet_tabstops: Vec::new(),
             snippet_tabstop_index: 0,
-            snippet_advance_pending: false,
             navigation_history: Vec::new(),
             recent_files: Vec::new(),
             closed_files: Vec::new(),
@@ -2737,17 +2609,6 @@ impl VSCodeClone {
             lsp_startup: None,
             lsp_startup_language: None,
             lsp_versions: HashMap::new(),
-            lsp_completion_request: None,
-            lsp_last_completion: None,
-            lsp_completions: Vec::new(),
-            lsp_completion_edits: HashMap::new(),
-            lsp_completion_additional_edits: HashMap::new(),
-            lsp_completion_ranges: HashMap::new(),
-            lsp_completion_items: HashMap::new(),
-            lsp_completion_resolve_request: None,
-            lsp_completion_resolved: HashSet::new(),
-            lsp_completion_docs: HashMap::new(),
-            lsp_completion_details: HashMap::new(),
             lsp_diagnostics: HashMap::new(),
             task_diagnostics: HashMap::new(),
             lsp_hover_request: None,
@@ -2773,8 +2634,6 @@ impl VSCodeClone {
             output_scroll: 0.0,
             diff_inline: false,
             diff_hide_unchanged: false,
-            snippet_tab_stops: Vec::new(),
-            snippet_tab_index: 0,
             ghost_text: None,
             hierarchy_open: false,
             hierarchy_kind: "call".into(),
@@ -2865,9 +2724,7 @@ impl VSCodeClone {
             code_action_open: false,
             pending_lsp_signature: None,
             pending_go_definition: false,
-            completion_open: false,
-            completion_selected: 0,
-            completion_explicit: false,
+            suggest: suggest::State::default(),
             select_all_pending: false,
             select_word_pending: false,
             select_all_occurrences_pending: false,
@@ -4415,6 +4272,7 @@ impl VSCodeClone {
 
     fn handle_keys(&mut self, ctx: &egui::Context) {
         let custom_commands=self.resolve_bindings(ctx);
+        self.suggest_keys(ctx);
         let (tab_size,insert_spaces)=self.indentation();
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
         for file in dropped {
@@ -4422,23 +4280,7 @@ impl VSCodeClone {
             if path.is_file() { self.open_file(path); }
             else if path.is_dir() { self.pending_workspace = Some(path); }
         }
-        if self.editor_focused && !self.command_palette && !self.snippet_tabstops.is_empty() {
-            let events = ctx.input(|i| i.events.clone());
-            for (event_index, event) in events.iter().enumerate() {
-                if let egui::Event::Key { key: Key::Tab, pressed: true, repeat: false, modifiers, .. } = event {
-                    if modifiers.ctrl || modifiers.alt || modifiers.command { continue; }
-                    self.snippet_advance_pending = true;
-                    if modifiers.shift && self.snippet_tabstop_index > 0 {
-                        self.snippet_tabstop_index = self.snippet_tabstop_index.saturating_sub(2);
-                    }
-                    ctx.input_mut(|input| {
-                        if input.events.get(event_index).is_some() { input.events[event_index] = egui::Event::Text(String::new()); }
-                    });
-                    break;
-                }
-            }
-        }
-        if self.editor_focused && self.snippet_tabstops.is_empty() && !self.completion_open {
+        if self.editor_focused && self.snippet_tabstops.is_empty() && !self.suggest.visible() {
             let events = ctx.input(|i| i.events.clone());
             for (event_index, event) in events.iter().enumerate() {
                 if let egui::Event::Key { key: Key::Tab, pressed: true, repeat: false, modifiers, .. } = event {
@@ -4639,8 +4481,8 @@ impl VSCodeClone {
                     if modifiers.ctrl && modifiers.shift && *key == Key::V { markdown_preview = true; }
                     if modifiers.ctrl && *key == Key::Slash { toggle_comment = true; }
                     if modifiers.ctrl && modifiers.shift && *key == Key::K { delete_line = true; }
-                    if modifiers.ctrl && !modifiers.shift && *key == Key::Enter && self.editor_focused && !self.completion_open && !self.command_palette { insert_line_below = true; }
-                    if modifiers.ctrl && modifiers.shift && *key == Key::Enter && self.editor_focused && !self.completion_open && !self.command_palette { insert_line_above = true; }
+                    if modifiers.ctrl && !modifiers.shift && *key == Key::Enter && self.editor_focused && !self.suggest.visible() && !self.command_palette { insert_line_below = true; }
+                    if modifiers.ctrl && modifiers.shift && *key == Key::Enter && self.editor_focused && !self.suggest.visible() && !self.command_palette { insert_line_above = true; }
                     if modifiers.ctrl && modifiers.shift && matches!(*key,Key::CloseBracket|Key::CloseCurlyBracket) { unfold_region = true; }
                     else if modifiers.ctrl && !modifiers.shift && *key == Key::CloseBracket { indent_line = true; }
                     if modifiers.ctrl && modifiers.shift && matches!(*key,Key::OpenBracket|Key::OpenCurlyBracket) { fold_region = true; }
@@ -4797,7 +4639,7 @@ impl VSCodeClone {
                 "editor.action.sortLinesDescending" => self.sort_lines(false),
                 "editor.action.trimTrailingWhitespace" => trim_whitespace=true,
                 "editor.action.jumpToBracket" => jump_bracket = true,
-                "editor.action.triggerSuggest" => { self.completion_open = true; self.completion_explicit = true; self.completion_selected = 0; }
+                "editor.action.triggerSuggest" => { self.suggest.trigger(); }
                 "editor.action.selectAll" => self.select_all_pending = true,
                 "editor.action.clipboardCopyAction" => self.editor_copy_selection(false),
                 "editor.action.clipboardCutAction" => self.editor_copy_selection(true),
@@ -4901,8 +4743,12 @@ impl VSCodeClone {
         if select_line { self.select_line_pending = true; }
         if expand_selection { self.expand_selection_pending = true; }
         if shrink_selection { self.shrink_selection_pending = true; }
-        if clear_cursors {
+        if clear_cursors && self.editor_focused {
             if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                if tab.extra_cursors.is_empty() && tab.extra_selections.is_empty() && self.editor_selection_len>0{
+                    let at=char_index_at_line_col(&tab.content,tab.cursor_line,tab.cursor_col);
+                    tab.selection_request=Some((at,at));
+                }
                 tab.extra_cursors.clear();
                 tab.extra_selections.clear();
             }
@@ -7334,7 +7180,7 @@ impl VSCodeClone {
                         if id == "rust-lang.rust-analyzer" {
                             self.lsp = None;
                             self.lsp_startup = None;
-                            self.lsp_completions.clear();
+                            self.suggest.close();
                         }
                     } else if !download_url.is_empty() {
                         let (tx, rx) = std::sync::mpsc::channel();
@@ -7984,7 +7830,7 @@ impl VSCodeClone {
             let at_col=|col:usize|text_left+rows.x(visual_index,col);
             let text_p=p.with_clip_rect(text_rect.intersect(p.clip_rect()));
             // Inline Completions (Ghost Text) on active cursor line
-            if active && visual_index==cursor_visual_line && focused_group && self.editor_focused && !self.completion_open && self.custom_setting("editor.inlineSuggest.enabled", true) {
+            if active && visual_index==cursor_visual_line && focused_group && self.editor_focused && !self.suggest.visible() && self.custom_setting("editor.inlineSuggest.enabled", true) {
                 if let Some(line_str) = editor_lines.get(line) {
                     let line_chars = line_str.chars().count();
                     if cursor_col == line_chars && line_str.trim().len() >= 5 {
@@ -8248,40 +8094,37 @@ impl VSCodeClone {
                         }
                     }
                 }
-                if let Some(selected) = selection_highlight.as_ref().filter(|selected| selected.len() > 1) {
+                let highlight = |from: usize, to: usize, alpha:u8| {
+                    let start=from.max(row_cols.start);
+                    let end=to.min(row_cols.end);
+                    if start<end{
+                        let range=Rect::from_min_max(
+                            Pos2::new(at_col(start), y - editor_line_height()*0.5),
+                            Pos2::new(at_col(end), y + editor_line_height()*0.5));
+                        p.rect_filled(range,0,Color32::from_rgba_unmultiplied(0x27,0x67,0x82,alpha));
+                    }
+                };
+                if let Some(selected) = selection_highlight.as_ref().filter(|s| !s.trim().is_empty()) {
                     for (byte_index, _) in text.match_indices(selected) {
                         let column = text[..byte_index].chars().count();
-                        if !row_cols.contains(&column) {continue;}
-                        let x = at_col(column);
-                        let occurrence_rect = Rect::from_min_size(Pos2::new(x, y - editor_line_height() * 0.5 + 2.0), Vec2::new(selected.chars().count() as f32 * indent_char_w, editor_line_height() - 4.0));
-                        p.rect_filled(occurrence_rect, CornerRadius::same(2), Color32::from_rgba_unmultiplied(0x52, 0x5a, 0x66, 46));
+                        highlight(column,column+selected.chars().count(),0x60);
                     }
                 }
-                let semantic_occurrences = active_file.as_ref()
-                    .and_then(|path| self.lsp_document_highlights.get(path))
-                    .map(|ranges| ranges.iter().filter(|(range_line, _, _)| *range_line == line).copied().collect::<Vec<_>>())
-                    .unwrap_or_default();
                 let occurrences=self.custom_setting("editor.occurrencesHighlight",true) && self.string_settings.get("editor.occurrencesHighlight").is_none_or(|mode|mode!="off");
-                if !semantic_occurrences.is_empty() && occurrences {
-                    for (_, col, len) in semantic_occurrences {
-                        if !row_cols.contains(&col) {continue;}
-                        let x = at_col(col);
-                        let occurrence_rect = Rect::from_min_size(Pos2::new(x, y - editor_line_height() * 0.5 + 2.0), Vec2::new(len as f32 * indent_char_w, editor_line_height() - 4.0));
-                        p.rect_filled(occurrence_rect, CornerRadius::same(2), Color32::from_rgba_unmultiplied(0x62, 0x62, 0x62, 48));
-                        p.rect_stroke(occurrence_rect, CornerRadius::same(2), Stroke::new(1.0, Color32::from_rgba_unmultiplied(0x82, 0x82, 0x82, 54)), StrokeKind::Inside);
-                    }
-                } else if focused_group && self.editor_focused && cursor_word.len() > 1 && occurrences {
-                    for (byte_index, _) in text.match_indices(&cursor_word) {
-                        let before = text[..byte_index].chars().last();
-                        let after = text[byte_index + cursor_word.len()..].chars().next();
-                        let word_char = |ch: Option<char>| ch.map(|ch| ch.is_alphanumeric() || ch == '_').unwrap_or(false);
-                        if word_char(before) || word_char(after) { continue; }
-                        let column = text[..byte_index].chars().count();
-                        if !row_cols.contains(&column) {continue;}
-                        let x = at_col(column);
-                        let occurrence_rect = Rect::from_min_size(Pos2::new(x, y - editor_line_height() * 0.5 + 2.0), Vec2::new(cursor_word.chars().count() as f32 * indent_char_w, editor_line_height() - 4.0));
-                        p.rect_filled(occurrence_rect, CornerRadius::same(2), Color32::from_rgba_unmultiplied(0x62, 0x62, 0x62, 48));
-                        p.rect_stroke(occurrence_rect, CornerRadius::same(2), Stroke::new(1.0, Color32::from_rgba_unmultiplied(0x82, 0x82, 0x82, 54)), StrokeKind::Inside);
+                if occurrences && focused_group && self.editor_focused && selection_highlight.is_none() {
+                    if let Some(ranges)=active_file.as_ref().and_then(|path| self.lsp_document_highlights.get(path)).filter(|r|!r.is_empty()) {
+                        for &(_,col,len) in ranges.iter().filter(|(row,_,_)|*row==line) {
+                            highlight(scalar_at_utf16_col(text,col),scalar_at_utf16_col(text,col+len),0x50);
+                        }
+                    } else if !cursor_word.is_empty() {
+                        for (byte_index, _) in text.match_indices(&cursor_word) {
+                            let before = text[..byte_index].chars().next_back();
+                            let after = text[byte_index + cursor_word.len()..].chars().next();
+                            let word_char = |ch: Option<char>| ch.is_some_and(|ch| ch.is_alphanumeric() || ch == '_');
+                            if word_char(before) || word_char(after) { continue; }
+                            let column = text[..byte_index].chars().count();
+                            highlight(column,column+cursor_word.chars().count(),0x50);
+                        }
                     }
                 }
             }
@@ -8359,141 +8202,7 @@ impl VSCodeClone {
                 } else { target }
             } else { target }
         });
-        let completion_context = self.tabs.get(self.active_tab).and_then(|tab| {
-            if !focused_group || self.command_palette || self.tab_menu.is_some() || self.editor_context_menu.is_some() || self.breadcrumb_file_menu.is_some() || self.find.focus.is_some() || self.chat_focus_request || !self.editor_focused {return None;}
-            if tab.welcome || tab.settings_ui || tab.keybindings_ui { return None; }
-            let extension = Self::syntax_extension_for(tab);
-            let cursor_byte = byte_index_at(&tab.content, tab.cursor_line, tab.cursor_col);
-            let (prefix_start, prefix) = completion_prefix(&tab.content, cursor_byte);
-            Some((extension, tab.content.clone(), cursor_byte, prefix_start, prefix, tab.cursor_line, tab.cursor_col))
-        });
-        let mut completion_popup: Option<(Vec<(String, &'static str)>, Pos2, usize, usize)> = None;
-        let mut completion_apply: Option<(usize, usize, String)> = None;
-        if self.command_palette {
-            self.completion_open = false;
-            self.completion_explicit = false;
-        }
-        if let Some((extension, content, cursor_byte, prefix_start, prefix, cursor_line, cursor_col)) = completion_context {
-            let typed_identifier = ui.input(|i| i.events.iter().any(|event| matches!(event, egui::Event::Text(text) if text.chars().last().is_some_and(|ch| ch.is_alphanumeric() || ch == '_'))));
-            let typed_member_access = ui.input(|i| i.events.iter().any(|event| matches!(event, egui::Event::Text(text) if text.ends_with('.'))));
-            if typed_member_access {
-                self.completion_open = true;
-                self.completion_explicit = true;
-                self.completion_selected = 0;
-            } else if typed_identifier && !prefix.is_empty() && self.custom_setting("editor.quickSuggestions", true) {
-                self.completion_open = true;
-                self.completion_explicit = false;
-            }
-            let ctrl_space_pressed = ui.input(|i| i.events.iter().any(|event| matches!(event, egui::Event::Key { key: Key::Space, pressed: true, modifiers, .. } if modifiers.ctrl && !modifiers.shift && !modifiers.alt)));
-            if ctrl_space_pressed {
-                self.completion_open = true;
-                self.completion_explicit = true;
-                self.completion_selected = 0;
-            }
-            let mut items = completion_items(&content, &prefix, &extension, self.custom_setting("editor.suggest.showWords", true));
-            for (label, kind) in self.lsp_completions.iter().rev() {
-                if fuzzy_completion_match(label, &prefix) {
-                    if let Some(position) = items.iter().position(|(existing, _)| existing == label) { items.remove(position); }
-                    items.insert(0, (label.clone(), kind));
-                }
-            }
-            for (label, kind) in self.extension_completion_items.iter().rev() {
-                if fuzzy_completion_match(label, &prefix) {
-                    if let Some(position) = items.iter().position(|(existing, _)| existing == label) { items.remove(position); }
-                    items.insert(0, (label.clone(), kind));
-                }
-            }
-            items.sort_by_key(|(label, _)| completion_rank(label, &prefix));
-            items.truncate(12);
-            if self.completion_open {
-                if let Some(path) = self.tabs.get(self.active_tab).and_then(|tab| tab.path.clone()).filter(|path| path_lsp_language(path).is_some()) {
-                    let position = (path.clone(), cursor_line, cursor_col);
-                    let already_requested = self.lsp_last_completion.as_ref().is_some_and(|(p, l, c)| (p.clone(), *l, *c) == position);
-                    if !already_requested {
-                        if let Some(lsp) = &mut self.lsp {
-                            if let Some(id) = lsp.completion(&path, cursor_line, cursor_col) {
-                                if std::env::var_os("RUST_CODE_LSP_LOG").is_some() { eprintln!("lsp completion request {id} at {cursor_line}:{cursor_col}"); }
-                                self.lsp_completion_request = Some((id, path.clone(), cursor_line, cursor_col));
-                                self.lsp_last_completion = Some((path, cursor_line, cursor_col));
-                            }
-                        }
-                    }
-                }
-            }
-            if self.completion_open {
-                if let Some(path) = self.tabs.get(self.active_tab).and_then(|tab| tab.path.clone()) {
-                    let position = (path.clone(), cursor_line, cursor_col);
-                    if self.extension_completion_position.as_ref() != Some(&position) {
-                        let language = path_lsp_language(&path).unwrap_or("plaintext").to_string();
-                        let providers: Vec<(String, u64)> = self.extension_completion_providers.iter()
-                            .filter(|(_, _, languages)| languages.iter().any(|language_pattern| language_pattern == "*" || language_pattern == &language))
-                            .map(|(extension, provider, _)| (extension.clone(), *provider))
-                            .collect();
-                        if !providers.is_empty() {
-                            self.extension_completion_sequence += 1;
-                            let request_id = self.extension_completion_sequence;
-                            self.extension_completion_request = Some(request_id);
-                            self.extension_completion_position = Some(position);
-                            self.extension_completion_items.clear();
-                            for (extension, provider_id) in providers {
-                                self.extension_host.send_to(&extension, &serde_json::json!({
-                                    "type":"completionRequest",
-                                    "requestId":request_id,
-                                    "providerId":provider_id,
-                                    "file":path.to_string_lossy(),
-                                    "language":language,
-                                    "text":content,
-                                    "line":cursor_line,
-                                    "character":cursor_col,
-                                    "offset":cursor_byte,
-                                    "triggerKind":if self.completion_explicit {1} else {2}
-                                }));
-                            }
-                        }
-                    }
-                }
-            }
-            if self.completion_open && !self.completion_explicit && (prefix.is_empty() || items.is_empty()) { self.completion_open = false; }
-            if self.completion_open && !items.is_empty() {
-                if self.completion_selected >= items.len() { self.completion_selected = 0; }
-                if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
-                    self.completion_open = false;
-                    self.completion_explicit = false;
-                } else {
-                    if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::ArrowDown)) {
-                        self.completion_selected = (self.completion_selected + 1) % items.len();
-                    }
-                    if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::ArrowUp)) {
-                        self.completion_selected = (self.completion_selected + items.len() - 1) % items.len();
-                    }
-                    let enter_pressed = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter));
-                    if enter_pressed {
-                        ui.input_mut(|i| i.events.retain(|event| !matches!(event, egui::Event::Text(text) if text == "\n" || text == "\r")));
-                    }
-                    if enter_pressed || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Tab)) {
-                        completion_apply = Some((prefix_start, cursor_byte, items[self.completion_selected].0.clone()));
-                        self.completion_open = false;
-                        self.completion_explicit = false;
-                    }
-                    let selected_label = items.get(self.completion_selected).map(|(label, _)| label.clone());
-                    if let Some(label) = selected_label {
-                        if !self.lsp_completion_docs.contains_key(&label) && !self.lsp_completion_resolved.contains(&label) && self.lsp_completion_resolve_request.is_none() {
-                            if let Some(item) = self.lsp_completion_items.get(&label).cloned() {
-                                if let Some(lsp) = &mut self.lsp {
-                                    if let Some(id) = lsp.completion_item_resolve(item) {
-                                        self.lsp_completion_resolve_request = Some((id, label));
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    let x = (text_left + cursor_x).min(rect.right() - 285.0).max(rect.left() + 8.0);
-                    let y = rect.top() + (cursor_visual_line + 1) as f32 * editor_line_height() - self.editor_scroll + 3.0;
-                    let max_y = rect.bottom() - (items.len() as f32 * 22.0 + 10.0);
-                    completion_popup = Some((items, Pos2::new(x, y.min(max_y)), prefix_start, cursor_byte));
-                }
-            }
-        }
+        let mut editor_changed=false;
         let parameter_hints_enabled = self.custom_setting("editor.parameterHints.enabled", true);
         let linked_editing_on = self.custom_setting("editor.linkedEditing", false);
         // egui defaults to 40 points per line unit. VS Code on Linux moves
@@ -8530,7 +8239,7 @@ impl VSCodeClone {
                 let primary_before_edit = self.previous_primary_cursor;
                 let scroll_output = scroll_area.show(ui, |ui| {
                         egui::TextEdit::multiline(&mut tab.content)
-                            .lock_focus(true)
+                            .event_filter(egui::EventFilter{horizontal_arrows:true,vertical_arrows:true,tab:true,escape:true,..Default::default()})
                             .id(ui.scope_id().with(("editor-input",tab.view_id)))
                             .interactive(!tab.read_only && !self.command_palette && !self.trust_dialog_open && !self.search.modal() && self.confirm_close.is_none() && self.layout_picker.is_none() && self.editor_context_menu.is_none() && self.tab_menu.is_none() && self.breadcrumb_file_menu.is_none() && !self.inline_chat_open && !(self.terminal_focused && self.panel_visible && self.bottom_tab == 3))
                             .frame(Frame::NONE)
@@ -8549,7 +8258,14 @@ impl VSCodeClone {
                 if let Some(goal)=self.editor_scroll_target.as_mut() {
                     *goal=goal.min((self.editor_content_height-text_rect.height()).max(0.));
                 }
-                let mut output = scroll_output.inner;
+                let output = scroll_output.inner;
+                editor_changed=output.response.changed();
+                if editor_changed && focused_group {
+                    self.lsp_hover_last=None;
+                    self.lsp_signature_last=None;
+                    self.lsp_hover_text=None;
+                    self.lsp_signature_text=None;
+                }
                 if output.response.changed() { self.last_edit_at = Some(std::time::Instant::now()); tab.preview = false; }
                 if output.response.clicked() && link_pressed && clicked_editor_link.is_none() { self.pending_go_definition = true; }
 
@@ -8841,7 +8557,7 @@ impl VSCodeClone {
                         }
                     }
                 }
-                if completion_popup.is_none() && parameter_hints_enabled && output.response.has_focus() && rect.width()>110. {
+                if !self.suggest.visible() && parameter_hints_enabled && output.response.has_focus() && rect.width()>110. {
                     { let doc=&code;
                         if let Some((callee,active_arg))=doc.call_at(tab.cursor_line,tab.cursor_col) {
                             let mut display = completion_documentation(callee).map(|(signature, documentation)| (signature.to_string(), format!("argument {active_arg} — {documentation}")));
@@ -8890,7 +8606,7 @@ impl VSCodeClone {
                         }
                     }
                 }
-                if completion_popup.is_none() {
+                if !self.suggest.visible() {
                     let keyboard_hover_pos = self.keyboard_hover_until.filter(|until| until.elapsed() < std::time::Duration::from_secs(4)).map(|_| {
                         Pos2::new(
                             text_left + cursor_x,
@@ -9035,82 +8751,6 @@ impl VSCodeClone {
                         }
                     }
                 }
-                if let Some((items, pos, popup_prefix_start, popup_cursor_byte)) = &completion_popup {
-                    let width = 360.0_f32.min((rect.width() - 40.0).max(240.0));
-                    let height = items.len() as f32 * 22.0 + 6.0;
-                    let popup_x = pos.x.min(rect.right() - width - 16.0).max(rect.left() + 8.0);
-                    let popup = Rect::from_min_size(Pos2::new(popup_x, pos.y), Vec2::new(width, height));
-                    p.rect_filled(popup.expand(1.5).translate(Vec2::new(0.0, 2.0)), CornerRadius::same(5), Color32::from_black_alpha(75));
-                    p.rect_filled(popup, CornerRadius::same(4), PANEL_ALT());
-                    p.rect_stroke(popup, CornerRadius::same(4), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
-                    for (index, (item, kind)) in items.iter().enumerate() {
-                        let row = Rect::from_min_size(Pos2::new(popup.left() + 2.0, popup.top() + 3.0 + index as f32 * 22.0), Vec2::new(width - 4.0, 22.0));
-                        let selected = index == self.completion_selected;
-                        if selected { p.rect_filled(row, CornerRadius::same(2), Color32::from_rgb(0x04, 0x39, 0x5e)); }
-                        let response = Self::hover_response(ui, row, &format!("completion-{index}"));
-                        if response.hovered() && !selected { p.rect_filled(row, CornerRadius::same(2), Color32::from_white_alpha(8)); }
-                        let color = match *kind {
-                            "keyword" => Color32::from_rgb(0xc5, 0x86, 0xc0),
-                            "method" | "function" | "constructor" => Color32::from_rgb(0xbb, 0x88, 0xc3),
-                            "class" | "interface" | "struct" | "type-parameter" => Color32::from_rgb(0x4e, 0x94, 0xce),
-                            "enum" | "enum-member" => Color32::from_rgb(0xd7, 0x9b, 0x6c),
-                            "constant" => Color32::from_rgb(0x4f, 0xc1, 0xb0),
-                            "value" | "variable" | "field" | "property" => Color32::from_rgb(0x9c, 0xdc, 0xfe),
-                            "snippet" => Color32::from_rgb(0xd4, 0xd4, 0xd4),
-                            _ => Color32::from_rgb(0x9c, 0xdc, 0xfe),
-                        };
-                        let glyph = match *kind {
-                            "keyword" => icons::SYMBOL_KEYWORD,
-                            "method" | "function" | "constructor" => icons::SYMBOL_METHOD,
-                            "value" | "variable" => icons::SYMBOL_VARIABLE,
-                            "class" => icons::SYMBOL_CLASS,
-                            "interface" => icons::SYMBOL_INTERFACE,
-                            "field" => icons::SYMBOL_FIELD,
-                            "property" => icons::SYMBOL_PROPERTY,
-                            "enum" => icons::SYMBOL_ENUM,
-                            "enum-member" => icons::SYMBOL_ENUM_MEMBER,
-                            "constant" => icons::SYMBOL_CONSTANT,
-                            "struct" => icons::SYMBOL_STRUCT,
-                            "module" => icons::SYMBOL_MODULE,
-                            _ => icons::SYMBOL_SNIPPET,
-                        };
-                        p.text(row.left_center() + Vec2::new(12.0, 0.0), Align2::CENTER_CENTER, glyph.to_string(), font(13.0), color);
-                        p.text(row.left_center() + Vec2::new(28.0, 0.0), Align2::LEFT_CENTER, item, mono(11.5), if selected { Color32::WHITE } else { EDITOR_FG() });
-                        let detail_text = self.lsp_completion_details.get(item).cloned().unwrap_or_default();
-                        let detail_text = if detail_text.len() > 30 { format!("{}…", detail_text.chars().take(29).collect::<String>()) } else { detail_text };
-                        p.text(row.right_center() + Vec2::new(-9.0, 0.0), Align2::RIGHT_CENTER, detail_text, font(10.0), if selected { Color32::from_white_alpha(200) } else { FG_DIM() });
-                        if response.clicked() {
-                            completion_apply = Some((*popup_prefix_start, *popup_cursor_byte, item.clone()));
-                            self.completion_open = false;
-                            self.completion_explicit = false;
-                        }
-                    }
-                    if let Some((item, _)) = items.get(self.completion_selected) {
-                        let documentation = self.lsp_completion_docs.get(item).cloned()
-                            .or_else(|| completion_documentation(item).map(|(signature, documentation)| format!("{signature}\n{documentation}")));
-                        if let Some(documentation) = documentation.filter(|text| !text.is_empty()) {
-                            let lines: Vec<String> = documentation.lines().map(str::to_string).collect();
-                            let doc_width = 300.0;
-                            let doc_height = 20.0 + lines.len().min(8) as f32 * 16.0;
-                            let doc_x = if popup.right() + 4.0 + doc_width <= rect.right() - 8.0 {
-                                Some(popup.right() + 4.0)
-                            } else if popup.left() - 4.0 - doc_width >= rect.left() + 8.0 {
-                                Some(popup.left() - 4.0 - doc_width)
-                            } else {
-                                None
-                            };
-                            if let Some(doc_x) = doc_x {
-                                let doc_rect = Rect::from_min_size(Pos2::new(doc_x, popup.top()), Vec2::new(doc_width, doc_height));
-                                p.rect_filled(doc_rect.expand(1.5).translate(Vec2::new(0.0, 2.0)), CornerRadius::same(5), Color32::from_black_alpha(75));
-                                p.rect_filled(doc_rect, CornerRadius::same(4), PANEL_ALT());
-                                p.rect_stroke(doc_rect, CornerRadius::same(4), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
-                                for (line_index, line) in lines.iter().take(8).enumerate() {
-                                    p.text(doc_rect.left_top() + Vec2::new(10.0, 13.0 + line_index as f32 * 16.0), Align2::LEFT_CENTER, line.chars().take(52).collect::<String>(), if line_index == 0 { mono(10.5) } else { font(10.0) }, if line_index == 0 { EDITOR_FG() } else { FG_DIM() });
-                                }
-                            }
-                        }
-                    }
-                }
                 if self.select_all_pending {
                     let len = tab.content.chars().count();
                     let range = egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(len));
@@ -9189,20 +8829,6 @@ impl VSCodeClone {
                         }
                     }
                     self.select_all_occurrences_pending = false;
-                }
-                if self.snippet_advance_pending {
-                    if !self.snippet_tabstops.is_empty() {
-                        self.snippet_tabstop_index += 1;
-                        if self.snippet_tabstop_index >= self.snippet_tabstops.len() {
-                            self.snippet_tabstops.clear();
-                            self.snippet_tabstop_index = 0;
-                        } else if let Some((start_char, len)) = self.snippet_tabstops.get(self.snippet_tabstop_index).copied() {
-                            let mut state = output.state.clone();
-                            state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(start_char), egui::text::CCursor::new(start_char + len))));
-                            state.store(ui.ctx(), output.response.id);
-                        }
-                    }
-                    self.snippet_advance_pending = false;
                 }
                 let mut waiting_for_selection_ranges = false;
                 if self.expand_selection_pending || self.shrink_selection_pending {
@@ -9295,47 +8921,6 @@ impl VSCodeClone {
                     }
                     self.select_word_pending = false;
                 }
-                if let Some((start, end, item)) = completion_apply {
-                    let additional_edits = self.lsp_completion_additional_edits.get(&item).cloned().unwrap_or_default();
-                    let lsp_range = self.lsp_completion_ranges.get(&item).copied();
-                    let raw_item = self.lsp_completion_edits.get(&item).cloned().unwrap_or(item);
-                    let (item, snippet_cursor, snippet_stops) = expand_lsp_snippet(&raw_item);
-                    let (start, end) = lsp_range.map(|(sl, sc, el, ec)| (byte_index_at(&tab.content, sl, sc), byte_index_at(&tab.content, el, ec))).unwrap_or((start, end));
-                    if start <= end && end <= tab.content.len() {
-                        tab.content.replace_range(start..end, &item);
-                        let mut positioned_edits = additional_edits.into_iter().map(|(sl, sc, el, ec, text)| {
-                            (byte_index_at(&tab.content, sl, sc), byte_index_at(&tab.content, el, ec), text)
-                        }).collect::<Vec<_>>();
-                        positioned_edits.sort_by_key(|(start, _, _)| usize::MAX.saturating_sub(*start));
-                        let mut cursor_shift = 0isize;
-                        for (edit_start, edit_end, text) in positioned_edits {
-                            if edit_start <= edit_end && edit_end <= tab.content.len() {
-                                if edit_start <= start { cursor_shift += text.len() as isize - (edit_end - edit_start) as isize; }
-                                tab.content.replace_range(edit_start..edit_end, &text);
-                            }
-                        }
-                        let new_byte = (start + snippet_cursor.unwrap_or(item.len())).saturating_add_signed(cursor_shift).min(tab.content.len());
-                        let new_char = tab.content[..new_byte].chars().count();
-                        let before = &tab.content[..new_byte];
-                        tab.cursor_line = before.matches('\n').count();
-                        tab.cursor_col = before.rsplit('\n').next().map(|s| s.chars().count()).unwrap_or(0);
-                        self.snippet_tabstops = snippet_stops.iter().filter_map(|(_, byte_start, byte_len)| {
-                            let global_byte = (start + byte_start).saturating_add_signed(cursor_shift).min(tab.content.len());
-                            let end_byte = (byte_start + byte_len).min(item.len());
-                            if *byte_start <= end_byte && item.is_char_boundary(*byte_start) && item.is_char_boundary(end_byte) {
-                                let start_char = tab.content[..global_byte].chars().count();
-                                Some((start_char, item[*byte_start..end_byte].chars().count()))
-                            } else { None }
-                        }).collect();
-                        self.snippet_tabstop_index = 0;
-                        output.state.cursor.set_char_range(if let Some((start_char, len)) = self.snippet_tabstops.first().copied() {
-                            Some(egui::text::CCursorRange::two(egui::text::CCursor::new(start_char), egui::text::CCursor::new(start_char + len)))
-                        } else {
-                            Some(egui::text::CCursorRange::one(egui::text::CCursor::new(new_char)))
-                        });
-                        output.state.store(ui.ctx(), output.response.id);
-                    }
-                }
             });
         }
         if let Some((path, line, col)) = self.pending_lsp_signature.take() {
@@ -9399,6 +8984,10 @@ impl VSCodeClone {
                 }
             }
         }
+        if focused_group{
+            let anchor=Pos2::new(text_left+cursor_x,rect.top()+cursor_visual_line as f32*editor_line_height()-self.editor_scroll);
+            self.draw_suggestions(ui,rect,anchor,editor_changed);
+        }
     }
 
     fn active_diagnostics(&self) -> Vec<(usize, usize, usize, usize, String, u64)> {
@@ -9423,16 +9012,7 @@ impl VSCodeClone {
     }
 
     fn clear_lsp_session_state(&mut self) {
-        self.lsp_completion_request = None;
-        self.lsp_last_completion = None;
-        self.lsp_completions.clear();
-        self.lsp_completion_edits.clear();
-        self.lsp_completion_additional_edits.clear();
-        self.lsp_completion_ranges.clear();
-        self.lsp_completion_items.clear();
-        self.lsp_completion_resolve_request = None;
-        self.lsp_completion_resolved.clear();
-        self.lsp_completion_docs.clear();
+        self.suggest.close();
         self.lsp_diagnostics.clear();
         self.lsp_hover_request = None;
         self.lsp_hover_last = None;
@@ -9553,6 +9133,7 @@ impl VSCodeClone {
         for (language, lsp) in self.lsp_suspended.iter_mut() {
             sync_documents(lsp, &mut self.lsp_versions, language, &all_documents);
         }
+        self.query_suggestions();
         if self.lsp_definition_request.as_ref().is_some_and(|(_, started)| started.elapsed() > std::time::Duration::from_millis(1200)) {
             self.lsp_definition_request = None;
             self.fallback_go_to_definition();
@@ -9590,139 +9171,10 @@ impl VSCodeClone {
                     if let Some(lsp) = &mut self.lsp { let _ = lsp.respond(id, serde_json::Value::Null); }
                 }
             }
-            if let Some((request_id, requested_label)) = self.lsp_completion_resolve_request.clone() {
-                if id == Some(request_id) {
-                    if let Some(item) = message.get("result").filter(|result| !result.is_null()) {
-                        let label = item.get("label").and_then(serde_json::Value::as_str).unwrap_or(&requested_label).to_string();
-                        let documentation = item.get("documentation").cloned().unwrap_or(serde_json::Value::Null);
-                        let documentation = plain_hover_text(&lsp_markup_text(&documentation));
-                        let detail = item.get("detail").and_then(serde_json::Value::as_str).unwrap_or("");
-                        let text = if documentation.is_empty() { detail.to_string() } else if detail.is_empty() { documentation } else { format!("{detail}\n{documentation}") };
-                        if !text.is_empty() { self.lsp_completion_docs.insert(label.clone(), text); }
-                        if !detail.is_empty() { self.lsp_completion_details.insert(label.clone(), detail.to_string()); }
-                        if let Some(insert_text) = item.get("textEdit").and_then(|edit| edit.get("newText")).and_then(serde_json::Value::as_str).or_else(|| item.get("insertText").and_then(serde_json::Value::as_str)) {
-                            self.lsp_completion_edits.insert(label.clone(), insert_text.to_string());
-                        }
-                        let mut item_additional_edits = Vec::new();
-                        for edit in item.get("additionalTextEdits").and_then(serde_json::Value::as_array).into_iter().flatten() {
-                            let Some(range) = edit.get("range") else { continue; };
-                            let Some(new_text) = edit.get("newText").and_then(serde_json::Value::as_str) else { continue; };
-                            let start = range.get("start").cloned().unwrap_or_default();
-                            let end = range.get("end").cloned().unwrap_or_default();
-                            item_additional_edits.push((
-                                start.get("line").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize,
-                                start.get("character").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize,
-                                end.get("line").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize,
-                                end.get("character").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize,
-                                new_text.to_string(),
-                            ));
-                        }
-                        if !item_additional_edits.is_empty() { self.lsp_completion_additional_edits.insert(label.clone(), item_additional_edits); }
-                        self.lsp_completion_resolved.insert(label);
-                    } else {
-                        self.lsp_completion_resolved.insert(requested_label);
-                    }
-                    self.lsp_completion_resolve_request = None;
-                }
-            }
-            if let Some((request_id, _, _, _)) = self.lsp_completion_request {
-                if id == Some(request_id) {
-                    let mut items = Vec::new();
-                    let mut edits = HashMap::new();
-                    let mut additional_edits = HashMap::new();
-                    let mut completion_ranges = HashMap::new();
-                    let mut completion_items = HashMap::new();
-                    let mut docs = HashMap::new();
-                    let result = message.get("result").cloned().unwrap_or(serde_json::Value::Null);
-                    let list = if result.is_array() { result.as_array().cloned().unwrap_or_default() } else { result.get("items").and_then(serde_json::Value::as_array).cloned().unwrap_or_default() };
-                    for item in list {
-                        let Some(label) = item.get("label").and_then(serde_json::Value::as_str) else { continue; };
-                        let kind = match item.get("kind").and_then(serde_json::Value::as_u64).unwrap_or(6) {
-                            2 => "method",
-                            3 => "function",
-                            4 => "constructor",
-                            5 => "field",
-                            6 => "variable",
-                            7 => "class",
-                            8 => "interface",
-                            9 => "module",
-                            10 => "property",
-                            12 => "value",
-                            13 => "enum",
-                            14 => "keyword",
-                            15 => "snippet",
-                            17 => "file",
-                            20 => "enum-member",
-                            21 => "constant",
-                            22 => "struct",
-                            23 => "event",
-                            24 => "operator",
-                            25 => "type-parameter",
-                            _ => "symbol",
-                        };
-                        let insert_text = item.get("textEdit").and_then(|edit| edit.get("newText")).and_then(serde_json::Value::as_str)
-                            .or_else(|| item.get("insertText").and_then(serde_json::Value::as_str))
-                            .unwrap_or(label);
-                        completion_items.insert(label.to_string(), item.clone());
-                        if let Some(detail) = item.get("detail").and_then(serde_json::Value::as_str) {
-                            self.lsp_completion_details.insert(label.to_string(), detail.to_string());
-                        }
-                        edits.insert(label.to_string(), insert_text.to_string());
-                        if let Some(edit) = item.get("textEdit") {
-                            let range_value = edit.get("range").or_else(|| edit.get("insert"));
-                            if let Some(range) = range_value {
-                                let start = range.get("start").cloned().unwrap_or_default();
-                                let end = range.get("end").cloned().unwrap_or_default();
-                                completion_ranges.insert(label.to_string(), (
-                                    start.get("line").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize,
-                                    start.get("character").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize,
-                                    end.get("line").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize,
-                                    end.get("character").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize,
-                                ));
-                            }
-                        }
-                        let mut item_additional_edits = Vec::new();
-                        for edit in item.get("additionalTextEdits").and_then(serde_json::Value::as_array).into_iter().flatten() {
-                            let Some(range) = edit.get("range") else { continue; };
-                            let Some(new_text) = edit.get("newText").and_then(serde_json::Value::as_str) else { continue; };
-                            let start = range.get("start").cloned().unwrap_or_default();
-                            let end = range.get("end").cloned().unwrap_or_default();
-                            item_additional_edits.push((
-                                start.get("line").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize,
-                                start.get("character").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize,
-                                end.get("line").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize,
-                                end.get("character").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize,
-                                new_text.to_string(),
-                            ));
-                        }
-                        if !item_additional_edits.is_empty() { additional_edits.insert(label.to_string(), item_additional_edits); }
-                        let documentation = item.get("documentation").cloned().unwrap_or(serde_json::Value::Null);
-                        let documentation = plain_hover_text(&lsp_markup_text(&documentation));
-                        let detail = item.get("detail").and_then(serde_json::Value::as_str).unwrap_or("");
-                        let text = if documentation.is_empty() { detail.to_string() } else if detail.is_empty() { documentation } else { format!("{detail}
-{documentation}") };
-                        if !text.is_empty() { docs.insert(label.to_string(), text); }
-                        items.push((label.to_string(), kind));
-                        if items.len() >= 30 { break; }
-                    }
-                    if items.is_empty() && message.get("error").is_none() {
-                        // rust-analyzer returns null/empty while the workspace is still indexing;
-                        // clearing the position cache lets the open completion popup retry instead of sticking empty.
-                        self.lsp_last_completion = None;
-                    }
-                    self.lsp_completions = items;
-                    self.lsp_completion_edits = edits;
-                    self.lsp_completion_additional_edits = additional_edits;
-                    self.lsp_completion_ranges = completion_ranges;
-                    self.lsp_completion_items = completion_items;
-                    self.lsp_completion_docs = docs;
-                    self.lsp_completion_request = None;
-                }
-            }
+            self.suggest.receive_lsp(id,&message);
             if let Some((request_id, path, line, col)) = self.lsp_hover_request.clone() {
                 if id == Some(request_id) {
                     if message.get("error").is_some() {
-                        self.lsp_hover_last = None;
                         self.lsp_hover_text = None;
                     } else {
                         let result = message.get("result").cloned().unwrap_or(serde_json::Value::Null);
@@ -9731,7 +9183,6 @@ impl VSCodeClone {
                         let empty = text.is_empty();
                         if std::env::var_os("RUST_CODE_LSP_LOG").is_some() { eprintln!("hover response {line}:{col} empty={empty}"); }
                         self.lsp_hover_text = if empty { None } else { Some((path, line, col, text)) };
-                        if empty { self.lsp_hover_last = None; }
                     }
                     self.lsp_hover_request = None;
                 }
@@ -9739,7 +9190,6 @@ impl VSCodeClone {
             if let Some((request_id, path, line, col)) = self.lsp_signature_request.clone() {
                 if id == Some(request_id) {
                     if message.get("error").is_some() {
-                        self.lsp_signature_last = None;
                         self.lsp_signature_text = None;
                     } else {
                         let result = message.get("result").cloned().unwrap_or(serde_json::Value::Null);
@@ -9753,7 +9203,6 @@ impl VSCodeClone {
                             self.lsp_signature_text = if label.is_empty() { None } else { Some((path, line, col, label, info)) };
                         } else {
                             self.lsp_signature_text = None;
-                            self.lsp_signature_last = None;
                         }
                     }
                     self.lsp_signature_request = None;
@@ -14613,16 +14062,7 @@ impl eframe::App for VSCodeClone {
                         self.extension_hover_request = None;
                     }
                 }
-                "completionResult" => {
-                    if self.extension_completion_request == event.value.get("requestId").and_then(serde_json::Value::as_u64) {
-                        for item in event.value.get("items").and_then(serde_json::Value::as_array).into_iter().flatten() {
-                            let label = item.get("insertText").and_then(serde_json::Value::as_str).or_else(|| item.get("label").and_then(serde_json::Value::as_str)).unwrap_or_default();
-                            if label.is_empty() || self.extension_completion_items.iter().any(|(existing, _)| existing == label) { continue; }
-                            let kind = extension_completion_kind(item.get("kind").and_then(serde_json::Value::as_u64).unwrap_or(0));
-                            self.extension_completion_items.push((label.to_string(), kind));
-                        }
-                    }
-                }
+                "completionResult" => self.suggest.receive_extension(&event.value),
                 "inputBox" => {
                     let id = event.value.get("id").and_then(serde_json::Value::as_u64).unwrap_or(0);
                     let prompt = event.value.get("prompt").and_then(serde_json::Value::as_str).unwrap_or("").to_string();

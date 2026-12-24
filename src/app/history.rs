@@ -280,7 +280,7 @@ impl VSCodeClone {
                 }
             }
             self.editor_focus_request = true;
-            self.completion_open = false;
+            self.suggest.close();
             self.snippet_tabstops.clear();
         }
     }

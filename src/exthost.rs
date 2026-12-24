@@ -795,7 +795,7 @@ pendingLines.on('line', (line) => {
       };
       const position = new vscode.Position(message.line || 0, message.character || 0);
       const token = { isCancellationRequested: false, onCancellationRequested() { return makeDisposable(() => {}); } };
-      const context = { triggerKind: message.triggerKind || 1, triggerCharacter: message.triggerCharacter };
+      const context = { triggerKind: message.triggerKind ?? 0, triggerCharacter: message.triggerCharacter };
       Promise.resolve(entry.provider.provideCompletionItems(document, position, token, context)).then((result) => {
         const raw = Array.isArray(result) ? result : (result && result.items || []);
         const items = raw.slice(0, 80).map((item) => ({
@@ -803,7 +803,11 @@ pendingLines.on('line', (line) => {
           kind: item.kind == null ? 0 : item.kind,
           detail: item.detail || '',
           documentation: typeof item.documentation === 'string' ? item.documentation : (item.documentation && item.documentation.value || ''),
-          insertText: typeof item.insertText === 'string' ? item.insertText : undefined
+          filterText: item.filterText, sortText: item.sortText,
+          insertText: typeof item.insertText === 'string' ? item.insertText : item.insertText?.value,
+          insertTextFormat: typeof item.insertText?.value === 'string' ? 2 : 1,
+          textEdit: item.textEdit || (item.range ? (item.range.start ? {range: item.range} : { insert: item.range.inserting, replace: item.range.replacing }) : undefined),
+          additionalTextEdits: item.additionalTextEdits
         }));
         send({ type: 'completionResult', requestId: message.requestId, items });
       }).catch((error) => send({ type: 'completionResult', requestId: message.requestId, items: [], error: String(error && error.stack || error) }));

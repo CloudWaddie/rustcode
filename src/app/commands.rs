@@ -17,6 +17,7 @@ pub(super) const COMMANDS: &[(&str, &str, &str)] = &[
     ("Bookmarks: Clear All", "bookmark-clear", ""),
     ("Bookmarks: Jump to Next", "bookmark-next", ""),
     ("Bookmarks: Toggle", "bookmark-toggle", ""),
+    ("Trigger Suggest", "trigger-suggest", "Ctrl+Space"),
     ("Undo", "undo", "Ctrl+Z"),
     ("Redo", "redo", "Ctrl+Y"),
     ("Change End of Line Sequence", "eol", ""),
@@ -340,6 +341,10 @@ impl VSCodeClone {
             return;
         }
         match action {
+            "trigger-suggest" => {
+                self.editor_focus_request = true;
+                self.suggest.trigger();
+            }
             "undo" | "redo" => self.step_history(action == "redo"),
             "accounts" => {
                 self.accounts_menu_open = true;

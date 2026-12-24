@@ -193,7 +193,7 @@ impl VSCodeClone {
         self.find.visible = true;
         self.find.replacing |= replace && tab.editable();
         self.find.focus = Some(replace && (!opening || selection.is_some()) && tab.editable());
-        self.completion_open = false;
+        self.suggest.close();
         self.editor_focus_request = false;
         self.terminal_focused = false;
     }

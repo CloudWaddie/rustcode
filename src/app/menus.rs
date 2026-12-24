@@ -173,7 +173,7 @@ impl VSCodeClone {
             last_pointer: ctx.input(|i| i.pointer.hover_pos()),
             ..Default::default()
         };
-        self.completion_open = false;
+        self.suggest.close();
         self.mark_popup_open(ctx);
     }
 

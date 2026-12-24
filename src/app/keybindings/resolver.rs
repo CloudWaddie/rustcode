@@ -162,7 +162,7 @@ impl VSCodeClone {
         for (name, value) in [
             ("inlineSuggestionVisible", ghost),
             ("cursorBeforeGhostText", ghost),
-            ("suggestWidgetVisible", self.completion_open),
+            ("suggestWidgetVisible", self.suggest.visible()),
             ("inDebugMode", self.debug_active),
             ("editorReadonly", tab.is_none_or(|t| !t.editable())),
             ("editorHasSelection", self.editor_selection_len > 0),

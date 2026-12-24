@@ -405,6 +405,12 @@ impl VSCodeClone {
         self.preferences.previous = self.snapshot_settings();
     }
 
+    pub(super) fn setting_value(&self, id: &str) -> Option<&Value> {
+        self.language_setting(id)
+            .or_else(|| self.preferences.workspace.get(id))
+            .or_else(|| self.preferences.user.get(id))
+    }
+
     pub(super) fn language_setting(&self, id: &str) -> Option<&Value> {
         if self.preferences.languages.is_empty()
             || !(id.starts_with("editor.")

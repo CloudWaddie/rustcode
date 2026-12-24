@@ -129,7 +129,7 @@ impl VSCodeClone {
         self.settings.menu = None;
         self.settings.error.clear();
         self.settings.drafts.clear();
-        self.completion_open = false;
+        self.suggest.close();
         self.editor_focus_request = false;
         self.terminal_focused = false;
         if matches!(

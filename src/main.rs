@@ -190,6 +190,12 @@ fn install_fonts(ctx: &egui::Context) {
     // The same font bytes are shared for all 16 possible tab advances.
     let mono = if fonts.font_data.contains_key("SystemMono") { "SystemMono" } else { "DejaVuSansMono" };
     let source=fonts.font_data[mono].clone();
+    // The first family member defines the baseline. Take its metrics from
+    // the code font even if the UI's monospace family starts with Codicons.
+    let mut fallback=fonts.families[&FontFamily::Monospace].clone();
+    fallback.retain(|name|name!=mono);
+    fallback.insert(0,mono.to_owned());
+    fonts.families.insert(FontFamily::Name("editor".into()),fallback);
     for width in 1..=16 {
         let name=format!("tab-{width}");
         let mut data = (*source).clone();

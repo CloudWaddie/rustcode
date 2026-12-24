@@ -121,6 +121,7 @@ pub(super) const COMMANDS: &[(&str, &str, &str)] = &[
         "multi-diff-editor",
         "",
     ),
+    ("Go to Bracket", "go-bracket", "Ctrl+Shift+\\"),
     ("Go to Definition", "go-definition", "F12"),
     ("Go to File...", "quick-open", "Ctrl+P"),
     ("Go to Implementation", "go-implementation", "Ctrl+F12"),
@@ -340,6 +341,7 @@ impl VSCodeClone {
                 self.mark_popup_open(ui.ctx());
             }
             "new-file" => self.show_new_file(),
+            "go-bracket" => self.go_to_bracket(),
             "go-line" => self.show_picker(":"),
             "go-symbol" => self.show_picker("@"),
             "go-workspace-symbol" => self.show_picker("#"),

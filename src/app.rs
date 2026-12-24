@@ -6,6 +6,8 @@ mod indentation;
 mod encoding;
 mod matching;
 mod find;
+mod syntax;
+use syntax::highlight_job;
 mod history;
 mod search;
 use encoding::{FileEncoding,decode_file_text,encode_file_text,encoding_from_state_name,encoding_state_name};
@@ -229,7 +231,7 @@ fn editor_mono() -> FontId {
     if let Some(family) = configured_editor_font_family() {
         FontId::new(editor_font_size(), FontFamily::Name(family.into()))
     } else {
-        mono(editor_font_size())
+        FontId::new(editor_font_size(), FontFamily::Name("editor".into()))
     }
 }
 
@@ -1223,6 +1225,7 @@ struct EditorTab {
     indent_override: Option<(usize, bool)>,
     selection_request: Option<(usize,usize)>,
     history: history::History,
+    syntax: syntax::Cache,
     viewport_height: f32,
     crlf: bool,
     encoding: FileEncoding,
@@ -1260,6 +1263,7 @@ impl EditorTab {
             indent_override: None,
             selection_request: None,
             history: history::History::default(),
+            syntax: syntax::Cache::default(),
             viewport_height: 0.,
             crlf: false,
             encoding: FileEncoding::Utf8,
@@ -1312,6 +1316,7 @@ impl EditorTab {
             indent_override: None,
             selection_request: None,
             history: history::History::default(),
+            syntax: syntax::Cache::default(),
             viewport_height: 0.,
             crlf,
             encoding,
@@ -1349,6 +1354,7 @@ impl EditorTab {
             indent_override: None,
             selection_request: None,
             history: history::History::default(),
+            syntax: syntax::Cache::default(),
             viewport_height: 0.,
             crlf: false,
             encoding: FileEncoding::Utf8,
@@ -1386,6 +1392,7 @@ impl EditorTab {
             indent_override: None,
             selection_request: None,
             history: history::History::default(),
+            syntax: syntax::Cache::default(),
             viewport_height: 0.,
             crlf: false,
             encoding: FileEncoding::Utf8,
@@ -1423,6 +1430,7 @@ impl EditorTab {
             indent_override: None,
             selection_request: None,
             history: history::History::default(),
+            syntax: syntax::Cache::default(),
             viewport_height: 0.,
             crlf: false,
             encoding: FileEncoding::Utf8,
@@ -1445,57 +1453,6 @@ impl EditorTab {
     }
 }
 
-
-fn matching_bracket(content: &str, line: usize, col: usize) -> Option<(usize, usize, usize, usize)> {
-    let lines: Vec<&str> = content.lines().collect();
-    let text_at = |l: usize, c: usize| -> Option<char> { lines.get(l)?.chars().nth(c) };
-    let is_open = |c: char| matches!(c, '(' | '[' | '{');
-    let is_close = |c: char| matches!(c, ')' | ']' | '}');
-    let pair = |c: char| -> char { match c { '(' => ')', '[' => ']', '{' => '}', ')' => '(', ']' => '[', '}' => '{', _ => ' ' } };
-    let mut start: Option<(usize, usize, char, bool)> = None;
-    if let Some(ch) = text_at(line, col) {
-        if is_open(ch) || is_close(ch) { start = Some((line, col, ch, is_open(ch))); }
-    }
-    if start.is_none() && col > 0 {
-        if let Some(ch) = text_at(line, col - 1) {
-            if is_open(ch) || is_close(ch) { start = Some((line, col - 1, ch, is_open(ch))); }
-        }
-    }
-    let (sl, sc, ch, forward) = start?;
-    let target = pair(ch);
-    let mut depth = 0i32;
-    if forward {
-        for l in sl..lines.len() {
-            let chars: Vec<char> = lines[l].chars().collect();
-            let from = if l == sl { sc + 1 } else { 0 };
-            for c in from..chars.len() {
-                let cc = chars[c];
-                if cc == ch { depth += 1; }
-                if cc == target {
-                    if depth == 0 { return Some((sl, sc, l, c)); }
-                    depth -= 1;
-                }
-            }
-        }
-    } else {
-        let mut l = sl as isize;
-        while l >= 0 {
-            let chars: Vec<char> = lines[l as usize].chars().collect();
-            let mut c = (if l == sl as isize { sc as isize - 1 } else { chars.len() as isize - 1 });
-            while c >= 0 {
-                let cc = chars[c as usize];
-                if cc == ch { depth += 1; }
-                if cc == target {
-                    if depth == 0 { return Some((sl, sc, l as usize, c as usize)); }
-                    depth -= 1;
-                }
-                c -= 1;
-            }
-            l -= 1;
-        }
-    }
-    None
-}
 
 fn conflict_blocks(content: &str) -> Vec<(usize, usize, usize)> {
     let mut blocks = Vec::new();
@@ -1824,31 +1781,6 @@ fn completion_documentation(word: &str) -> Option<(&'static str, &'static str)> 
         "main" => Some(("fn main()", "Program entry point.")),
         _ => None,
     }
-}
-
-
-fn simple_diagnostics(text: &str) -> Vec<(usize, usize, String)> {
-    let mut stack: Vec<(char, usize, usize)> = Vec::new();
-    let mut out = Vec::new();
-    let mut line = 0;
-    let mut col = 0;
-    let mut in_string = false;
-    let mut escaped = false;
-    for ch in text.chars() {
-        if ch == '\n' { line += 1; col = 0; escaped = false; continue; }
-        if in_string {
-            if escaped { escaped = false; } else if ch == '\\' { escaped = true; } else if ch == '"' { in_string = false; }
-        } else if ch == '"' { in_string = true; }
-        else if matches!(ch, '(' | '[' | '{') { stack.push((ch, line, col)); }
-        else if matches!(ch, ')' | ']' | '}') {
-            let expected = match ch { ')' => '(', ']' => '[', _ => '{' };
-            if stack.last().is_some_and(|(open, _, _)| *open == expected) { stack.pop(); }
-            else { out.push((line, col, format!("unmatched closing delimiter `{ch}`"))); }
-        }
-        col += 1;
-    }
-    for (open, line, col) in stack { out.push((line, col, format!("unclosed delimiter `{open}`"))); }
-    out
 }
 
 
@@ -2349,7 +2281,6 @@ pub struct VSCodeClone {
     clipboard_line_mode: bool,
     select_line_pending: bool,
     select_line_target: Option<usize>,
-    jump_bracket_pending: bool,
     expand_selection_pending: bool,
     shrink_selection_pending: bool,
     lsp_selection_request: Option<(u64, PathBuf, bool)>,
@@ -2976,7 +2907,6 @@ impl VSCodeClone {
             clipboard_line_mode: false,
             select_line_pending: false,
             select_line_target: None,
-            jump_bracket_pending: false,
             expand_selection_pending: false,
             shrink_selection_pending: false,
             lsp_selection_request: None,
@@ -4853,6 +4783,7 @@ impl VSCodeClone {
         let mut trim_whitespace = false;
         let mut markdown_preview = false;
         let mut split_editor = false;
+        let mut jump_bracket = false;
         let mut fullscreen = false;
         let mut document_symbols = false;
         let keybinding_rules = user_keybinding_rules();
@@ -4947,13 +4878,13 @@ impl VSCodeClone {
                         if modifiers.alt { self.chat_visible = !self.chat_visible; } else { sidebar = true; }
                     }
                     if modifiers.ctrl && *key == Key::J { panel = true; }
-                    if modifiers.ctrl && modifiers.shift && *key == Key::Backslash { self.jump_bracket_pending = true; }
+                    if modifiers.ctrl && modifiers.shift && matches!(*key, Key::Backslash | Key::Pipe) { jump_bracket = true; }
                     if modifiers.ctrl && modifiers.shift && *key == Key::Space {
                         if let Some(tab) = self.tabs.get(self.active_tab) {
                             if let Some(path) = tab.path.clone().filter(|path| path_lsp_language(path).is_some()) { self.pending_lsp_signature = Some((path, tab.cursor_line, tab.cursor_col)); }
                         }
                     }
-                    else if modifiers.ctrl && *key == Key::Backslash { split_editor = true; }
+                    else if modifiers.ctrl && !modifiers.shift && *key == Key::Backslash { split_editor = true; }
                     if modifiers.ctrl && !modifiers.shift && *key == Key::C && self.editor_focused && !self.terminal_focused && self.editor_selection_len == 0 { copy_empty_selection = Some(false); }
                     if modifiers.ctrl && !modifiers.shift && *key == Key::X && self.editor_focused && !self.terminal_focused && self.editor_selection_len == 0 { copy_empty_selection = Some(true); }
                     if modifiers.ctrl && modifiers.shift && *key == Key::W { ctx.send_viewport_cmd(ViewportCommand::Close); }
@@ -5134,7 +5065,7 @@ impl VSCodeClone {
                 "editor.action.sortLinesAscending" => self.sort_lines(true),
                 "editor.action.sortLinesDescending" => self.sort_lines(false),
                 "editor.action.trimTrailingWhitespace" => self.trim_trailing_whitespace(),
-                "editor.action.jumpToBracket" => self.jump_bracket_pending = true,
+                "editor.action.jumpToBracket" => jump_bracket = true,
                 "editor.action.triggerSuggest" => { self.completion_open = true; self.completion_explicit = true; self.completion_selected = 0; }
                 "editor.action.selectAll" => self.select_all_pending = true,
                 "editor.action.clipboardCopyAction" => self.editor_copy_selection(false),
@@ -5333,6 +5264,7 @@ impl VSCodeClone {
         if navigate_history != 0 { self.navigate_history(navigate_history); }
         if toggle_word_wrap { self.word_wrap = !self.word_wrap; self.save_user_settings(); }
         if split_editor { self.split_active_editor(); }
+        if jump_bracket { self.go_to_bracket(); }
         if fullscreen {
             let enabled = !ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
             ctx.send_viewport_cmd(ViewportCommand::Fullscreen(enabled));
@@ -8998,9 +8930,11 @@ impl VSCodeClone {
         let line_scroll_remainder = self.editor_scroll - first_line as f32 * editor_line_height();
         let indent_char_w = ui.fonts_mut(|f| f.glyph_width(&editor_mono(), 'm'));
         let editor_lines: Vec<&str> = self.tabs.get(self.active_tab).map(|tab| tab.content.lines().collect()).unwrap_or_default();
+        let bracket_pair_colorization = self.custom_setting("editor.bracketPairColorization.enabled", true);
+        let code = self.tabs.get(self.active_tab).map(|tab| tab.syntax.get(&tab.content,&Self::syntax_extension_for(tab),bracket_pair_colorization));
         let bracket_match = if self.custom_setting("editor.matchBrackets", true) {
-            self.tabs.get(self.active_tab).and_then(|tab| matching_bracket(&tab.content, tab.cursor_line, tab.cursor_col))
-        } else { None };
+            code.as_ref().and_then(|doc|doc.matching_bracket(cursor_line,cursor_col))
+        } else {None};
         let hidden_editor_lines = if overlay_folding_enabled { folded_hidden_lines(&editor_lines, &overlay_folds) } else { HashSet::new() };
         let visible_editor_lines: Vec<usize> = (0..line_count).filter(|line| !hidden_editor_lines.contains(line)).collect();
         let cursor_word = self.tabs.get(self.active_tab).map(|tab| word_at(&tab.content, tab.cursor_line, tab.cursor_col)).unwrap_or_default();
@@ -9182,13 +9116,13 @@ impl VSCodeClone {
                 }
                 if let Some(cols) = effective {
                     if cols >= tab_size {
-                        let guide_char_w = ui.fonts_mut(|f| f.glyph_width(&editor_mono(), 'm'));
-                        let tab_w = guide_char_w * tab_size as f32;
-                        let levels = cols / tab_size;
-                        for level in 0..levels {
-                            let x = (text_left + level as f32 * tab_w + 1.0).min(rect.right() - 1.0);
-                            let shade = if level + 1 == levels { 16 } else { 10 };
-                            p.line_segment([Pos2::new(x, y - editor_line_height() * 0.5), Pos2::new(x, y + editor_line_height() * 0.5)], Stroke::new(1.0, Color32::from_white_alpha(shade)));
+                        let tab_w = indent_char_w * tab_size as f32;
+                        let guides = p.with_clip_rect(text_rect.intersect(p.clip_rect()));
+                        for level in 0..cols / tab_size {
+                            let x = (text_left + level as f32 * tab_w).round();
+                            if x >= text_rect.right() {break;}
+                            let shade = if EDITOR_BG().r()>140 {Color32::from_black_alpha(29)} else {Color32::from_white_alpha(37)};
+                            guides.rect_filled(Rect::from_min_size(Pos2::new(x,y-editor_line_height()*0.5),Vec2::new(1.,editor_line_height())),0,shade);
                         }
                     }
                 }
@@ -9200,7 +9134,7 @@ impl VSCodeClone {
                 } else {
                     line + 1
                 };
-                p.text(Pos2::new(chrome.gutter.right() - 27.0, y - 2.0), Align2::RIGHT_CENTER, display_num.to_string(), editor_mono(), if active { EDITOR_FG() } else { Color32::from_rgb(0x85, 0x88, 0x89) });
+                p.text(Pos2::new(chrome.gutter.right() - 27.0, y - 1.0), Align2::RIGHT_CENTER, display_num.to_string(), editor_mono(), if active { EDITOR_FG() } else { FG_DIM() });
             }
             if active {
                 let cursor_style = self.str_setting("editor.cursorStyle", "line");
@@ -9250,7 +9184,7 @@ impl VSCodeClone {
                 if let Some((al, ac, bl, bc)) = bracket_match {
                     for (bl_line, bl_col) in [(al, ac), (bl, bc)] {
                         if bl_line == line {
-                            let bx = text_left + bl_col as f32 * indent_char_w;
+                            let bx = text_left + indentation::column(text, bl_col, tab_size) as f32 * indent_char_w;
                             let brect = Rect::from_min_size(Pos2::new(bx, y - editor_line_height() * 0.5 + 2.5), Vec2::new(indent_char_w, editor_line_height() - 5.0));
                             p.rect_filled(brect, CornerRadius::ZERO, Color32::from_rgba_unmultiplied(0x5a, 0x5d, 0x5e, 60));
                             p.rect_stroke(brect, CornerRadius::ZERO, Stroke::new(1.0, Color32::from_rgb(0x5a, 0x5d, 0x5e)), StrokeKind::Inside);
@@ -9276,7 +9210,7 @@ impl VSCodeClone {
                         p.line_segment([Pos2::new(x, link_y), Pos2::new(x + width, link_y)], Stroke::new(1.0, LINK()));
                     }
                 }
-                if self.custom_setting("editor.guides.bracketPairs", true) {
+                if self.custom_setting("editor.guides.bracketPairs", false) {
                     let spaces = text.chars().take_while(|ch| *ch == ' ').count();
                     for indent in (tab_size..=spaces).step_by(tab_size.max(1)) {
                         let x = text_left + indent as f32 * indent_char_w;
@@ -9290,20 +9224,6 @@ impl VSCodeClone {
                             if ch == ' ' { p.circle_filled(Pos2::new(x, y), 0.8, Color32::from_rgb(0x4b, 0x4d, 0x4e)); }
                             else { p.line_segment([Pos2::new(x - 3.0, y), Pos2::new(x + 3.0, y)], Stroke::new(1.0, Color32::from_rgb(0x4b, 0x4d, 0x4e))); }
                         }
-                    }
-                }
-                if self.custom_setting("editor.codeLens", true) {
-                    let trimmed = text.trim();
-                    let lens_label = if trimmed == "#[test]" || trimmed.starts_with("def test_") {
-                        Some("▶ Run Test")
-                    } else if trimmed.starts_with("fn main(") {
-                        Some("▶ Run")
-                    } else {
-                        None
-                    };
-                    if let Some(lbl) = lens_label {
-                        let lx = (text_left + (text.chars().count() as f32 + 2.0) * indent_char_w).min(rect.right() - 180.0);
-                        p.text(Pos2::new(lx, y), Align2::LEFT_CENTER, lbl, font(10.5), Color32::from_rgb(0x99, 0x99, 0x99));
                     }
                 }
                 if self.custom_setting("editor.renderControlCharacters", false) {
@@ -9334,7 +9254,7 @@ impl VSCodeClone {
                         p.rect_filled(occurrence_rect, CornerRadius::same(2), Color32::from_rgba_unmultiplied(0x62, 0x62, 0x62, 48));
                         p.rect_stroke(occurrence_rect, CornerRadius::same(2), Stroke::new(1.0, Color32::from_rgba_unmultiplied(0x82, 0x82, 0x82, 54)), StrokeKind::Inside);
                     }
-                } else if cursor_word.len() > 1 && self.custom_setting("editor.occurrencesHighlight", true) {
+                } else if focused_group && self.editor_focused && cursor_word.len() > 1 && self.custom_setting("editor.occurrencesHighlight", true) {
                     for (byte_index, _) in text.match_indices(&cursor_word) {
                         let before = text[..byte_index].chars().last();
                         let after = text[byte_index + cursor_word.len()..].chars().next();
@@ -9629,22 +9549,17 @@ impl VSCodeClone {
             }
         }
         let parameter_hints_enabled = self.custom_setting("editor.parameterHints.enabled", true);
+        let semantic_highlighting = self.custom_setting("editor.semanticHighlighting.enabled", true);
         let folding_enabled = self.custom_setting("editor.folding", true);
-        let bracket_pair_colorization = self.custom_setting("editor.bracketPairColorization.enabled", true);
         let linked_editing_on = self.custom_setting("editor.linkedEditing", true);
         let auto_close_on = self.custom_setting("editor.autoClosingBrackets", true);
         let word_wrap_col = self.num_setting("editor.wordWrapColumn", 80.0).clamp(20.0, 400.0);
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
             let extension = Self::syntax_extension_for(tab);
-            let is_rust_file = extension == "rs";
-            let semantic_ranges: Vec<(usize, usize, Color32)> = tab.path.as_ref()
-                .and_then(|path| self.lsp_semantic_tokens.get(path))
-                .map(|tokens| tokens.iter().map(|(line, col, length, kind)| {
-                    let start = byte_index_at(&tab.content, *line, *col);
-                    let end = byte_index_at(&tab.content, *line, col + length);
-                    (start, end, semantic_token_color(kind))
-                }).collect())
-                .unwrap_or_default();
+            let cache = tab.syntax.clone();
+            let semantic_tokens = tab.path.as_ref()
+                .filter(|path| semantic_highlighting && self.lsp_versions.get(*path).is_some_and(|(_,hash)|self.lsp_semantic_requested.get(*path)==Some(hash)))
+                .and_then(|path| self.lsp_semantic_tokens.get(path)).map_or(&[][..], Vec::as_slice);
             let word_wrap = self.word_wrap;
             let folded_lines = tab.folded_lines.clone();
             tab.viewport_height=text_rect.height();
@@ -9653,8 +9568,9 @@ impl VSCodeClone {
                 editor_line_count(&tab.content).saturating_sub(folded_hidden_lines_with_ranges(&layout_lines, &folded_lines, &active_lsp_folds).len()).max(1)
             } else { line_count };
             let mut layouter = move |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap_width: f32| {
-                let mut job = highlight_job_with_tokens(buf.as_str(), &extension, &semantic_ranges);
-                if folding_enabled {
+                let syntax = cache.get(buf.as_str(), &extension, bracket_pair_colorization);
+                let mut job = syntax.layout(semantic_tokens);
+                if folding_enabled && !folded_lines.is_empty() {
                     let layout_lines: Vec<&str> = buf.as_str().lines().collect();
                     let mut folded_lines = folded_lines.clone();
                 if !active_lsp_folds.is_empty() {
@@ -9753,7 +9669,8 @@ impl VSCodeClone {
                     if output.response.changed() && tab.extra_cursors.is_empty() && tab.extra_selections.is_empty() {
                         let (diff_start, old_end, new_end) = char_diff_range(&content_before_edit, &tab.content);
                         let inserted: String = tab.content.chars().skip(diff_start).take(new_end.saturating_sub(diff_start)).collect();
-                        if auto_close_on && old_end == diff_start && inserted.chars().count() == 1 {
+                        if auto_close_on && old_end == diff_start && inserted.chars().count() == 1
+                            && !code.as_ref().is_some_and(|doc|doc.in_literal(content_before_edit.char_indices().nth(diff_start).map_or(content_before_edit.len(),|(b,_)|b))) {
                             let closing = match inserted.chars().next() {
                                 Some('(') => Some(')'),
                                 Some('[') => Some(']'),
@@ -9955,84 +9872,6 @@ impl VSCodeClone {
                         paint_cursor(end);
                     }
                 }
-                if !tab.welcome && !tab.settings_ui && !tab.keybindings_ui {
-                    let chars: Vec<char> = tab.content.chars().collect();
-                    let line_start: usize = tab.content.lines().take(tab.cursor_line).map(|line| line.chars().count() + 1).sum();
-                    let cursor_index = line_start + tab.cursor_col;
-                    let bracket_index = [cursor_index, cursor_index.saturating_sub(1)].into_iter().find(|index| chars.get(*index).is_some_and(|ch| matches!(ch, '(' | ')' | '[' | ']' | '{' | '}')));
-                    if let Some(start_index) = bracket_index {
-                        let start_ch = chars[start_index];
-                        let forward = matches!(start_ch, '(' | '[' | '{');
-                        let (open, close) = match start_ch { '(' | ')' => ('(', ')'), '[' | ']' => ('[', ']'), _ => ('{', '}') };
-                        let mut depth = 0isize;
-                        let mut matched = None;
-                        if forward {
-                            for index in start_index..chars.len() {
-                                if chars[index] == open { depth += 1; }
-                                if chars[index] == close { depth -= 1; }
-                                if depth == 0 { matched = Some(index); break; }
-                            }
-                        } else {
-                            for index in (0..=start_index).rev() {
-                                if chars[index] == close { depth += 1; }
-                                if chars[index] == open { depth -= 1; }
-                                if depth == 0 { matched = Some(index); break; }
-                            }
-                        }
-                        let positions_of = |target: usize| {
-                            let mut offset = 0usize;
-                            for (line, text) in tab.content.lines().enumerate() {
-                                let len = text.chars().count() + 1;
-                                if target < offset + len { return Some((line, target - offset)); }
-                                offset += len;
-                            }
-                            None
-                        };
-                        let char_w = ui.fonts_mut(|f| f.glyph_width(&editor_mono(), 'm'));
-                        for target in [start_index, matched.unwrap_or(start_index)] {
-                            if let Some((line, col)) = positions_of(target) {
-                                let Some(visual_line) = visual_line_index(line, &hidden_editor_lines) else { continue; };
-                                let x = text_left + col as f32 * char_w;
-                                let y = rect.top() + visual_line as f32 * editor_line_height() - self.editor_scroll + 2.0;
-                                if y > rect.top() && y < rect.bottom() {
-                                    p.rect_stroke(Rect::from_min_size(Pos2::new(x, y), Vec2::new(char_w, editor_line_height() - 4.0)), CornerRadius::same(2), Stroke::new(1.0, Color32::from_rgb(0x7d, 0x7d, 0x7d)), StrokeKind::Inside);
-                                }
-                            }
-                        }
-                    }
-                }
-                if !tab.welcome && !tab.settings_ui && !tab.keybindings_ui && bracket_pair_colorization {
-                    let colors = [
-                        Color32::from_rgb(0xff, 0xd7, 0x00),
-                        Color32::from_rgb(0xda, 0x70, 0xd6),
-                        Color32::from_rgb(0x17, 0x9f, 0xff),
-                    ];
-                    let mut stack: Vec<char> = Vec::new();
-                    let char_w = ui.fonts_mut(|f| f.glyph_width(&editor_mono(), 'm'));
-                    let first_visible = first_line;
-                    let last_visible = (first_line + (rect.height() / editor_line_height()) as usize + 3).min(tab.content.lines().count());
-                    for (line, text) in tab.content.lines().enumerate() {
-                        for (col, ch) in text.chars().enumerate() {
-                            let depth = match ch {
-                                '(' | '[' | '{' => { let depth = stack.len(); stack.push(ch); Some(depth) }
-                                ')' | ']' | '}' => {
-                                    let expected = match ch { ')' => '(', ']' => '[', _ => '{' };
-                                    if stack.last() == Some(&expected) { stack.pop(); Some(stack.len()) } else { Some(0) }
-                                }
-                                _ => None,
-                            };
-                            if let Some(depth) = depth {
-                                let visual_line = visual_line_index(line, &hidden_editor_lines).unwrap_or(usize::MAX);
-                                if visual_line >= first_visible && visual_line < last_visible {
-                                    let x = text_left + col as f32 * char_w;
-                                    if x + char_w > rect.right() - 107.0 { continue; }
-                                    let y = rect.top() + visual_line as f32 * editor_line_height() - self.editor_scroll + editor_line_height() * 0.5;
-                                    p.text(Pos2::new(x, y), Align2::LEFT_CENTER, ch.to_string(), editor_mono(), colors[depth % colors.len()]);
-                                }
-                            }
-                        }
-                    }
-                }
                 for (hint_line, hint_col, hint_text) in visible_inlay_hints.iter().take(if self.inlay_hints_enabled { 80 } else { 0 }) {
                     let Some(visual_hint_line) = visual_line_index(*hint_line, &hidden_editor_lines) else { continue; };
                     let char_w = ui.fonts_mut(|f| f.glyph_width(&editor_mono(), 'm'));
@@ -10073,13 +9912,10 @@ impl VSCodeClone {
                         }
                     }
                 }
-                if completion_popup.is_none() {
-                    if let Some(line_text) = tab.content.lines().nth(tab.cursor_line) {
-                        let before_cursor: String = line_text.chars().take(tab.cursor_col).collect();
-                        if let Some(open_paren) = before_cursor.rfind('(') {
-                            let callee: String = before_cursor[..open_paren].chars().rev().take_while(|ch| ch.is_alphanumeric() || *ch == '_' || *ch == '!').collect::<String>().chars().rev().collect();
-                            let active_arg = before_cursor[open_paren + 1..].matches(',').count() + 1;
-                            let mut display = completion_documentation(&callee).map(|(signature, documentation)| (signature.to_string(), format!("argument {active_arg} — {documentation}")));
+                if completion_popup.is_none() && parameter_hints_enabled && output.response.has_focus() && rect.width()>110. {
+                    if let Some(doc)=&code {
+                        if let Some((callee,active_arg))=doc.call_at(tab.cursor_line,tab.cursor_col) {
+                            let mut display = completion_documentation(callee).map(|(signature, documentation)| (signature.to_string(), format!("argument {active_arg} — {documentation}")));
                             if tab.path.as_ref().and_then(|path| path_lsp_language(path)).is_some() {
                                 if let Some(path) = tab.path.clone() {
                                     let key = (path, tab.cursor_line, tab.cursor_col);
@@ -10097,7 +9933,7 @@ impl VSCodeClone {
                             }
                             if let Some((signature, documentation)) = display {
                                 let ext = Self::syntax_extension_for(&tab);
-                                let width = 440.0_f32.min((rect.width() - 32.0).max(260.0));
+                                let width = 440.0_f32.min(rect.width() - 32.0);
                                 let sig_job = highlight_job(&signature.chars().take(90).collect::<String>(), &ext);
                                 let sig_galley = ui.fonts_mut(|f| f.layout_job(sig_job));
                                 let doc_galley = if documentation.trim().is_empty() {
@@ -10512,37 +10348,6 @@ impl VSCodeClone {
                     self.expand_selection_pending = false;
                     self.shrink_selection_pending = false;
                 }
-                if self.jump_bracket_pending {
-                    let chars: Vec<char> = tab.content.chars().collect();
-                    let line_start: usize = tab.content.lines().take(tab.cursor_line).map(|line| line.chars().count() + 1).sum();
-                    let cursor_index = line_start + tab.cursor_col;
-                    if let Some(start_index) = [cursor_index, cursor_index.saturating_sub(1)].into_iter().find(|index| chars.get(*index).is_some_and(|ch| matches!(ch, '(' | ')' | '[' | ']' | '{' | '}'))) {
-                        let start_ch = chars[start_index];
-                        let forward = matches!(start_ch, '(' | '[' | '{');
-                        let (open, close) = match start_ch { '(' | ')' => ('(', ')'), '[' | ']' => ('[', ']'), _ => ('{', '}') };
-                        let mut depth = 0isize;
-                        let mut matched = None;
-                        if forward {
-                            for index in start_index..chars.len() {
-                                if chars[index] == open { depth += 1; }
-                                if chars[index] == close { depth -= 1; }
-                                if depth == 0 { matched = Some(index); break; }
-                            }
-                        } else {
-                            for index in (0..=start_index).rev() {
-                                if chars[index] == close { depth += 1; }
-                                if chars[index] == open { depth -= 1; }
-                                if depth == 0 { matched = Some(index); break; }
-                            }
-                        }
-                        if let Some(target) = matched {
-                            let mut state = output.state.clone();
-                            state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(target))));
-                            state.store(ui.ctx(), output.response.id);
-                        }
-                    }
-                    self.jump_bracket_pending = false;
-                }
                 if self.select_line_pending {
                     let line_count = tab.content.lines().count();
                     let target_line = self.select_line_target.take().unwrap_or(tab.cursor_line);
@@ -10672,15 +10477,11 @@ impl VSCodeClone {
 
     fn active_diagnostics(&self) -> Vec<(usize, usize, usize, usize, String, u64)> {
         let Some(tab) = self.tabs.get(self.active_tab) else { return Vec::new(); };
-        let mut diagnostics: Vec<_> = simple_diagnostics(&tab.content).into_iter()
-            .map(|(line, col, message)| (line, col, line, col + 1, message, 1))
+        let ext=Self::syntax_extension_for(tab);
+        let document=tab.syntax.get(&tab.content,&ext,self.custom_setting("editor.bracketPairColorization.enabled",true));
+        let mut diagnostics: Vec<_>=document.diagnostics.iter()
+            .map(|(line,col,message)| (*line,*col,*line,col+1,message.clone(),1))
             .collect();
-        if matches!(Self::syntax_extension_for(tab).as_str(), "json" | "jsonc") {
-            let cleaned = strip_jsonc(&tab.content);
-            if let Err(error) = serde_json::from_str::<serde_json::Value>(&cleaned) {
-                diagnostics.push((error.line().saturating_sub(1), error.column().saturating_sub(1), error.line().saturating_sub(1), error.column(), format!("JSON: {error}"), 1));
-            }
-        }
         if let Some(path) = &tab.path {
             for source in [&self.lsp_diagnostics, &self.task_diagnostics, &self.extension_diagnostics] {
                 if let Some(found) = source.get(path) {
@@ -11085,8 +10886,8 @@ impl VSCodeClone {
                         let delta_start = chunk[1].as_u64().unwrap_or(0) as usize;
                         let length = chunk[2].as_u64().unwrap_or(0) as usize;
                         let type_index = chunk[3].as_u64().unwrap_or(0) as usize;
-                        line += delta_line;
-                        col = if delta_line == 0 { col + delta_start } else { delta_start };
+                        line = line.saturating_add(delta_line);
+                        col = if delta_line == 0 { col.saturating_add(delta_start) } else { delta_start };
                         let kind = token_types.get(type_index).cloned().unwrap_or_default();
                         tokens.push((line, col, length, kind));
                     }
@@ -13142,7 +12943,7 @@ impl VSCodeClone {
 
     fn language_for(tab: &EditorTab) -> String {
         if let Some(language) = &tab.language_override { return language.clone(); }
-        match tab.path.as_ref().and_then(|path| path.extension()).and_then(|extension| extension.to_str()).unwrap_or("") {
+        match Self::syntax_extension_for(tab).as_str() {
             "rs" => "Rust",
             "md" | "markdown" => "Markdown",
             "py" | "pyi" => "Python",
@@ -13166,6 +12967,9 @@ impl VSCodeClone {
             "java" => "Java",
             "sh" | "bash" | "zsh" => "Shell Script",
             "sql" => "SQL",
+            "lua" => "Lua",
+            "php" | "phtml" => "PHP",
+            "diff" | "patch" => "Diff",
             _ => "Plain Text",
         }.to_string()
     }
@@ -13193,6 +12997,8 @@ impl VSCodeClone {
                 "Java" => "java",
                 "Shell Script" => "sh",
                 "SQL" => "sql",
+                "Lua" => "lua",
+                "PHP" => "php",
                 "JavaScript React" => "jsx",
                 "TypeScript React" => "tsx",
                 "JSON with Comments" => "jsonc",
@@ -13200,7 +13006,12 @@ impl VSCodeClone {
                 _ => "txt",
             }.to_string();
         }
-        tab.path.as_ref().and_then(|path| path.extension().map(|extension| extension.to_string_lossy().to_string())).unwrap_or_default()
+        let Some(path)=tab.path.as_deref() else {return String::new();};
+        let name=path.file_name().and_then(|s|s.to_str()).unwrap_or_default();
+        if matches!(name, "tsconfig.json" | "jsconfig.json" | "keybindings.json" | "settings.json" | "launch.json" | "tasks.json" | "extensions.json") {
+            return "jsonc".into();
+        }
+        path.extension().map(|ext|ext.to_string_lossy().to_ascii_lowercase()).unwrap_or_default()
     }
 
     fn open_symbol_rename(&mut self) {
@@ -13997,15 +13808,9 @@ impl VSCodeClone {
 
     fn go_to_bracket(&mut self) {
         let Some(tab) = self.tabs.get(self.active_tab) else { return; };
-        let (line, col) = (tab.cursor_line, tab.cursor_col);
-        let content = tab.content.clone();
-        if let Some((sl, sc, el, ec)) = matching_bracket(&content, line, col) {
-            let (target_line, target_col) = if (line, col) == (sl, sc) { (el, ec) } else { (sl, sc) };
-            if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-                tab.cursor_line = target_line;
-                tab.cursor_col = target_col;
-            }
-            self.editor_scroll_target = Some((target_line as f32 * editor_line_height() - 95.0).max(0.0));
+        let syntax = tab.syntax.get(&tab.content,&Self::syntax_extension_for(tab),self.custom_setting("editor.bracketPairColorization.enabled", true));
+        if let Some((_,_,line,col))=syntax.matching_bracket(tab.cursor_line,tab.cursor_col) {
+            self.goto_address(picker::Address::from_scalar(&tab.content,line,col));
         }
     }
 
@@ -16345,7 +16150,7 @@ fn semantic_token_color(kind: &str) -> Color32 {
         "comment" => SYN_COMMENT(),
         "struct" | "enum" | "type" | "typeAlias" | "builtinType" | "namespace" | "module" => Color32::from_rgb(0x4e, 0xc9, 0xb0),
         "function" | "method" | "macro" | "attribute" => SYN_FUNCTION(),
-        "number" => SYN_NUMBER(),
+        "number" => if current_palette()==THEME_2026_DARK {Color32::from_rgb(181,206,168)} else {SYN_NUMBER()},
         "enumMember" => Color32::from_rgb(0x79, 0xc0, 0xff),
         "property" => Color32::from_rgb(0xc9, 0xd1, 0xd9),
         "selfKeyword" | "selfType" => SYN_KEYWORD(),
@@ -16354,471 +16159,6 @@ fn semantic_token_color(kind: &str) -> Color32 {
         "punctuation" | "operator" => Color32::from_rgb(0xd4, 0xd4, 0xd4),
         _ => EDITOR_FG(),
     }
-}
-
-fn highlight_job_with_tokens(text: &str, extension: &str, tokens: &[(usize, usize, Color32)]) -> egui::text::LayoutJob {
-    if tokens.is_empty() { return highlight_job(text, extension); }
-    use egui::text::{LayoutJob, TextWrapping};
-    let mut job = LayoutJob {
-        text: text.to_string(),
-        sections: Vec::new(),
-        wrap: TextWrapping::default(),
-        first_row_min_height: editor_line_height(),
-        break_on_newline: true,
-        halign: Align::LEFT,
-        ..Default::default()
-    };
-    let base_job = highlight_job(text, extension);
-    let mut points = vec![0, text.len()];
-    for (start, end, _) in tokens {
-        points.push((*start).min(text.len()));
-        points.push((*end).min(text.len()));
-    }
-    points.sort_unstable();
-    points.dedup();
-    for pair in points.windows(2) {
-        let (start, end) = (pair[0], pair[1]);
-        if start >= end { continue; }
-        let token_index = tokens.partition_point(|(_, token_end, _)| *token_end <= start);
-        let semantic_color = tokens.get(token_index)
-            .filter(|(token_start, token_end, _)| start >= *token_start && end <= *token_end)
-            .map(|(_, _, color)| *color);
-        let middle = start + (end - start) / 2;
-        let fallback_format = base_job.sections.iter()
-            .find(|section| middle >= section.byte_range.start.0 && middle < section.byte_range.end.0)
-            .map(|section| section.format.clone());
-        push_section_with_format(&mut job, start, end, semantic_color, fallback_format);
-    }
-    job
-}
-
-fn highlight_job(text: &str, extension: &str) -> egui::text::LayoutJob {
-    if !matches!(extension, "rs" | "py" | "js" | "ts" | "jsx" | "tsx" | "json" | "md" | "html" | "css" | "toml" | "sh" | "c" | "cpp" | "h") {
-        if let Some(tm_spans) = crate::textmate::tokenize_with_global(text, extension) {
-            if !tm_spans.is_empty() {
-                use egui::text::{LayoutJob, TextWrapping};
-                let mut job = LayoutJob {
-                    text: text.to_string(),
-                    sections: Vec::new(),
-                    wrap: TextWrapping::default(),
-                    first_row_min_height: editor_line_height(),
-                    break_on_newline: true,
-                    halign: Align::LEFT,
-                    ..Default::default()
-                };
-                let mut pos = 0usize;
-                for (s, e, color) in tm_spans {
-                    if s > pos { push_section(&mut job, pos, s, EDITOR_FG()); }
-                    if e > s { push_section(&mut job, s, e, color); pos = e; }
-                }
-                if pos < text.len() { push_section(&mut job, pos, text.len(), EDITOR_FG()); }
-                return job;
-            }
-        }
-    }
-    let (syn_string, syn_number, syn_function) = if extension == "py" {
-        (Color32::from_rgb(0xce, 0x91, 0x78), Color32::from_rgb(0xb5, 0xce, 0xa8), Color32::from_rgb(0xdc, 0xdc, 0xaa))
-    } else {
-        (SYN_STRING(), SYN_NUMBER(), SYN_FUNCTION())
-    };
-    use egui::text::{ByteIndex, LayoutJob, LayoutSection, TextFormat, TextWrapping};
-    let mut job = LayoutJob {
-        text: text.to_string(),
-        sections: Vec::new(),
-        wrap: TextWrapping::default(),
-        first_row_min_height: editor_line_height(),
-        break_on_newline: true,
-        halign: Align::LEFT,
-        ..Default::default()
-    };
-    if text.is_empty() { return job; }
-    if extension == "diff" {
-        let mut cursor = 0usize;
-        for line in text.split_inclusive('\n') {
-            let color = if line.starts_with('+') && !line.starts_with("+++") { Color32::from_rgb(0x7d, 0xb5, 0x88) }
-                else if line.starts_with('-') && !line.starts_with("---") { Color32::from_rgb(0xf4, 0x87, 0x71) }
-                else if line.starts_with("@@") { Color32::from_rgb(0x56, 0x9c, 0xd6) }
-                else if line.starts_with("diff ") || line.starts_with("index ") || line.starts_with("+++") || line.starts_with("---") { Color32::from_rgb(0x85, 0x88, 0x89) }
-                else { EDITOR_FG() };
-            push_section(&mut job, cursor, cursor + line.len(), color);
-            cursor += line.len();
-        }
-        return job;
-    }
-    if extension == "md" {
-        let mut cursor = 0usize;
-        for line in text.split_inclusive('\n') {
-            let content_len = line.trim_end_matches('\n').len();
-            let content = &line[..content_len];
-            let trimmed = content.trim_start();
-            let heading = trimmed.starts_with('#');
-            let base_color = if heading { SYN_MD_HEADING() } else if trimmed.starts_with('>') { SYN_PROPERTY() } else { EDITOR_FG() };
-            let leading = content.len() - trimmed.len();
-            if content_len > 0 {
-                let mut code_spans = Vec::new();
-                let mut search = 0usize;
-                while let Some(open_rel) = content[search..].find('`') {
-                    let open = search + open_rel;
-                    if let Some(close_rel) = content[open + 1..].find('`') {
-                        let close = open + 1 + close_rel;
-                        code_spans.push((open, close + 1));
-                        search = close + 1;
-                    } else { break; }
-                }
-                let bullet = trimmed.starts_with(['-', '*']) && trimmed.chars().nth(1) == Some(' ');
-                let mut points = vec![0usize, content_len];
-                if bullet {
-                    points.push(leading);
-                    points.push((leading + 1).min(content_len));
-                }
-                let inline_spans = markdown_inline_spans(content);
-                for (a, b, _, _, _) in &inline_spans {
-                    let delimiter_len = if content[*a..].starts_with("**") || content[*a..].starts_with("__") || content[*a..].starts_with("~~") { 2 } else { 1 };
-                    points.push(*a);
-                    points.push((*a + delimiter_len).min(*b));
-                    points.push(b.saturating_sub(delimiter_len).max(*a));
-                    points.push(*b);
-                }
-                for (a, b) in &code_spans {
-                    points.push(*a);
-                    points.push(*b);
-                }
-                points.sort_unstable();
-                points.dedup();
-                for pair in points.windows(2) {
-                    let (a, b) = (pair[0], pair[1]);
-                    if a >= b { continue; }
-                    let in_code = code_spans.iter().any(|(ca, cb)| a >= *ca && b <= *cb);
-                    let inline = inline_spans.iter().filter(|(sa, sb, _, _, _)| a >= *sa && b <= *sb).min_by_key(|(sa, sb, _, _, _)| sb - sa);
-                    let bold_span = inline.map(|(_, _, bold, _, _)| *bold).unwrap_or(false);
-                    let italic_span = inline.map(|(_, _, _, italic, _)| *italic).unwrap_or(false);
-                    let strike_span = inline.map(|(_, _, _, _, strike)| *strike).unwrap_or(false);
-                    let color = if in_code { SYN_MD_HEADING() } else if bullet && a == leading { SYN_TYPE() } else { base_color };
-                    let font_id = if heading || bold_span { editor_mono_bold() } else { editor_mono() };
-                    push_section_decorated(&mut job, cursor + a, cursor + b, color, font_id, italic_span, false, strike_span);
-                }
-            }
-            if line.len() > content_len {
-                push_section(&mut job, cursor + content_len, cursor + line.len(), EDITOR_FG());
-            }
-            cursor += line.len();
-        }
-        if cursor < text.len() { push_section(&mut job, cursor, text.len(), EDITOR_FG()); }
-        return job;
-    }
-    if matches!(extension, "css" | "scss" | "less") {
-        let bytes = text.as_bytes();
-        let mut i = 0usize;
-        let mut depth = 0usize;
-        while i < bytes.len() {
-            let start = i;
-            let byte = bytes[i];
-            if byte == b'/' && bytes.get(i + 1) == Some(&b'*') {
-                i += 2;
-                while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') { i += 1; }
-                i = (i + 2).min(bytes.len());
-                push_section(&mut job, start, i, SYN_COMMENT());
-                continue;
-            }
-            if byte == 34u8 || byte == 39u8 {
-                i += 1;
-                while i < bytes.len() && bytes[i] != byte {
-                    if bytes[i] == 92u8 { i += 1; }
-                    i += 1;
-                }
-                i = (i + 1).min(bytes.len());
-                push_section(&mut job, start, i, syn_string);
-                continue;
-            }
-            if byte == b'{' {
-                depth += 1;
-                i += 1;
-                push_section(&mut job, start, i, SYN_OPERATOR());
-                continue;
-            }
-            if byte == b'}' {
-                depth = depth.saturating_sub(1);
-                i += 1;
-                push_section(&mut job, start, i, SYN_OPERATOR());
-                continue;
-            }
-            if byte.is_ascii_digit() {
-                i += 1;
-                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'.' | b'%')) { i += 1; }
-                push_section(&mut job, start, i, syn_number);
-                continue;
-            }
-            if byte.is_ascii_alphabetic() || matches!(byte, b'#' | b'.' | b'-' | b'_' | b'@') {
-                i += 1;
-                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'-' | b'_' | b'#' | b'.')) { i += 1; }
-                let mut lookahead = i;
-                while lookahead < bytes.len() && bytes[lookahead].is_ascii_whitespace() { lookahead += 1; }
-                let word = &text[start..i];
-                let color = if depth > 0 && bytes.get(lookahead) == Some(&b':') { SYN_VARIABLE() }
-                    else if depth == 0 || word.starts_with('@') { SYN_KEYWORD() }
-                    else if word.eq_ignore_ascii_case("important") { SYN_CONTROL() }
-                    else { EDITOR_FG() };
-                push_section(&mut job, start, i, color);
-                continue;
-            }
-            i += text[i..].chars().next().unwrap().len_utf8();
-            let color = if matches!(byte, b':' | b';' | b',' | b'(' | b')' | b'[' | b']') { SYN_OPERATOR() } else { EDITOR_FG() };
-            push_section(&mut job, start, i, color);
-        }
-        return job;
-    }
-    if matches!(extension, "html" | "xml" | "svg") {
-        let bytes = text.as_bytes();
-        let mut cursor = 0usize;
-        while cursor < bytes.len() {
-            if bytes[cursor] == b'<' {
-                if cursor + 3 < bytes.len() && &bytes[cursor..cursor + 4] == b"<!--" {
-                    let end = text[cursor + 4..].find("-->").map(|relative| cursor + 4 + relative + 3).unwrap_or(bytes.len());
-                    push_section(&mut job, cursor, end, SYN_COMMENT());
-                    cursor = end;
-                    continue;
-                }
-                let tag_start = cursor;
-                let mut end = cursor + 1;
-                let mut quote = 0u8;
-                while end < bytes.len() {
-                    let byte = bytes[end];
-                    if quote != 0 {
-                        if byte == quote && bytes.get(end.wrapping_sub(1)) != Some(&92u8) { quote = 0; }
-                    } else if byte == 34u8 || byte == 39u8 {
-                        quote = byte;
-                    } else if byte == b'>' {
-                        end += 1;
-                        break;
-                    }
-                    end += 1;
-                }
-                end = end.min(bytes.len());
-                push_section(&mut job, tag_start, (tag_start + 1).min(end), SYN_OPERATOR());
-                let mut inner = tag_start + 1;
-                if inner < end && bytes[inner] == b'/' {
-                    push_section(&mut job, inner, inner + 1, SYN_OPERATOR());
-                    inner += 1;
-                }
-                let name_start = inner;
-                while inner < end && (bytes[inner].is_ascii_alphanumeric() || matches!(bytes[inner], b'-' | b'_' | b':')) { inner += 1; }
-                if inner > name_start { push_section(&mut job, name_start, inner, SYN_KEYWORD()); }
-                while inner < end {
-                    let whitespace=inner;
-                    while inner < end && bytes[inner].is_ascii_whitespace() { inner += 1; }
-                    if whitespace<inner {push_section(&mut job,whitespace,inner,EDITOR_FG());}
-                    if inner >= end { break; }
-                    if bytes[inner] == b'>' || (bytes[inner] == b'/' && bytes.get(inner + 1) == Some(&b'>')) {
-                        push_section(&mut job, inner, end, SYN_OPERATOR());
-                        break;
-                    }
-                    if bytes[inner] == 34u8 || bytes[inner] == 39u8 {
-                        let quote = bytes[inner];
-                        let string_start = inner;
-                        inner += 1;
-                        while inner < end && bytes[inner] != quote { inner += 1; }
-                        inner = (inner + 1).min(end);
-                        push_section(&mut job, string_start, inner, syn_string);
-                        continue;
-                    }
-                    if bytes[inner] == b'=' {
-                        push_section(&mut job, inner, inner + 1, SYN_OPERATOR());
-                        inner += 1;
-                        continue;
-                    }
-                    let attribute_start = inner;
-                    while inner < end && !bytes[inner].is_ascii_whitespace() && !matches!(bytes[inner], b'=' | b'>' | b'/') { inner += 1; }
-                    if inner > attribute_start { push_section(&mut job, attribute_start, inner, SYN_VARIABLE()); }
-                    else { push_section(&mut job,inner,inner+1,EDITOR_FG()); inner += 1; }
-                }
-                cursor = end;
-            } else {
-                let text_start = cursor;
-                while cursor < bytes.len() && bytes[cursor] != b'<' { cursor += 1; }
-                push_section(&mut job, text_start, cursor, EDITOR_FG());
-            }
-        }
-        return job;
-    }
-    let keywords: &[&str] = match extension {
-        "rs" => &["fn", "let", "mut", "pub", "struct", "enum", "impl", "use", "mod", "match", "if", "else", "for", "while", "loop", "return", "const", "static", "trait", "where", "async", "await", "move", "self", "Self", "crate"],
-        "md" => &[],
-        "js" | "ts" | "tsx" | "jsx" => &["function", "const", "let", "var", "return", "if", "else", "for", "while", "import", "export", "from", "class", "new", "async", "await"],
-        "py" => &["def", "class", "return", "if", "else", "elif", "for", "while", "import", "from", "as", "with", "try", "except", "lambda", "None", "True", "False"],
-        "json" | "jsonc" => &["true", "false", "null"],
-        "yaml" | "yml" | "toml" => &["true", "false"],
-        "c" | "h" => &["auto", "break", "case", "char", "const", "continue", "default", "do", "double", "else", "enum", "extern", "float", "for", "goto", "if", "inline", "int", "long", "register", "return", "short", "signed", "sizeof", "static", "struct", "switch", "typedef", "union", "unsigned", "void", "volatile", "while"],
-        "cpp" | "cc" | "cxx" | "hpp" => &["class", "namespace", "template", "typename", "using", "public", "private", "protected", "virtual", "override", "new", "delete", "this", "auto", "bool", "true", "false", "constexpr", "noexcept", "operator", "try", "catch", "throw"],
-        "cs" => &["using", "namespace", "class", "struct", "interface", "enum", "public", "private", "protected", "internal", "static", "readonly", "void", "int", "string", "bool", "true", "false", "null", "new", "return", "if", "else", "for", "foreach", "while", "switch", "case", "break", "async", "await", "var"],
-        "go" => &["package", "import", "func", "var", "const", "type", "struct", "interface", "map", "chan", "go", "defer", "return", "if", "else", "for", "range", "switch", "case", "default", "break", "continue", "nil", "true", "false"],
-        "java" => &["package", "import", "class", "interface", "enum", "extends", "implements", "public", "private", "protected", "static", "final", "void", "int", "long", "boolean", "true", "false", "null", "new", "return", "if", "else", "for", "while", "switch", "case", "break", "try", "catch", "throw", "throws"],
-        "sh" | "bash" | "zsh" => &["if", "then", "else", "elif", "fi", "for", "while", "do", "done", "case", "esac", "function", "in", "echo", "export", "local", "return", "cd", "source"],
-        "sql" => &["select", "from", "where", "insert", "into", "values", "update", "set", "delete", "create", "table", "alter", "drop", "join", "left", "right", "inner", "outer", "group", "by", "order", "having", "limit", "and", "or", "not", "null"],
-        "html" | "xml" => &["html", "head", "body", "div", "span", "script", "style", "link", "meta", "title", "true", "false"],
-        "css" | "scss" | "less" => &["import", "media", "keyframes", "font-face", "important", "inherit", "initial", "none", "auto", "true", "false"],
-        _ => &[],
-    };
-    let control_keywords: &[&str] = match extension {
-        "rs" => &["if", "else", "for", "while", "loop", "match", "return", "break", "continue", "in"],
-        "js" | "ts" | "tsx" | "jsx" => &["if", "else", "for", "while", "return", "import", "export", "from", "do", "switch", "case", "break", "continue", "try", "catch", "finally", "throw", "yield", "await", "of"],
-        "py" => &["if", "else", "elif", "for", "while", "return", "import", "from", "as", "with", "try", "except", "finally", "raise", "pass", "break", "continue", "yield", "await", "in"],
-        "c" | "h" | "cpp" | "cc" | "cxx" | "hpp" => &["if", "else", "for", "while", "return", "do", "switch", "case", "break", "continue", "goto", "try", "catch", "throw", "default"],
-        "cs" => &["if", "else", "for", "foreach", "while", "return", "do", "switch", "case", "break", "continue", "try", "catch", "finally", "throw", "using", "yield", "await", "in"],
-        "go" => &["if", "else", "for", "return", "range", "switch", "case", "break", "continue", "go", "defer", "select", "default", "import", "package"],
-        "java" => &["if", "else", "for", "while", "return", "do", "switch", "case", "break", "continue", "try", "catch", "finally", "throw", "throws", "import", "package"],
-        "sh" | "bash" | "zsh" => &["if", "then", "else", "elif", "fi", "for", "while", "do", "done", "case", "esac", "return", "in"],
-        "sql" => &["select", "from", "where", "insert", "into", "values", "update", "set", "delete", "create", "table", "alter", "drop", "join", "group", "order", "having", "limit", "and", "or", "not"],
-        _ => &[],
-    };
-    let mut sections: Vec<(usize, usize, Color32)> = Vec::new();
-    let mut start = 0usize;
-    let mut state = 0u8;
-    let bytes = text.as_bytes();
-    let mut i = 0usize;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if state == 0 {
-            let line_comment = (b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/')
-                || (b == b'#' && matches!(extension, "py" | "sh" | "toml" | "yaml" | "yml"));
-            if line_comment {
-                if start < i { sections.push((start, i, EDITOR_FG())); }
-                start = i;
-                while i < bytes.len() && bytes[i] != b'\n' { i += 1; }
-                sections.push((start, i, SYN_COMMENT()));
-                start = i;
-                continue;
-            }
-            if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
-                if start < i { sections.push((start, i, EDITOR_FG())); }
-                start = i;
-                state = 1;
-                i += 2;
-                continue;
-            }
-            if b == b'"' || b == b'\'' {
-                if start < i { sections.push((start, i, EDITOR_FG())); }
-                start = i;
-                state = b;
-                i += 1;
-                continue;
-            }
-        } else if state == 1 && b == b'*' && bytes.get(i + 1) == Some(&b'/') {
-            sections.push((start, i + 2, SYN_COMMENT()));
-            i += 2;
-            start = i;
-            state = 0;
-            continue;
-        } else if state != 1 && b as u8 == state && bytes.get(i.wrapping_sub(1)) != Some(&b'\\') {
-            let mut lookahead = i + 1;
-            while lookahead < bytes.len() && bytes[lookahead].is_ascii_whitespace() { lookahead += 1; }
-            let string_color = if extension == "json" && bytes.get(lookahead) == Some(&b':') { SYN_PROPERTY() } else { syn_string };
-            sections.push((start, i + 1, string_color));
-            i += 1;
-            start = i;
-            state = 0;
-            continue;
-        }
-        i += 1;
-    }
-    if start < bytes.len() { sections.push((start, bytes.len(), if state == 0 { EDITOR_FG() } else if state == 1 { SYN_COMMENT() } else { syn_string })); }
-
-    let mut final_sections = Vec::new();
-    for (s, e, color) in sections {
-        if color != EDITOR_FG() {
-            final_sections.push((s, e, color));
-            continue;
-        }
-        let segment = &text[s..e];
-        let mut pos = 0usize;
-        for word in segment.split_inclusive(|c: char| !(c == '_' || c == '$' || c.is_ascii_alphanumeric())) {
-            let word_start = pos;
-            let word_end = pos + word.len();
-            pos = word_end;
-            let trimmed = word.trim_end_matches(|c: char| !(c == '_' || c == '$' || c.is_ascii_alphanumeric()));
-            let punct_start = word_start + trimmed.len();
-            if extension == "rs" && matches!(trimmed, "self" | "mut") {
-                if word_start < punct_start { final_sections.push((s + word_start, s + punct_start, syn_function)); }
-                if punct_start < word_end { final_sections.push((s + punct_start, s + word_end, EDITOR_FG())); }
-            } else if control_keywords.contains(&trimmed) {
-                if word_start < punct_start { final_sections.push((s + word_start, s + punct_start, SYN_CONTROL())); }
-                if punct_start < word_end { final_sections.push((s + punct_start, s + word_end, EDITOR_FG())); }
-            } else if keywords.contains(&trimmed) {
-                if word_start < punct_start { final_sections.push((s + word_start, s + punct_start, SYN_KEYWORD())); }
-                if punct_start < word_end { final_sections.push((s + punct_start, s + word_end, EDITOR_FG())); }
-            } else if trimmed.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false) {
-                if word_start < punct_start { final_sections.push((s + word_start, s + punct_start, syn_number)); }
-                if punct_start < word_end { final_sections.push((s + punct_start, s + word_end, EDITOR_FG())); }
-            } else if !trimmed.is_empty() && word[trimmed.len()..].starts_with(['(', '!']) {
-                if word_start < punct_start { final_sections.push((s + word_start, s + punct_start, syn_function)); }
-                if punct_start < word_end { final_sections.push((s + punct_start, s + word_end, EDITOR_FG())); }
-            } else if !word.trim().is_empty() && word.trim().chars().all(|c| matches!(c, '{' | '}')) {
-                final_sections.push((s + word_start, s + word_end, SYN_BRACKET()));
-            } else if extension == "md" && trimmed.starts_with('#') {
-                final_sections.push((s + word_start, s + word_end, SYN_KEYWORD()));
-            } else {
-                let is_identifier = !trimmed.is_empty() && trimmed.chars().all(|c| c == '_' || c == '$' || c.is_ascii_alphanumeric()) && trimmed.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_' || c == '$');
-                let word_color = if is_identifier && !matches!(extension, "md" | "txt") { SYN_VARIABLE() } else { EDITOR_FG() };
-                final_sections.push((s + word_start, s + word_end, word_color));
-            }
-        }
-    }
-    final_sections.sort_by_key(|(s, _, _)| *s);
-    final_sections.dedup_by(|a, b| {
-        if a.0 == b.0 && a.1 == b.1 { true } else { false }
-    });
-    let mut cursor = 0usize;
-    for (s, e, color) in final_sections {
-        if s > cursor {
-            push_section(&mut job, cursor, s, EDITOR_FG());
-        }
-        if e > s { push_section(&mut job, s, e, color); }
-        cursor = cursor.max(e);
-    }
-    if cursor < text.len() { push_section(&mut job, cursor, text.len(), EDITOR_FG()); }
-    job
-}
-
-fn push_section(job: &mut egui::text::LayoutJob, start: usize, end: usize, color: Color32) {
-    push_section_styled(job, start, end, color, editor_mono());
-}
-
-fn push_section_styled(job: &mut egui::text::LayoutJob, start: usize, end: usize, color: Color32, font_id: FontId) {
-    push_section_decorated(job, start, end, color, font_id, false, false, false);
-}
-
-fn push_section_decorated(job: &mut egui::text::LayoutJob, start: usize, end: usize, color: Color32, font_id: FontId, italics: bool, underline: bool, strikethrough: bool) {
-    use egui::text::{ByteIndex, LayoutSection, TextFormat};
-    job.sections.push(LayoutSection {
-        leading_space: 0.0,
-        wrap_indent: 0.0,
-        byte_range: ByteIndex(start)..ByteIndex(end),
-        format: TextFormat {
-            font_id,
-            line_height: Some(editor_line_height()),
-            color,
-            italics,
-            underline: if underline { Stroke::new(1.0, color) } else { Stroke::NONE },
-            strikethrough: if strikethrough { Stroke::new(1.0, color) } else { Stroke::NONE },
-            ..Default::default()
-        },
-    });
-}
-
-fn push_section_with_format(job: &mut egui::text::LayoutJob, start: usize, end: usize, color: Option<Color32>, fallback: Option<egui::text::TextFormat>) {
-    use egui::text::{ByteIndex, LayoutSection, TextFormat};
-    let mut format = fallback.unwrap_or_else(|| TextFormat {
-        font_id: editor_mono(),
-        line_height: Some(editor_line_height()),
-        color: EDITOR_FG(),
-        ..Default::default()
-    });
-    if let Some(color) = color { format.color = color; }
-    job.sections.push(LayoutSection {
-        leading_space: 0.0,
-        wrap_indent: 0.0,
-        byte_range: ByteIndex(start)..ByteIndex(end),
-        format,
-    });
 }
 
 fn markdown_inline_spans(content: &str) -> Vec<(usize, usize, bool, bool, bool)> {

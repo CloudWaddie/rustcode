@@ -39,6 +39,13 @@ fn one_based(n: i64, count: usize) -> usize {
 }
 
 impl Address {
+    pub(super) fn from_scalar(source: &str, line: usize, col: usize) -> Self {
+        let text = source.split('\n').nth(line).unwrap_or_default();
+        Self {
+            line: line as i64 + 1,
+            column: text.chars().take(col).map(char::len_utf16).sum::<usize>() as i64 + 1,
+        }
+    }
     fn parse(value: &str) -> Option<Self> {
         let (line, col) = value.trim().split_once([':', ',']).unwrap_or((value, ""));
         let line = line.trim().parse().ok()?;

@@ -472,6 +472,10 @@ pub static BUILTIN_THEMES: &[(&str, &Palette)] = &[
 
 static CURRENT: LazyLock<RwLock<Palette>> = LazyLock::new(|| RwLock::new(THEME_2026_DARK));
 
+pub fn current_palette() -> Palette {
+    CURRENT.read().map(|guard| *guard).unwrap_or(THEME_2026_DARK)
+}
+
 pub fn apply_theme(name: &str) -> bool {
     for (label, palette) in BUILTIN_THEMES {
         if *label == name {

@@ -91,15 +91,14 @@ impl VSCodeClone {
                 };
                 let first_mini_line = (mini_offset / 2.0).floor().max(0.0) as usize;
                 let visible_mini_lines = (minimap.height() / 2.0).ceil() as usize + 2;
-                let mini_ext = tab
-                    .path
-                    .as_ref()
-                    .and_then(|path| {
-                        path.extension()
-                            .and_then(|ext| ext.to_str())
-                            .map(|ext| ext.to_string())
-                    })
-                    .unwrap_or_default();
+                let syntax = tab.syntax.get(
+                    &tab.content,
+                    &Self::syntax_extension_for(tab),
+                    self.custom_setting("editor.bracketPairColorization.enabled", true),
+                );
+                let (tab_size, _) = self.indentation();
+                let mut glyphs = egui::Mesh::default();
+                let max_columns = (minimap.width() - 8.).max(0.) as usize;
                 let dirty = tab.dirty();
                 let saved_lines: Vec<&str> = if dirty {
                     tab.saved.lines().collect()
@@ -174,33 +173,55 @@ impl VSCodeClone {
                             );
                         }
                     }
-                    let mini_job = highlight_job(line, &mini_ext);
-                    for (column, (byte_index, ch)) in line.char_indices().take(80).enumerate() {
-                        if !ch.is_whitespace() {
-                            let syntax_color = mini_job
-                                .sections
-                                .iter()
-                                .find(|section| {
-                                    byte_index >= section.byte_range.start.0
-                                        && byte_index < section.byte_range.end.0
-                                })
-                                .map(|section| section.format.color);
-                            let base = syntax_color
-                                .filter(|color| *color != Color32::TRANSPARENT)
-                                .unwrap_or(Color32::from_rgb(0x58, 0x5a, 0x5c));
-                            let color =
-                                Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), 150);
-                            mp.rect_filled(
-                                Rect::from_min_size(
-                                    Pos2::new(mini_x + column as f32, y),
-                                    Vec2::new(1.0, 2.0),
-                                ),
-                                CornerRadius::ZERO,
-                                color,
-                            );
+                    let Some(bytes) = syntax.line_bytes(line_index) else {
+                        continue;
+                    };
+                    let sections = &syntax.job.sections;
+                    let mut token = sections.partition_point(|t| t.byte_range.end.0 <= bytes.start);
+                    let mut column = 0;
+                    for (at, ch) in line.char_indices() {
+                        if column >= max_columns {
+                            break;
                         }
+                        if ch == '\t' {
+                            column += tab_size - column % tab_size;
+                            continue;
+                        }
+                        if !ch.is_whitespace() {
+                            while token < sections.len()
+                                && sections[token].byte_range.end.0 <= bytes.start + at
+                            {
+                                token += 1;
+                            }
+                            let color = sections
+                                .get(token)
+                                .map_or_else(EDITOR_FG, |s| s.format.color);
+                            let density = match ch {
+                                '.' | ',' | ':' | ';' | '-' | '_' | '\'' | '"' => 38,
+                                '(' | ')' | '[' | ']' | '{' | '}' | '/' | '!' | 'i' | 'l' | '|' => {
+                                    58
+                                }
+                                'm' | 'w' | 'W' | 'M' | '#' | '@' => 124,
+                                _ if ch.is_uppercase() => 106,
+                                _ => 87,
+                            };
+                            let x = mini_x + column as f32;
+                            for (dy, alpha) in [(0., density), (1., density * 4 / 5)] {
+                                glyphs.add_colored_rect(
+                                    Rect::from_min_size(Pos2::new(x, y + dy), Vec2::splat(1.)),
+                                    Color32::from_rgba_unmultiplied(
+                                        color.r(),
+                                        color.g(),
+                                        color.b(),
+                                        alpha as u8,
+                                    ),
+                                );
+                            }
+                        }
+                        column += 1;
                     }
                 }
+                mp.add(egui::Shape::mesh(glyphs));
                 let viewport_y = minimap.top() + viewport_mini_y - mini_offset;
                 let viewport_rect = Rect::from_min_size(
                     Pos2::new(minimap.left(), viewport_y),

@@ -68,7 +68,7 @@ impl ImageBudget {
 type ResultSlot = OnceLock<Result<Decoded, String>>;
 struct Request {
     path: PathBuf,
-    source: Option<String>,
+    source: Option<Vec<u8>>,
     output: Weak<ResultSlot>,
     budget: Option<ImageBudget>,
 }
@@ -122,16 +122,23 @@ pub(super) struct Asset {
 }
 impl Asset {
     pub(super) fn open(path: &Path, source: Option<&str>) -> Self {
-        Self::queue(path, source, None)
+        Self::queue(path, source.map(|text| text.as_bytes().to_vec()), None)
     }
     pub(super) fn embedded(path: &Path, budget: &ImageBudget) -> Self {
         Self::queue(path, None, Some(budget.clone()))
     }
-    fn queue(path: &Path, source: Option<&str>, budget: Option<ImageBudget>) -> Self {
+    pub(super) fn output(data: Vec<u8>, vector: bool, budget: &ImageBudget) -> Self {
+        Self::queue(
+            Path::new(if vector { "output.svg" } else { "output.png" }),
+            Some(data),
+            Some(budget.clone()),
+        )
+    }
+    fn queue(path: &Path, source: Option<Vec<u8>>, budget: Option<ImageBudget>) -> Self {
         let loaded = Arc::new(OnceLock::new());
         let request = Request {
             path: path.to_owned(),
-            source: source.map(str::to_owned),
+            source,
             output: Arc::downgrade(&loaded),
             budget,
         };
@@ -153,7 +160,7 @@ impl Asset {
         }
         loading
     }
-    fn copy(&self, ctx: &egui::Context) {
+    pub(super) fn copy(&self, ctx: &egui::Context) {
         if let Some(Ok(image)) = self.loaded.get() {
             let index = self.gpu.borrow().as_ref().map_or(0, |cache| cache.index);
             ctx.copy_image((*image.frames[index].pixels).clone());
@@ -388,7 +395,7 @@ mod view_tests {
         let path = Path::new("sample.svg");
         let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024"/>"#;
         let mut view = ImageView::open(path, Some(svg));
-        view.asset.loaded = Arc::new(OnceLock::from(decode::load(path, Some(svg))));
+        view.asset.loaded = Arc::new(OnceLock::from(decode::load(path, Some(svg.as_bytes()))));
         view.port = Vec2::new(786., 777.);
         let size = view.asset.size().unwrap();
         assert_eq!(view.scale(size), 757. / 1024.);

@@ -12,6 +12,7 @@ mod matching;
 mod media;
 mod gallery;
 mod markdown;
+mod notebook;
 mod multicursor;
 mod find;
 mod syntax;
@@ -808,6 +809,8 @@ struct EditorTab {
     multi_diff: Option<diff::Multi>,
     extension_ui: Option<Box<gallery::Editor>>,
     webview_html: Option<(String, String, String)>,
+    notebook: Option<Box<notebook::View>>,
+    notebook_source: bool,
 }
 
 impl EditorTab {
@@ -852,6 +855,8 @@ impl EditorTab {
             multi_diff: None,
             extension_ui: None,
             webview_html: None,
+            notebook: None,
+            notebook_source: false,
         }
     }
 
@@ -916,6 +921,8 @@ impl EditorTab {
             multi_diff: None,
             extension_ui: None,
             webview_html: None,
+            notebook: None,
+            notebook_source: false,
         }
     }
 
@@ -960,6 +967,8 @@ impl EditorTab {
             multi_diff: None,
             extension_ui: None,
             webview_html: None,
+            notebook: None,
+            notebook_source: false,
         }
     }
 
@@ -1004,6 +1013,8 @@ impl EditorTab {
             multi_diff: None,
             extension_ui: None,
             webview_html: None,
+            notebook: None,
+            notebook_source: false,
         }
     }
 
@@ -1048,6 +1059,8 @@ impl EditorTab {
             multi_diff: None,
             extension_ui: None,
             webview_html: None,
+            notebook: None,
+            notebook_source: false,
         }
     }
 
@@ -1577,7 +1590,7 @@ pub struct VSCodeClone {
     hierarchy_outgoing: bool,
     hierarchy_items: Vec<(String, PathBuf, usize, String)>,
     testing: testing::State,
-    notebook_scroll: f32,
+    notebooks: notebook::Manager,
     copilot_config: crate::copilot::CopilotConfig,
     copilot_settings_open: bool,
     copilot_device_code: Option<(String, String)>,
@@ -1994,7 +2007,7 @@ impl VSCodeClone {
             hierarchy_outgoing: false,
             hierarchy_items: Vec::new(),
             testing: Default::default(),
-            notebook_scroll: 0.0,
+            notebooks: notebook::Manager::default(),
             copilot_config: crate::copilot::CopilotConfig::load(config_dir()),
             copilot_settings_open: false,
             copilot_device_code: None,
@@ -2197,7 +2210,7 @@ impl VSCodeClone {
         self.gallery.workspace=serde_json::from_value(value["extensionsWorkspace"].clone()).unwrap_or_default();
         self.restore_groups(&value);
         self.untitled_count = self.tabs.iter().chain(self.grid.other_tabs())
-            .filter_map(|t| t.title.strip_prefix("Untitled-")?.parse::<usize>().ok()).max().unwrap_or(0);
+            .filter_map(|t| t.title.strip_prefix("Untitled-")?.trim_end_matches(".ipynb").parse::<usize>().ok()).max().unwrap_or(0);
         let current=self.tabs.get(self.active_tab);
         self.editor_cursor_restore = current.is_some();
         self.editor_focus_request = current.is_some_and(|t| !t.welcome && !t.settings_ui && !t.keybindings_ui);
@@ -2657,160 +2670,6 @@ impl VSCodeClone {
         self.editor_scroll = 0.0;
     }
 
-    fn draw_notebook_editor(&mut self, ui: &mut Ui, rect: Rect) {
-        let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
-        p.rect_filled(rect, CornerRadius::ZERO, EDITOR_BG());
-        let Some(content) = self.tabs.get(self.active_tab).map(|t| t.content.clone()) else { return; };
-        let mut nb: serde_json::Value = serde_json::from_str(&content).unwrap_or_else(|_| serde_json::json!({
-            "cells": [], "metadata": {}, "nbformat": 4, "nbformat_minor": 5
-        }));
-
-        // Top 28px Notebook Toolbar
-        let tb = Rect::from_min_size(rect.min, Vec2::new(rect.width(), 28.0));
-        p.rect_filled(tb, CornerRadius::ZERO, BG());
-        p.line_segment([tb.left_bottom(), tb.right_bottom()], Stroke::new(1.0, BORDER()));
-        let mut mutated = false;
-        let mut run_cell_idx: Option<usize> = None;
-        let mut run_all = false;
-        if Self::text_button(ui, Rect::from_min_size(Pos2::new(tb.left() + 10.0, tb.top() + 4.0), Vec2::new(62.0, 20.0)), "+ Code", "nb-add-code", false) {
-            if let Some(arr) = nb.get_mut("cells").and_then(|c| c.as_array_mut()) {
-                arr.push(serde_json::json!({"cell_type": "code", "execution_count": null, "metadata": {}, "outputs": [], "source": ["print('hello')"]}));
-                mutated = true;
-            }
-        }
-        if Self::text_button(ui, Rect::from_min_size(Pos2::new(tb.left() + 78.0, tb.top() + 4.0), Vec2::new(84.0, 20.0)), "+ Markdown", "nb-add-md", false) {
-            if let Some(arr) = nb.get_mut("cells").and_then(|c| c.as_array_mut()) {
-                arr.push(serde_json::json!({"cell_type": "markdown", "metadata": {}, "source": ["## New Section"]}));
-                mutated = true;
-            }
-        }
-        if Self::text_button(ui, Rect::from_min_size(Pos2::new(tb.left() + 168.0, tb.top() + 4.0), Vec2::new(66.0, 20.0)), "Run All", "nb-run-all", true) {
-            run_all = true;
-        }
-        if Self::text_button(ui, Rect::from_min_size(Pos2::new(tb.left() + 240.0, tb.top() + 4.0), Vec2::new(88.0, 20.0)), "Clear Outputs", "nb-clear", false) {
-            if let Some(arr) = nb.get_mut("cells").and_then(|c| c.as_array_mut()) {
-                for cell in arr.iter_mut() {
-                    if let Some(obj) = cell.as_object_mut() {
-                        obj.insert("outputs".into(), serde_json::json!([]));
-                        obj.insert("execution_count".into(), serde_json::Value::Null);
-                    }
-                }
-                mutated = true;
-            }
-        }
-        p.text(Pos2::new(tb.right() - 14.0, tb.center().y), Align2::RIGHT_CENTER, "Python 3 (ipykernel)", font(11.0), FG_DIM());
-
-        let body = Rect::from_min_max(Pos2::new(rect.left(), tb.bottom()), rect.max);
-        let wheel = ui.input(|i| i.smooth_scroll_delta.y);
-        if wheel != 0.0 && body.contains(ui.input(|i| i.pointer.hover_pos().unwrap_or_default())) {
-            self.notebook_scroll = (self.notebook_scroll - wheel).max(0.0);
-        }
-        let bp = ui.painter().with_clip_rect(body.intersect(ui.clip_rect()));
-        let mut y = body.top() + 14.0 - self.notebook_scroll;
-        let mut delete_idx: Option<usize> = None;
-        let cells_snapshot = nb.get("cells").and_then(|c| c.as_array()).cloned().unwrap_or_default();
-        for (idx, cell) in cells_snapshot.iter().enumerate() {
-            let ctype = cell.get("cell_type").and_then(|v| v.as_str()).unwrap_or("code");
-            let src = match cell.get("source") {
-                Some(serde_json::Value::Array(a)) => a.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>().join(""),
-                Some(serde_json::Value::String(s)) => s.clone(),
-                _ => String::new(),
-            };
-            let src_lines: Vec<&str> = if src.is_empty() { vec![""] } else { src.lines().collect() };
-            let out_lines: Vec<String> = cell.get("outputs").and_then(|o| o.as_array()).map(|arr| {
-                arr.iter().flat_map(|o| {
-                    o.get("text").and_then(|t| t.as_array()).map(|a| a.iter().filter_map(|x| x.as_str()).collect::<String>())
-                        .or_else(|| o.get("text").and_then(|t| t.as_str()).map(|s| s.to_string()))
-                        .unwrap_or_default()
-                        .lines().map(|s| s.to_string()).collect::<Vec<_>>()
-                }).collect()
-            }).unwrap_or_default();
-            let card_h = (src_lines.len().max(1) as f32 * 18.0 + 22.0) + if out_lines.is_empty() { 0.0 } else { out_lines.len().min(8) as f32 * 16.0 + 18.0 };
-            let card = Rect::from_min_size(Pos2::new(body.left() + 56.0, y), Vec2::new((body.width() - 88.0).max(200.0), card_h));
-            if card.bottom() >= body.top() && card.top() <= body.bottom() {
-                if ctype == "code" {
-                    let exec_c = cell.get("execution_count").and_then(|v| v.as_u64()).map(|n| format!("[{n}]")).unwrap_or_else(|| "[ ]".into());
-                    let play_r = Rect::from_center_size(Pos2::new(body.left() + 28.0, y + 16.0), Vec2::splat(20.0));
-                    if Self::draw_icon_button_sized(ui, play_r, icons::DEBUG_CONTINUE, &format!("nb-run-{idx}"), false, 12.0) {
-                        run_cell_idx = Some(idx);
-                    }
-                    bp.text(Pos2::new(body.left() + 28.0, y + 36.0), Align2::CENTER_CENTER, exec_c, mono(10.0), FG_DIM());
-                    bp.rect_filled(card, CornerRadius::same(4), PANEL_ALT());
-                    bp.rect_stroke(card, CornerRadius::same(4), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
-                    let mut cy = card.top() + 10.0;
-                    for line in &src_lines {
-                        let job = highlight_job(line, "py");
-                        let galley = ui.fonts_mut(|f| f.layout_job(job));
-                        bp.galley(Pos2::new(card.left() + 12.0, cy), galley, EDITOR_FG());
-                        cy += 18.0;
-                    }
-                    if !out_lines.is_empty() {
-                        let sep_y = card.top() + src_lines.len().max(1) as f32 * 18.0 + 18.0;
-                        bp.line_segment([Pos2::new(card.left() + 8.0, sep_y), Pos2::new(card.right() - 8.0, sep_y)], Stroke::new(1.0, BORDER()));
-                        let mut oy = sep_y + 8.0;
-                        for oline in out_lines.iter().take(8) {
-                            bp.text(Pos2::new(card.left() + 12.0, oy), Align2::LEFT_TOP, oline, mono(11.0), FG());
-                            oy += 16.0;
-                        }
-                    }
-                } else {
-                    bp.rect_filled(card, CornerRadius::same(4), BG());
-                    let mut cy = card.top() + 10.0;
-                    for line in &src_lines {
-                        let is_h = line.starts_with('#');
-                        bp.text(Pos2::new(card.left() + 12.0, cy), Align2::LEFT_TOP, line.trim_start_matches('#').trim(), if is_h { bold(14.0) } else { font(12.0) }, FG());
-                        cy += 18.0;
-                    }
-                }
-                let del_r = Rect::from_center_size(Pos2::new(card.right() - 14.0, card.top() + 14.0), Vec2::splat(18.0));
-                if Self::draw_icon_button_sized(ui, del_r, icons::CLOSE, &format!("nb-del-{idx}"), false, 10.5) {
-                    delete_idx = Some(idx);
-                }
-            }
-            y += card_h + 12.0;
-        }
-        if let Some(di) = delete_idx {
-            if let Some(arr) = nb.get_mut("cells").and_then(|c| c.as_array_mut()) {
-                if di < arr.len() { arr.remove(di); mutated = true; }
-            }
-        }
-        let to_run: Vec<usize> = if run_all {
-            (0..cells_snapshot.len()).collect()
-        } else if let Some(ri) = run_cell_idx {
-            vec![ri]
-        } else { Vec::new() };
-        if !to_run.is_empty() {
-            if let Some(arr) = nb.get_mut("cells").and_then(|c| c.as_array_mut()) {
-                for ri in to_run {
-                    if let Some(cell) = arr.get_mut(ri) {
-                        if cell.get("cell_type").and_then(|v| v.as_str()) != Some("code") { continue; }
-                        let src = match cell.get("source") {
-                            Some(serde_json::Value::Array(a)) => a.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>().join(""),
-                            Some(serde_json::Value::String(s)) => s.clone(),
-                            _ => String::new(),
-                        };
-                        if let Ok(o) = std::process::Command::new("python3").arg("-c").arg(&src).current_dir(&self.workspace).output() {
-                            let text_out = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
-                            let lines_json: Vec<serde_json::Value> = text_out.lines().map(|l| serde_json::json!(format!("{l}\n"))).collect();
-                            if let Some(obj) = cell.as_object_mut() {
-                                obj.insert("execution_count".into(), serde_json::json!(ri + 1));
-                                obj.insert("outputs".into(), serde_json::json!([{"output_type": "stream", "name": "stdout", "text": lines_json}]));
-                            }
-                            mutated = true;
-                        }
-                    }
-                }
-            }
-        }
-        if mutated {
-            if let Ok(pretty) = serde_json::to_string_pretty(&nb) {
-                if let Some(tab_mut) = self.tabs.get_mut(self.active_tab) {
-                    tab_mut.content = pretty;
-                }
-            }
-        }
-    }
-
     fn move_tab(&mut self, from: usize, to: usize) {
         if from >= self.tabs.len() || to >= self.tabs.len() || from == to { return; }
         let tab = self.tabs.remove(from);
@@ -3046,6 +2905,7 @@ impl VSCodeClone {
     fn handle_keys(&mut self, ctx: &egui::Context) {
         if self.debugging_input(){return;}
         let custom_commands=self.resolve_bindings(ctx);
+        self.notebook_keys(ctx);
         if self.panel_visible && self.bottom_tab==3 && self.terminal_focused { self.terminal_keys(ctx); }
         self.diff_keys(ctx);
         self.suggest_keys(ctx);
@@ -3715,6 +3575,7 @@ impl VSCodeClone {
         self.draw_comment_thread_widget(ui, rect);
         self.draw_color_picker(ui, rect);
         self.draw_breadcrumb_file_menu(ui, rect);
+        self.draw_notebook_menu(ui, rect);
         self.draw_tab_menu(ui, rect);
         self.draw_gallery_overlay(ui, rect);
         self.draw_folder_dialog(ui, rect);
@@ -4119,7 +3980,7 @@ impl VSCodeClone {
             if self.find.visible && group==self.focused_editor_group && let Some(body)=body {
                 self.draw_find_widget(ui,body);
             }
-        } else if self.tabs.get(self.active_tab).is_some_and(|tab| tab.path.as_ref().and_then(|p| p.extension()).and_then(|e| e.to_str()) == Some("ipynb")) {
+        } else if self.tabs.get(self.active_tab).is_some_and(EditorTab::notebook_editor) {
             self.draw_notebook_editor(ui, editor_body);
         } else if self.tabs.get(self.active_tab).is_some_and(|tab| tab.image.is_some()) {
             self.draw_image_viewer(ui, editor_body);
@@ -7081,16 +6942,6 @@ impl VSCodeClone {
         self.refresh_files();
     }
 
-    fn open_interactive_window(&mut self) {
-        let nb_path = self.workspace.join(".rustcode-interactive.ipynb");
-        if !nb_path.exists() {
-            let tpl = "{\n \"cells\": [\n  {\n   \"cell_type\": \"code\",\n   \"execution_count\": null,\n   \"metadata\": {},\n   \"outputs\": [],\n   \"source\": [\"print('Hello from rust-code Interactive Window!')\\n\"]\n  }\n ],\n \"metadata\": {},\n \"nbformat\": 4,\n \"nbformat_minor\": 5\n}\n";
-            let _ = fs::write(&nb_path, tpl);
-        }
-        self.open_file(nb_path);
-        self.notify("Opened Interactive Window (Python REPL)");
-    }
-
     fn open_process_explorer(&mut self) {
         let my_pid = std::process::id();
         let mut out = String::from("# Process Explorer — rust-code\n\n");
@@ -7652,6 +7503,7 @@ impl eframe::App for VSCodeClone {
         self.poll_clone();
         self.switch_pending();
         self.mount(self.focused_editor_group);
+        self.poll_notebooks(ctx);
         self.record_editor_frame(false);
         let typing=ctx.input(|i| i.events.iter().any(|e|matches!(e,egui::Event::Text(_) | egui::Event::Key {key:Key::Backspace | Key::Delete | Key::Enter,pressed:true,..})));
         self.poll_chat(ctx);
@@ -7665,14 +7517,14 @@ impl eframe::App for VSCodeClone {
         } else if self.layout_picker.is_some() {
             self.layout_keys(ctx);
         } else {
-            if self.scm.modal() || self.scm.menu_open() || self.gallery.modal() {
+            if self.scm.modal() || self.scm.menu_open() || self.gallery.modal() || self.notebook_menu_open() {
                 // Keep editor and workbench shortcuts out of the active overlay.
             } else if self.open_menu.is_some() {
                 self.menu_keys(ctx);
             } else if !self.command_palette && !self.trust_dialog_open && self.confirm_close.is_none() && self.tab_menu.is_none()
                 && !self.extensions_keys(ctx) && !self.navigation_keys(ctx)
                 && self.editor_context_menu.is_none() && self.breadcrumb_file_menu.is_none()
-                && !self.testing_keys(ctx) && !self.scm_keys(ctx) && !self.panel_keys(ctx) && !self.search_keys(ctx) && !self.chat_keys(ctx) && !self.find_keys(ctx)
+                && !self.testing_keys(ctx) && !self.scm_keys(ctx) && !self.panel_keys(ctx) && !self.search_keys(ctx) && !self.chat_keys(ctx) && !self.notebook_find_keys(ctx) && !self.find_keys(ctx)
                 && !self.menu_keys(ctx) && !self.explorer_keys(ctx) {self.handle_keys(ctx);}
         }
         for log in [&mut self.output_log,&mut self.panel.console] {

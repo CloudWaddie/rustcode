@@ -484,6 +484,18 @@ impl VSCodeClone {
     }
 
     pub(super) fn step_history(&mut self, redo: bool) {
+        if let Some(tab) = self
+            .tabs
+            .get_mut(self.active_tab)
+            .filter(|t| t.notebook_editor())
+        {
+            if tab.undo_edit(redo) {
+                self.last_edit_at = Some(Instant::now());
+                tab.selection_request = None;
+                self.editor_focus_request = true;
+            }
+            return;
+        }
         if !self
             .tabs
             .get(self.active_tab)

@@ -232,12 +232,12 @@ fn raster(data: &[u8]) -> Result<Decoded> {
     }
 }
 
-pub(super) fn load(path: &Path, source: Option<&str>) -> Result<Decoded> {
+pub(super) fn load(path: &Path, source: Option<&[u8]>) -> Result<Decoded> {
     let vector = is_svg(path);
     let limit = if vector { MAX_SVG } else { MAX_BYTES };
     let mut data = Vec::new();
     let bytes = if let Some(text) = source {
-        text.as_bytes()
+        text
     } else {
         let file = fs::File::open(path).map_err(|e| e.to_string())?;
         let metadata = file.metadata().map_err(|e| e.to_string())?;

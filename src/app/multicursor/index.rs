@@ -3,7 +3,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 /// Cursor positions are Unicode scalar offsets. Translate to UTF-8 once per
 /// operation instead of walking from the beginning for every caret.
-pub(super) struct Index<'a> {
+pub(in crate::app) struct Index<'a> {
     pub text: &'a str,
     offsets: Vec<usize>,
     starts: Vec<usize>,

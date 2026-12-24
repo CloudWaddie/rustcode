@@ -58,10 +58,7 @@ impl EditorTab {
             && self.markdown_mode == tabs::MarkdownMode::Source
             && self.image.is_none()
             && !self.trust_ui
-            && !self
-                .path
-                .as_ref()
-                .is_some_and(|p| p.extension().is_some_and(|ext| ext == "ipynb"))
+            && !self.notebook_editor()
     }
 
     pub(super) fn same_document(&self, other: &Self) -> bool {
@@ -274,7 +271,12 @@ impl VSCodeClone {
             && original.is_some()
             && self.tabs[index].dirty();
         let before = history.then(|| self.tabs[index].saved.clone());
-        if self.format_on_save && self.workspace_trusted && index == self.active_tab && !automatic {
+        if self.format_on_save
+            && self.workspace_trusted
+            && index == self.active_tab
+            && !automatic
+            && self.tabs[index].text_editable()
+        {
             self.format_active_document();
         }
         let (before_tabs, rest) = self.tabs.split_at_mut(index);

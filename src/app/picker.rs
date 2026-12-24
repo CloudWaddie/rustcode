@@ -21,6 +21,7 @@ enum Mode {
     Recent,
     Themes,
     Icons(file_icons::Kind),
+    Notebook(notebook::Pick),
     NewFile,
     Clone,
     Url,
@@ -124,6 +125,7 @@ enum Target {
     Clone(String),
     Url(String),
     Document(document::Action),
+    Notebook(notebook::Choice),
     Task(tasks::Action),
     Message,
 }
@@ -395,6 +397,10 @@ impl VSCodeClone {
         self.picker.theme_owner = Some(id.into());
     }
 
+    pub(super) fn show_notebook_picker(&mut self, which: notebook::Pick) {
+        self.show_picker("");
+        self.picker.mode = Mode::Notebook(which);
+    }
     pub(super) fn show_icon_themes(&mut self, kind: file_icons::Kind, owner: Option<&str>) {
         self.show_picker("");
         self.picker.mode = Mode::Icons(kind);
@@ -600,6 +606,15 @@ impl VSCodeClone {
         }
         for &(_, label, action, keys) in groups::COMMANDS.iter().chain(gallery::COMMANDS) {
             add(label, action, keys);
+        }
+        let notebook = self
+            .tabs
+            .get(self.active_tab)
+            .is_some_and(EditorTab::notebook_editor);
+        for &(_, label, action, keys) in notebook::COMMANDS {
+            if action == "nb-new" || notebook {
+                add(label, action, keys);
+            }
         }
         for info in &self.extension_host.infos {
             for (cmd, label) in &info.commands {
@@ -960,6 +975,26 @@ impl VSCodeClone {
                     item
                 })
                 .collect(),
+            Mode::Notebook(which) => {
+                let mut items = self
+                    .notebook_choices(which)
+                    .into_iter()
+                    .filter_map(|(name, detail, action)| {
+                        let rank = if q.trim().is_empty() {
+                            0
+                        } else {
+                            fuzzy_score(q.trim(), &name)
+                                .or_else(|| fuzzy_score(q.trim(), &detail))?
+                        };
+                        let mut item = Item::new(name, Target::Notebook(action));
+                        item.rank = rank;
+                        item.detail = detail;
+                        Some(item)
+                    })
+                    .collect::<Vec<_>>();
+                items.sort_by_key(|i| i.rank);
+                items
+            }
             Mode::Icons(kind) => self.icon_themes(kind, &q, state.theme_owner.as_deref()),
             Mode::Themes => self.color_themes(&q, state.theme_owner.as_deref()),
             Mode::Url => {
@@ -1123,6 +1158,7 @@ impl VSCodeClone {
             }
             Target::Position(at) => self.goto_address(at),
             Target::Document(action) => self.apply_choice(action, mode),
+            Target::Notebook(choice) => self.choose_notebook(ui.ctx(), choice),
             Target::IconTheme(kind, name) => {
                 if self.file_icons.preview(kind, &name) {
                     let key = kind.setting();
@@ -1450,6 +1486,7 @@ impl VSCodeClone {
         let hint = match state.mode {
             Mode::Tasks(mode) => self.tasks.hint(mode),
             Mode::Document(mode) => mode.hint(),
+            Mode::Notebook(which) => which.hint(),
             Mode::Icons(file_icons::Kind::File) => {
                 "Select File Icon Theme (Up/Down Keys to Preview)"
             }
@@ -1667,6 +1704,13 @@ impl VSCodeClone {
                 {
                     left += 22.;
                     None
+                }
+                Target::Notebook(notebook::Choice::Python(_)) => {
+                    Some((icons::SETI_PYTHON, LINK(), seti_font(18.)))
+                }
+                Target::Notebook(notebook::Choice::Trust) => Some((icons::SHIELD, dim, font(16.))),
+                Target::Notebook(notebook::Choice::Extensions) => {
+                    Some((icons::EXTENSIONS, dim, font(16.)))
                 }
                 Target::Folder(_) => Some((icons::FOLDER, dim, font(16.))),
                 Target::Task(_) if item.folder => Some((icons::FOLDER, dim, font(16.))),

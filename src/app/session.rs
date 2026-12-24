@@ -92,6 +92,7 @@ impl EditorTab {
         } else if self
             .title
             .strip_prefix("Untitled-")?
+            .trim_end_matches(".ipynb")
             .parse::<usize>()
             .is_ok()
         {
@@ -109,6 +110,8 @@ impl EditorTab {
             "unsavedContent": self.dirty().then_some(self.content.as_str()),
             "diskFingerprint": self.disk_fingerprint,
             "editorPair":self.pair.as_ref().map(|pair|pair.save()),
+            "notebookView":self.notebook.as_ref().map(|v|v.session()),
+            "notebookSource":self.notebook_source,
             "imagePreview":self.image.as_ref().map(media::ImageView::session),
             "markdownScroll":self.md.scroll,"markdownLocked":self.md.locked,
             "markdownMode": match self.markdown_mode {tabs::MarkdownMode::Preview=>"preview",tabs::MarkdownMode::Side=>"side",_=>"source"},
@@ -126,6 +129,7 @@ impl EditorTab {
                     .get("title")?
                     .as_str()?
                     .strip_prefix("Untitled-")?
+                    .trim_end_matches(".ipynb")
                     .parse()
                     .ok()?,
             ),
@@ -146,6 +150,20 @@ impl EditorTab {
             }
             _ => return None,
         };
+        if tab.path.is_none()
+            && tab.title.starts_with("Untitled-")
+            && entry["title"]
+                .as_str()
+                .is_some_and(|t| t.ends_with(".ipynb"))
+        {
+            tab.title.push_str(".ipynb");
+        }
+        if tab.has_notebook_path() {
+            tab.notebook_source = entry["notebookSource"] == true;
+            if entry["notebookView"].is_object() {
+                tab.notebook = Some(Box::new(notebook::View::restored(&entry["notebookView"])));
+            }
+        }
         if let Some(content) = entry
             .get("unsavedContent")
             .and_then(Value::as_str)

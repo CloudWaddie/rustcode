@@ -182,7 +182,7 @@ pub(super) fn builtins() -> Vec<Card> {
         (
             "ipynb",
             ".ipynb Support",
-            "Provides basic support for opening and reading Jupyter notebook files.",
+            "View, edit, and run Jupyter notebooks with a local Python kernel.",
             '\u{ebaf}',
         ),
         (

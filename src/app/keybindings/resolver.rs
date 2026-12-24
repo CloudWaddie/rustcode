@@ -200,6 +200,19 @@ impl VSCodeClone {
         let ghost =
             self.ghost_text.is_some() && self.editor_focused && self.snippet_tabstops.is_empty();
         for (name, value) in [
+            (
+                "notebookEditorFocused",
+                tab.is_some_and(|t| {
+                    t.notebook_editor() && t.notebook.as_ref().is_some_and(|v| v.focused())
+                }) && !self.terminal_focused
+                    && !self.explorer.focused,
+            ),
+            (
+                "notebookCellEditorFocused",
+                tab.is_some_and(|t| {
+                    t.notebook_editor() && t.notebook.as_ref().is_some_and(|v| v.editing())
+                }),
+            ),
             ("inlineSuggestionVisible", ghost),
             ("cursorBeforeGhostText", ghost),
             ("suggestWidgetVisible", self.suggest.visible()),
@@ -359,6 +372,7 @@ pub(in crate::app) fn palette_action(command: &str) -> Option<&'static str> {
     if let Some(entry) = groups::COMMANDS
         .iter()
         .chain(gallery::COMMANDS)
+        .chain(notebook::COMMANDS)
         .find(|entry| entry.0 == command)
     {
         return Some(entry.2);

@@ -299,7 +299,6 @@ pub(super) const COMMANDS: &[(&str, &str, &str)] = &[
     ("References: Show Type Hierarchy", "type-hierarchy", ""),
     ("Remote-SSH: Connect to Host...", "remote-window", ""),
     ("Rename Symbol", "rename-symbol", "F2"),
-    ("Reopen Editor With...", "reopen-with", ""),
     ("Replace", "replace", "Ctrl+H"),
     (
         "Run: Run Without Debugging",
@@ -485,6 +484,10 @@ pub(super) const COMMANDS: &[(&str, &str, &str)] = &[
 
 impl VSCodeClone {
     pub(super) fn run_command(&mut self, ui: &mut Ui, action: &str) {
+        if action.starts_with("nb-") {
+            self.book_action(ui.ctx(), action, None);
+            return;
+        }
         if gallery::COMMANDS.iter().any(|entry| entry.2 == action) {
             self.extension_action(ui.ctx(), action);
             return;
@@ -545,7 +548,6 @@ impl VSCodeClone {
             }
             "reset-layout" => self.reset_layout(),
             "view-picker" => self.show_picker(">View: "),
-            "reopen-with" => self.reopen_menu(ui.ctx(), ui.max_rect()),
             "pin" => self.pin_tab(self.active_tab),
             "keep-open" => {
                 if let Some(t) = self.tabs.get_mut(self.active_tab) {
@@ -744,7 +746,7 @@ impl VSCodeClone {
             "copy-github-permalink" => self.copy_github_permalink(),
             "cloud-changes-store" => self.store_cloud_changes(),
             "cloud-changes-resume" => self.resume_cloud_changes(),
-            "interactive-window" => self.open_interactive_window(),
+            "interactive-window" => self.new_notebook(),
             "open-walkthrough" => self.open_walkthrough_tab(),
             "toggle-scroll-lock" => {
                 self.scroll_locked = !self.scroll_locked;
@@ -852,6 +854,14 @@ impl VSCodeClone {
             "settings-json" => self.open_user_settings_json(),
             "keybindings" => self.open_keybindings(),
             "keybindings-json" => self.open_user_keybindings_json(),
+            "language-mode"
+                if self
+                    .tabs
+                    .get(self.active_tab)
+                    .is_some_and(EditorTab::notebook_editor) =>
+            {
+                self.show_notebook_picker(notebook::Pick::Language)
+            }
             "language-mode" => self.show_document_picker(picker::DocumentPicker::Language),
             "encoding" => self.show_document_picker(picker::DocumentPicker::Encoding),
             "eol" => self.show_document_picker(picker::DocumentPicker::Eol),

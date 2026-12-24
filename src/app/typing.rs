@@ -115,6 +115,10 @@ pub(super) struct Edit {
 }
 
 impl Edit {
+    pub(super) fn changes_text(&self) -> bool {
+        !self.bytes.is_empty() || !self.replacement.is_empty()
+    }
+
     pub(super) fn plain(bytes: Range<usize>, replacement: String) -> Self {
         let col = replacement.chars().count();
         Self {
@@ -160,6 +164,21 @@ impl Rules {
             surround: app.str_setting("editor.autoSurround", "languageDefined"),
             indent: app.str_setting("editor.autoIndent", "full"),
             colorize: app.custom_setting("editor.bracketPairColorization.enabled", true),
+        }
+    }
+
+    pub(super) fn for_cell(
+        app: &VSCodeClone,
+        tab: &EditorTab,
+        ext: &str,
+        width: usize,
+        spaces: bool,
+    ) -> Self {
+        Self {
+            ext: ext.into(),
+            tab: width.max(1),
+            spaces,
+            ..Self::for_document(app, tab)
         }
     }
 
@@ -440,7 +459,7 @@ pub(super) fn apply_many(
     selected.into_iter().flatten().collect()
 }
 
-fn apply(source: &mut String, edit: Edit, marks: &mut Pairs) -> (usize, usize) {
+pub(super) fn apply(source: &mut String, edit: Edit, marks: &mut Pairs) -> (usize, usize) {
     let index = source[..edit.bytes.start].chars().count();
     if edit.bytes.is_empty() && edit.replacement.is_empty() {
         marks.0.retain(|m| m.right != edit.bytes.start);

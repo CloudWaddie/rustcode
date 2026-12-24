@@ -300,10 +300,14 @@ impl VSCodeClone {
     }
 
     pub(super) fn indentation_defaults(&self, tab: &EditorTab) -> (usize, bool, bool) {
+        self.indent_for_language(picker::language_id(&Self::language_for(tab)).as_deref())
+    }
+
+    pub(super) fn indent_for_language(&self, id: Option<&str>) -> (usize, bool, bool) {
         let mut size = self.tab_size;
         let mut spaces = self.insert_spaces;
         let mut detect = self.custom_setting("editor.detectIndentation", true);
-        if let Some(id) = picker::language_id(&Self::language_for(tab)) {
+        if let Some(id) = id {
             let key = format!("[{id}]");
             for scope in [&self.preferences.user, &self.preferences.workspace] {
                 if let Some(value) = scope.get(&key) {

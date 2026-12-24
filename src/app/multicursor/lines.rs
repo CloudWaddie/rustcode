@@ -4,7 +4,7 @@
 use super::*;
 
 #[derive(Copy, Clone)]
-enum Command {
+pub(in crate::app) enum Command {
     Duplicate(bool),
     Move(bool),
     Insert(bool),
@@ -411,45 +411,55 @@ fn reorder(
     (next, moved)
 }
 
-impl VSCodeClone {
-    fn line_command(&mut self, cmd: Command) {
-        let (size, spaces) = self.indentation();
-        let gap = self.custom_setting("editor.comments.insertSpace", true);
-        let ignore = self.custom_setting("editor.comments.ignoreEmptyLines", true);
-        let auto = self.str_setting("editor.autoIndent", "full");
-        let Some(tab) = self
-            .tabs
-            .get_mut(self.active_tab)
-            .filter(|t| t.text_editable())
-        else {
-            return;
-        };
-        let spans = tab.selections(self.editor_selection_start, self.editor_selection_end);
-        let ext = Self::syntax_extension_for(tab);
-        let doc = Index::new(&tab.content);
-        let (next, selected) = match cmd {
-            Command::Select => {
-                tab.multi.remember(&spans);
-                tab.multi.reset_motion();
-                let all = expand(&doc, &spans);
-                tab.set_spans(all, true);
-                return;
-            }
+pub(in crate::app) struct LineOptions {
+    size: usize,
+    spaces: bool,
+    gap: bool,
+    ignore: bool,
+    auto: String,
+}
+impl LineOptions {
+    pub fn new(app: &VSCodeClone, size: usize, spaces: bool) -> Self {
+        Self {
+            size,
+            spaces,
+            gap: app.custom_setting("editor.comments.insertSpace", true),
+            ignore: app.custom_setting("editor.comments.ignoreEmptyLines", true),
+            auto: app.str_setting("editor.autoIndent", "full"),
+        }
+    }
+    pub fn apply(
+        &self,
+        source: &str,
+        spans: &[Span],
+        cmd: Command,
+        ext: &str,
+    ) -> (String, Vec<Span>) {
+        let Self {
+            size,
+            spaces,
+            gap,
+            ignore,
+            ref auto,
+        } = *self;
+        let doc = Index::new(source);
+        match cmd {
+            Command::Select => (source.to_string(), expand(&doc, spans)),
             Command::Insert(below) => insert(
                 &doc,
-                &spans,
+                spans,
                 below,
                 auto != "none",
                 &indentation::tab_string(size, spaces, 0),
             ),
-            Command::Delete => delete(&doc, &spans),
+            Command::Delete => delete(&doc, spans),
             Command::Duplicate(_) | Command::Move(_) => reorder(
                 &doc,
-                &spans,
+                spans,
                 cmd,
                 auto == "full"
                     && matches!(
-                        ext.as_str(),
+                        ext,
                         "rs" | "ts"
                             | "js"
                             | "tsx"
@@ -465,9 +475,32 @@ impl VSCodeClone {
                 &indentation::tab_string(size, spaces, 0),
             ),
             Command::Indent(_) | Command::Comment(_) => {
-                prefixes(&doc, &spans, cmd, size, spaces, &ext, gap, ignore)
+                prefixes(&doc, spans, cmd, size, spaces, ext, gap, ignore)
             }
+        }
+    }
+}
+impl VSCodeClone {
+    fn line_command(&mut self, cmd: Command) {
+        let (size, spaces) = self.indentation();
+        let options = LineOptions::new(self, size, spaces);
+        let Some(tab) = self
+            .tabs
+            .get_mut(self.active_tab)
+            .filter(|t| t.text_editable())
+        else {
+            return;
         };
+        let spans = tab.selections(self.editor_selection_start, self.editor_selection_end);
+        let ext = Self::syntax_extension_for(tab);
+        let doc = Index::new(&tab.content);
+        if matches!(cmd, Command::Select) {
+            tab.multi.remember(&spans);
+            tab.multi.reset_motion();
+            tab.set_spans(expand(&doc, &spans), true);
+            return;
+        }
+        let (next, selected) = options.apply(&tab.content, &spans, cmd, &ext);
         if next != tab.content {
             tab.pairs.changed(&tab.content, &next);
             tab.content = next;

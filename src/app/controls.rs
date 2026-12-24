@@ -241,6 +241,8 @@ pub(super) fn context_menu<'a>(
         "tab-context" => 348.,
         "editor-context" => 339.,
         "image-menu" => 162.,
+        "notebook-layout" => 297.,
+        "notebook-cell" => 330.,
         "group-actions" => 313.,
         "settings-filters" => 250.,
         "setting-options" => 320.,

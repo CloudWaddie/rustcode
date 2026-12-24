@@ -72,10 +72,24 @@ fn system_rows() -> &'static [Row] {
                 groups::COMMANDS
                     .iter()
                     .chain(gallery::COMMANDS)
+                    .chain(notebook::COMMANDS)
                     .map(|&(id, title, _, key)| (id, title, key)),
             )
             .map(|(id, title, key)| {
                 let when = match id {
+                    "notebook.cell.execute"
+                    | "notebook.cell.executeAndSelectBelow"
+                    | "notebook.cell.executeAndInsertBelow"
+                    | "notebook.cell.clearOutputs"
+                    | "notebook.cell.changeLanguage"
+                    | "notebook.cell.split"
+                    | "notebook.cell.insertCodeCellAbove" => "notebookEditorFocused",
+                    "notebook.cell.quitEdit" => {
+                        "notebookEditorFocused && notebookCellEditorFocused"
+                    }
+                    _ if id.starts_with("notebook.") => {
+                        "notebookEditorFocused && !notebookCellEditorFocused"
+                    }
                     "workbench.action.toggleSidebarVisibility" => "!layoutMode",
                     "workbench.action.terminal.focusNext"
                     | "workbench.action.terminal.focusPrevious" => "terminalFocus",
@@ -127,6 +141,7 @@ pub(super) fn command_id(action: &str, title: &str) -> String {
     if let Some(entry) = groups::COMMANDS
         .iter()
         .chain(gallery::COMMANDS)
+        .chain(notebook::COMMANDS)
         .find(|entry| entry.2 == action)
     {
         return entry.0.into();

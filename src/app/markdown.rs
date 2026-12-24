@@ -22,6 +22,7 @@ struct Options {
     ppp: f32,
     palette: Palette,
     embedded: bool,
+    notebook: bool,
 }
 impl Options {
     fn line_height(&self) -> f32 {
@@ -170,10 +171,14 @@ impl State {
                     doc,
                     &options,
                     &self.assets,
-                    (size.x - controls::browser_scroll::WIDTH).max(1.),
+                    if options.notebook {
+                        size.x
+                    } else {
+                        (size.x - controls::browser_scroll::WIDTH).max(1.)
+                    },
                     size.y,
                 );
-                if options.embedded && plan.height <= size.y {
+                if options.embedded && !options.notebook && plan.height <= size.y {
                     plan = layout::layout(p, doc, &options, &self.assets, size.x, size.y);
                 }
                 self.size = size;

@@ -297,6 +297,13 @@ impl VSCodeClone {
             return None;
         }
         let tab = self.chat_tab()?;
+        if tab.notebook_editor() {
+            let book = tab.notebook.as_ref()?;
+            return Some((
+                format!("{} • Cell {}", tab.title, book.number()),
+                book.source().chars().take(6000).collect(),
+            ));
+        }
         Some((tab.title.clone(), tab.content.chars().take(6000).collect()))
     }
 
@@ -939,7 +946,12 @@ impl VSCodeClone {
         let has_file = has_file && input.height() >= 99.;
         if has_file {
             if let Some(tab) = self.chat_tab() {
-                let name = tab.title.clone();
+                let name =
+                    if let Some(book) = tab.notebook.as_deref().filter(|_| tab.notebook_editor()) {
+                        format!("{} • Cell {}", tab.title, book.number())
+                    } else {
+                        tab.title.clone()
+                    };
                 let width =
                     (text_width(&p, &name, font(11.)).ceil() + 44.).min(input.width() - 15.);
                 let chip =
@@ -981,7 +993,7 @@ impl VSCodeClone {
                 self.file_icons.paint(
                     &p,
                     chip.left_center() + Vec2::new(27., 0.),
-                    name.as_str(),
+                    tab.title.as_str(),
                     16.,
                 );
                 let left = if self.file_icons.enabled() { 39. } else { 20. };

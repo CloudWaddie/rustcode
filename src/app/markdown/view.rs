@@ -155,6 +155,7 @@ impl VSCodeClone {
             ppp: ui.ctx().pixels_per_point(),
             palette: current_palette(),
             embedded: false,
+            notebook: false,
         };
         let double_click =
             self.custom_setting("markdown.preview.doubleClickToSwitchToEditor", false);
@@ -379,6 +380,7 @@ impl State {
             ppp: ui.ctx().pixels_per_point(),
             palette: current_palette(),
             embedded: true,
+            notebook: false,
         };
         let base = links::Base {
             file: None,
@@ -472,6 +474,83 @@ impl State {
                     None => {}
                 }
                 ui.ctx().request_repaint();
+            }
+        }
+        None
+    }
+}
+
+impl State {
+    pub(in crate::app) fn cell_height(
+        &mut self,
+        p: &egui::Painter,
+        text: &str,
+        width: f32,
+        root: Option<&Path>,
+        path: Option<&Path>,
+        size: f32,
+    ) -> f32 {
+        let options = Options {
+            size,
+            height: 1.25,
+            breaks: false,
+            linkify: true,
+            typographer: false,
+            front: "hide".into(),
+            ppp: p.pixels_per_point(),
+            palette: current_palette(),
+            embedded: true,
+            notebook: true,
+        };
+        let base = links::Base {
+            root: root.map(Path::to_owned),
+            file: path.map(Path::to_owned),
+        };
+        self.prepare(p, text, base, options, Vec2::new(width.max(1.), 0.))
+            .height
+            .round()
+            .max(24.)
+    }
+    pub(in crate::app) fn paint_cell(
+        &self,
+        ui: &mut Ui,
+        id: egui::Id,
+        port: Rect,
+    ) -> Option<PathBuf> {
+        let plan = self.cache.as_deref()?;
+        let p = ui.painter().with_clip_rect(port.intersect(ui.clip_rect()));
+        let target = ui
+            .input(|i| i.pointer.hover_pos())
+            .filter(|pos| port.contains(*pos))
+            .and_then(|pos| {
+                plan.links
+                    .iter()
+                    .enumerate()
+                    .find(|(_, link)| link.rect.contains(pos - port.min.to_vec2()))
+            });
+        paint(
+            &p,
+            port.min,
+            plan,
+            self,
+            target.map(|(_, link)| link.url.as_str()),
+            None,
+        );
+        for (i, link) in plan.links.iter().enumerate() {
+            let r = link.rect.translate(port.min.to_vec2()).intersect(port);
+            if ui
+                .interact(r, id.with(("link", i)), Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(&link.url)
+                .clicked()
+            {
+                match self.base.resolve(&link.url) {
+                    Some(links::Target::External(url)) => {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(url))
+                    }
+                    Some(links::Target::File(path, _)) => return Some(path),
+                    _ => {}
+                }
             }
         }
         None

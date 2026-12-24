@@ -48,6 +48,7 @@ zip = { version = "9.10.1", default-features = false, features = ["deflate-flate
 semver = "1"
 sha2 = "0.10"
 wuff = "0.2.10"
+base64 = "0.22.1"
 
 # The GLES fallback of wgpu on Mesa can leave the bottom of a resized
 # window black. Use glutin on Linux, including software GL on X11.

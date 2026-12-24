@@ -8,6 +8,8 @@ mod edit;
 mod index;
 mod input;
 mod lines;
+pub(super) use index::Index as TextIndex;
+pub(super) use lines::{Command as LineCommand, LineOptions};
 #[cfg(test)]
 mod tests;
 mod view;

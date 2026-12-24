@@ -193,6 +193,7 @@ impl VSCodeClone {
             if enabled {
                 self.activate_workspace_services();
             } else {
+                self.notebooks.stop();
                 self.stop_debugging();
                 self.revoke_testing();
                 for info in self.extension_host.infos.clone() {

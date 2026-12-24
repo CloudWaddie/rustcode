@@ -178,6 +178,15 @@ impl Find {
 }
 impl VSCodeClone {
     pub(super) fn begin_find(&mut self, replace: bool) {
+        if self
+            .tabs
+            .get(self.active_tab)
+            .is_some_and(EditorTab::notebook_editor)
+        {
+            self.find.visible = false;
+            self.begin_notebook_find(replace);
+            return;
+        }
         let Some(tab) = self
             .tabs
             .get(self.active_tab)

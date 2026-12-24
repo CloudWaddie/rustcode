@@ -198,6 +198,17 @@ impl Flow<'_> {
         let mut images = Vec::new();
         let base = self.opts.size;
         let size = heading.map_or(base, |n| {
+            if self.opts.notebook {
+                return base
+                    * match n {
+                        1 => 2.29,
+                        2 => 1.94,
+                        3 => 1.55,
+                        4 => 1.25,
+                        5 => 1.1,
+                        _ => 1.,
+                    };
+            }
             base * match n {
                 1 => 2.,
                 2 => 1.5,
@@ -208,7 +219,15 @@ impl Flow<'_> {
             }
         });
         let line = if heading.is_some() {
-            size * 1.25
+            if self.opts.notebook {
+                match heading {
+                    Some(1) => base * 2.94,
+                    Some(2) => base * 2.62,
+                    _ => size * 1.25,
+                }
+            } else {
+                size * 1.25
+            }
         } else {
             self.opts.line_height()
         };
@@ -236,7 +255,11 @@ impl Flow<'_> {
                 format.strikethrough = Stroke::new(1., format.color);
             }
             if style.code {
-                format.font_id = mono(size);
+                format.font_id = mono(if self.opts.notebook {
+                    size * 0.985
+                } else {
+                    size
+                });
                 format.color = if style.link.is_some() {
                     LINK()
                 } else {
@@ -470,7 +493,15 @@ impl Flow<'_> {
         } else {
             0.
         };
-        let margin = if self.opts.embedded && margin > 0. {
+        let margin = if self.opts.notebook {
+            if prev.is_none() {
+                0.
+            } else if prev.is_some_and(|b| matches!(b.kind, Kind::Heading(..))) {
+                24.
+            } else {
+                margin
+            }
+        } else if self.opts.embedded && margin > 0. {
             if prev.is_some_and(|b| matches!(b.kind, Kind::Heading(..))) {
                 16.
             } else {
@@ -491,7 +522,13 @@ impl Flow<'_> {
             let text = self
                 .p
                 .layout_no_wrap(marker.clone(), font(self.opts.size), FG());
-            let gap = if marker.ends_with('.') { 4.5 } else { 7. };
+            let gap = if marker.ends_with('.') {
+                4.5
+            } else if self.opts.notebook {
+                10.
+            } else {
+                7.
+            };
             self.plan.add(
                 Pos2::new(
                     x - gap - text.size().x,
@@ -519,7 +556,9 @@ impl Flow<'_> {
                     false,
                 );
                 let height = inline.height;
-                let dy = if self.opts.embedded && heading == Some(1) {
+                let dy = if self.opts.notebook {
+                    if heading.is_some() { -4. } else { -2. }
+                } else if self.opts.embedded && heading == Some(1) {
                     -3.
                 } else if block.quote > 0 {
                     -2.
@@ -534,7 +573,7 @@ impl Flow<'_> {
                     self.plan
                         .headings
                         .insert(slug.clone(), (start - 14.).max(0.));
-                    if *n == 1 || *n == 2 && !self.opts.embedded {
+                    if !self.opts.notebook && (*n == 1 || *n == 2 && !self.opts.embedded) {
                         self.y += self.opts.size
                             * if self.opts.embedded {
                                 0.675
@@ -586,13 +625,26 @@ pub(super) fn layout(
         opts,
         assets,
         plan: Plan::default(),
-        y: if opts.embedded { 25. } else { 14. },
+        y: if opts.notebook {
+            0.
+        } else if opts.embedded {
+            25.
+        } else {
+            14.
+        },
         code_bg: mix(EDITOR_BG(), FG(), 0.106),
         code_border: mix(EDITOR_BG(), FG(), 0.142),
         line: mix(EDITOR_BG(), FG(), 0.247),
     };
     flow.plan.anchor(0, 0.);
-    let inset = (if opts.embedded { 20_f32 } else { 52_f32 }).min((width - 60.).max(0.) * 0.5);
+    let inset = (if opts.notebook {
+        0.
+    } else if opts.embedded {
+        20_f32
+    } else {
+        52_f32
+    })
+    .min((width - 60.).max(0.) * 0.5);
     for (i, block) in doc.blocks.iter().enumerate() {
         flow.block(
             block,
@@ -602,7 +654,9 @@ pub(super) fn layout(
         );
     }
     flow.plan.height = flow.y
-        + if opts.embedded {
+        + if opts.notebook {
+            0.
+        } else if opts.embedded {
             92.
         } else {
             (height - 16.).max(64.)

@@ -173,19 +173,22 @@ impl VSCodeClone {
             }
             ReopenEditor => {
                 let image = tab.can_show_image();
+                let notebook = tab.has_notebook_path();
                 let markdown = VSCodeClone::syntax_extension_for(tab) == "md";
-                let preview =
-                    tab.image.is_some() || tab.markdown_mode != tabs::MarkdownMode::Source;
+                let preview = tab.image.is_some()
+                    || tab.markdown_mode != tabs::MarkdownMode::Source
+                    || tab.notebook_editor();
                 for choose in [false, true] {
-                    if choose && !image && !markdown {
+                    if choose && !image && !markdown && !notebook {
                         continue;
                     }
                     let name = match (choose, image) {
                         (false, _) => "Text Editor",
+                        (true, _) if notebook => "Jupyter Notebook",
                         (true, true) => "Image Preview",
                         (true, false) => "Markdown Preview",
                     };
-                    let detail = match (choose == preview, choose == image) {
+                    let detail = match (choose == preview, choose == (image || notebook)) {
                         (true, true) => "Active and Default",
                         (true, false) => "Active",
                         (false, true) => "Default",
@@ -377,6 +380,20 @@ impl VSCodeClone {
         }
         out
     }
+    pub(in crate::app) fn reopen_editor(&mut self, preview: bool) {
+        let Some(tab) = self.tabs.get_mut(self.active_tab) else {
+            return;
+        };
+        if tab.has_notebook_path() {
+            tab.notebook_source = !preview;
+            self.editor_focus_request = true;
+            self.editor_cursor_restore = true;
+        } else if tab.can_show_image() {
+            self.image_mode(preview);
+        } else if preview != (tab.markdown_mode != tabs::MarkdownMode::Source) {
+            self.toggle_markdown_preview(false);
+        }
+    }
     pub(super) fn apply_choice(&mut self, action: Action, mode: Mode) {
         let Some(tab) = self.tabs.get_mut(self.active_tab) else {
             return;
@@ -393,13 +410,7 @@ impl VSCodeClone {
                 }
             }
             Action::Zoom(level) => self.image_zoom(level),
-            Action::Editor(preview) => {
-                if tab.can_show_image() {
-                    self.image_mode(preview);
-                } else if preview != (tab.markdown_mode != tabs::MarkdownMode::Source) {
-                    self.toggle_markdown_preview(false);
-                }
-            }
+            Action::Editor(preview) => self.reopen_editor(preview),
             Action::InsertSnippet(body) => self.insert_template(&body, None),
             Action::Open(next) => self.show_document_picker(next),
             Action::SetTabSize(n, spaces) => tab.indent_override = Some((n, spaces)),

@@ -460,8 +460,29 @@ impl VSCodeClone {
                 }
             }
         }
-        if let Some(tab) = self.tabs.get(self.active_tab).filter(|t| {
-            !t.welcome
+        if let Some(book) = self
+            .tabs
+            .get(self.active_tab)
+            .filter(|t| t.notebook_editor())
+            .and_then(|t| t.notebook.as_deref())
+        {
+            let text = book.status();
+            if let Some(area) = strip.reserve(text_width(&p, &text, font(12.)).ceil() + 16., true) {
+                let resp = hover(ui, area, "notebook-cell", "Go to Cell");
+                p.text(
+                    area.center() - Vec2::Y * 2.,
+                    Align2::CENTER_CENTER,
+                    text,
+                    font(12.),
+                    fg,
+                );
+                if resp.clicked() {
+                    self.book_action(ui.ctx(), "nb-goto", None);
+                }
+            }
+        } else if let Some(tab) = self.tabs.get(self.active_tab).filter(|t| {
+            !t.notebook_editor()
+                && !t.welcome
                 && !t.settings_ui
                 && !t.keybindings_ui
                 && t.extension_ui.is_none()

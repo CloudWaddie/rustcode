@@ -276,6 +276,12 @@ impl VSCodeClone {
         let diff = self.diff_actions();
         if !diff.is_empty() {
             toolbar.extend(diff);
+        } else if bar.width() >= 220. && self.tabs[self.active_tab].notebook_editor() {
+            toolbar.push((
+                icons::SETTINGS_GEAR,
+                "Customize Notebook Layout",
+                "nb-settings",
+            ));
         } else if bar.width() >= 220. && self.tabs[self.active_tab].vector() {
             if self.tabs[self.active_tab].image.is_some() {
                 toolbar.push(('\u{ea94}', "Open in Text Editor", "image-source"));
@@ -625,6 +631,11 @@ impl VSCodeClone {
                     "split" => self.split_active_editor(),
                     "pair" => self.pair_action("pair-join"),
                     "unlock" => self.grid.toggle_lock(self.grid.loaded),
+                    "nb-settings" => {
+                        if let Some(view) = self.tabs[self.active_tab].notebook.as_mut() {
+                            view.show_settings(r.left_bottom());
+                        }
+                    }
                     "image-source" => self.image_mode(false),
                     "image-preview" => self.image_mode(true),
                     "preview" => self.toggle_markdown_preview(false),
@@ -645,8 +656,10 @@ impl VSCodeClone {
         let md = Self::syntax_extension_for(tab) == "md";
         let mut port = area;
         let mut action = false;
-        if (md || tab.can_show_image()) && area.width() > 285. {
-            let title = if self.markdown_full() {
+        if (md || tab.can_show_image() || tab.has_notebook_path()) && area.width() > 285. {
+            let title = if tab.notebook_editor() {
+                "Jupyter Notebook"
+            } else if self.markdown_full() {
                 "Markdown Preview"
             } else if tab.image.is_some() {
                 "Image Preview"
@@ -777,7 +790,69 @@ impl VSCodeClone {
         );
         let open_siblings = file.clicked().then(|| (fh.left_bottom(), tab.path.clone()));
         x += file_w;
-        if !tab.comparison()
+        let mut choose_cell = None;
+        if tab.notebook_editor() {
+            if let Some(book) = tab
+                .notebook
+                .as_deref()
+                .filter(|_| self.str_setting("breadcrumbs.symbolPath", "on") != "off")
+            {
+                for (index, name, lang) in book.crumbs() {
+                    if x + 32. > port.right() {
+                        break;
+                    }
+                    let icon = self.custom_setting("breadcrumbs.icons", true);
+                    let inset = if icon { 36. } else { 16. };
+                    let width = (inset + text_width(&painter, &name, font(13.)).ceil())
+                        .min(port.right() - x);
+                    let r = Rect::from_min_size(
+                        Pos2::new(x, port.top()),
+                        Vec2::new(width, port.height()),
+                    );
+                    let resp =
+                        ui.interact(r, ui.scope_id().with(("nb-crumb", index)), Sense::click());
+                    Self::paint_hover(ui, &resp, r, 3, 0x12);
+                    painter.text(
+                        r.left_center() + Vec2::X * 8.,
+                        Align2::CENTER_CENTER,
+                        icons::CHEVRON_RIGHT.to_string(),
+                        font(12.),
+                        FG_DIM(),
+                    );
+                    if icon {
+                        let pos = r.left_center() + Vec2::X * 22.;
+                        if lang == "markdown" {
+                            painter.text(
+                                pos,
+                                Align2::CENTER_CENTER,
+                                icons::MARKDOWN.to_string(),
+                                font(14.),
+                                FG_DIM(),
+                            );
+                        } else {
+                            self.file_icons.paint_language(
+                                &painter,
+                                pos,
+                                Path::new("cell"),
+                                Some(&lang),
+                                17.,
+                            );
+                        }
+                    }
+                    label(
+                        &painter,
+                        Rect::from_min_max(r.min + Vec2::new(inset, -2.), r.max - Vec2::Y * 2.),
+                        &name,
+                        font(13.),
+                        FG_DIM(),
+                    );
+                    if resp.clicked() {
+                        choose_cell = Some(index);
+                    }
+                    x += width;
+                }
+            }
+        } else if !tab.comparison()
             && tab.markdown_mode == MarkdownMode::Source
             && tab.image.is_none()
             && self.str_setting("breadcrumbs.symbolPath", "on") != "off"
@@ -869,6 +944,9 @@ impl VSCodeClone {
                 }
                 x += w;
             }
+        }
+        if let Some(index) = choose_cell {
+            self.book_action(ui.ctx(), "nb-goto", Some(index));
         }
         if let Some((pos, path)) = directory {
             self.open_breadcrumb_menu(ui.ctx(), pos, &path);

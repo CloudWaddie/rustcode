@@ -23,18 +23,6 @@ pub(super) struct TabMenu {
 const LINE: MenuItem<'static> = ("", "sep", "", false);
 
 impl VSCodeClone {
-    pub(super) fn reopen_menu(&mut self, ctx: &egui::Context, root: Rect) {
-        self.open_tab_menu(
-            ctx,
-            self.active_tab,
-            Pos2::new(root.center().x - 120., root.top() + 54.),
-            false,
-        );
-        if let Some(menu) = &mut self.tab_menu {
-            menu.kind = Kind::Reopen;
-        }
-    }
-
     pub(super) fn open_tab_menu(
         &mut self,
         ctx: &egui::Context,
@@ -290,8 +278,12 @@ impl VSCodeClone {
             ),
             Kind::Reopen => {
                 let mut items = vec![("Text Editor", "text", "", tab.editable())];
-                if markdown {
-                    items.push(("Markdown Preview", "preview", "", true));
+                if tab.has_notebook_path() {
+                    items.push(("Jupyter Notebook", "open-preview", "", true));
+                } else if tab.can_show_image() {
+                    items.push(("Image Preview", "open-preview", "", true));
+                } else if markdown {
+                    items.push(("Markdown Preview", "open-preview", "", true));
                 }
                 items.extend([
                     LINE,
@@ -417,9 +409,9 @@ impl VSCodeClone {
                 self.select_tab(index);
                 self.run_group_action(id);
             }
-            "text" => {
-                self.tabs[index].markdown_mode = tabs::MarkdownMode::Source;
+            "text" | "open-preview" => {
                 self.select_tab(index);
+                self.reopen_editor(action == "open-preview");
             }
             "language" => {
                 self.select_tab(index);

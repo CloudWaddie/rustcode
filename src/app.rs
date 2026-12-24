@@ -334,6 +334,7 @@ fn install_editor_font_family(ctx: &egui::Context, family: &str) -> bool {
             InsertFontFamily { family: bold_family.clone(), priority: FontPriority::Lowest },
         ]));
     }
+    crate::fonts::register_editor(ctx,&regular_family,&bold_family);
     inserted
 }
 

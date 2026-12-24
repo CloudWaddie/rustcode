@@ -7,6 +7,7 @@ mod copilot;
 mod dap;
 mod debug;
 mod exthost;
+mod fonts;
 mod icons;
 mod lsp;
 mod mcp;
@@ -205,6 +206,7 @@ fn install_fonts(ctx: &egui::Context) {
         fonts.font_data.insert(name.clone(), Arc::new(data));
         fonts.families.insert(FontFamily::Name(name.clone().into()), vec![name]);
     }
+    fonts::register(&mut fonts);
     ctx.set_fonts(fonts);
     ctx.all_styles_mut(|style| {
         style.visuals.text_options.color_transfer_function = egui::epaint::FontColorTransferFunction::Gamma(0.88);

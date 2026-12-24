@@ -12,6 +12,7 @@ pub(in crate::app) enum DocumentPicker {
     Encoding,
     SaveWith,
     ReopenWith,
+    Snippets,
 }
 use DocumentPicker::*;
 
@@ -28,12 +29,14 @@ pub(super) enum Action {
     Language(&'static str, &'static str),
     ConfigureLanguage,
     SearchExtensions,
+    InsertSnippet(String),
 }
 
 impl DocumentPicker {
     pub(super) fn hint(self) -> &'static str {
         match self {
             Language => "Select Language Mode",
+            Snippets => "Select a snippet",
             Associate => "Select Language Mode to Associate with This File Type",
             Indent | Encoding => "Select Action",
             TabSize(_) => "Select Tab Size for Current File",
@@ -89,6 +92,9 @@ impl VSCodeClone {
             self.notify("Open a text document first.");
             return;
         }
+        if mode == Snippets {
+            self.refresh_snippets(true);
+        }
         self.show_picker("");
         self.picker.mode = Mode::Document(mode);
     }
@@ -127,6 +133,27 @@ impl VSCodeClone {
             }
         };
         match mode {
+            Snippets => {
+                let mut previous = "";
+                for (name, description, origin, body, prefix) in self.suggest.snippet_rows() {
+                    let detail = if prefix.is_empty() {
+                        description.to_owned()
+                    } else {
+                        format!("{prefix}  {description}")
+                    };
+                    row(
+                        name,
+                        &detail,
+                        if previous == origin { "" } else { origin },
+                        Action::InsertSnippet(body.to_owned()),
+                        false,
+                    );
+                    previous = origin;
+                }
+                if out.is_empty() {
+                    out.push(Item::message("No snippets available."));
+                }
+            }
             Eol => {
                 row("LF", "", "", Action::Eol(false), !tab.crlf);
                 row("CRLF", "", "", Action::Eol(true), tab.crlf);
@@ -286,6 +313,7 @@ impl VSCodeClone {
             return;
         };
         match action {
+            Action::InsertSnippet(body) => self.insert_template(&body, None),
             Action::Open(next) => self.show_document_picker(next),
             Action::SetTabSize(n, spaces) => tab.indent_override = Some((n, spaces)),
             Action::Eol(crlf) => {

@@ -2138,63 +2138,6 @@ pub struct VSCodeClone {
     lsp_selection_apply: Option<bool>,
 }
 
-fn expand_textmate_snippet(template: &str, filename: &str) -> (String, Vec<(usize, usize)>) {
-    let base = std::path::Path::new(filename).file_stem().and_then(|s| s.to_str()).unwrap_or(filename);
-    let expanded = template
-        .replace("$TM_FILENAME_BASE", base)
-        .replace("$TM_FILENAME", filename)
-        .replace("${TM_FILENAME_BASE}", base)
-        .replace("${TM_FILENAME}", filename)
-        .replace("$CURRENT_YEAR", "2026");
-    let mut out = String::new();
-    let mut stops: Vec<(usize, usize, usize)> = Vec::new();
-    let chars: Vec<char> = expanded.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        if chars[i] == '$' && i + 1 < chars.len() {
-            if chars[i + 1] == '{' {
-                if let Some(close_rel) = chars[i + 2..].iter().position(|&c| c == '}') {
-                    let inner: String = chars[i + 2..i + 2 + close_rel].iter().collect();
-                    let start = out.chars().count();
-                    if let Some((num_s, rest)) = inner.split_once(':') {
-                        if let Ok(n) = num_s.parse::<usize>() {
-                            out.push_str(rest);
-                            let end = out.chars().count();
-                            stops.push((n, start, end));
-                            i += 3 + close_rel;
-                            continue;
-                        }
-                    } else if let Some((num_s, rest)) = inner.split_once('|') {
-                        if let Ok(n) = num_s.parse::<usize>() {
-                            let first_choice = rest.trim_end_matches('|').split(',').next().unwrap_or("");
-                            out.push_str(first_choice);
-                            let end = out.chars().count();
-                            stops.push((n, start, end));
-                            i += 3 + close_rel;
-                            continue;
-                        }
-                    }
-                }
-            } else if chars[i + 1].is_ascii_digit() {
-                let mut j = i + 1;
-                while j < chars.len() && chars[j].is_ascii_digit() { j += 1; }
-                let num_s: String = chars[i + 1..j].iter().collect();
-                if let Ok(n) = num_s.parse::<usize>() {
-                    let pos = out.chars().count();
-                    stops.push((n, pos, pos));
-                    i = j;
-                    continue;
-                }
-            }
-        }
-        out.push(chars[i]);
-        i += 1;
-    }
-    stops.sort_by_key(|(n, _, _)| if *n == 0 { usize::MAX } else { *n });
-    let ranges = stops.into_iter().map(|(_, s, e)| (s, e)).collect();
-    (out, ranges)
-}
-
 fn sync_linked_html_tag(line: &str, old_line: &str) -> Option<String> {
     let extract_open = |s: &str| -> Option<String> {
         let lt = s.find('<')?;
@@ -8275,23 +8218,8 @@ impl VSCodeClone {
                 }
                 let mut replicated_primary_shift = 0isize;
                 if let Some(cursor) = output.cursor_range {
-                    if output.response.changed() && !self.snippet_tabstops.is_empty() && self.snippet_tabstop_index < self.snippet_tabstops.len() {
-                        let cursor_index = cursor.primary.index.0;
-                        let current_index = self.snippet_tabstop_index;
-                        let (old_start, old_len) = self.snippet_tabstops[current_index];
-                        if cursor_index >= old_start {
-                            let new_len = cursor_index - old_start;
-                            let delta = new_len as isize - old_len as isize;
-                            self.snippet_tabstops[current_index].1 = new_len;
-                            if delta != 0 {
-                                let old_end = old_start + old_len;
-                                for (stop_index, (start, _)) in self.snippet_tabstops.clone().iter().enumerate() {
-                                    if stop_index != current_index && *start >= old_end {
-                                        self.snippet_tabstops[stop_index].0 = self.snippet_tabstops[stop_index].0.saturating_add_signed(delta);
-                                    }
-                                }
-                            }
-                        }
+                    if focused_group && output.response.changed(){
+                        self.suggest.edit_placeholders(tab,&content_before_edit,&mut self.snippet_tabstops,self.snippet_tabstop_index);
                     }
                     if focused_group && output.response.changed() && let Some(path)=tab.path.as_ref(){
                         let (line,col)=line_col_at_char(&tab.content,cursor.primary.index.0);
@@ -11019,7 +10947,7 @@ impl VSCodeClone {
             "ts" | "mts" | "cts" => "TypeScript",
             "tsx" => "TypeScript React",
             "json" => "JSON",
-            "jsonc" => "JSON with Comments",
+            "jsonc" | "code-snippets" => "JSON with Comments",
             "toml" => "TOML",
             "yaml" | "yml" => "YAML",
             "html" | "htm" => "HTML",
@@ -11075,7 +11003,7 @@ impl VSCodeClone {
         }
         let Some(path)=tab.path.as_deref() else {return String::new();};
         let name=path.file_name().and_then(|s|s.to_str()).unwrap_or_default();
-        if matches!(name, "tsconfig.json" | "jsconfig.json" | "keybindings.json" | "settings.json" | "launch.json" | "tasks.json" | "extensions.json") {
+        if name.ends_with(".code-snippets") || matches!(name, "tsconfig.json" | "jsconfig.json" | "keybindings.json" | "settings.json" | "launch.json" | "tasks.json" | "extensions.json") {
             return "jsonc".into();
         }
         path.extension().map(|ext|ext.to_string_lossy().to_ascii_lowercase()).unwrap_or_default()
@@ -12495,15 +12423,24 @@ impl VSCodeClone {
 
     fn open_user_snippets_file(&mut self) {
         let Some(dir) = config_dir() else { self.notify("Config directory unavailable"); return; };
-        let snip_dir = dir.join("snippets");
-        let _ = fs::create_dir_all(&snip_dir);
-        let path = snip_dir.join("global.code-snippets");
-        if !path.exists() {
-            let template = "{\n\t\"Print to console\": {\n\t\t\"prefix\": \"log\",\n\t\t\"body\": [\n\t\t\t\"console.log('$1');\",\n\t\t\t\"$2\"\n\t\t],\n\t\t\"description\": \"Log output to console\"\n\t}\n}\n";
-            let _ = fs::write(&path, template);
+        let path=dir.join("snippets/global.code-snippets");
+        if !path.exists(){
+            let template=r#"{
+    // Example snippet. Remove the leading // on each line to enable it.
+    // "Print to console": {
+    //     "scope": "javascript,typescript",
+    //     "prefix": "log",
+    //     "body": ["console.log($1);", "$0"],
+    //     "description": "Log output to the console"
+    // }
+}
+"#;
+            if let Err(error)=crate::storage::write_private(&path,template.as_bytes()){
+                self.notify(format!("Could not create snippets file: {error}"));
+                return;
+            }
         }
         self.open_file(path);
-        self.notify("Opened global.code-snippets");
     }
 
     fn draw_screencast_overlay(&mut self, ui: &mut Ui, root: Rect) {

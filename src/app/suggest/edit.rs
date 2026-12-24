@@ -33,7 +33,7 @@ impl Snippet {
         let mut value = Self::default();
         value.parse_part(raw, 0);
         value.stops.sort_by_key(|&(i, start, _)| (i == 0, i, start));
-        value.stops.dedup_by_key(|(index, _, _)| *index);
+        value.stops.dedup();
         value
     }
     fn parse_part(&mut self, raw: &str, depth: usize) {
@@ -43,6 +43,9 @@ impl Snippet {
         }
         let mut it = raw.char_indices().peekable();
         while let Some((offset, c)) = it.next() {
+            if self.text.len() > 4 * 1024 * 1024 || self.stops.len() > 1024 {
+                return;
+            }
             if c == '\\'
                 && it
                     .peek()
@@ -130,6 +133,7 @@ impl Snippet {
 struct Applied {
     selection: (usize, usize),
     tabstops: Vec<(usize, usize)>,
+    mirrors: Vec<(usize, usize, usize)>,
 }
 fn apply(
     text: &mut String,
@@ -151,7 +155,7 @@ fn apply(
         raw = edit.get("newText").and_then(Value::as_str).unwrap_or(raw);
     }
     if !(primary.start <= caret && caret <= primary.end)
-        || text.get(primary.clone())?.contains('\n')
+        || (text.get(primary.clone())?.contains('\n') && item.edit.is_some())
     {
         return None;
     }
@@ -180,6 +184,9 @@ fn apply(
             stops: vec![],
         }
     };
+    if snippet.text.len() > 4 * 1024 * 1024 || snippet.stops.len() > 1024 {
+        return None;
+    }
     let offset = primary.start.checked_add_signed(shift)?;
     let tail = snippet.text.len();
     if !snippet.stops.is_empty() && !snippet.stops.iter().any(|&(n, _, _)| n == 0) {
@@ -191,11 +198,20 @@ fn apply(
         text.replace_range(r, &insert);
     }
     let mut tabstops = vec![];
-    for &(_, pos, len) in &snippet.stops {
-        tabstops.push((
-            text[..offset + pos].chars().count(),
-            text[offset + pos..offset + pos + len].chars().count(),
-        ));
+    let mut mirrors = vec![];
+    let mut last = None;
+    let baseline = text[..offset].chars().count();
+    for &(n, pos, len) in &snippet.stops {
+        let start = baseline + text[offset..offset + pos].chars().count();
+        let length = text[offset + pos..offset + pos + len].chars().count();
+        if last == Some(n) {
+            if n != 0 {
+                mirrors.push((tabstops.len() - 1, start, length));
+            }
+        } else {
+            tabstops.push((start, length));
+            last = Some(n);
+        }
     }
     let (pos, len) = tabstops
         .first()
@@ -207,6 +223,7 @@ fn apply(
     Some(Applied {
         selection: (pos, pos + len),
         tabstops,
+        mirrors,
     })
 }
 
@@ -240,17 +257,32 @@ impl VSCodeClone {
         } else {
             session.cursor
         };
+        let mut item = item.clone();
+        if item.template {
+            item.insert = Some(self.expand_template(
+                item.insert.as_deref().unwrap_or(""),
+                session.token.start,
+                "",
+            ));
+        }
+        self.apply_item(&item, session.token.start..end, session.cursor, replace);
+        ctx.request_repaint();
+    }
+
+    pub(super) fn apply_item(
+        &mut self,
+        item: &Item,
+        span: Range<usize>,
+        cursor: usize,
+        replace: bool,
+    ) {
+        let tab = &mut self.tabs[self.active_tab];
         tab.finish_edit();
-        let Some(applied) = apply(
-            &mut tab.content,
-            item,
-            session.token.start..end,
-            session.cursor,
-            replace,
-        ) else {
+        let Some(applied) = apply(&mut tab.content, item, span, cursor, replace) else {
             return;
         };
         self.snippet_tabstops = applied.tabstops;
+        self.suggest.mirrors = applied.mirrors;
         self.snippet_tabstop_index = 0;
         self.suggest.snippet_owner = Some(tab.view_id);
         tab.selection_request = Some(applied.selection);
@@ -263,7 +295,6 @@ impl VSCodeClone {
         self.editor_focus_request = true;
         self.editor_cursor_restore = false;
         self.ghost_text = None;
-        ctx.request_repaint();
     }
 }
 
@@ -278,7 +309,7 @@ mod tests {
     fn placeholder_indices_are_sorted_and_escaped_dollars_are_literal() {
         let s = Snippet::parse("call(\\\u{24}{1}, \u{24}{2:β}, \u{24}{1|one,two|}, $1)$0");
         assert_eq!(s.text, "call(\u{24}{1}, β, one, one)");
-        assert_eq!(s.stops.len(), 3);
+        assert_eq!(s.stops.len(), 4);
         assert_eq!(&s.text[s.stops[0].1..s.stops[0].1 + s.stops[0].2], "one");
         assert_eq!(s.stops.last().unwrap().1, s.text.len());
         assert_eq!(
@@ -314,5 +345,122 @@ mod tests {
         let item = Item::new("$1 and $2", "word");
         apply(&mut text, &item, 0..1, 1, false).unwrap();
         assert_eq!(text, "$1 and $2");
+    }
+}
+fn index(text: &str, chars: usize) -> usize {
+    text.char_indices()
+        .nth(chars)
+        .map_or(text.len(), |(i, _)| i)
+}
+
+/// The first occurrence is the editable tab stop. Other occurrences mirror
+/// its full contents, including deletions, pastes and multi-byte characters.
+fn mirror(
+    text: &mut String,
+    old: &str,
+    stops: &mut [(usize, usize)],
+    links: &mut [(usize, usize, usize)],
+    active: usize,
+) -> Option<()> {
+    let &(from, len) = stops.get(active)?;
+    let start = index(old, from);
+    let suffix = &old[index(old, from + len)..];
+    let value = text
+        .strip_prefix(&old[..start])?
+        .strip_suffix(suffix)?
+        .to_owned();
+    let new_len = value.chars().count();
+    let mut changes = vec![(from, len, new_len, None)];
+    for (n, &(group, pos, chars)) in links.iter().enumerate() {
+        if group == active {
+            if pos < from + len || pos + chars > old.chars().count() {
+                return None;
+            }
+            changes.push((pos, chars, new_len, Some(n)));
+        }
+    }
+    if changes.len().saturating_mul(value.len()) > 4 * 1024 * 1024 {
+        return None;
+    }
+    changes.sort_by_key(|change| change.0);
+    if changes.windows(2).any(|p| p[0].0 + p[0].1 > p[1].0) {
+        return None;
+    }
+    let mut shift = 0isize;
+    for (base, removed, added, link) in changes {
+        let begin = base.saturating_add_signed(shift);
+        let end = begin + removed;
+        let delta = added as isize - removed as isize;
+        if link.is_some() {
+            let range = index(text, begin)..index(text, end);
+            text.replace_range(range, &value);
+        }
+        for (id, (start, len)) in stops.iter_mut().enumerate() {
+            if id == active && link.is_none() {
+                *len = added;
+            } else if *start >= end && (*start != begin || id > active) {
+                *start = start.saturating_add_signed(delta);
+            } else if *start < begin && *start + *len >= end {
+                *len = len.saturating_add_signed(delta);
+            } else if *start >= begin && *start < end {
+                *start = begin + added;
+                *len = 0;
+            }
+        }
+        for (i, (_, pos, len)) in links.iter_mut().enumerate() {
+            if link == Some(i) {
+                *len = added;
+            } else if *pos >= end {
+                *pos = pos.saturating_add_signed(delta);
+            }
+        }
+        shift += delta;
+    }
+    Some(())
+}
+
+impl State {
+    pub(in crate::app) fn edit_placeholders(
+        &mut self,
+        tab: &mut EditorTab,
+        before: &str,
+        stops: &mut Vec<(usize, usize)>,
+        active: usize,
+    ) {
+        if !stops.is_empty()
+            && self.snippet_owner == Some(tab.view_id)
+            && mirror(&mut tab.content, before, stops, &mut self.mirrors, active).is_none()
+        {
+            stops.clear();
+            self.mirrors.clear();
+        }
+    }
+}
+
+#[test]
+fn repeated_placeholders_rebase_all_later_tab_stops() {
+    let mut text = "".to_owned();
+    let mut item = Item::new("\u{24}{1:a} $1 + $1 = \u{24}{2:b} $2$0", "snippet");
+    item.snippet = true;
+    let mut state = apply(&mut text, &item, 0..0, 0, false).unwrap();
+    assert_eq!(text, "a a + a = b b");
+    for (active, value, expected) in [
+        (0, "😺xx", "😺xx 😺xx + 😺xx = b b"),
+        (1, "résumé", "😺xx 😺xx + 😺xx = résumé résumé"),
+        (0, "", "  +  = résumé résumé"),
+    ] {
+        let (from, len) = state.tabstops[active];
+        let old = text.clone();
+        text.replace_range(index(&old, from)..index(&old, from + len), value);
+        mirror(
+            &mut text,
+            &old,
+            &mut state.tabstops,
+            &mut state.mirrors,
+            active,
+        )
+        .unwrap();
+        assert_eq!(text, expected);
+        assert_eq!(state.tabstops.last(), Some(&(text.chars().count(), 0)));
     }
 }

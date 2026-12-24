@@ -213,6 +213,7 @@ pub(super) const COMMANDS: &[(&str, &str, &str)] = &[
     ("Selection: Select Line", "select-line", ""),
     ("Settings Sync: Pull from Cloud", "sync-pull", ""),
     ("Settings Sync: Sync Now", "sync-push", ""),
+    ("Snippets: Insert Snippet", "insert-snippet", ""),
     ("Snippets: Configure User Snippets", "user-snippets", ""),
     ("Tasks: Run Build Task", "build-task", "Ctrl+Shift+B"),
     ("Tasks: Run First Configured Task", "tasks-build", ""),
@@ -506,6 +507,7 @@ impl VSCodeClone {
             "tasks-build" => self.run_vscode_tasks_json(),
             "call-hierarchy" => self.open_hierarchy("call"),
             "type-hierarchy" => self.open_hierarchy("type"),
+            "insert-snippet" => self.show_document_picker(picker::DocumentPicker::Snippets),
             "user-snippets" => self.open_user_snippets_file(),
             "terminal-profile" => {
                 self.terminal_profile_menu = true;

@@ -7,6 +7,7 @@ use std::{collections::BTreeSet, ops::Range, sync::Arc};
 mod edit;
 mod items;
 mod provider;
+mod snippets;
 mod widget;
 
 #[derive(Clone)]
@@ -19,6 +20,7 @@ struct Item {
     documentation: String,
     insert: Option<String>,
     snippet: bool,
+    template: bool,
     edit: Option<Value>,
     additional: Vec<Value>,
     resolve: Option<Arc<Value>>,
@@ -34,6 +36,7 @@ impl Item {
             documentation: String::new(),
             insert: None,
             snippet: false,
+            template: false,
             edit: None,
             additional: Vec::new(),
             resolve: None,
@@ -53,6 +56,7 @@ struct Session {
     explicit: bool,
     words: BTreeSet<String>,
     providers: Vec<Item>,
+    snippet_order: String,
     items: Vec<Item>,
     selected: usize,
     user_selected: bool,
@@ -104,8 +108,21 @@ pub(super) struct State {
     trigger: bool,
     details: bool,
     snippet_owner: Option<u64>,
+    catalog: snippets::Catalog,
+    mirrors: Vec<(usize, usize, usize)>,
 }
 impl State {
+    pub(super) fn snippet_rows(&self) -> impl Iterator<Item = (&str, &str, &str, &str, &str)> {
+        self.catalog.templates.iter().map(|s| {
+            (
+                s.name.as_str(),
+                s.description.as_str(),
+                s.origin.as_str(),
+                s.body.as_str(),
+                s.prefix.as_str(),
+            )
+        })
+    }
     pub(super) fn close(&mut self) {
         self.session = None;
         self.trigger = false;
@@ -143,6 +160,9 @@ impl VSCodeClone {
             .is_some_and(|s| !s.applies_to(tab))
         {
             self.suggest.close();
+        }
+        if self.tab_completion(ctx) {
+            return;
         }
         let mut accept = false;
         let mut typed = false;
@@ -350,6 +370,12 @@ impl VSCodeClone {
     }
 
     fn start_suggestions(&mut self, ctx: &egui::Context, explicit: bool, backspace: bool) {
+        let snippet_order = self.str_setting("editor.snippetSuggestions", "inline");
+        let show_snippets =
+            snippet_order != "none" && self.custom_setting("editor.suggest.showSnippets", true);
+        if show_snippets {
+            self.refresh_snippets(explicit);
+        }
         let tab = &self.tabs[self.active_tab];
         let extension = Self::syntax_extension_for(tab);
         let css = matches!(extension.as_str(), "css" | "scss" | "less");
@@ -384,12 +410,31 @@ impl VSCodeClone {
                 .map(|s| s.words)
                 .unwrap_or_else(|| items::words(self, tab, token.clone())),
             providers: items::markup(&extension, before, prefix),
+            snippet_order,
             prefix: prefix.to_owned(),
             token,
             explicit,
             rows: 12,
             ..Default::default()
         };
+        if show_snippets {
+            for t in &self.suggest.catalog.templates {
+                if t.prefix.is_empty() || !fuzzy_completion_match(&t.prefix, prefix) {
+                    continue;
+                }
+                let mut item = Item::new(&t.prefix, "snippet");
+                item.insert = Some(t.body.clone());
+                item.detail = t.name.clone();
+                item.documentation = if t.description.is_empty() {
+                    t.body.clone()
+                } else {
+                    format!("{}\n{}", t.description, t.body)
+                };
+                item.snippet = true;
+                item.template = true;
+                session.providers.push(item);
+            }
+        }
         session.refresh();
         self.suggest.session = Some(session);
         ctx.request_repaint();

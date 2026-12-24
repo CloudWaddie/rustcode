@@ -473,7 +473,16 @@ impl VSCodeClone {
             return;
         };
         let changed = !edit.bytes.is_empty() || !edit.replacement.is_empty();
+        let before = (!self.snippet_tabstops.is_empty()).then(|| tab.content.clone());
         let selected = apply(&mut tab.content, edit, &mut tab.pairs);
+        if let Some(before) = before {
+            self.suggest.edit_placeholders(
+                tab,
+                &before,
+                &mut self.snippet_tabstops,
+                self.snippet_tabstop_index,
+            );
+        }
         tab.selection_request = Some(selected);
         (tab.cursor_line, tab.cursor_col) = line_col_at_char(&tab.content, selected.1);
         if changed {

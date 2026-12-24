@@ -168,9 +168,9 @@ impl Session {
         }
         // Language providers are authoritative when they have a match.
         // A zero-result response still leaves the word provider available.
-        if scored.is_empty() {
+        if scored.iter().all(|(_, _, i)| i.template) {
             for word in &self.words {
-                if word == &self.prefix || word == &self.original {
+                if word == &self.prefix || word == &self.original || seen.contains(word) {
                     continue;
                 }
                 let Some(score) = rank(word, &self.prefix, &lower) else {
@@ -180,7 +180,15 @@ impl Session {
             }
         }
         scored.sort_unstable_by(|(a, ak, ai), (b, bk, bi)| {
-            a.cmp(b).then(ak.cmp(bk)).then(ai.label.cmp(&bi.label))
+            let order = match self.snippet_order.as_str() {
+                "top" => bi.snippet.cmp(&ai.snippet),
+                "bottom" => ai.snippet.cmp(&bi.snippet),
+                _ => std::cmp::Ordering::Equal,
+            };
+            order
+                .then(a.cmp(b))
+                .then(ak.cmp(bk))
+                .then(ai.label.cmp(&bi.label))
         });
         let previous = self
             .user_selected

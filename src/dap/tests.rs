@@ -131,3 +131,83 @@ sum({a:20,b:22});
         .collect::<String>();
     assert_eq!(output.replace('\r', ""), "2\n48\n");
 }
+#[test]
+fn inline_transport_preserves_sequence_and_disconnects_once() {
+    let mut client = DapClient::inline();
+    let seq = client.initialize("demo");
+    let emitted = client.take_output();
+    assert_eq!(emitted.len(), 1);
+    assert_eq!(emitted[0]["arguments"]["adapterID"], "demo");
+    client.receive(
+        json!({"type":"response","command":"initialize","request_seq":seq,"success":true}),
+    );
+    assert_eq!(client.poll()[0]["request_seq"], seq);
+    client.disconnect(false);
+    client.disconnect(true);
+    let messages = client.take_output();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0]["command"], "disconnect");
+    assert_eq!(messages[0]["arguments"]["terminateDebuggee"], false);
+}
+
+fn serve_fixture(stream: impl Read + std::io::Write) {
+    let mut stream = BufReader::new(stream);
+    let mut header = String::new();
+    stream.read_line(&mut header).unwrap();
+    let len = header
+        .strip_prefix("Content-Length: ")
+        .unwrap()
+        .trim_end()
+        .parse()
+        .unwrap();
+    header.clear();
+    stream.read_line(&mut header).unwrap();
+    assert!(header.trim().is_empty());
+    let mut body = vec![0; len];
+    stream.read_exact(&mut body).unwrap();
+    let query: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(query["arguments"]["expression"], "a + 日本語");
+    let reply=json!({"request_seq":query["seq"],"type":"response","command":"evaluate","success":true,"body":{"result":"42"}}).to_string();
+    write!(
+        stream.get_mut(),
+        "Content-Length: {}\r\n\r\n{}",
+        reply.len(),
+        reply
+    )
+    .unwrap();
+    stream.get_mut().flush().unwrap();
+}
+fn verify_local_transport(mut client: DapClient) {
+    client.capture(true);
+    let seq = client.evaluate("a + 日本語", Some(2), "watch");
+    let outbound = client.take_output();
+    assert_eq!(outbound.len(), 1);
+    assert_eq!(outbound[0]["seq"], seq);
+    let mut driver = Driver {
+        client,
+        queue: vec![],
+    };
+    assert_eq!(driver.response(seq)["body"]["result"], "42");
+}
+#[test]
+fn adapter_server_is_local_and_queues_requests_while_opening() {
+    assert!(DapClient::server("192.0.2.1", 4000).is_err());
+    assert!(DapClient::server("::", 4000).is_err());
+    assert!(DapClient::server("localhost", 0).is_err());
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let thread = std::thread::spawn(move || serve_fixture(listener.accept().unwrap().0));
+    verify_local_transport(DapClient::server("127.0.0.1", port).unwrap());
+    thread.join().unwrap();
+}
+#[cfg(unix)]
+#[test]
+fn local_debug_socket_preserves_content_length() {
+    assert!(DapClient::pipe("relative").is_err());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("adapter.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    let thread = std::thread::spawn(move || serve_fixture(listener.accept().unwrap().0));
+    verify_local_transport(DapClient::pipe(path.to_str().unwrap()).unwrap());
+    thread.join().unwrap();
+}

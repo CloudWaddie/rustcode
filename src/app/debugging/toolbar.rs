@@ -21,7 +21,25 @@ const BLUE: Color32 = Color32::from_rgb(0x75, 0xbe, 0xff);
 const RED: Color32 = Color32::from_rgb(0xf4, 0x87, 0x71);
 
 impl VSCodeClone {
+    pub(in crate::app) fn debug_select_configuration(
+        &mut self,
+        ctx: &egui::Context,
+        position: Pos2,
+    ) {
+        self.debug_popup(ctx, position, Menu::Configurations);
+    }
+    fn debug_more_actions(&self) -> bool {
+        let p = &self.debugger.protocol;
+        self.debug_client.is_some()
+            || p.process.is_some()
+            || p.capabilities["supportTerminateDebuggee"] == true
+            || p.capabilities["supportsTerminateRequest"] == true
+            || p.capabilities["supportSuspendDebuggee"] == true
+    }
     pub(super) fn debug_popup(&mut self, ctx: &egui::Context, anchor: Pos2, menu: Menu) {
+        if matches!(menu, Menu::Configurations) {
+            self.query_dynamic_configs();
+        }
         self.mark_popup_open(ctx);
         self.debugger.toolbar.menu = Some((anchor, menu));
     }
@@ -47,7 +65,14 @@ impl VSCodeClone {
             return;
         }
         let p = ui.painter().clone();
-        let size = Vec2::new(192., 30.);
+        let size = Vec2::new(
+            if self.debug_more_actions() {
+                192.
+            } else {
+                180.
+            },
+            30.,
+        );
         let start = Pos2::new(content.center().x - size.x / 2., content.top());
         let offset = self.debugger.toolbar.position.unwrap_or_default();
         let pos = (start + offset)
@@ -131,7 +156,7 @@ impl VSCodeClone {
                 icons::DEBUG_STEP_OUT,
                 "Step Out (Shift+F11)",
                 BLUE,
-                paused && active,
+                paused && active && self.debug_frames.len() > 1,
             ),
             (
                 "restart",
@@ -161,6 +186,9 @@ impl VSCodeClone {
         ];
         for (index, (command, icon, title, color, enabled)) in buttons.iter().enumerate() {
             let more = *command == "more";
+            if more && !self.debug_more_actions() {
+                continue;
+            }
             let center = first
                 + Vec2::new(
                     (index.min(5) as f32) * gap + if more { 16. } else { 0. },

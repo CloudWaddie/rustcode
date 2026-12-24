@@ -43,6 +43,8 @@ const HOST_SCRIPT: &str = concat!(
     "\n",
     include_str!("exthost/tasks.cjs"),
     "\n",
+    include_str!("exthost/debug.cjs"),
+    "\n",
     include_str!("exthost/testing.cjs"),
     "\n",
     include_str!("exthost/session.cjs")
@@ -88,6 +90,7 @@ pub struct ExtensionHostManager {
     profile: Option<PathBuf>,
     terminals: Value,
     pub task_snapshot: Value,
+    pub debug_snapshot: Vec<Value>,
     configuration: Value,
     folders: Value,
     tx: Sender<HostEvent>,
@@ -104,6 +107,7 @@ impl ExtensionHostManager {
             generation: 0,
             terminals: Value::Null,
             task_snapshot:Value::Null,
+            debug_snapshot:Vec::new(),
             configuration: Value::Null,
             folders: Value::Null,
             catalog: Vec::new(),
@@ -260,7 +264,7 @@ impl ExtensionHostManager {
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
         let _=input.try_send(serde_json::json!({
-            "type":"initialize","id":info.id,"terminals":self.terminals,"tasks":self.task_snapshot,"extensions":self.extension_catalog(),"configuration":self.configuration,"folders":self.folders,"model":self.model.snapshot(),"diagnostics":self.diagnostics.snapshot(&info.id)
+            "type":"initialize","id":info.id,"terminals":self.terminals,"tasks":self.task_snapshot,"debug":self.debug_snapshot,"extensions":self.extension_catalog(),"configuration":self.configuration,"folders":self.folders,"model":self.model.snapshot(),"diagnostics":self.diagnostics.snapshot(&info.id)
         }).to_string());
         if let Some(stderr) = child.stderr.take() {
             let tx = self.tx.clone();
@@ -396,6 +400,7 @@ impl ExtensionHostManager {
         self.model = Default::default();
         self.terminals = Value::Null;
         self.task_snapshot=Value::Null;
+        self.debug_snapshot.clear();
         self.diagnostics = Default::default();
         for host in self.hosts.values_mut() {
             let _ = host.child.kill();
@@ -512,6 +517,12 @@ fn info(local: &Local) -> ExtensionInfo {
             if !activation_events.contains(&event) {
                 activation_events.push(event);
             }
+        }
+    }
+    for item in json["contributes"]["debuggers"].as_array().into_iter().flatten() {
+        if let Some(kind)=item["type"].as_str().filter(|s|!s.is_empty()) {
+            let event=format!("onDebugResolve:{kind}");
+            if !activation_events.contains(&event){activation_events.push(event);}
         }
     }
     for item in json["contributes"]["taskDefinitions"].as_array().into_iter().flatten() {

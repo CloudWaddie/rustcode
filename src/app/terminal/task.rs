@@ -168,6 +168,15 @@ impl VSCodeClone {
         Ok(id)
     }
 
+    pub(in crate::app) fn task_process_id(&self, job: u64) -> Option<u32> {
+        self.terminals
+            .sessions
+            .iter()
+            .find(|s| s.task.as_ref().is_some_and(|t| t.job == job))?
+            .process
+            .as_ref()?
+            .id()
+    }
     pub(super) fn finish_task_terminal(&mut self, index: usize, code: u32) {
         let session = &mut self.terminals.sessions[index];
         let Some(task) = &mut session.task else {

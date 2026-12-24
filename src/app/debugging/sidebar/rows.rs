@@ -199,9 +199,12 @@ impl VSCodeClone {
                 vec![(self.dap_thread_id.unwrap_or(0), session)]
             };
             for (id, title) in threads {
-                items[2].push(Row::Thread(id, title));
+                if !self.simple_call_stack() {
+                    items[2].push(Row::Thread(id, title));
+                }
                 if self.dap_thread_id.unwrap_or(0) == id
-                    && !self.debugger.view.collapsed_threads.contains(&id)
+                    && (self.simple_call_stack()
+                        || !self.debugger.view.collapsed_threads.contains(&id))
                 {
                     items[2].extend(self.debug_frames.iter().map(|(id, func, file, line)| {
                         Row::Frame(*id, func.clone(), file.clone(), *line)
@@ -281,14 +284,16 @@ impl VSCodeClone {
         let right = hit.right();
         let y = hit.center().y;
         let at = response.interact_pointer_pos().unwrap_or(hit.center());
-        let current = match &row {
-            Row::Frame(id, ..) => *id == self.debugger.selected,
-            Row::Point(file, line) => self
-                .debug_location
-                .as_ref()
-                .is_some_and(|(p, l)| p == file && l == line),
-            _ => false,
-        };
+        let simple = self.simple_call_stack();
+        let current = !simple
+            && match &row {
+                Row::Frame(id, ..) => *id == self.debugger.selected,
+                Row::Point(file, line) => self
+                    .debug_location
+                    .as_ref()
+                    .is_some_and(|(p, l)| p == file && l == line),
+                _ => false,
+            };
         if hovered || current {
             p.rect_filled(
                 hit,
@@ -425,7 +430,9 @@ impl VSCodeClone {
                 }
             }
             Row::Frame(id, func, file, line) => {
-                vline(&p, hit, x + 16.5, mix(BG(), FG(), 0.3));
+                if !simple {
+                    vline(&p, hit, x + 16.5, mix(BG(), FG(), 0.3));
+                }
                 let col = self.debugger.protocol.columns.get(&id);
                 let location = col
                     .map(|c| format!("{line}:{c}"))
@@ -446,7 +453,7 @@ impl VSCodeClone {
                 let w = (text_width(&p, &source, font(13.)) + 2.).min(hit.width() * 0.36);
                 label(
                     &p,
-                    text_rect(hit, x + 38., end - w - 16.),
+                    text_rect(hit, x + if simple { 30. } else { 38. }, end - w - 16.),
                     &func,
                     mono(13.),
                     fg,
@@ -495,6 +502,16 @@ impl VSCodeClone {
                     p.circle_stroke(point, 3.8, Stroke::new(1.4, color));
                 } else {
                     p.circle_filled(point, 4., color);
+                    if self
+                        .breakpoint_conditions
+                        .get(&path)
+                        .is_some_and(|c| c.contains_key(&line))
+                    {
+                        p.line_segment(
+                            [point - Vec2::X * 2.5, point + Vec2::X * 2.5],
+                            Stroke::new(1.2, BG()),
+                        );
+                    }
                 }
                 check(&p, Pos2::new(x + 39., y), enabled);
                 let end = badge(

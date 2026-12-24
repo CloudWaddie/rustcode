@@ -11,7 +11,7 @@ const OS: &str = if cfg!(windows) {
     "linux"
 };
 
-fn platform(mut entry: Value) -> Value {
+pub(super) fn platform(mut entry: Value) -> Value {
     if let Some(extra) = entry[OS].as_object().cloned()
         && let Some(map) = entry.as_object_mut()
     {
@@ -19,7 +19,7 @@ fn platform(mut entry: Value) -> Value {
     }
     entry
 }
-fn strings(value: &Value) -> Vec<String> {
+pub(super) fn strings(value: &Value) -> Vec<String> {
     value
         .as_array()
         .into_iter()
@@ -96,11 +96,12 @@ impl Cache {
     }
 }
 
-fn configuration(
+pub(super) fn configuration(
     mut raw: Value,
     root: &Path,
     substitute: &impl Fn(&str) -> String,
 ) -> LaunchConfiguration {
+    let source = raw.clone();
     expand(&mut raw, substitute);
     let prop = |name: &str, default: &str| raw[name].as_str().unwrap_or(default).to_string();
     let cwd = under(root, &prop("cwd", "."));
@@ -116,6 +117,7 @@ fn configuration(
         .unwrap_or("")
         .to_string();
     LaunchConfiguration {
+        source,
         name: prop("name", "Launch"),
         kind: prop("type", ""),
         request: prop("request", "launch"),
@@ -196,7 +198,7 @@ impl LaunchConfiguration {
 }
 
 impl VSCodeClone {
-    fn debug_root(&self) -> PathBuf {
+    pub(super) fn debug_root(&self) -> PathBuf {
         let file = self
             .tabs
             .get(self.active_tab)
@@ -212,7 +214,7 @@ impl VSCodeClone {
             .unwrap_or(&self.workspace)
             .to_owned()
     }
-    fn debug_substitute(&self, text: &str, root: &Path) -> String {
+    pub(super) fn debug_substitute(&self, text: &str, root: &Path) -> String {
         let mut value = workspace_substitute(text, root).replace(
             "${workspaceFolderBasename}",
             &root.file_name().unwrap_or_default().to_string_lossy(),
@@ -256,6 +258,15 @@ impl VSCodeClone {
             let entries = self.debugger.config.load(document, true);
             let root = self.debug_root();
             sources.extend(entries.into_iter().map(|v| (v, root.clone(), None)));
+        }
+        let root = self.debug_root();
+        for raw in self.dynamic_debug_configs() {
+            if !sources
+                .iter()
+                .any(|(c, _, _)| c["name"] == raw["name"] && c["type"] == raw["type"])
+            {
+                sources.push((platform(raw.clone()), root.clone(), None));
+            }
         }
         sources
             .into_iter()
@@ -310,31 +321,41 @@ impl VSCodeClone {
     }
     pub(in crate::app) fn create_or_open_launch_json(&mut self) {
         let root = self.debug_root();
+        if !root.join(".vscode/launch.json").exists() && self.initial_debug_configs(None) {
+            return;
+        }
+        self.write_launch_configurations(vec![]);
+    }
+    pub(super) fn write_launch_configurations(&mut self, mut entries: Vec<Value>) {
+        let root = self.debug_root();
         let path = root.join(".vscode/launch.json");
         if !path.exists() {
             if self.scope.is_empty() {
                 self.notify("Open a folder to create a launch configuration.");
                 return;
             }
-            let mut entry = if let Some(launch) = self.inferred_configuration() {
-                let mut entry = launch.raw;
-                let program = if launch.kind == "gdb" {
-                    launch
-                        .program
-                        .strip_prefix(&root.to_string_lossy().to_string())
-                        .map(|s| format!("${{workspaceFolder}}{s}"))
-                        .unwrap_or(launch.program)
+            if entries.is_empty() {
+                let mut entry = if let Some(launch) = self.inferred_configuration() {
+                    let mut entry = launch.raw;
+                    let program = if launch.kind == "gdb" {
+                        launch
+                            .program
+                            .strip_prefix(&root.to_string_lossy().to_string())
+                            .map(|s| format!("${{workspaceFolder}}{s}"))
+                            .unwrap_or(launch.program)
+                    } else {
+                        "${file}".to_owned()
+                    };
+                    entry["program"] = program.into();
+                    entry
                 } else {
-                    "${file}".to_owned()
+                    json!({"type":"node","name":"Launch Program","program":"${workspaceFolder}/index.js"})
                 };
-                entry["program"] = program.into();
-                entry
-            } else {
-                json!({"type":"node","name":"Launch Program","program":"${workspaceFolder}/index.js"})
-            };
-            entry["cwd"] = "${workspaceFolder}".into();
-            entry["request"] = "launch".into();
-            let contents = json!({"version":"0.2.0","configurations":[entry]});
+                entry["cwd"] = "${workspaceFolder}".into();
+                entry["request"] = "launch".into();
+                entries.push(entry);
+            }
+            let contents = json!({"version":"0.2.0","configurations":entries});
             let result = fs::create_dir_all(path.parent().unwrap())
                 .and_then(|_| fs::File::create_new(&path))
                 .and_then(|mut file| writeln!(file, "{contents:#}"));
@@ -370,7 +391,9 @@ impl VSCodeClone {
         } else {
             self.activity = Activity::Run;
             self.sidebar_visible = true;
-            self.notify("Open a runnable file or create a launch.json configuration.");
+            if !self.initial_debug_configs(Some(without)) {
+                self.notify("Open a runnable file or create a launch.json configuration.");
+            }
         }
     }
     pub(in crate::app) fn start_debugging(&mut self) {
@@ -383,6 +406,7 @@ impl VSCodeClone {
         self.panel_visible = true;
         self.bottom_tab = 2;
         self.panel.console.push(format!("Error: {error}"));
+        self.debugger.api.failure = Some(error.clone());
         self.notify(error);
         self.stop_debugging();
     }
@@ -394,13 +418,6 @@ impl VSCodeClone {
         if self.debug_active {
             return;
         }
-        if !matches!(config.request.as_str(), "launch" | "attach") {
-            self.debug_error(format!(
-                "Invalid request '{}' in launch.json.",
-                config.request
-            ));
-            return;
-        }
         if self.custom_setting("debug.saveBeforeStart", true) {
             self.save_dirty(true);
             if self
@@ -409,13 +426,25 @@ impl VSCodeClone {
                 .chain(self.grid.other_tabs())
                 .any(|t| t.editable() && t.dirty() && t.path.is_some())
             {
-                self.notify("Some files could not be saved. Resolve the changes before running.");
+                self.debug_error(
+                    "Some files could not be saved. Resolve the changes before running.".into(),
+                );
                 return;
             }
         }
         self.panel.console.clear();
-        self.debugger.session = Some(config.clone());
         self.debugger.failed.clear();
+        self.start_debug_providers(config, without);
+    }
+    pub(super) fn debug_prelaunch(&mut self, config: LaunchConfiguration, without: bool) {
+        if !matches!(config.request.as_str(), "launch" | "attach") {
+            self.debug_error(format!(
+                "Invalid request '{}' in launch.json.",
+                config.request
+            ));
+            return;
+        }
+        self.debugger.session = Some(config.clone());
         if !config.pre_launch.is_empty() {
             self.panel
                 .console
@@ -433,7 +462,7 @@ impl VSCodeClone {
             }
             return;
         }
-        self.launch_after_build(config, without);
+        self.select_debug_adapter(config, without);
     }
     pub(super) fn poll_build(&mut self) {
         let Some(build) = self.debugger.build.as_ref() else {
@@ -448,7 +477,7 @@ impl VSCodeClone {
         };
         let build = self.debugger.build.take().unwrap();
         if ok {
-            self.launch_after_build(build.config, build.without);
+            self.select_debug_adapter(build.config, build.without);
         } else {
             self.debug_error(format!(
                 "Pre-launch task '{}' failed. See Terminal for details.",
@@ -456,17 +485,12 @@ impl VSCodeClone {
             ));
         }
     }
-    fn installed_adapter(&self, kind: &str) -> Option<(String, Vec<String>)> {
+    pub(super) fn installed_adapter(&self, kind: &str) -> Option<(String, Vec<String>)> {
         if crate::cli::config().disable_extensions {
             return None;
         }
-        for info in &self.extension_host.infos {
-            let Some(manifest) = fs::read(info.root.join("package.json"))
-                .ok()
-                .and_then(|data| serde_json::from_slice::<Value>(&data).ok())
-            else {
-                continue;
-            };
+        for info in self.extension_host.active_packages() {
+            let manifest = &info.manifest;
             for contribution in manifest["contributes"]["debuggers"]
                 .as_array()
                 .into_iter()
@@ -495,7 +519,7 @@ impl VSCodeClone {
         }
         None
     }
-    fn launch_after_build(&mut self, config: LaunchConfiguration, without: bool) {
+    pub(super) fn launch_after_build(&mut self, config: LaunchConfiguration, without: bool) {
         if !self.workspace_trusted {
             self.stop_debugging();
             return;
@@ -505,7 +529,9 @@ impl VSCodeClone {
             self.debug_error(format!("Working directory not found: {}", cwd.display()));
             return;
         }
-        if without {
+        let provided =
+            self.debugger.api.descriptor.is_some() || config.raw["debugServer"].is_number();
+        if without && !provided && self.installed_adapter(&config.kind).is_none() {
             if config.request != "launch" || config.runtime().is_empty() {
                 self.debug_error("A launchable program is required.".into());
                 return;
@@ -519,8 +545,12 @@ impl VSCodeClone {
                 cwd,
                 &config.raw["env"],
             );
-            if let Err(e) = self.start_program(call) {
-                self.debug_error(e);
+            match self.start_program(call) {
+                Ok(_) => {
+                    self.debug_launch_reply(Ok(true));
+                    self.finish_extension_debugging();
+                }
+                Err(e) => self.debug_error(e),
             }
             return;
         }
@@ -542,22 +572,28 @@ impl VSCodeClone {
         }
         self.debugger.view.has_run = true;
         self.debug_active = true;
-        if let Some((program, args)) = config
+        let default = config
             .adapter()
-            .or_else(|| self.installed_adapter(&config.kind))
-        {
+            .or_else(|| self.installed_adapter(&config.kind));
+        if provided || default.is_some() {
             let mut launch = config.raw.clone();
+            if without {
+                launch["noDebug"] = true.into();
+            }
             if config.request == "launch" {
                 if !config.program.is_empty() {
                     launch["program"] = config.program.clone().into();
                 }
                 launch["cwd"] = config.cwd.clone().into();
                 if config.python() {
-                    launch["console"] = "internalConsole".into();
+                    if launch["console"].is_null() {
+                        launch["console"] = "internalConsole".into();
+                    }
                     if launch["justMyCode"].is_null() {
                         launch["justMyCode"] = true.into();
                     }
-                    if launch["redirectOutput"].is_null() {
+                    if launch["redirectOutput"].is_null() && launch["console"] == "internalConsole"
+                    {
                         launch["redirectOutput"] = true.into();
                     }
                 }
@@ -575,8 +611,20 @@ impl VSCodeClone {
                     obj.remove(key);
                 }
             }
-            match DapClient::spawn(&program, &args, cwd) {
+            let result = if let Some(desc) = &self.debugger.api.descriptor {
+                extension::client(desc, cwd)
+            } else if let Some(port) = config.raw["debugServer"].as_u64() {
+                DapClient::server("localhost", u16::try_from(port).unwrap_or(0))
+                    .map_err(|e| e.to_string())
+            } else if let Some((program, args)) = default {
+                DapClient::spawn(&program, &args, cwd)
+                    .map_err(|e| format!("Could not start {program}. {e}"))
+            } else {
+                Err("Invalid debug adapter descriptor.".to_owned())
+            };
+            match result {
                 Ok(mut client) => {
+                    client.capture(self.debugger.api.tracking());
                     self.debugger.protocol = Protocol::default();
                     self.debugger.protocol.launch = Some(launch);
                     client.initialize(if config.kind.is_empty() {
@@ -586,7 +634,7 @@ impl VSCodeClone {
                     });
                     self.dap_client = Some(client);
                 }
-                Err(e) => self.debug_error(format!("Could not start {program}. {e}")),
+                Err(e) => self.debug_error(e),
             }
         } else if matches!(config.kind.as_str(), "gdb" | "cppdbg" | "gdb-mi" | "")
             && config.request == "launch"
@@ -630,7 +678,10 @@ impl VSCodeClone {
                 functions,
                 config.raw["stopAtEntry"] == true || config.raw["stopOnEntry"] == true,
             ) {
-                Ok(client) => self.debug_client = Some(client),
+                Ok(client) => {
+                    self.debug_client = Some(client);
+                    self.extension_debug_started();
+                }
                 Err(e) => self.debug_error(e),
             }
         } else {

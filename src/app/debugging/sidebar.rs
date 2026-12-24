@@ -154,7 +154,7 @@ impl VSCodeClone {
                 Align2::CENTER_CENTER,
                 "\u{ead3}",
                 font(16.),
-                if enabled { GREEN } else { FG_DIM() },
+                GREEN,
             );
             if enabled && start.clicked() {
                 self.start_debugging();
@@ -272,6 +272,9 @@ impl VSCodeClone {
             .break_height
             .unwrap_or(sections[4].len() as f32 * ROW);
         let mut weights = self.debugger.view.weights;
+        if self.simple_call_stack() && !scripts && weights == WEIGHTS {
+            weights = [0.439, 0.243, 0.318, 0.2, 0.];
+        }
         if scripts && weights == WEIGHTS {
             weights = [0.463, 0.271, 0.266, 0.2, 0.];
         }
@@ -387,7 +390,30 @@ impl VSCodeClone {
                 }
             }
             2 => {
-                if tool(icons::COLLAPSE_ALL, "Collapse All Call Stacks") {
+                if !hovered && self.simple_call_stack() && row.width() > 192. {
+                    let reason = if self.debug_stopped {
+                        self.debugger
+                            .protocol
+                            .paused
+                            .replace(" On ", " on ")
+                            .replace("Breakpoint", "breakpoint")
+                            .replace("Step", "step")
+                            .replace("Exception", "exception")
+                            .replace("Entry", "entry")
+                    } else {
+                        "Running".into()
+                    };
+                    p.text(
+                        row.right_center() - Vec2::X * 12.,
+                        Align2::RIGHT_CENTER,
+                        reason,
+                        bold(9.),
+                        FG_DIM(),
+                    );
+                }
+                if !self.simple_call_stack()
+                    && tool(icons::COLLAPSE_ALL, "Collapse All Call Stacks")
+                {
                     self.debugger.view.collapsed_threads = self
                         .debugger
                         .protocol

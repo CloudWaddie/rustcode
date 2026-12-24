@@ -3,6 +3,7 @@
 use super::*;
 use controls::{label, text_width, tool_button};
 
+mod console;
 mod header;
 mod logs;
 mod ports;
@@ -41,7 +42,7 @@ pub(super) struct State {
     filters: [String; 3],
     problems: problems::Tree,
     logs: logs::Logs,
-    pub(super) console: Vec<String>,
+    pub(super) console: console::Console,
     ports: ports::Ports,
     pub(super) key: Option<Key>,
 }

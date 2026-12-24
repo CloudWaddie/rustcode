@@ -726,3 +726,117 @@ test('custom tasks distinguish host ownership and detach after the pseudotermina
   assert.equal(sent.at(-1).action,'exit');
   assert.equal(stopped,0);
 });
+test('debuggers resolve before and after substitution and cancel a pending launch',async()=>{
+  const {vscode:v,sent,receiveDebug}=host('receiveDebug');
+  const folder=v.workspace.workspaceFolders[0];
+  const records=[];
+  let cancelled=false;
+  const registration=v.debug.registerDebugConfigurationProvider('demo',{
+    provideDebugConfigurations(root){assert.equal(root,folder);return [{name:'Initial',type:'demo',request:'launch'}];},
+    async resolveDebugConfiguration(root,config,token){
+      records.push([root,config.file]);
+      if (config.defer) return new Promise(resolve=>token.onCancellationRequested(()=>{cancelled=true;resolve(config);}));
+      return {...config,stage:1};
+    },
+    resolveDebugConfigurationWithSubstitutedVariables(root,config){records.push([root,config.file]);return {...config,stage:2};}
+  });
+  const ask=(id,phase,configuration)=>receiveDebug({type:'debugPrepare',id,phase,configuration,kind:'demo',trigger:1,folder:folder.uri.fsPath});
+  await ask(1,'initial');
+  assert.equal(sent.at(-1).configurations[0].name,'Initial');
+  await ask(2,'resolve',{file:'${workspaceFolder}/file'});
+  assert.equal(sent.at(-1).configuration.stage,1);
+  await ask(3,'substitute',{file:'resolved/file',stage:1});
+  assert.equal(sent.at(-1).configuration.stage,2);
+  assert.deepEqual(records,[[folder,'${workspaceFolder}/file'],[folder,'resolved/file']]);
+  const later=ask(4,'resolve',{defer:true});
+  receiveDebug({type:'debugCancel',id:4});
+  await later;
+  assert.equal(cancelled,true);
+  assert.ok(!sent.some(m=>m.type==='debugPrepared'&&m.id===4));
+  registration.dispose();
+  await ask(5,'initial');
+  assert.deepEqual(sent.at(-1).configurations,[]);
+});
+test('an inline debug adapter, tracker and UI share session identity until disposal',async()=>{
+  const {vscode:v,sent,receiveDebug}=host('receiveDebug');
+  const d=v.debug,log=[];
+  const events=new v.EventEmitter();
+  const folder=v.workspace.workspaceFolders[0];
+  const info={id:'s1',name:'Example',kind:'demo',folder:folder.uri.fsPath,configuration:{request:'launch'}};
+  let first;
+  const factory=d.registerDebugAdapterDescriptorFactory('demo',{
+    createDebugAdapterDescriptor(session,exe){
+      first=session;
+      assert.equal(first.workspaceFolder,folder);
+      assert.equal(exe.command,'tool');
+      return new v.DebugAdapterInlineImplementation({
+        onDidSendMessage:events.event,
+        handleMessage(message){
+          log.push(['handle',message.command]);
+          events.fire({type:'response',command:message.command,request_seq:message.seq,success:true});
+        },
+        dispose(){log.push(['disposed']);}
+      });
+    }
+  });
+  assert.throws(()=>d.registerDebugAdapterDescriptorFactory('demo',{}),/already registered/);
+  d.registerDebugAdapterTrackerFactory('*',{createDebugAdapterTracker(session){
+    assert.equal(session,first);
+    return {
+      onWillStartSession(){log.push(['will start']);},
+      onWillReceiveMessage(m){log.push(['in',m.command]);},
+      onDidSendMessage(m){log.push(['out',m.command]);},
+      onWillStopSession(){log.push(['stop']);}
+    };
+  }});
+  d.onDidStartDebugSession(session=>log.push(['started',session===first,d.activeDebugSession===session]));
+  d.onDidTerminateDebugSession(session=>log.push(['ended',session===first,d.activeDebugSession===session]));
+  d.onDidReceiveDebugSessionCustomEvent(event=>log.push([event.event,event.body.value,event.session===first]));
+  await receiveDebug({type:'debugPrepare',kind:'demo',phase:'descriptor',id:10,session:info,executable:{command:'tool'}});
+  assert.deepEqual(sent.at(-1).descriptor,{kind:'inline'});
+  await receiveDebug({type:'debugPrepare',kind:'demo',phase:'track',id:11,session:info});
+  receiveDebug({type:'debugProtocol',session:info.id,direction:'in',inline:true,items:[{command:'initialize',seq:1}]});
+  assert.equal(sent.at(-1).message.request_seq,1);
+  receiveDebug({type:'debugStart',session:info});
+  receiveDebug({type:'debugFocus',session:info.id,threadId:7,frameId:9});
+  assert.equal(d.activeStackItem.session,first);
+  assert.equal(d.activeStackItem.frameId,9);
+  receiveDebug({type:'debugCustom',session:info.id,event:'demoEvent',body:{value:12}});
+  const reply=first.customRequest('ping',{x:5});
+  const request=sent.at(-1);
+  assert.equal(request.session,info.id);
+  assert.equal(request.command,'ping');
+  receiveDebug({type:'debugResult',id:request.id,result:{ok:true}});
+  assert.deepEqual(await reply,{ok:true});
+  receiveDebug({type:'debugEnd',session:info.id});
+  const count=sent.length;
+  events.fire({type:'response'});
+  assert.equal(sent.length,count);
+  assert.equal(d.activeDebugSession,undefined);
+  assert.equal(d.activeStackItem,undefined);
+  assert.deepEqual(log,[['will start'],['in','initialize'],['handle','initialize'],['out','initialize'],
+    ['started',true,true],['demoEvent',12,true],['stop'],['disposed'],['ended',true,true]]);
+  factory.dispose();
+});
+test('breakpoints ignore stale snapshots while adds and removes are in flight',()=>{
+  const {vscode:v,sent,receiveDebug}=host('receiveDebug');
+  const bp=new v.SourceBreakpoint(new v.Location(v.Uri.file('/tmp/original'),new v.Position(1,6)),true,'value > 0','4','point');
+  const changes=[];
+  v.debug.onDidChangeBreakpoints(e=>changes.push([e.added.length,e.removed.length,e.changed.length]));
+  v.debug.addBreakpoints([bp]);
+  const add=sent.at(-1);
+  assert.equal(add.items[0].line,2);
+  assert.equal(add.items[0].column,7);
+  receiveDebug({type:'debugPoints',items:[]});
+  assert.equal(v.debug.breakpoints[0],bp);
+  receiveDebug({type:'debugPointsAck',id:add.id});
+  receiveDebug({type:'debugPoints',items:add.items});
+  receiveDebug({type:'debugPoints',items:[{...add.items[0],line:3}]});
+  assert.equal(bp.location.range.start.line,2);
+  v.debug.removeBreakpoints([bp]);
+  receiveDebug({type:'debugPoints',items:add.items});
+  receiveDebug({type:'debugPointsAck',id:sent.at(-1).id});
+  receiveDebug({type:'debugPoints',items:[]});
+  assert.deepEqual(v.debug.breakpoints,[]);
+  assert.deepEqual(changes,[[1,0,0],[0,0,1],[0,1,0]]);
+});

@@ -722,6 +722,7 @@ impl FileNode {
 
 #[derive(Clone)]
 struct LaunchConfiguration {
+    source: serde_json::Value,
     root: PathBuf,
     name: String,
     program: String,
@@ -7000,6 +7001,7 @@ fn first_heading(text: &str) -> String {
 impl eframe::App for VSCodeClone {
     fn on_exit(&mut self, #[cfg(target_os = "linux")] _gl: Option<&eframe::glow::Context>) {
         self.save_workspace_state();
+        self.stop_debugging();
     }
 
     fn ui(&mut self, root_ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -7117,9 +7119,7 @@ impl eframe::App for VSCodeClone {
                 && !self.testing_keys(ctx) && !self.scm_keys(ctx) && !self.panel_keys(ctx) && !self.search_keys(ctx) && !self.chat_keys(ctx) && !self.notebook_find_keys(ctx) && !self.find_keys(ctx)
                 && !self.menu_keys(ctx) && !self.explorer_keys(ctx) {self.handle_keys(ctx);}
         }
-        for log in [&mut self.output_log,&mut self.panel.console] {
-            if log.len()>5500 { log.drain(..log.len()-5000); }
-        }
+        if self.output_log.len()>5500 { self.output_log.drain(..self.output_log.len()-5000); }
         self.poll_terminal(ctx);
         self.poll_tasks();
         self.poll_tests(ctx);
@@ -7153,6 +7153,7 @@ impl eframe::App for VSCodeClone {
                     }
                 }
                 "outputLog" => self.output_event(ctx, &event.value),
+                "debugProvider"|"debugPrepared"|"debugRequest"|"debugAdapter" => self.extension_debug_event(&event.extension,&event.value),
                 "taskProvider"|"taskCatalog"|"taskRequest" => self.task_event(&event.extension,&event.value),
                 "terminalRequest" => self.extension_terminal_request(ctx, &event.extension,&event.value),
                 "clipboardWrite" => {
@@ -7406,6 +7407,7 @@ impl eframe::App for VSCodeClone {
         self.synchronize_markdown(ctx);
         self.sync_extension_editor_state();
         self.poll_task_providers(ctx);
+        self.poll_debug_extensions(ctx);
         self.sync_extension_terminals();
         if self.last_file_watch.elapsed() > std::time::Duration::from_millis(1500) {
             self.refresh_trust();

@@ -421,19 +421,9 @@ impl VSCodeClone {
                 self.task_action("show-task");
             }
         }
-        if self.debug_active
-            && let Some(launch) = &self.debugger.session
-            && strip.0.width() > 240.
+        if strip.0.width() > 240.
+            && let Some(label_text) = self.debug_status_label()
         {
-            let label_text = format!(
-                "{} ({})",
-                launch.name,
-                launch
-                    .root
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-            );
             let width = (text_width(&p, &label_text, font(12.)) + 36.).min(strip.0.width() - 190.);
             if let Some(area) = strip.reserve(width, false) {
                 let response = hover(ui, area, "debug", "Show Run and Debug");
@@ -457,6 +447,7 @@ impl VSCodeClone {
                 if response.clicked() {
                     self.activity = Activity::Run;
                     self.sidebar_visible = true;
+                    self.debug_select_configuration(ui.ctx(), area.left_top());
                 }
             }
         }

@@ -52,11 +52,13 @@ function receiveMessage(line) {
     if (message.terminals) receiveTerminal(message.terminals);
     for (const task of message.tasks || []) receiveTask({type:'taskStart',...task});
     currentExtension = message.id;
+    for (const event of message.debug || []) receiveDebug(event);
     setExtensionCatalog(message.extensions || []);
     activation = Promise.resolve().then(() => activate(message.id));
     activation.catch(reportError);
     return;
   }
+  if (message.type.startsWith('debug')) return receiveDebug(message);
   if (message.type.startsWith('task')) return receiveTask(message);
   if (message.type.startsWith('terminal')) return receiveTerminal(message);
   if (message.type === 'configuration') applyConfiguration(message.configuration);

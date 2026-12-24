@@ -230,25 +230,28 @@ impl VSCodeClone {
         }
         let logs = &mut self.panel.logs;
         let lines = if debug {
-            filter_log(&self.panel.console, None, &self.panel.filters[2])
+            self.panel.console.filtered(&self.panel.filters[2])
         } else {
             filter_log(
                 &self.output_log,
                 Some(logs.channel()),
                 &self.panel.filters[1],
             )
+            .into_iter()
+            .map(|s| (s, None))
+            .collect()
         };
         let mut wrapped = Vec::new();
-        let width = ((body.width() - 32.)
+        let width = ((body.width() - if debug { 46. } else { 32. })
             / ui.fonts_mut(|fonts| fonts.glyph_width(&mono(14.), 'm')))
         .max(2.) as usize;
         let lines = if debug || logs.wrap {
-            for mut text in lines {
+            for (mut text, level) in lines {
                 while let Some((i, _)) = text.char_indices().nth(width) {
-                    wrapped.push(&text[..i]);
+                    wrapped.push((&text[..i], level));
                     text = &text[i..];
                 }
-                wrapped.push(text);
+                wrapped.push((text, level));
             }
             wrapped
         } else {
@@ -272,7 +275,7 @@ impl VSCodeClone {
             if delta.x != 0. {
                 let limit = (lines
                     .iter()
-                    .map(|s| s.chars().count())
+                    .map(|(s, _)| s.chars().count())
                     .max()
                     .unwrap_or(0)
                     .saturating_sub(width)) as f32
@@ -323,10 +326,11 @@ impl VSCodeClone {
                 || ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy))))
             && let Some(copy) = selection.clone().and_then(|range| lines.get(range))
         {
-            ui.ctx().copy_text(copy.join("\n"));
+            ui.ctx()
+                .copy_text(copy.iter().map(|(s, _)| *s).collect::<Vec<_>>().join("\n"));
         }
         let first = (state.scroll / row_h) as usize;
-        for (index, line) in lines
+        for (index, (line, level)) in lines
             .iter()
             .enumerate()
             .skip(first)
@@ -340,7 +344,9 @@ impl VSCodeClone {
                 p.rect_filled(r, 0, ACTIVE());
             }
             let lower = line.to_ascii_lowercase();
-            let color = if lower.contains("error")
+            let color = if let Some(level) = level {
+                level.color()
+            } else if lower.contains("error")
                 || lower.contains("failed")
                 || lower.starts_with("no active debug")
             {
@@ -351,7 +357,7 @@ impl VSCodeClone {
                 FG()
             };
             p.text(
-                r.left_center() + Vec2::new(20. - state.horizontal, -1.),
+                r.left_center() + Vec2::new(if debug { 34. } else { 20. } - state.horizontal, -1.),
                 Align2::LEFT_CENTER,
                 *line,
                 mono(14.),

@@ -869,6 +869,12 @@ pub(super) const ITEMS: &[Item] = &[
     ),
     (
         "Features",
+        "debug.showInStatusBar",
+        "Debug: Show In Status Bar",
+        "Controls when the selected debug configuration appears in the status bar.",
+    ),
+    (
+        "Features",
         "terminal.integrated.fontSize",
         "Terminal: Integrated: Font Size",
         "Controls the font size in pixels of the terminal.",
@@ -1176,6 +1182,7 @@ pub(super) fn kind(id: &str) -> Kind {
         "editor.showFoldingControls" => Select(&["mouseover", "always", "never"]),
         "editor.lightbulb.enabled" => Select(&["onCode", "on", "off"]),
         "editor.codeActionWidget.showHeaders" => Toggle(true),
+        "debug.showInStatusBar" => Select(&["onFirstSessionStart", "always", "never"]),
         "editor.cursorWidth" => Number(2., 1., 20.),
         "files.autoSaveDelay" => Number(1000., 0., 3600000.),
         "editor.wordWrapColumn" => Number(80., 1., 10000.),

@@ -32,6 +32,7 @@ fn list(v: &Value) -> impl Iterator<Item = &Value> {
 #[derive(Default)]
 pub(super) struct Protocol {
     pub paused: String,
+    pub terminals: Vec<u64>,
     pub initialized: bool,
     pub configured: bool,
     pub capabilities: Value,
@@ -54,7 +55,6 @@ pub(super) struct Protocol {
     pending_breakpoints: HashMap<u64, (PathBuf, Vec<usize>, bool)>,
     pending_set: Option<(u64, u64)>,
     sequence: HashMap<PathBuf, u64>,
-    output_buffer: String,
 }
 impl Protocol {
     pub fn clear_variables(&mut self) {
@@ -110,6 +110,9 @@ impl VSCodeClone {
                 {
                     bp["condition"] = condition.clone().into();
                 }
+                if Some(*line) != temp {
+                    self.add_point_options(path, *line, &mut bp);
+                }
                 bp
             })
             .collect::<Vec<_>>();
@@ -131,18 +134,18 @@ impl VSCodeClone {
         p.config_request(seq);
     }
     pub(super) fn send_functions(&mut self) {
-        let p = &mut self.debugger.protocol;
-        if let Some(client) = &mut self.dap_client
-            && p.capabilities["supportsFunctionBreakpoints"] == true
-        {
-            let entries = self
-                .function_breakpoints
-                .iter()
-                .filter(|_| !self.debugger.muted)
-                .map(|name| json!({"name":name}))
-                .collect::<Vec<_>>();
+        if self.debugger.protocol.capabilities["supportsFunctionBreakpoints"] != true {
+            return;
+        }
+        let entries = self
+            .function_breakpoints
+            .iter()
+            .filter(|_| !self.debugger.muted)
+            .filter_map(|name| self.function_point(name))
+            .collect::<Vec<_>>();
+        if let Some(client) = &mut self.dap_client {
             let seq = client.request("setFunctionBreakpoints", json!({"breakpoints":entries}));
-            p.config_request(seq);
+            self.debugger.protocol.config_request(seq);
         }
     }
     pub(super) fn send_exceptions(&mut self) {
@@ -193,6 +196,7 @@ impl VSCodeClone {
         let mut failed = false;
         for (i, line) in lines.into_iter().enumerate() {
             let resolved = &reply["body"]["breakpoints"][i];
+            self.verify_debug_point(&path, line, resolved);
             if reply["success"] == false || resolved["verified"] == false {
                 if self.debugger.temporary.as_ref() == Some(&(path.clone(), line)) {
                     failed = true;
@@ -306,6 +310,9 @@ impl VSCodeClone {
     }
     fn adapter_reply(&mut self, reply: &Value) {
         let seq = reply["request_seq"].as_u64().unwrap_or_default();
+        if self.debug_custom_reply(seq, reply) {
+            return;
+        }
         let cmd = reply["command"].as_str().unwrap_or("");
         let body = &reply["body"];
         let failed = reply["success"] == false;
@@ -367,6 +374,7 @@ impl VSCodeClone {
                     client.request(if attach { "attach" } else { "launch" }, args);
                 }
             }
+            "launch" | "attach" => self.extension_debug_started(),
             "setBreakpoints" => self.configured_breakpoints(seq, reply),
             "continue" | "stepIn" | "next" | "stepOut" if failed => {
                 self.debugger.protocol.control = None;
@@ -399,7 +407,13 @@ impl VSCodeClone {
                 let p = &mut self.debugger.protocol;
                 p.scopes_request = None;
                 p.scopes = list(&body["scopes"]).map(Variable::parse).collect();
-                if let Some(v) = p.scopes.first() {
+                if let Some(v) = p
+                    .scopes
+                    .iter()
+                    .enumerate()
+                    .find(|(i, _)| body["scopes"][*i]["expensive"] != true)
+                    .map(|(_, v)| v)
+                {
                     let reference = v.reference;
                     p.expanded.insert(reference);
                     self.inspect_variables(reference);
@@ -446,9 +460,7 @@ impl VSCodeClone {
                 for path in self.breakpoints.keys().cloned().collect::<Vec<_>>() {
                     self.send_breakpoints(&path, false);
                 }
-                if !self.function_breakpoints.is_empty() {
-                    self.send_functions();
-                }
+                self.send_functions();
                 self.send_exceptions();
                 self.configuration_done();
             }
@@ -506,22 +518,9 @@ impl VSCodeClone {
             "continued" => self.clear_pause(),
             "output" if body["category"] != "telemetry" => {
                 if let Some(out) = body["output"].as_str() {
-                    let p = &mut self.debugger.protocol;
-                    if !p.output_buffer.is_empty()
-                        && self.panel.console.last() == Some(&p.output_buffer)
-                    {
-                        self.panel.console.pop();
-                    }
-                    p.output_buffer.push_str(out);
                     self.panel
                         .console
-                        .extend(p.output_buffer.lines().map(str::to_string));
-                    if let Some(index) = p.output_buffer.rfind('\n') {
-                        p.output_buffer.drain(..=index);
-                    }
-                    if p.output_buffer.len() > 65536 {
-                        p.output_buffer.clear();
-                    }
+                        .append(body["category"].as_str().unwrap_or("console"), out);
                 }
             }
             "breakpoint" => {
@@ -548,14 +547,39 @@ impl VSCodeClone {
                 }
                 self.stop_debugging();
             }
-            _ => {}
+            _ => self.debug_custom_event(event, body),
+        }
+    }
+    fn debug_terminal(&mut self, request: &Value) -> Result<Value, String> {
+        if !self.workspace_trusted {
+            return Err("Debug terminals require workspace trust.".into());
+        }
+        let session = self
+            .debugger
+            .session
+            .as_ref()
+            .ok_or("The debug session ended.")?;
+        let mut call = terminal_invocation(&request["arguments"], Path::new(&session.cwd))?;
+        // Keep launch arguments, which may include variable substitutions,
+        // out of the terminal transcript. Use the direct executable and argv.
+        call.presentation =
+            json!({"panel":"dedicated","echo":false,"showReuseMessage":false,"focus":true});
+        let id = self.start_program(call)?;
+        if let Some(pid) = self.task_process_id(id) {
+            self.debugger.protocol.terminals.push(id);
+            Ok(json!({"processId":pid}))
+        } else {
+            self.cancel_task(id);
+            Err("Could not start the requested debug terminal.".into())
         }
     }
     pub(in crate::app) fn poll_dap(&mut self) {
+        self.flush_debug_messages();
         let Some(client) = self.dap_client.as_mut() else {
             return;
         };
         let messages = client.poll();
+        self.send_debug_protocol("out", &messages);
         for msg in messages {
             if self.dap_client.is_none() {
                 break;
@@ -564,6 +588,12 @@ impl VSCodeClone {
                 Some("response") => self.adapter_reply(&msg),
                 Some("event") => {
                     self.adapter_event(msg["event"].as_str().unwrap_or(""), &msg["body"])
+                }
+                Some("request") if msg["command"] == "runInTerminal" => {
+                    let result = self.debug_terminal(&msg);
+                    if let Some(client) = &mut self.dap_client {
+                        client.reverse_reply(&msg, result);
+                    }
                 }
                 Some("request") => {
                     if let Some(client) = &mut self.dap_client {
@@ -580,9 +610,79 @@ impl VSCodeClone {
         }
     }
 }
+fn terminal_invocation(args: &Value, base: &Path) -> Result<tasks::Invocation, String> {
+    if args["kind"] == "external" {
+        return Err("Choose the integrated terminal for this session.".into());
+    }
+    if args["argsCanBeInterpretedByShell"] == true {
+        return Err("Shell expansion is not supported by this debug terminal.".into());
+    }
+    let mut parts = args["args"]
+        .as_array()
+        .ok_or("Missing debug terminal arguments.")?
+        .iter()
+        .map(|s| {
+            s.as_str()
+                .map(str::to_owned)
+                .ok_or("Debug terminal arguments must be strings.")
+        });
+    let exe = parts
+        .next()
+        .transpose()?
+        .filter(|s| !s.is_empty())
+        .ok_or("A debug terminal program is required.")?;
+    let rest = parts.collect::<Result<Vec<_>, _>>()?;
+    let cwd = args["cwd"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map_or_else(|| base.to_owned(), |s| base.join(s));
+    if !cwd.is_dir() {
+        return Err(format!(
+            "Debug working directory does not exist. {}",
+            cwd.display()
+        ));
+    }
+    let label = args["title"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Debug");
+    if args["env"]
+        .as_object()
+        .is_some_and(|env| env.values().any(|v| !v.is_string() && !v.is_null()))
+    {
+        return Err("Invalid debug terminal environment.".into());
+    }
+    Ok(tasks::Invocation::launch(
+        label,
+        exe,
+        rest,
+        &cwd,
+        &args["env"],
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn terminal_arguments_are_literal_and_incomplete_commands_are_rejected() {
+        let root = tempfile::tempdir().unwrap();
+        let base = root.path();
+        let args = json!({"args":["program","one two","$HOME","a;b"],"cwd":"","env":{"FLAG":"on","DELETE":null}});
+        let launch = terminal_invocation(&args, base).unwrap();
+        assert_eq!(launch.command, "program");
+        assert_eq!(launch.args, ["one two", "$HOME", "a;b"]);
+        assert_eq!(launch.cwd, base);
+        assert_eq!(launch.env["FLAG"].as_deref(), Some("on"));
+        assert_eq!(launch.env["DELETE"], None);
+        for invalid in [
+            json!({"args":[]}),
+            json!({"args":["program",false]}),
+            json!({"args":["cmd"],"argsCanBeInterpretedByShell":true}),
+        ] {
+            assert!(terminal_invocation(&invalid, base).is_err());
+        }
+    }
     #[test]
     fn discarding_a_frame_cancels_all_outstanding_variables() {
         let mut p = Protocol::default();

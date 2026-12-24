@@ -56,6 +56,7 @@ impl VSCodeClone {
         self.clear_extension_problems(id, None);
         self.features.remove(id);
         self.drop_task_provider(id);
+        self.drop_debug_provider(id);
         if self.extension_quick.as_ref().is_some_and(|q| q.owner == id) {
             self.extension_quick = None;
             self.editor_focus_request = true;

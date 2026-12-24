@@ -3,6 +3,7 @@
 use super::*;
 use serde_json::{Value, json};
 
+mod extension;
 mod launch;
 mod native;
 mod protocol;
@@ -14,6 +15,7 @@ use protocol::{Protocol, Variable};
 pub(super) struct State {
     pub session: Option<LaunchConfiguration>,
     build: Option<launch::Build>,
+    api: extension::Bridge,
     config: launch::Cache,
     protocol: Protocol,
     view: sidebar::View,
@@ -25,6 +27,35 @@ pub(super) struct State {
     pub failed: HashMap<(PathBuf, usize), String>,
 }
 impl VSCodeClone {
+    pub(super) fn debug_status_label(&mut self) -> Option<String> {
+        let setting = self.str_setting("debug.showInStatusBar", "onFirstSessionStart");
+        if setting == "never" || setting != "always" && !self.debugger.view.has_run {
+            return None;
+        }
+        let configs = self.launch_configurations();
+        let selected = configs
+            .get(self.launch_configuration_selected)
+            .or(self.debugger.session.as_ref());
+        Some(if let Some(launch) = selected {
+            let root = launch
+                .root
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy();
+            if root.is_empty() || self.scope.multi() {
+                launch.name.clone()
+            } else {
+                format!("{} ({root})", launch.name)
+            }
+        } else {
+            String::new()
+        })
+    }
+    fn simple_call_stack(&self) -> bool {
+        self.dap_client.is_some()
+            && self.debugger.protocol.process.is_none()
+            && self.debugger.protocol.threads.len() == 1
+    }
     fn invalidate_frame(&mut self) {
         self.debugger.view.variable_edit = None;
         self.debug_stack_request = None;
@@ -59,6 +90,12 @@ impl VSCodeClone {
                     .as_ref()
                     .is_some_and(|launch| launch.request == "attach"),
             );
+        }
+        self.finish_extension_debugging();
+        for id in std::mem::take(&mut self.debugger.protocol.terminals) {
+            if self.tasks.result(id).is_none() {
+                self.cancel_task(id);
+            }
         }
         if let Some(build) = self.debugger.build.take() {
             self.cancel_task(build.id);
@@ -149,7 +186,7 @@ impl VSCodeClone {
             return;
         }
         let console = self.panel_visible && self.bottom_tab == 2 && self.panel.focused;
-        self.open_here(path, false);
+        self.open_here(path, true);
         self.goto_address(picker::Address::new(
             line.max(1) as i64,
             column.max(1) as i64,
@@ -322,6 +359,7 @@ impl VSCodeClone {
                             .map(|(i, v)| (translated(i), v))
                             .collect();
                     }
+                    self.debugger.api.move_points(path, &translated);
                     changed.push((path.clone(), old_lines));
                 }
             }

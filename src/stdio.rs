@@ -58,8 +58,15 @@ pub(crate) struct Wire {
 }
 impl Wire {
     pub fn attach(child: &mut Child) -> Result<Self, String> {
-        let mut input = child.stdin.take().ok_or("Protocol peer has no input.")?;
+        let input = child.stdin.take().ok_or("Protocol peer has no input.")?;
         let output = child.stdout.take().ok_or("Protocol peer has no output.")?;
+        Ok(Self::streams(input, output, || {}))
+    }
+    pub(crate) fn streams(
+        mut input: impl Write + Send + 'static,
+        output: impl Read + Send + 'static,
+        finish: impl FnOnce() + Send + 'static,
+    ) -> Self {
         let (tx, rx) = sync_channel(256);
         let wake = Wake::default();
         let on_receive = wake.clone();
@@ -81,8 +88,11 @@ impl Wire {
                     break;
                 }
             }
+            // Drain queued protocol messages, including disconnect, before
+            // shutting down the read side of a bidirectional socket.
+            finish();
         });
-        Ok(Self { writer, rx, wake })
+        Self { writer, rx, wake }
     }
     pub fn write(&self, msg: Value) -> Result<(), String> {
         self.writer.try_send(msg).map_err(|error| match error {

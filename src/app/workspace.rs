@@ -413,6 +413,7 @@ impl VSCodeClone {
             }
         }
         new.open_request_files(request)?;
+        self.stop_debugging();
         new.window = std::mem::take(&mut self.window);
         new.clone_rx = self.clone_rx.take();
         *self = new;

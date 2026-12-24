@@ -1559,9 +1559,10 @@ pub struct VSCodeClone {
     word_wrap: bool,
     zoom_level: i32,
     update_state: std::sync::Arc<std::sync::Mutex<updater::UpdateState>>,
+    language_requests:language::Requests,
     lsp: Option<LspClient>,
     lsp_language: Option<String>,
-    lsp_suspended: HashMap<String, LspClient>,
+    background_servers: HashMap<String, LspClient>,
     lsp_failed_languages: HashSet<String>,
     lsp_startup: HashMap<String, std::sync::mpsc::Receiver<Result<LspClient, String>>>,
     lsp_active_document: Option<PathBuf>,
@@ -1632,28 +1633,17 @@ pub struct VSCodeClone {
     rename_symbol_name: String,
     rename_symbol_origin: Option<(PathBuf, usize, usize)>,
     rename_symbol_original: String,
-    lsp_rename_request: Option<u64>,
-    lsp_format_request: Option<(u64, PathBuf)>,
     lsp_code_action_request: Option<u64>,
     lsp_code_action_last: Option<(PathBuf, usize, usize, u64)>,
     lsp_code_actions: Vec<(String, serde_json::Value)>,
-    lsp_inlay_request: Option<u64>,
-    lsp_inlay_last: Option<(PathBuf, usize, u64)>,
     lsp_inlay_hints: HashMap<PathBuf, Vec<extension_api::Label>>,
-    lsp_semantic_request: Option<(u64, PathBuf, u64)>,
     lsp_semantic_requested: HashMap<PathBuf, u64>,
     lsp_semantic_tokens: HashMap<PathBuf, Vec<(usize, usize, usize, String)>>,
     lsp_folding_ranges: HashMap<PathBuf, Vec<(usize, usize)>>,
     lsp_document_highlights: HashMap<PathBuf, Vec<(usize, usize, usize)>>,
     lsp_document_highlight_request: Option<(u64, PathBuf, usize, usize)>,
     lsp_document_highlight_last: Option<(PathBuf, usize, usize, u64)>,
-    lsp_folding_request: Option<(u64, PathBuf, u64)>,
-    lsp_folding_requested: HashMap<PathBuf, u64>,
-    lsp_symbols_request: Option<(u64, PathBuf, u64)>,
-    lsp_symbols_requested: HashMap<PathBuf, u64>,
     lsp_symbols: HashMap<PathBuf, Vec<(usize, String, u64, usize)>>,
-    lsp_workspace_symbol_request: Option<(u64, String)>,
-    lsp_workspace_symbol_query: String,
     lsp_workspace_symbols: Vec<(String, PathBuf, usize, usize, u64)>,
     code_action_open: bool,
     pending_lsp_signature: Option<(PathBuf, usize, usize)>,
@@ -1972,9 +1962,10 @@ impl VSCodeClone {
             word_wrap: false,
             zoom_level: 0,
             update_state: updater::spawn(),
+            language_requests:Default::default(),
             lsp: None,
             lsp_language: None,
-            lsp_suspended: HashMap::new(),
+            background_servers: HashMap::new(),
             lsp_failed_languages: HashSet::new(),
             lsp_startup: HashMap::new(),
             lsp_active_document: None,
@@ -2045,28 +2036,17 @@ impl VSCodeClone {
             rename_symbol_name: String::new(),
             rename_symbol_origin: None,
             rename_symbol_original: String::new(),
-            lsp_rename_request: None,
-            lsp_format_request: None,
             lsp_code_action_request: None,
             lsp_code_action_last: None,
             lsp_code_actions: Vec::new(),
-            lsp_inlay_request: None,
-            lsp_inlay_last: None,
             lsp_inlay_hints: HashMap::new(),
-            lsp_semantic_request: None,
             lsp_semantic_requested: HashMap::new(),
             lsp_semantic_tokens: HashMap::new(),
             lsp_folding_ranges: HashMap::new(),
             lsp_document_highlights: HashMap::new(),
             lsp_document_highlight_request: None,
             lsp_document_highlight_last: None,
-            lsp_folding_request: None,
-            lsp_folding_requested: HashMap::new(),
-            lsp_symbols_request: None,
-            lsp_symbols_requested: HashMap::new(),
             lsp_symbols: HashMap::new(),
-            lsp_workspace_symbol_request: None,
-            lsp_workspace_symbol_query: String::new(),
             lsp_workspace_symbols: Vec::new(),
             code_action_open: false,
             pending_lsp_signature: None,
@@ -3731,16 +3711,6 @@ impl VSCodeClone {
         p.text(header.left_center() + Vec2::new(29.0, 0.0), Align2::LEFT_CENTER, "Outline", bold(12.), FG());
         if self.outline_expanded {
             let active_symbol_document = self.tabs.get(self.active_tab).and_then(|tab| tab.path.clone()).filter(|path| path_lsp_language(path).is_some());
-            if let Some(path) = active_symbol_document.clone() {
-                let hash = self.lsp_versions.get(&path).map(|(_, hash)| *hash).unwrap_or(0);
-                if hash != 0 && self.lsp_symbols_request.is_none() && self.lsp_symbols_requested.get(&path) != Some(&hash) {
-                    if let Some(lsp) = &mut self.lsp {
-                        if let Some(id) = lsp.document_symbols(&path) {
-                            self.lsp_symbols_request = Some((id, path.clone(), hash));
-                        }
-                    }
-                }
-            }
             if let Some(path) = active_symbol_document.clone() { self.request_extension_document_symbols(&path); }
             let semantic_symbols = active_symbol_document.as_ref().and_then(|path| self.lsp_symbols.get(path)).cloned();
             let mut y = header.bottom() + 5.0;
@@ -4096,6 +4066,7 @@ impl VSCodeClone {
         let tokens=tab.path.as_ref().filter(|path|tab.editable() && semantic_highlighting &&
             self.lsp_versions.get(*path).is_some_and(|(_,hash)|self.lsp_semantic_requested.get(*path)==Some(hash)))
             .and_then(|path|self.lsp_semantic_tokens.get(path)).map_or(&[][..],Vec::as_slice);
+        let mut label_action=None;
         let adornments=self.adornments(ui,tab,&code,&options.hidden,comparison.is_none());
         let galley=options.layout_spaced(ui,&code,tokens,&adornments.spaces);
         let mut rows=if let Some(frame)=comparison {
@@ -4236,45 +4207,6 @@ impl VSCodeClone {
         let inlay_path = self.tabs.get(self.active_tab).filter(|tab|tab.editable() && focused_group)
             .and_then(|tab|tab.path.clone()).filter(|path|self.lsp_versions.contains_key(path)
                 && self.lsp_language.as_deref()==path_lsp_language(path));
-        if let Some(path) = inlay_path.clone() {
-            let start_line = first_line / 20 * 20;
-            let key = (path.clone(), start_line, self.lsp_versions[&path].1);
-            if self.inlay_hints_enabled && self.lsp_inlay_request.is_none() && self.lsp_inlay_last.as_ref() != Some(&key) {
-                if let Some(lsp) = &mut self.lsp {
-                    if let Some(id) = lsp.inlay_hints(&path, start_line, (start_line + 80).min(line_count)) {
-                        self.lsp_inlay_request = Some(id);
-                        self.lsp_inlay_last = Some(key);
-                    }
-                }
-            }
-        }
-        if let Some(path)=inlay_path.as_ref() && self.str_setting("breadcrumbs.symbolPath","on")!="off"
-            && let Some((_,hash))=self.lsp_versions.get(path) && self.lsp_symbols_request.is_none()
-            && self.lsp_symbols_requested.get(path)!=Some(hash)
-            && let Some(id)=self.lsp.as_mut().and_then(|client|client.document_symbols(path)){
-            self.lsp_symbols_request=Some((id,path.clone(),*hash));
-        }
-
-        if let Some(path) = inlay_path.clone() {
-            let hash = self.lsp_versions.get(&path).map(|(_, hash)| *hash).unwrap_or(0);
-            if hash != 0 && self.lsp_semantic_request.is_none() && self.lsp_semantic_requested.get(&path) != Some(&hash) {
-                if let Some(lsp) = &mut self.lsp {
-                    if let Some(id) = lsp.semantic_tokens(&path) {
-                        self.lsp_semantic_request = Some((id, path.clone(), hash));
-                    }
-                }
-            }
-        }
-        if let Some(path) = inlay_path.clone() {
-            let hash = self.lsp_versions.get(&path).map(|(_, hash)| *hash).unwrap_or(0);
-            if hash != 0 && self.lsp_folding_request.is_none() && self.lsp_folding_requested.get(&path) != Some(&hash) {
-                if let Some(lsp) = &mut self.lsp {
-                    if let Some(id) = lsp.folding_ranges(&path) {
-                        self.lsp_folding_request = Some((id, path.clone(), hash));
-                    }
-                }
-            }
-        }
         if let Some(path) = inlay_path.clone() {
             let hash = self.lsp_versions.get(&path).map(|(_, hash)| *hash).unwrap_or(0);
             let key = (path.clone(), cursor_line, cursor_col, hash);
@@ -5086,7 +5018,7 @@ impl VSCodeClone {
                 }
                 // Register label hit regions after the text buffer so
                 // hovering a command never disables editor keyboard input.
-                let over_label=adornments.paint(ui,&rows,text_rect,origin,&code,&mut self.extension_host);
+                let over_label=adornments.paint(ui,&rows,text_rect,origin,&code,&mut label_action);
                 if over_label && ui.input(|i|i.pointer.primary_released()){
                     self.editor_focus_request=true;
                 }
@@ -5251,6 +5183,7 @@ impl VSCodeClone {
             let anchor=Pos2::new(text_left+cursor_x,rect.top()+cursor_visual_line as f32*editor_line_height()-self.editor_scroll);
             self.draw_suggestions(ui,rect,anchor,editor_changed);
         }
+        if let Some(action)=label_action {action.run(self);}
     }
 
     fn active_diagnostics(&self) -> Vec<(usize, usize, usize, usize, String, u64)> {
@@ -5516,7 +5449,7 @@ impl VSCodeClone {
                     return;
                 }
                 if let Some(lsp) = &mut self.lsp && let Some(id) = lsp.rename(&path,line,col,&rename_target) {
-                    self.lsp_rename_request=Some(id);
+                    self.remember_language_edit(id,&path,true);
                 } else {
                     self.notify("No rename provider is available for this document.");
                 }
@@ -5779,7 +5712,7 @@ impl VSCodeClone {
             if self.lsp_language.as_deref()==Some(language) && self.lsp.as_ref().is_some_and(LspClient::supports_formatting) {
                 if let Some(lsp) = &mut self.lsp {
                     if let Some(id) = lsp.formatting(&path, tab_size, insert_spaces) {
-                        self.lsp_format_request = Some((id, path));
+                        self.remember_language_edit(id,&path,false);
                     }
                 }
                 return;

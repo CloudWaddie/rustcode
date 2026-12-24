@@ -7,7 +7,7 @@ mod providers;
 mod quick;
 use super::*;
 pub(super) use files::FileChanges;
-pub(super) use providers::{Features, Inline, Label};
+pub(super) use providers::{Callback, Features, Inline, Label};
 pub(super) use quick::Quick;
 use serde_json::{Value, json};
 

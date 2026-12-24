@@ -5,41 +5,43 @@ use std::time::Duration;
 impl VSCodeClone {
     pub(in crate::app) fn stop_language_servers(&mut self) {
         self.lsp_startup.clear();
-        self.lsp_suspended.clear();
+        self.background_servers.clear();
         self.lsp_failed_languages.clear();
         self.lsp_language = None;
         self.lsp = None;
         self.lsp_active_document = None;
+        self.language_requests = Requests::default();
+        self.lsp_workspace_symbols.clear();
         self.lsp_versions.clear();
         self.lsp_diagnostics.clear();
         self.extension_host.clear_lsp_diagnostics();
         self.lsp_symbols.clear();
-        self.lsp_symbols_requested.clear();
         self.lsp_inlay_hints.clear();
         self.lsp_semantic_tokens.clear();
         self.lsp_semantic_requested.clear();
         self.lsp_folding_ranges.clear();
-        self.lsp_folding_requested.clear();
         self.lsp_document_highlights.clear();
         self.clear_lsp_session_state();
     }
 
     fn forget_document(&mut self, path: &Path) {
+        self.language_requests.forget(path);
         self.lsp_versions.remove(path);
         self.lsp_diagnostics.remove(path);
         self.extension_host.lsp_diagnostics(path, &Value::Null);
         self.lsp_symbols.remove(path);
-        self.lsp_symbols_requested.remove(path);
         self.lsp_inlay_hints.remove(path);
         self.lsp_semantic_tokens.remove(path);
         self.lsp_semantic_requested.remove(path);
         self.lsp_folding_ranges.remove(path);
-        self.lsp_folding_requested.remove(path);
         self.lsp_document_highlights.remove(path);
     }
     pub(in crate::app) fn stop_language_server(&mut self, language: &str) {
+        self.language_requests.remove_server(language);
+        self.lsp_workspace_symbols
+            .retain(|s| path_lsp_language(&s.1) != Some(language));
         self.lsp_startup.remove(language);
-        self.lsp_suspended.remove(language);
+        self.background_servers.remove(language);
         self.lsp_failed_languages.remove(language);
         if self.lsp_language.as_deref() == Some(language) {
             self.lsp = None;
@@ -100,7 +102,8 @@ impl VSCodeClone {
                     client.on_receive(move || redraw.request_repaint());
                     self.output_log
                         .push(format!("Started {language} language server."));
-                    self.lsp_suspended.insert(language, client);
+                    self.background_servers.insert(language, client);
+                    self.picker.dirty = true;
                 }
                 Err(err) => {
                     if std::env::var_os("RUST_CODE_LSP_LOG").is_some() {
@@ -114,7 +117,7 @@ impl VSCodeClone {
         }
     }
 
-    fn select_language_server(&mut self, ctx: &egui::Context) {
+    fn select_language_server(&mut self) {
         let desired = self
             .tabs
             .get(self.active_tab)
@@ -130,30 +133,32 @@ impl VSCodeClone {
             return;
         }
         if let (Some(client), Some(previous)) = (self.lsp.take(), self.lsp_language.take()) {
-            self.lsp_suspended.insert(previous, client);
+            self.background_servers.insert(previous, client);
         }
         let Some(language) = language else {
             return;
         };
-        if self.lsp_failed_languages.contains(language)
+        if let Some(client) = self.background_servers.remove(language) {
+            self.lsp = Some(client);
+            self.lsp_language = Some(language.to_owned());
+        }
+    }
+
+    fn launch_visible_server(&mut self, ctx: &egui::Context, path: &Path) {
+        let Some(language) = path_lsp_language(path) else {
+            return;
+        };
+        if self.lsp_language.as_deref() == Some(language)
+            || self.background_servers.contains_key(language)
+            || self.lsp_failed_languages.contains(language)
             || self.lsp_startup.contains_key(language)
             || (language == "rust" && !self.extension_enabled("rust-lang.rust-analyzer"))
         {
             return;
         }
-        if let Some(client) = self.lsp_suspended.remove(language) {
-            self.lsp = Some(client);
-            self.lsp_language = Some(language.to_string());
-            return;
-        }
-        let Some(root) = self
-            .lsp_active_document
-            .as_deref()
-            .and_then(|path| self.scope.root(path))
-        else {
+        let Some(root) = self.scope.root(path).map(Path::to_owned) else {
             return;
         };
-        let root = root.to_owned();
         let (tx, rx) = mpsc::channel();
         self.lsp_startup.insert(language.into(), rx);
         std::thread::spawn(move || {
@@ -170,8 +175,24 @@ impl VSCodeClone {
             return;
         }
         self.poll_startup(ctx);
-        self.select_language_server(ctx);
-        if self.lsp.is_none() && self.lsp_suspended.is_empty() {
+        self.select_language_server();
+        let mut visible = HashMap::new();
+        for group in 0..self.grid.len() {
+            let (tabs, active) = self.group(group);
+            if let Some(tab) = tabs.get(active).filter(|tab| tab.editable())
+                && let Some(path) = tab.path.as_ref().filter(|p| path_lsp_language(p).is_some())
+            {
+                let (start, end) = requests::visible_range(tab);
+                let entry = visible.entry(path.clone()).or_insert((start, end));
+                entry.0 = entry.0.min(start);
+                entry.1 = entry.1.max(end);
+            }
+        }
+        for path in visible.keys() {
+            self.launch_visible_server(ctx, path);
+        }
+        let lenses = self.custom_setting("editor.codeLens", true);
+        if self.lsp.is_none() && self.background_servers.is_empty() {
             return;
         }
         let mut documents = HashMap::new();
@@ -201,7 +222,7 @@ impl VSCodeClone {
             .as_ref()
             .zip(self.lsp.as_mut())
             .into_iter()
-            .chain(self.lsp_suspended.iter_mut())
+            .chain(self.background_servers.iter_mut())
         {
             if client.exited() {
                 exited.push(language.clone());
@@ -233,11 +254,24 @@ impl VSCodeClone {
                     self.lsp_document_highlights.remove(path);
                     self.lsp_folding_ranges.remove(path);
                     self.lsp_symbols.remove(path);
-                    self.lsp_code_actions.clear();
+                    self.lsp_semantic_requested.remove(path);
+                    self.lsp_semantic_tokens.remove(path);
                     if self.lsp_active_document.as_deref() == Some(path) {
+                        self.lsp_code_actions.clear();
                         self.lsp_signature_last = None;
                         self.lsp_hover_last = None;
                     }
+                }
+                if let Some(&range) = visible.get(path) {
+                    self.language_requests.observe(
+                        client,
+                        path,
+                        language,
+                        version,
+                        range,
+                        self.inlay_hints_enabled,
+                        lenses,
+                    );
                 }
             }
         }

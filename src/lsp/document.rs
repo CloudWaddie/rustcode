@@ -107,6 +107,17 @@ impl LspClient {
             .get(path)
             .map_or(scalar, |doc| doc.units(line, scalar))
     }
+    pub(super) fn hint_range(&self, path: &Path, start: usize, end: usize) -> Option<Value> {
+        let doc = self.documents.get(path)?;
+        let last = doc.lines.len().saturating_sub(1);
+        let start = start.min(last);
+        let end = if end <= last {
+            json!({"line":end.max(start),"character":0})
+        } else {
+            doc.position(doc.text.len())
+        };
+        Some(json!({"start":{"line":start,"character":0},"end":end}))
+    }
     pub fn did_open(&mut self, path: &Path, text: &str) {
         let uri = file_uri(path);
         let language = language_id(path);

@@ -15,7 +15,6 @@ pub(crate) use session::from_uri;
 pub struct LspClient {
     child: Child,
     wire: wire::Wire,
-    next_id: u64,
     token_types: Vec<String>,
     readonly_mask: u64,
     documents: HashMap<PathBuf, document::Document>,
@@ -110,6 +109,9 @@ impl LspClient {
     }
 
     pub fn workspace_symbols(&mut self, query: &str) -> Option<u64> {
+        if !self.has_provider("workspaceSymbolProvider") {
+            return None;
+        }
         self.request("workspace/symbol", json!({"query": query}))
             .ok()
     }
@@ -199,6 +201,24 @@ impl LspClient {
         .ok()
     }
 
+    pub fn code_lenses(&mut self, path: &Path) -> Option<u64> {
+        if !self.has_provider("codeLensProvider") {
+            return None;
+        }
+        self.request(
+            "textDocument/codeLens",
+            json!({"textDocument":{"uri":file_uri(path)}}),
+        )
+        .ok()
+    }
+
+    pub fn resolve_lens(&mut self, lens: &Value) -> Option<u64> {
+        if self.capabilities["codeLensProvider"]["resolveProvider"] != true {
+            return None;
+        }
+        self.request("codeLens/resolve", lens.clone()).ok()
+    }
+
     pub fn folding_ranges(&mut self, path: &Path) -> Option<u64> {
         if !self.has_provider("foldingRangeProvider") {
             return None;
@@ -214,10 +234,15 @@ impl LspClient {
         if !self.has_provider("inlayHintProvider") {
             return None;
         }
-        self.request("textDocument/inlayHint", json!({
-            "textDocument": {"uri": file_uri(path)},
-            "range": {"start": {"line": start_line, "character": 0}, "end": {"line": end_line, "character": 0}}
-        })).ok()
+        let range = self.hint_range(path, start_line, end_line)?;
+        self.request(
+            "textDocument/inlayHint",
+            json!({
+                "textDocument": {"uri": file_uri(path)},
+                "range": range
+            }),
+        )
+        .ok()
     }
 
     pub fn code_action(

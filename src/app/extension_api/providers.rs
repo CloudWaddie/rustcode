@@ -6,22 +6,52 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 
 #[derive(Clone, Debug)]
-pub(in crate::app) struct Callback {
-    owner: String,
-    message: Value,
+pub(in crate::app) enum Callback {
+    Extension {
+        owner: String,
+        message: Value,
+    },
+    Language {
+        language: String,
+        command: String,
+        arguments: Vec<Value>,
+    },
 }
 impl Callback {
     fn new(extension: &str, msg: &Value, item: &Value) -> Option<Self> {
         let index = item["action"].as_u64()?;
-        Some(Self {
+        Some(Self::Extension {
             owner: extension.into(),
             message: json!({
                 "type":"featureCommand","id":msg["id"],"request":msg["request"],"file":msg["file"],"index":index
             }),
         })
     }
-    pub(in crate::app) fn run(&self, host: &mut crate::exthost::ExtensionHostManager) {
-        host.send_to(&self.owner, &self.message);
+    pub(in crate::app) fn server(language: &str, value: &Value) -> Option<Self> {
+        let command = value["command"].as_str()?.trim();
+        if command.is_empty() {
+            return None;
+        }
+        Some(Self::Language {
+            language: language.into(),
+            command: command.into(),
+            arguments: value["arguments"].as_array().cloned().unwrap_or_default(),
+        })
+    }
+
+    pub(in crate::app) fn run(&self, app: &mut VSCodeClone) {
+        match self {
+            Self::Extension { owner, message } => app.extension_host.send_to(owner, message),
+            Self::Language {
+                language,
+                command,
+                arguments,
+            } => {
+                if let Some(server) = app.server_for(language) {
+                    server.execute_command(command, arguments.clone());
+                }
+            }
+        }
     }
 }
 
@@ -408,7 +438,7 @@ impl VSCodeClone {
             suggestion.snippet,
         );
         if let Some(callback) = &suggestion.callback {
-            callback.run(&mut self.extension_host);
+            callback.run(self);
         }
     }
 }

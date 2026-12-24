@@ -63,6 +63,22 @@ impl VSCodeClone {
                 }
             }
         }
+        if show_lenses
+            && let Some(items) = tab
+                .path
+                .as_ref()
+                .and_then(|p| self.language_requests.lenses.get(p))
+        {
+            for item in items {
+                if !hidden.contains(&item.line) && code.line_bytes(item.line).is_some() {
+                    result
+                        .lenses
+                        .entry(item.line)
+                        .or_default()
+                        .push(item.clone());
+                }
+            }
+        }
         if show_hints
             && let Some(hints) = tab.path.as_ref().and_then(|p| self.lsp_inlay_hints.get(p))
         {
@@ -149,7 +165,7 @@ impl Adornments {
         port: Rect,
         origin: Pos2,
         code: &syntax::Snapshot,
-        host: &mut crate::exthost::ExtensionHostManager,
+        clicked: &mut Option<Callback>,
     ) -> bool {
         if self.lenses.is_empty() && self.hints.is_empty() {
             return false;
@@ -192,7 +208,7 @@ impl Adornments {
                 }
                 let w = controls::text_width(&p, &item.label, font.clone());
                 let rect = Rect::from_min_size(Pos2::new(x, top), Vec2::new(w, h));
-                let active = hit(ui, port, rect, item, ("lens", line, i), host);
+                let active = hit(ui, port, rect, item, ("lens", line, i), clicked);
                 over |= active;
                 let color = if active && item.action.is_some() {
                     themed("editorLink.activeForeground", LINK())
@@ -254,7 +270,7 @@ impl Adornments {
                 color,
             );
             if !label.tip.is_empty() || label.action.is_some() {
-                over |= hit(ui, port, rect, label, ("inlay", label.line, i), host);
+                over |= hit(ui, port, rect, label, ("inlay", label.line, i), clicked);
             }
         }
         over
@@ -267,7 +283,7 @@ fn hit(
     rect: Rect,
     label: &Label,
     id: (&str, usize, usize),
-    host: &mut crate::exthost::ExtensionHostManager,
+    clicked: &mut Option<Callback>,
 ) -> bool {
     let clipped = rect.intersect(port);
     if !clipped.is_positive() {
@@ -284,7 +300,7 @@ fn hit(
     }
     if let Some(callback) = &label.action {
         if response.clicked() {
-            callback.run(host);
+            *clicked = Some(callback.clone());
         }
         response.on_hover_cursor(egui::CursorIcon::PointingHand);
     }

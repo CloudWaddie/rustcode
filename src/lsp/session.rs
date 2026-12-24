@@ -1,4 +1,13 @@
 use super::*;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+// Language servers respond concurrently. Keep outgoing request ids unique
+// across client restarts and language switches while staying in LSP's i32 range.
+fn request_id() -> u64 {
+    static NEXT: AtomicU32 = AtomicU32::new(1);
+    u64::from(NEXT.fetch_add(1, Ordering::Relaxed) & i32::MAX as u32)
+}
+
 use std::{sync::mpsc::RecvTimeoutError, time::Instant};
 
 pub(crate) fn from_uri(value: &str) -> Option<PathBuf> {
@@ -24,7 +33,7 @@ fn capabilities() -> Value {
             "definition":{"linkSupport":true},"typeDefinition":{"linkSupport":true},"implementation":{"linkSupport":true},
             "references":{},"rename":{},"documentHighlight":{},"selectionRange":{},"formatting":{},
             "documentSymbol":{"hierarchicalDocumentSymbolSupport":true},
-            "inlayHint":{},"publishDiagnostics":{"versionSupport":true},
+            "codeLens":{},"inlayHint":{},"publishDiagnostics":{"versionSupport":true},
             "foldingRange":{"rangeLimit":5000,"lineFoldingOnly":true},
             "codeAction":{"codeActionLiteralSupport":{"codeActionKind":{"valueSet":["","quickfix","refactor","refactor.extract","refactor.inline","refactor.rewrite","source","source.organizeImports","source.fixAll"]}}},
             "semanticTokens":{
@@ -33,7 +42,7 @@ fn capabilities() -> Value {
                 "formats":["relative"],"requests":{"full":true},"overlappingTokenSupport":false,"multilineTokenSupport":false
             }
         },
-        "workspace":{"workspaceFolders":true,"configuration":true,"applyEdit":true,"workspaceEdit":{"documentChanges":true}}
+        "workspace":{"codeLens":{"refreshSupport":true},"inlayHint":{"refreshSupport":true},"semanticTokens":{"refreshSupport":true},"workspaceFolders":true,"configuration":true,"applyEdit":true,"workspaceEdit":{"documentChanges":true}}
     })
 }
 
@@ -54,7 +63,6 @@ impl LspClient {
         let mut client = Self {
             child,
             wire,
-            next_id: 1,
             token_types: vec![],
             readonly_mask: 0,
             documents: Default::default(),
@@ -194,8 +202,7 @@ impl LspClient {
     }
 
     pub fn request(&mut self, method: &str, params: Value) -> Result<u64, String> {
-        let id = self.next_id;
-        self.next_id += 1;
+        let id = request_id();
         if let Some(path) = params
             .pointer("/textDocument/uri")
             .and_then(Value::as_str)
@@ -210,6 +217,11 @@ impl LspClient {
         self.send(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))?;
         Ok(id)
     }
+    pub fn cancel(&mut self, id: u64) {
+        self.pending.remove(&id);
+        let _ = self.notify("$/cancelRequest", json!({"id":id}));
+    }
+
     pub fn respond(&mut self, id: impl Into<Value>, result: Value) -> Result<(), String> {
         self.send(json!({"jsonrpc":"2.0","id":id.into(),"result":result}))
     }
@@ -233,11 +245,11 @@ impl LspClient {
             "workspace/workspaceFolders" => Value::Array(self.folders.clone()),
             "window/workDoneProgress/create"
             | "client/registerCapability"
-            | "client/unregisterCapability"
-            | "workspace/semanticTokens/refresh"
+            | "client/unregisterCapability" => Value::Null,
+            "workspace/semanticTokens/refresh"
             | "workspace/codeLens/refresh"
-            | "workspace/inlayHint/refresh" => Value::Null,
-            "workspace/applyEdit" => return false,
+            | "workspace/inlayHint/refresh"
+            | "workspace/applyEdit" => return false,
             _ => {
                 let _=self.wire.write(json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Method not supported"}}));
                 return true;
@@ -299,6 +311,18 @@ impl LspClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn concurrent_servers_use_distinct_lsp_integer_ids() {
+        let threads: Vec<_> = (0..4)
+            .map(|_| std::thread::spawn(|| (0..400).map(|_| request_id()).collect::<Vec<_>>()))
+            .collect();
+        let ids = threads
+            .into_iter()
+            .flat_map(|t| t.join().unwrap())
+            .collect::<std::collections::HashSet<_>>();
+        assert_eq!(ids.len(), 1600);
+        assert!(ids.iter().all(|&id| id <= i32::MAX as u64));
+    }
     #[test]
     fn round_trip_file_uris_with_spaces_hash_and_unicode() {
         let root = std::env::temp_dir();

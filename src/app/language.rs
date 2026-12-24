@@ -4,12 +4,13 @@ use super::*;
 use serde_json::{Value, json};
 mod connections;
 mod edits;
+mod requests;
+pub(super) use requests::Requests;
 
 impl VSCodeClone {
     pub(super) fn clear_lsp_session_state(&mut self) {
         self.suggest.close();
         self.lsp_code_action_last = None;
-        self.lsp_workspace_symbol_query.clear();
         self.lsp_hover_request = None;
         self.lsp_hover_last = None;
         self.lsp_hover_text = None;
@@ -17,19 +18,10 @@ impl VSCodeClone {
         self.lsp_signature_request = None;
         self.lsp_signature_last = None;
         self.lsp_signature_text = None;
-        self.lsp_rename_request = None;
-        self.lsp_format_request = None;
         self.lsp_code_action_request = None;
         self.lsp_code_actions.clear();
-        self.lsp_inlay_request = None;
-        self.lsp_inlay_last = None;
-        self.lsp_semantic_request = None;
         self.lsp_document_highlight_request = None;
         self.lsp_document_highlight_last = None;
-        self.lsp_folding_request = None;
-        self.lsp_symbols_request = None;
-        self.lsp_workspace_symbol_request = None;
-        self.lsp_workspace_symbols.clear();
         self.pending_lsp_signature = None;
         self.lsp_selection_request = None;
         self.lsp_selection_ranges.clear();
@@ -39,32 +31,26 @@ impl VSCodeClone {
     pub(super) fn poll_lsp(&mut self, ctx: &egui::Context) {
         self.sync_language_servers(ctx);
         self.query_suggestions();
-        for client in self.lsp_suspended.values_mut() {
-            for message in client.poll() {
-                if let Some((path, diagnostics)) = lsp_publish_diagnostics(&message) {
-                    if self.workspace_trusted && self.scope.root(&path).is_some() {
-                        self.extension_host
-                            .lsp_diagnostics(&path, &message["params"]["diagnostics"]);
-                    }
-                    self.lsp_diagnostics.insert(path, diagnostics);
-                } else if message["method"] == "workspace/applyEdit"
-                    && let Some(id) = message.get("id")
-                {
-                    let _ = client.respond(
-                        id.clone(),
-                        json!({"applied":false,"failureReason":"The active editor has changed."}),
-                    );
-                }
+        let mut incoming = Vec::new();
+        for (language, server) in self
+            .lsp_language
+            .as_ref()
+            .zip(self.lsp.as_mut())
+            .into_iter()
+            .chain(self.background_servers.iter_mut())
+        {
+            let messages = server.poll();
+            if !messages.is_empty() {
+                incoming.push((language.clone(), messages));
             }
         }
-        let Some(client) = self.lsp.as_mut() else {
-            return;
-        };
-        let messages = client.poll();
-        if messages.is_empty() {
-            return;
+        for (language, messages) in incoming {
+            ctx.request_repaint();
+            self.receive_server_messages(&language, messages);
         }
-        ctx.request_repaint();
+    }
+
+    fn receive_server_messages(&mut self, language: &str, messages: Vec<Value>) {
         for message in messages {
             if std::env::var_os("RUST_CODE_LSP_LOG").is_some() {
                 eprintln!(
@@ -76,17 +62,31 @@ impl VSCodeClone {
                         .collect::<String>()
                 );
             }
-            if message.get("method").and_then(Value::as_str) == Some("workspace/applyEdit") {
-                let applied = message
-                    .get("params")
-                    .and_then(|params| params.get("edit"))
-                    .is_some_and(|edit| self.apply_rename_workspace_edit(edit));
-                if let Some(request_id) = message.get("id").cloned() {
-                    if let Some(lsp) = &mut self.lsp {
-                        let _ = lsp.respond(request_id, json!({"applied": applied}));
+            if let Some(method) = message["method"].as_str() {
+                let refresh = match method {
+                    "workspace/semanticTokens/refresh" => Some(requests::Feature::Semantic),
+                    "workspace/inlayHint/refresh" => Some(requests::Feature::Hints),
+                    "workspace/codeLens/refresh" => Some(requests::Feature::Lenses),
+                    _ => None,
+                };
+                if let Some(feature) = refresh {
+                    self.language_requests.refresh(language, feature);
+                    if let Some(id) = message.get("id")
+                        && let Some(client) = self.server_for(language)
+                    {
+                        let _ = client.respond(id.clone(), Value::Null);
                     }
+                    continue;
                 }
-                continue;
+                if method == "workspace/applyEdit" {
+                    if let Some(id) = message.get("id") {
+                        let applied = self.apply_rename_workspace_edit(&message["params"]["edit"]);
+                        if let Some(client) = self.server_for(language) {
+                            let _ = client.respond(id.clone(), json!({"applied":applied}));
+                        }
+                    }
+                    continue;
+                }
             }
             if let Some((path, diagnostics)) = lsp_publish_diagnostics(&message) {
                 if self.workspace_trusted && self.scope.root(&path).is_some() {
@@ -100,6 +100,15 @@ impl VSCodeClone {
                 continue;
             }
             let stale = message.pointer("/error/code").and_then(Value::as_i64) == Some(-32801);
+            if let Some(id) = id
+                && self.receive_document_response(language, id, &message)
+            {
+                continue;
+            }
+            self.receive_lsp_locations(id, &message, stale, language);
+            if self.lsp_language.as_deref() != Some(language) {
+                continue;
+            }
             self.suggest.receive_lsp(id, &message);
             if let Some((request_id, path, line, col)) = self.lsp_hover_request.clone() {
                 if id == Some(request_id) {
@@ -177,123 +186,6 @@ impl VSCodeClone {
                     self.lsp_signature_request = None;
                 }
             }
-            if let Some((request_id, query)) = self.lsp_workspace_symbol_request.clone() {
-                if id == Some(request_id) {
-                    let mut symbols = Vec::new();
-                    for symbol in message
-                        .get("result")
-                        .and_then(Value::as_array)
-                        .into_iter()
-                        .flatten()
-                    {
-                        let Some(name) = symbol.get("name").and_then(Value::as_str) else {
-                            continue;
-                        };
-                        let Some(uri) = symbol
-                            .get("location")
-                            .and_then(|location| location.get("uri"))
-                            .and_then(Value::as_str)
-                        else {
-                            continue;
-                        };
-                        let Some(path) = path_from_file_uri(uri) else {
-                            continue;
-                        };
-                        let start = symbol
-                            .get("location")
-                            .and_then(|location| location.get("range"))
-                            .and_then(|range| range.get("start"))
-                            .cloned()
-                            .unwrap_or_default();
-                        let line = start.get("line").and_then(Value::as_u64).unwrap_or(0) as usize;
-                        let col =
-                            start.get("character").and_then(Value::as_u64).unwrap_or(0) as usize;
-                        let kind = symbol.get("kind").and_then(Value::as_u64).unwrap_or(13);
-                        symbols.push((name.to_string(), path, line, col, kind));
-                        if symbols.len() >= 30 {
-                            break;
-                        }
-                    }
-                    self.lsp_workspace_symbols = symbols;
-                    self.picker.dirty = true;
-                    self.lsp_workspace_symbol_query = query;
-                    self.lsp_workspace_symbol_request = None;
-                }
-            }
-            if let Some((request_id, path, hash)) = self.lsp_symbols_request.clone() {
-                if id == Some(request_id) {
-                    let mut symbols = Vec::new();
-                    if let Some(result) = message.get("result").and_then(Value::as_array) {
-                        if result
-                            .first()
-                            .is_some_and(|symbol| symbol.get("location").is_some())
-                        {
-                            for symbol in result {
-                                let name = symbol
-                                    .get("name")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("")
-                                    .to_string();
-                                let kind = symbol.get("kind").and_then(Value::as_u64).unwrap_or(13);
-                                let line = symbol
-                                    .get("location")
-                                    .and_then(|location| location.get("range"))
-                                    .and_then(|range| range.get("start"))
-                                    .and_then(|start| start.get("line"))
-                                    .and_then(Value::as_u64)
-                                    .unwrap_or(0)
-                                    as usize;
-                                if !name.is_empty() {
-                                    symbols.push((line, name, kind, 0));
-                                }
-                            }
-                        } else {
-                            flatten_document_symbols(result, 0, &mut symbols);
-                        }
-                    }
-                    symbols.sort_by_key(|(line, _, _, _)| *line);
-                    self.lsp_symbols.insert(path.clone(), symbols);
-                    self.picker.dirty = true;
-                    self.lsp_symbols_requested.insert(path, hash);
-                    self.lsp_symbols_request = None;
-                }
-            }
-            if let Some((request_id, path, hash)) = self.lsp_semantic_request.clone() {
-                if id == Some(request_id) {
-                    let mut tokens = Vec::new();
-                    let data = message
-                        .get("result")
-                        .and_then(|result| result.get("data"))
-                        .and_then(Value::as_array)
-                        .cloned()
-                        .unwrap_or_default();
-                    let mut line = 0usize;
-                    let mut col = 0usize;
-                    for chunk in data.chunks_exact(5) {
-                        let delta_line = chunk[0].as_u64().unwrap_or(0) as usize;
-                        let delta_start = chunk[1].as_u64().unwrap_or(0) as usize;
-                        let length = chunk[2].as_u64().unwrap_or(0) as usize;
-                        let type_index = chunk[3].as_u64().unwrap_or(0) as usize;
-                        line = line.saturating_add(delta_line);
-                        col = if delta_line == 0 {
-                            col.saturating_add(delta_start)
-                        } else {
-                            delta_start
-                        };
-                        let flags = chunk[4].as_u64().unwrap_or(0);
-                        if let Some(kind) = self
-                            .lsp
-                            .as_ref()
-                            .and_then(|lsp| lsp.semantic_kind(type_index, flags))
-                        {
-                            tokens.push((line, col, length, kind));
-                        }
-                    }
-                    self.lsp_semantic_tokens.insert(path.clone(), tokens);
-                    self.lsp_semantic_requested.insert(path, hash);
-                    self.lsp_semantic_request = None;
-                }
-            }
             if let Some((request_id, path, _, _)) = self.lsp_document_highlight_request.clone() {
                 if id == Some(request_id) {
                     let mut highlights = Vec::new();
@@ -322,88 +214,6 @@ impl VSCodeClone {
                     self.lsp_document_highlights.insert(path, highlights);
                     self.lsp_document_highlight_request = None;
                 }
-            }
-            if let Some((request_id, path, hash)) = self.lsp_folding_request.clone() {
-                if id == Some(request_id) {
-                    let mut ranges = Vec::new();
-                    for range in message
-                        .get("result")
-                        .and_then(Value::as_array)
-                        .into_iter()
-                        .flatten()
-                    {
-                        let start =
-                            range.get("startLine").and_then(Value::as_u64).unwrap_or(0) as usize;
-                        let end =
-                            range.get("endLine").and_then(Value::as_u64).unwrap_or(0) as usize;
-                        if end > start {
-                            ranges.push((start, end.saturating_add(1)));
-                        }
-                    }
-                    ranges.sort_unstable();
-                    ranges.dedup();
-                    self.lsp_folding_ranges.insert(path.clone(), ranges);
-                    self.lsp_folding_requested.insert(path, hash);
-                    self.lsp_folding_request = None;
-                }
-            }
-            if self.lsp_inlay_request.is_some() && self.lsp_inlay_request == id {
-                if message.get("error").is_none() {
-                    if let Some((path, _, _)) = self.lsp_inlay_last.clone() {
-                        let mut hints = Vec::new();
-                        for hint in message
-                            .get("result")
-                            .and_then(Value::as_array)
-                            .into_iter()
-                            .flatten()
-                        {
-                            let position = hint.get("position").cloned().unwrap_or_default();
-                            let line =
-                                position.get("line").and_then(Value::as_u64).unwrap_or(0) as usize;
-                            let col = position
-                                .get("character")
-                                .and_then(Value::as_u64)
-                                .unwrap_or(0) as usize;
-                            let label = hint.get("label").cloned().unwrap_or(Value::Null);
-                            let text = if let Some(text) = label.as_str() {
-                                text.to_string()
-                            } else {
-                                label
-                                    .as_array()
-                                    .map(|parts| {
-                                        parts
-                                            .iter()
-                                            .filter_map(|part| {
-                                                part.get("value").and_then(Value::as_str)
-                                            })
-                                            .collect::<String>()
-                                    })
-                                    .unwrap_or_default()
-                            };
-                            if !text.is_empty() {
-                                hints.push(extension_api::Label {
-                                    line,
-                                    utf16: col,
-                                    label: text,
-                                    parameter: hint["kind"] == 2,
-                                    left: hint["paddingLeft"] == true,
-                                    right: hint["paddingRight"] == true,
-                                    tip: hint["tooltip"]
-                                        .as_str()
-                                        .or_else(|| hint["tooltip"]["value"].as_str())
-                                        .unwrap_or_default()
-                                        .to_owned(),
-                                    ..Default::default()
-                                });
-                            }
-                        }
-                        if std::env::var_os("RUST_CODE_LSP_LOG").is_some() {
-                            eprintln!("stored {} inlay hints for {:?}", hints.len(), path);
-                        }
-                        self.lsp_inlay_hints.insert(path, hints);
-                    }
-                }
-                self.lsp_inlay_request = None;
             }
             if self.lsp_code_action_request.is_some() && self.lsp_code_action_request == id {
                 let mut actions = Vec::new();
@@ -435,19 +245,6 @@ impl VSCodeClone {
                     }
                 }
                 self.lsp_code_action_request = None;
-            }
-            if self.lsp_rename_request.is_some() && self.lsp_rename_request == id {
-                if message.get("error").is_none() {
-                    let result = message.get("result").cloned().unwrap_or(Value::Null);
-                    if !result.is_null() {
-                        self.apply_rename_workspace_edit(&result);
-                    }
-                } else if let Some(error) =
-                    message.pointer("/error/message").and_then(Value::as_str)
-                {
-                    self.notify(format!("Rename cancelled. {error}"));
-                }
-                self.lsp_rename_request = None;
             }
             if let Some((request_id, path, expand)) = self.lsp_selection_request.clone() {
                 if id == Some(request_id) {
@@ -484,19 +281,6 @@ impl VSCodeClone {
                     self.lsp_selection_request = None;
                 }
             }
-            if let Some((request_id, path)) = self.lsp_format_request.clone() {
-                if id == Some(request_id) {
-                    if let Some(edits) = message["result"].as_array() {
-                        self.apply_text_edits(&path, edits);
-                    } else if let Some(error) =
-                        message.pointer("/error/message").and_then(Value::as_str)
-                    {
-                        self.notify(format!("Formatting cancelled. {error}"));
-                    }
-                    self.lsp_format_request = None;
-                }
-            }
-            self.receive_lsp_locations(id, &message, stale);
         }
     }
 }

@@ -730,18 +730,8 @@ impl VSCodeClone {
         let query = filter.trim_start_matches(':').trim().to_string();
         let mut out = Vec::new();
         if workspace {
-            if self.lsp_workspace_symbol_query != query
-                && self.lsp_workspace_symbol_request.is_none()
+            self.query_workspace_symbols(&query);
             {
-                if let Some(id) = self
-                    .lsp
-                    .as_mut()
-                    .and_then(|lsp| lsp.workspace_symbols(&query))
-                {
-                    self.lsp_workspace_symbol_request = Some((id, query.clone()));
-                }
-            }
-            if self.lsp_workspace_symbol_query == query {
                 for (name, path, line, col, kind) in &self.lsp_workspace_symbols {
                     let mut item = Item::new(
                         name,
@@ -832,19 +822,6 @@ impl VSCodeClone {
             let path = self.tabs.get(self.active_tab).and_then(|t| t.path.clone());
             if let Some(path) = &path {
                 self.request_extension_document_symbols(path);
-                let hash = self
-                    .lsp_versions
-                    .get(path)
-                    .map(|(_, hash)| *hash)
-                    .unwrap_or(0);
-                if hash != 0
-                    && self.lsp_symbols_request.is_none()
-                    && self.lsp_symbols_requested.get(path) != Some(&hash)
-                {
-                    if let Some(id) = self.lsp.as_mut().and_then(|lsp| lsp.document_symbols(path)) {
-                        self.lsp_symbols_request = Some((id, path.clone(), hash));
-                    }
-                }
                 if let Some(symbols) = self.lsp_symbols.get(path) {
                     let mut stack = Vec::<String>::new();
                     for (line, name, kind, depth) in symbols {
@@ -1090,6 +1067,7 @@ impl VSCodeClone {
     }
 
     pub(super) fn dismiss_picker(&mut self, ctx: &egui::Context, restore: bool) {
+        self.reset_symbol_search();
         if restore {
             self.tasks.cancel_prompt();
         }

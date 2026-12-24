@@ -226,6 +226,7 @@ impl VSCodeClone {
         id: Option<u64>,
         message: &serde_json::Value,
         stale: bool,
+        language: &str,
     ) {
         if id.is_none()
             || id != self.peek.lsp_request
@@ -234,7 +235,7 @@ impl VSCodeClone {
                 .pending
                 .as_ref()
                 .and_then(|q| path_lsp_language(&q.path))
-                != self.lsp_language.as_deref()
+                != Some(language)
         {
             return;
         }
@@ -315,7 +316,7 @@ impl VSCodeClone {
         if !select {
             return;
         }
-        let tab=self.tabs.get_mut(self.active_tab);
+        let tab = self.tabs.get_mut(self.active_tab);
         if let Some(tab) = tab.filter(|t| t.path.as_ref() == Some(&location.path)) {
             let start = byte_index_at_utf16(&tab.content, location.line, location.col);
             let end = byte_index_at_utf16(&tab.content, location.line, location.end);

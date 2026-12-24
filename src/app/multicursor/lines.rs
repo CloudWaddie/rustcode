@@ -545,7 +545,8 @@ impl VSCodeClone {
         };
         let spans = tab.selections(self.editor_selection_start, self.editor_selection_end);
         let ext = Self::syntax_extension_for(tab);
-        let Some((open, close)) = comments::block_markers(&ext) else {
+        let config = crate::textmate::language_config(&ext);
+        let Some((open, close)) = comments::block_markers(&ext, config.as_deref()) else {
             return;
         };
         let doc = Index::new(&tab.content);
@@ -578,7 +579,7 @@ impl VSCodeClone {
                 (
                     bytes,
                     format!("{open}{gap}{selected}{gap}{close}"),
-                    open.len() + gap.len(),
+                    open.chars().count() + gap.len(),
                     selected.chars().count(),
                 )
             };

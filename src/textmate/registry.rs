@@ -1,6 +1,6 @@
 //! Resolve declared grammar files lazily. A package can contribute a language
 //! without specifying a grammar, or a grammar for a language from a peer.
-use super::TextMateGrammar;
+use super::{Configuration, TextMateGrammar, configuration};
 use crate::extensions::{self, Local, read_small, resource};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -15,6 +15,8 @@ const LIMIT: u64 = 4 * 1024 * 1024;
 struct Language {
     label: String,
     extensions: Vec<String>,
+    configs: Vec<(PathBuf, String)>,
+    rules: OnceLock<Option<Arc<Configuration>>>,
 }
 
 struct Source {
@@ -41,6 +43,8 @@ pub(super) struct Registry {
     languages: HashMap<String, Language>,
     by_name: HashMap<String, String>,
     by_ext: HashMap<String, String>,
+    patterns: Vec<(globset::GlobMatcher, String)>,
+    first_lines: Vec<(regex::Regex, String)>,
     grammars: HashMap<String, Arc<Source>>,
     scopes: HashMap<String, Arc<Source>>,
     injectors: HashMap<String, Vec<Arc<Source>>>,
@@ -69,6 +73,28 @@ impl Registry {
                     .filter(|s| usable(s))
                     .unwrap_or(id)
                     .to_owned();
+            }
+            if let Some(file) = language["configuration"]
+                .as_str()
+                .filter(|s| s.len() <= 1024)
+                && info.configs.len() < 16
+            {
+                info.configs.push((package.root.clone(), file.into()));
+            }
+            if self.first_lines.len() < 256
+                && let Some(re) = configuration::pattern(&language["firstLine"])
+            {
+                self.first_lines.push((re, id.into()));
+            }
+            for pattern in extensions::strings(&language["filenamePatterns"]) {
+                if pattern.len() <= 512
+                    && self.patterns.len() < 1024
+                    && let Ok(g) = globset::GlobBuilder::new(&pattern)
+                        .case_insensitive(true)
+                        .build()
+                {
+                    self.patterns.push((g.compile_matcher(), id.into()));
+                }
             }
             for suffix in extensions::strings(&language["extensions"]) {
                 let ext = suffix.trim_start_matches('.').to_ascii_lowercase();
@@ -187,6 +213,14 @@ impl Registry {
         if let Some(id) = self.by_name.get(name) {
             return Some(id);
         }
+        if let Some((_, id)) = self
+            .patterns
+            .iter()
+            .filter(|(g, _)| g.is_match(name))
+            .max_by_key(|(g, _)| g.glob().glob().len())
+        {
+            return Some(id);
+        }
         name.match_indices('.')
             .find_map(|(i, _)| self.by_ext.get(&name[i + 1..]).map(String::as_str))
     }
@@ -278,6 +312,76 @@ pub fn file_extension(path: &Path) -> Option<String> {
             .to_owned(),
     )
 }
+pub fn language_config(ext: &str) -> Option<Arc<Configuration>> {
+    let db = snapshot()?;
+    let id = db
+        .by_ext
+        .get(ext)
+        .map(String::as_str)
+        .or_else(|| super::languages::builtin_id(ext))
+        .unwrap_or(ext);
+    let lang = db.languages.get(id)?;
+    lang.rules
+        .get_or_init(|| {
+            let mut rules = Configuration::default();
+            let mut loaded = false;
+            for (root, relative) in &lang.configs {
+                if let Some(path) = resource(root, relative)
+                    && let Some(text) = read_small(&path, 256 * 1024)
+                {
+                    loaded |= rules.merge(&text).is_some();
+                }
+            }
+            loaded.then(|| Arc::new(rules))
+        })
+        .clone()
+}
+pub fn first_line_id(text: &str) -> Option<String> {
+    let limit = text.len().min(1024);
+    let line = text[..text.floor_char_boundary(limit)]
+        .lines()
+        .next()?
+        .trim_start_matches('\u{feff}');
+    if let Some((_, id)) = get()
+        .read()
+        .ok()?
+        .first_lines
+        .iter()
+        .rev()
+        .find(|(pattern, _)| pattern.is_match(line))
+    {
+        return Some(id.clone());
+    }
+    if line.starts_with("<?xml ") {
+        return Some("xml".into());
+    }
+    if line.to_ascii_lowercase().starts_with("<!doctype html") {
+        return Some("html".into());
+    }
+    let script = line.strip_prefix("#!")?;
+    let mut args = script
+        .split_whitespace()
+        .map(|s| s.rsplit('/').next().unwrap_or_default());
+    let mut bin = args.next()?;
+    if bin == "env" {
+        bin = args.find(|s| !s.starts_with('-') && !s.contains('='))?;
+    }
+    Some(
+        match bin.trim_end_matches(|ch: char| ch.is_ascii_digit() || ch == '.') {
+            "python" | "pypy" => "python",
+            "node" | "nodejs" | "deno" | "bun" => "javascript",
+            "ruby" => "ruby",
+            "perl" => "perl",
+            "php" => "php",
+            "lua" => "lua",
+            "pwsh" => "powershell",
+            "bash" | "sh" | "zsh" | "dash" | "ksh" | "fish" => "shellscript",
+            _ => return None,
+        }
+        .into(),
+    )
+}
+
 pub(super) fn has_rules_for(ext: &str) -> bool {
     let Some(db) = snapshot() else {
         return false;
@@ -448,6 +552,18 @@ mod tests {
             );
             assert_eq!(scopes(13), ["source.ember"]);
         }
+    }
+    #[test]
+    fn shebang_modes_and_markup_headers() {
+        for (text, id) in [
+            ("#!/usr/bin/env -S python3.12 -u", "python"),
+            ("#! /bin/bash", "shellscript"),
+            ("#!/usr/bin/ruby", "ruby"),
+            ("<!DOCTYPE HTML>", "html"),
+        ] {
+            assert_eq!(first_line_id(text).as_deref(), Some(id));
+        }
+        assert!(first_line_id("text\n#!/bin/sh").is_none());
     }
     #[test]
     fn declared_grammar_uses_peer_language_and_does_not_scan_other_files() {

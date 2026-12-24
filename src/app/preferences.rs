@@ -297,6 +297,11 @@ impl VSCodeClone {
                 }
             }
         }
+        if tab.language_override.is_none() && Self::extension_language(path) == "plaintext" {
+            tab.language_override = crate::textmate::first_line_id(&tab.content)
+                .as_deref()
+                .and_then(picker::language_label);
+        }
     }
 
     pub(super) fn indentation_defaults(&self, tab: &EditorTab) -> (usize, bool, bool) {

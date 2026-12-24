@@ -1,6 +1,8 @@
 //! TextMate language contributions and incremental, off-thread tokenization.
 //! Grammars from extensions and trusted workspaces use the same scope stack
 //! as bundled grammars. The editor keeps all offsets in UTF-8 bytes.
+mod configuration;
+pub use configuration::{Configuration, Indent};
 mod document;
 mod grammar;
 mod languages;

@@ -105,7 +105,7 @@ impl View {
             Event::Text(text) if !text.is_empty() => {
                 let mut chars = text.chars();
                 let ch = chars.next().unwrap();
-                let planned = if chars.next().is_none() && "()[]{}'\"\u{60}*".contains(ch) {
+                let planned = if chars.next().is_none() {
                     action(Action::Input(ch))
                 } else {
                     None

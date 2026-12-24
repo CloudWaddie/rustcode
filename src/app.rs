@@ -2533,7 +2533,9 @@ impl VSCodeClone {
         if lower.ends_with(".less") { languages.push("less"); }
         if lower.ends_with(".json") || lower.ends_with(".jsonc") { languages.push("json"); }
         if lower.ends_with(".md") || lower.ends_with(".markdown") { languages.push("markdown"); }
-        let id=Self::extension_language(path);
+        let id=self.tabs.get(self.active_tab).filter(|t|t.path.as_deref()==Some(path))
+            .and_then(|tab|picker::language_id(&Self::language_for(tab)))
+            .unwrap_or_else(||Self::extension_language(path));
         languages.push(&id);
         self.activate_language_ids(&languages);
     }

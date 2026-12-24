@@ -3,12 +3,12 @@
 use super::*;
 use std::ops::Range;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct Pair {
     left: usize,
     right: usize,
-    opener: u8,
-    closer: u8,
+    opener: char,
+    closer: String,
 }
 
 /// VS Code distinguishes a generated closing character from one that was
@@ -52,8 +52,10 @@ impl Pairs {
     }
     pub(super) fn validate(&mut self, text: &str) {
         self.0.retain(|m| {
-            text.as_bytes().get(m.left) == Some(&m.opener)
-                && text.as_bytes().get(m.right) == Some(&m.closer)
+            text.get(m.left..).is_some_and(|s| s.starts_with(m.opener))
+                && text
+                    .get(m.right..)
+                    .is_some_and(|s| s.starts_with(&m.closer))
         });
     }
     fn insert(&mut self, mark: Pair) {
@@ -61,6 +63,18 @@ impl Pairs {
             self.0.remove(0);
         }
         self.0.push(mark);
+    }
+    fn skip(&mut self, at: usize) {
+        self.0.retain_mut(|mark| {
+            if mark.right != at {
+                return true;
+            }
+            if let Some(first) = mark.closer.chars().next() {
+                mark.closer.drain(..first.len_utf8());
+                mark.right += first.len_utf8();
+            }
+            !mark.closer.is_empty()
+        });
     }
     fn closing(&self, at: usize) -> bool {
         self.0.iter().any(|mark| mark.right == at)
@@ -85,6 +99,7 @@ fn policy(value: Option<&str>, enabled: bool) -> Policy {
 }
 
 pub(super) struct Rules {
+    config: Option<std::sync::Arc<crate::textmate::Configuration>>,
     ext: String,
     tab: usize,
     spaces: bool,
@@ -151,8 +166,10 @@ impl Rules {
             )
         };
         let (width, spaces) = app.indentation();
+        let ext = VSCodeClone::syntax_extension_for(tab);
         Self {
-            ext: VSCodeClone::syntax_extension_for(tab),
+            config: crate::textmate::language_config(&ext),
+            ext,
             tab: width.max(1),
             spaces,
             use_stops: app.custom_setting("editor.useTabStops", true),
@@ -176,6 +193,7 @@ impl Rules {
     ) -> Self {
         Self {
             ext: ext.into(),
+            config: crate::textmate::language_config(ext),
             tab: width.max(1),
             spaces,
             ..Self::for_document(app, tab)
@@ -199,28 +217,81 @@ impl Rules {
         let before = source[..span.start].rsplit('\n').next().unwrap_or_default();
         let base = &before[..before.len() - before.trim_start_matches([' ', '\t']).len()];
         let after = source[span.end..].split('\n').next().unwrap_or_default();
+        let config = self.config.as_deref();
+        let prev_line = source[..span.start - before.len()]
+            .strip_suffix('\n')
+            .and_then(|s| s.rsplit('\n').next())
+            .unwrap_or_default();
+        if let Some(action) = config
+            .filter(|_| matches!(self.indent.as_str(), "full" | "advanced"))
+            .and_then(|c| c.enter(before, after, prev_line))
+        {
+            use crate::textmate::Indent;
+            let prefix = &base[..base.len().saturating_sub(action.remove)];
+            let mut insert = String::from("\n");
+            insert.push_str(if action.indent == Indent::Outdent {
+                ""
+            } else {
+                prefix
+            });
+            match action.indent {
+                Indent::IndentOutdent if !action.append.is_empty() => {}
+                Indent::Indent | Indent::IndentOutdent => {
+                    insert.push_str(&indentation::tab_string(self.tab, self.spaces, 0))
+                }
+                Indent::Outdent => insert.push_str(&self.indentation(prefix)),
+                Indent::None => {}
+            }
+            insert.push_str(&action.append);
+            let caret = insert.chars().count();
+            let mut span = span;
+            if action.indent == Indent::IndentOutdent {
+                span.end += after.len() - after.trim_start().len();
+                insert.push('\n');
+                insert.push_str(prefix);
+            }
+            let mut edit = Edit::plain(span, insert);
+            edit.selection = (caret, caret);
+            return Some(edit);
+        }
         let mut insert = String::from("\n");
         insert.push_str(base);
         let prev = before.trim_end().chars().next_back();
+        let pairs = config.and_then(|c| c.brackets.as_deref());
+        let custom =
+            pairs.and_then(|list| list.iter().find(|p| before.trim_end().ends_with(&p.open)));
         let opener = prev
             .and_then(closer)
-            .filter(|c| matches!(c, ')' | '}' | ']'));
-        let code = if opener.is_some() || prev == Some(':') {
-            !cache.get(source, &self.ext, self.colorize).in_literal(
+            .filter(|c| pairs.is_none() && matches!(c, ')' | '}' | ']'));
+        let code = (custom.is_some() || opener.is_some() || prev == Some(':'))
+            && !cache.get(source, &self.ext, self.colorize).in_literal(
                 span.start
                     .saturating_sub(before.len() - before.trim_end().len() + 1),
-            )
-        } else {
-            false
-        };
+            );
         let colon = prev == Some(':') && matches!(self.ext.as_str(), "py" | "pyi" | "yaml" | "yml");
-        let indent = code && self.indent != "keep" && (opener.is_some() || colon);
+        let language_indent = config.filter(|_| self.indent == "full");
+        let increase = language_indent.is_some_and(|c| {
+            !c.unindented.as_ref().is_some_and(|r| r.is_match(before))
+                && (c.increase.as_ref().is_some_and(|r| r.is_match(before))
+                    || c.next.as_ref().is_some_and(|r| r.is_match(before)))
+        });
+        let indent = self.indent != "keep"
+            && ((code && (opener.is_some() || custom.is_some() || colon)) || increase);
+        if !indent
+            && language_indent
+                .is_some_and(|c| c.next.as_ref().is_some_and(|r| r.is_match(prev_line)))
+        {
+            insert = format!("\n{}", self.indentation(base));
+        }
         if indent {
             insert.push_str(&indentation::tab_string(self.tab, self.spaces, 0));
         }
         let caret = insert.chars().count();
         let mut span = span;
-        if indent && opener.is_some_and(|ch| after.trim_start().starts_with(ch)) {
+        if indent
+            && (opener.is_some_and(|ch| after.trim_start().starts_with(ch))
+                || custom.is_some_and(|pair| after.trim_start().starts_with(&pair.close)))
+        {
             span.end += after.len() - after.trim_start().len();
             insert.push('\n');
             insert.push_str(base);
@@ -235,13 +306,34 @@ impl Rules {
             return None;
         }
         let before = source[..at].chars().next_back()?;
-        let after = source[at..].chars().next();
-        if self.delete != Policy::Never
-            && (self.delete == Policy::Always || marks.closing(at))
-            && after.is_some()
-            && closer(before) == after
-        {
-            return Some(Edit::plain(at - 1..at + 1, String::new()));
+        if self.delete != Policy::Never {
+            let prev = at - before.len_utf8();
+            if let Some(mark) = marks
+                .0
+                .iter()
+                .find(|p| p.right == at && p.left == prev && source[at..].starts_with(&p.closer))
+            {
+                return Some(Edit::plain(prev..at + mark.closer.len(), String::new()));
+            }
+            if self.delete == Policy::Always {
+                let close_len = if let Some(pairs) =
+                    self.config.as_deref().and_then(|c| c.automatic())
+                {
+                    pairs
+                        .iter()
+                        .find(|p| {
+                            source[..at].ends_with(&p.open) && source[at..].starts_with(&p.close)
+                        })
+                        .map(|p| p.close.len())
+                } else {
+                    closer(before)
+                        .filter(|&ch| source[at..].starts_with(ch))
+                        .map(char::len_utf8)
+                };
+                if let Some(len) = close_len {
+                    return Some(Edit::plain(prev..at + len, String::new()));
+                }
+            }
         }
         let prefix = source[..at].rsplit('\n').next().unwrap_or_default();
         if self.use_stops && before == ' ' && prefix.trim_matches([' ', '\t']).is_empty() {
@@ -269,13 +361,35 @@ impl Rules {
         let quote = matches!(ch, '\'' | '"' | '\u{60}');
         if span.is_empty()
             && next == Some(ch)
-            && (quote || matches!(ch, ')' | ']' | '}'))
+            && (quote
+                || matches!(ch, ')' | ']' | '}')
+                || marks.closing(at)
+                || self
+                    .config
+                    .as_deref()
+                    .and_then(|c| c.automatic())
+                    .is_some_and(|ps| ps.iter().any(|p| p.close.starts_with(ch))))
             && self.overtype != Policy::Never
             && (self.overtype == Policy::Always || marks.closing(at))
         {
             let mut edit = Edit::plain(span, String::new());
             edit.selection = (1, 1);
             return Some(edit);
+        }
+        let config = self.config.as_deref();
+        if span.is_empty()
+            && self.indent == "full"
+            && let Some(re) = config.and_then(|c| c.decrease.as_ref())
+        {
+            let before = left.rsplit('\n').next().unwrap_or_default();
+            let trim = before.trim_start_matches([' ', '\t']);
+            let indent = &before[..before.len() - trim.len()];
+            if !indent.is_empty() && !re.is_match(before) && re.is_match(&format!("{before}{ch}")) {
+                return Some(Edit::plain(
+                    at - before.len()..at,
+                    format!("{}{trim}{ch}", self.indentation(indent)),
+                ));
+            }
         }
         if span.is_empty()
             && matches!(ch, ')' | ']' | '}')
@@ -298,7 +412,8 @@ impl Rules {
                 }
             }
         }
-        if ch == '*'
+        if config.and_then(|c| c.automatic()).is_none()
+            && ch == '*'
             && self.comments != Policy::Never
             && left.ends_with("/*")
             && !source[at..].trim_start().starts_with("*/")
@@ -312,30 +427,55 @@ impl Rules {
             edit.selection = (2, 2);
             return Some(edit);
         }
-        let close = closer(ch)?;
-        let mode = if quote { self.quotes } else { self.brackets };
-        let supported = match ch {
-            '\u{60}' => matches!(
-                ext,
-                "js" | "jsx"
-                    | "ts"
-                    | "tsx"
-                    | "mjs"
-                    | "cjs"
-                    | "go"
-                    | "sh"
-                    | "bash"
-                    | "md"
-                    | "markdown"
-                    | "sql"
-            ),
-            '\'' => !matches!(
-                ext,
-                "rs" | "rust" | "json" | "jsonc" | "txt" | "" | "md" | "markdown"
-            ),
-            '"' => !matches!(ext, "txt" | "" | "md" | "markdown"),
-            _ => true,
+        let declared = config.and_then(|cfg| {
+            if span.is_empty() {
+                cfg.automatic()
+            } else {
+                cfg.surrounding()
+            }
+        });
+        let custom = declared.and_then(|pairs| pairs.iter().find(|p| p.before(ch, left)));
+        let close = if let Some(pair) = custom {
+            if span.is_empty() && (!pair.in_comment || !pair.in_string) && at > 0 {
+                let doc = cache.get(source, ext, self.colorize);
+                let comment = doc.in_comment(at - 1) && (at == source.len() || doc.in_comment(at));
+                let string = !comment
+                    && doc.in_literal(at - 1)
+                    && (at == source.len() || doc.in_literal(at));
+                if (comment && !pair.in_comment) || (string && !pair.in_string) {
+                    return None;
+                }
+            }
+            pair.close.clone()
+        } else if declared.is_some() {
+            return None;
+        } else {
+            closer(ch)?.to_string()
         };
+        let mode = if quote { self.quotes } else { self.brackets };
+        let supported = custom.is_some()
+            || match ch {
+                '\u{60}' => matches!(
+                    ext,
+                    "js" | "jsx"
+                        | "ts"
+                        | "tsx"
+                        | "mjs"
+                        | "cjs"
+                        | "go"
+                        | "sh"
+                        | "bash"
+                        | "md"
+                        | "markdown"
+                        | "sql"
+                ),
+                '\'' => !matches!(
+                    ext,
+                    "rs" | "rust" | "json" | "jsonc" | "txt" | "" | "md" | "markdown"
+                ),
+                '"' => !matches!(ext, "txt" | "" | "md" | "markdown"),
+                _ => true,
+            };
         if !span.is_empty() {
             if self.surround == "never"
                 || (self.surround == "quotes" && !quote)
@@ -360,6 +500,9 @@ impl Rules {
             if !whitespace
                 && (mode == Policy::Whitespace
                     || !next.is_some_and(|c| {
+                        if let Some(before) = config.and_then(|c| c.before.as_ref()) {
+                            return before.contains(c);
+                        }
                         matches!(
                             c,
                             ')' | ']' | '}' | ';' | ',' | ':' | '>' | '"' | '\'' | '\u{60}'
@@ -368,7 +511,7 @@ impl Rules {
             {
                 return None;
             }
-            if quote {
+            if quote && custom.is_none() {
                 if left.bytes().rev().take_while(|b| *b == b'\\').count() % 2 != 0 {
                     return None;
                 }
@@ -387,9 +530,9 @@ impl Rules {
         edit.selection = (1, 1);
         edit.pair = Some(Pair {
             left: at,
-            right: at + 1,
-            opener: ch as u8,
-            closer: close as u8,
+            right: at + ch.len_utf8(),
+            opener: ch,
+            closer: close,
         });
         Some(edit)
     }
@@ -441,7 +584,7 @@ pub(super) fn apply_many(
         selected[i] = Some((scalar + edit.selection.0, scalar + edit.selection.1));
         let start = new.len();
         if span.is_empty() && edit.replacement.is_empty() {
-            marks.0.retain(|m| m.right != start);
+            marks.skip(start);
         } else {
             marks.splice(start..start + span.len(), edit.replacement.len());
             if let Some(mut pair) = edit.pair {
@@ -462,7 +605,7 @@ pub(super) fn apply_many(
 pub(super) fn apply(source: &mut String, edit: Edit, marks: &mut Pairs) -> (usize, usize) {
     let index = source[..edit.bytes.start].chars().count();
     if edit.bytes.is_empty() && edit.replacement.is_empty() {
-        marks.0.retain(|m| m.right != edit.bytes.start);
+        marks.skip(edit.bytes.start);
     } else {
         marks.splice(edit.bytes.clone(), edit.replacement.len());
         source.replace_range(edit.bytes, &edit.replacement);
@@ -497,9 +640,7 @@ impl VSCodeClone {
                     modifiers,
                     ..
                 } if modifiers.is_none() && !self.suggest.visible() => Action::Enter,
-                egui::Event::Text(t) if t.len() == 1 && "()[]{}'\"\u{60}*".contains(t.as_str()) => {
-                    Action::Input(t.as_bytes()[0] as char)
-                }
+                egui::Event::Text(t) if t.chars().count() == 1 => Action::Input(t.chars().next()?),
                 _ => return None,
             };
             Some((index, action))
@@ -523,6 +664,12 @@ impl VSCodeClone {
         else {
             return;
         };
+        if let Action::Input(ch) = action
+            && !"()[]{}'\"\u{60}*".contains(ch)
+            && crate::textmate::language_config(&Self::syntax_extension_for(tab)).is_none()
+        {
+            return;
+        }
         let rules = Rules::for_document(self, tab);
         let tab = &mut self.tabs[self.active_tab];
         let range = if self.editor_selection_len > 0 {
@@ -571,6 +718,7 @@ mod tests {
     fn rules(ext: &str) -> Rules {
         Rules {
             ext: ext.into(),
+            config: None,
             tab: 4,
             spaces: true,
             use_stops: true,
@@ -594,6 +742,76 @@ mod tests {
         )
     }
 
+    #[test]
+    fn contributed_pairs_track_multibyte_and_multicharacter_delimiters() {
+        let mut r = rules("sample");
+        let mut config = crate::textmate::Configuration::default();
+        config
+            .merge(
+                r#"{
+            "autoClosingPairs":[["«","»"],["/*","*/"],["<",">"]],
+            "surroundingPairs":[["|","|"]],"autoCloseBefore":"@"
+        }"#,
+            )
+            .unwrap();
+        r.config = Some(config.into());
+        let mut marks = Pairs::default();
+        let mut text = String::from("é");
+        let left = text.len();
+        let insert = plan(&r, &text, left..left, Action::Input('«')).unwrap();
+        assert_eq!(apply(&mut text, insert, &mut marks), (2, 2));
+        assert_eq!(text, "é«»");
+        marks.validate(&text);
+        let del = r.backspace(&text, 4, &marks).unwrap();
+        assert_eq!(apply(&mut text, del, &mut marks), (1, 1));
+        assert_eq!(text, "é");
+        let mut text = String::from("/");
+        let insert = plan(&r, &text, 1..1, Action::Input('*')).unwrap();
+        apply(&mut text, insert, &mut marks);
+        assert_eq!(text, "/**/");
+        for (i, ch) in [(2, '*'), (3, '/')] {
+            let edit = r
+                .character(&text, i..i, ch, &marks, &syntax::Cache::default())
+                .unwrap();
+            apply(&mut text, edit, &mut marks);
+            assert_eq!(text, "/**/");
+        }
+        assert!(marks.0.is_empty());
+        assert_eq!(
+            plan(&r, "abc", 0..3, Action::Input('|'))
+                .unwrap()
+                .replacement,
+            "|abc|"
+        );
+        assert!(plan(&r, "abc", 0..3, Action::Input('<')).is_none());
+        assert!(plan(&r, "@", 0..0, Action::Input('<')).is_some());
+        assert!(plan(&r, ";", 0..0, Action::Input('<')).is_none());
+    }
+    #[test]
+    fn declarative_enter_and_indent_rules_take_effect() {
+        let mut r = rules("demo");
+        let mut c = crate::textmate::Configuration::default();
+        c.merge(r#"{
+            "indentationRules":{"increaseIndentPattern":"then$","decreaseIndentPattern":"^\\s*end$"},
+            "onEnterRules":[
+                {"beforeText":"^\\s*%%","action":{"indent":"none","appendText":"%% "}},
+                {"beforeText":"^\\s*\\(\\*$","action":{"indent":"indentOutdent","appendText":"* "}}
+            ]
+        }"#).unwrap();
+        r.config = Some(c.into());
+        let enter = |s: &str| {
+            plan(&r, s, s.len()..s.len(), Action::Enter)
+                .unwrap()
+                .replacement
+        };
+        assert_eq!(enter("  %% hello"), "\n  %% ");
+        assert_eq!(enter("(*"), "\n* \n");
+        assert_eq!(enter("if condition then"), "\n    ");
+        let mut source = "    en".to_owned();
+        let decrease = plan(&r, &source, 6..6, Action::Input('d')).unwrap();
+        apply(&mut source, decrease, &mut Pairs::default());
+        assert_eq!(source, "end");
+    }
     #[test]
     fn generated_closers_follow_edits_without_swallowing_existing_characters() {
         let r = rules("rs");

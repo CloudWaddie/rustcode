@@ -435,18 +435,13 @@ impl VSCodeClone {
             }
             Action::DetectLanguage => {
                 tab.language_override = None;
-                let first = tab.content.lines().next().unwrap_or_default();
-                if Self::language_for(tab) == "Plain Text" && first.starts_with("#!") {
-                    tab.language_override = [
-                        ("python", "Python"),
-                        ("node", "JavaScript"),
-                        ("ruby", "Ruby"),
-                        ("sh", "Shell Script"),
-                        ("perl", "Perl"),
-                    ]
-                    .iter()
-                    .find(|(key, _)| first.contains(key))
-                    .map(|(_, name)| name.to_string());
+                if Self::language_for(tab) == "Plain Text" {
+                    tab.language_override = crate::textmate::first_line_id(&tab.content)
+                        .as_deref()
+                        .and_then(language_label);
+                }
+                if let Some(id) = language_id(&Self::language_for(tab)) {
+                    self.activate_language_ids(&[&id]);
                 }
             }
             Action::Language(label, id) => {

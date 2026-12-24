@@ -3,24 +3,48 @@
 //! the post-command selection is correct even for non-ASCII source text.
 use super::*;
 
-pub(super) fn block_markers(ext: &str) -> Option<(&'static str, &'static str)> {
+use crate::textmate::Configuration;
+pub(super) fn block_markers<'a>(
+    ext: &str,
+    config: Option<&'a Configuration>,
+) -> Option<(&'a str, &'a str)> {
+    if let Some(comments) = config.and_then(|c| c.comments.as_ref()) {
+        return comments
+            .block
+            .as_ref()
+            .map(|(a, b)| (a.as_str(), b.as_str()));
+    }
     match ext {
         "html" | "htm" | "xml" | "svg" | "md" | "markdown" | "vue" | "svelte" => {
             Some(("<!--", "-->"))
         }
         "lua" => Some(("--[[", "]]")),
+        "ps1" => Some(("<#", "#>")),
+        "fs" => Some(("(*", "*)")),
+        "hbs" => Some(("{{!--", "--}}")),
+        "cshtml" => Some(("@*", "*@")),
+        "jl" => Some(("#=", "=#")),
+        "tex" | "sty" | "bib" | "ini" | "bat" | "makefile" | "dockerfile" | "properties"
+        | "gitignore" | "git-commit" | "env" | "vb" | "r" | "pl" | "pyw" | "zsh" => None,
         "py" | "pyi" | "yaml" | "toml" | "yml" | "sh" | "bash" | "rb" | "txt" => None,
         _ => Some(("/*", "*/")),
     }
 }
 
-fn line_marker(ext: &str) -> Option<&'static str> {
+fn line_marker<'a>(ext: &str, config: Option<&'a Configuration>) -> Option<&'a str> {
+    if let Some(comments) = config.and_then(|c| c.comments.as_ref()) {
+        return comments.line.as_deref();
+    }
     match ext {
         "py" | "pyi" | "bash" | "sh" | "zsh" | "yaml" | "toml" | "yml" | "rb" | "ps1" | "r"
-        | "dockerfile" | "pl" => "#".into(),
+        | "dockerfile" | "pl" | "makefile" | "pyw" | "cmake" | "gitignore" | "git-commit"
+        | "env" | "jl" | "graphql" | "properties" | "coffee" | "compose.yaml" => "#".into(),
+        "bat" => "REM".into(),
+        "vb" => "'".into(),
+        "cshtml" | "hbs" => None,
         "lua" | "sql" | "hs" => "--".into(),
-        "tex" => "%".into(),
-        "ini" | "asm" => ";".into(),
+        "tex" | "sty" | "bib" => "%".into(),
+        "ini" | "asm" | "clj" => ";".into(),
         "html" | "htm" | "xml" | "svg" | "md" | "markdown" | "vue" | "svelte" | "css" | "txt" => {
             None
         }
@@ -42,10 +66,11 @@ pub(super) fn line_edit(
     let last = line_col_at_char(source, end.saturating_sub(usize::from(start != end))).0;
     let lines = source.split('\n').collect::<Vec<_>>();
     let selected = lines.get(first..=last)?;
-    let (open, close) = if let Some(line) = line_marker(ext) {
+    let config = crate::textmate::language_config(ext);
+    let (open, close) = if let Some(line) = line_marker(ext, config.as_deref()) {
         (line, "")
     } else {
-        block_markers(ext)?
+        block_markers(ext, config.as_deref())?
     };
     let eligible = |line: &str| first == last || !ignore_empty || !line.trim().is_empty();
     let indent = |line: &str| line.len() - line.trim_start_matches([' ', '\t']).len();
@@ -96,16 +121,16 @@ pub(super) fn line_edit(
             if add {
                 out.push_str(open);
                 out.push_str(blank);
-                lead = (open.len() + blank.len()) as isize;
+                lead = (open.chars().count() + blank.len()) as isize;
                 out.push_str(text);
                 if !close.is_empty() {
                     out.push_str(blank);
                     out.push_str(close);
                 }
             } else {
-                let rest = &text[open.len()..];
+                let rest = text.strip_prefix(open)?;
                 let inner = rest.strip_prefix(' ').unwrap_or(rest);
-                lead = -((text.len() - inner.len()) as isize);
+                lead = -(text[..text.len() - inner.len()].chars().count() as isize);
                 if close.is_empty() {
                     out.push_str(inner);
                 } else {
@@ -115,7 +140,7 @@ pub(super) fn line_edit(
                     out.push_str(&inner[text.len()..]);
                 }
             }
-            let delta = (out.len() - before) as isize - line.len() as isize;
+            let delta = out[before..].chars().count() as isize - len as isize;
             for (index, offset) in &mut cursor {
                 if *index > origin + len || *index == origin + len && start != end {
                     *offset += delta;
@@ -140,7 +165,8 @@ fn block_edit(
     ext: &str,
     spaces: bool,
 ) -> Option<(String, (usize, usize))> {
-    let (open, close) = block_markers(ext)?;
+    let config = crate::textmate::language_config(ext);
+    let (open, close) = block_markers(ext, config.as_deref())?;
     let (a, b) = (start.min(end), end.max(start));
     let byte = |i| {
         source
@@ -166,7 +192,7 @@ fn block_edit(
         return Some((format!("{prefix}{text}{suffix}"), (begin, begin + b - a)));
     }
     let gap = if spaces { " " } else { "" };
-    let n = open.len() + gap.len();
+    let n = open.chars().count() + gap.len();
     Some((
         format!("{left}{open}{gap}{text}{gap}{close}{right}"),
         (a + n, b + n),

@@ -111,15 +111,12 @@ impl VSCodeClone {
             let plan =
                 |action| rules.plan(doc.text, bytes.clone(), action, &tab.pairs, &tab.syntax);
             let edit = match &input {
-                Input::Type(text) => {
-                    let smart = text.len() == 1 && "()[]{}'\"\u{60}*".contains(text.as_str());
-                    if smart {
-                        plan(Action::Input(text.as_bytes()[0] as char))
-                    } else {
-                        None
-                    }
-                    .unwrap_or_else(|| Edit::plain(bytes, text.clone()))
-                }
+                Input::Type(text) => text
+                    .chars()
+                    .next()
+                    .filter(|ch| ch.len_utf8() == text.len())
+                    .and_then(|ch| plan(Action::Input(ch)))
+                    .unwrap_or_else(|| Edit::plain(bytes, text.clone())),
                 Input::Paste(text)
                     if spans.len() == 1
                         && a == b

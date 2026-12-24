@@ -1,0 +1,586 @@
+//! Apply editor typing rules before egui sees a key. The same action must
+//! never be handled a second time after the text widget has edited its buffer.
+use super::*;
+use std::ops::Range;
+
+#[derive(Clone, Copy, Debug)]
+struct Pair {
+    left: usize,
+    right: usize,
+    opener: u8,
+    closer: u8,
+}
+
+/// VS Code distinguishes a generated closing character from one that was
+/// already in the document. Track byte offsets across ordinary edits.
+#[derive(Clone, Default)]
+pub(super) struct Pairs(Vec<Pair>);
+
+impl Pairs {
+    fn splice(&mut self, removed: Range<usize>, added: usize) {
+        let move_byte = |index: &mut usize| {
+            if *index < removed.start {
+                return true;
+            }
+            if *index < removed.end {
+                return false;
+            }
+            *index = *index - removed.len() + added;
+            true
+        };
+        self.0
+            .retain_mut(|mark| move_byte(&mut mark.left) && move_byte(&mut mark.right));
+    }
+    pub fn changed(&mut self, old: &str, new: &str) {
+        if self.0.is_empty() || old == new {
+            return;
+        }
+        let left = old
+            .bytes()
+            .zip(new.bytes())
+            .take_while(|(a, b)| a == b)
+            .count();
+        let tail = old
+            .bytes()
+            .rev()
+            .zip(new.bytes().rev())
+            .take(old.len().min(new.len()) - left)
+            .take_while(|(a, b)| a == b)
+            .count();
+        self.splice(left..old.len() - tail, new.len() - left - tail);
+        self.validate(new);
+    }
+    fn validate(&mut self, text: &str) {
+        self.0.retain(|m| {
+            text.as_bytes().get(m.left) == Some(&m.opener)
+                && text.as_bytes().get(m.right) == Some(&m.closer)
+        });
+    }
+    fn insert(&mut self, mark: Pair) {
+        if self.0.len() >= 128 {
+            self.0.remove(0);
+        }
+        self.0.push(mark);
+    }
+    fn closing(&self, at: usize) -> bool {
+        self.0.iter().any(|mark| mark.right == at)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Policy {
+    Never,
+    Always,
+    Auto,
+    Whitespace,
+}
+fn policy(value: Option<&str>, enabled: bool) -> Policy {
+    match value {
+        Some("never" | "false" | "none") => Policy::Never,
+        Some("always") => Policy::Always,
+        Some("beforeWhitespace") => Policy::Whitespace,
+        _ if !enabled => Policy::Never,
+        _ => Policy::Auto,
+    }
+}
+
+struct Rules {
+    ext: String,
+    tab: usize,
+    spaces: bool,
+    use_stops: bool,
+    brackets: Policy,
+    quotes: Policy,
+    comments: Policy,
+    overtype: Policy,
+    delete: Policy,
+    surround: String,
+    indent: String,
+    colorize: bool,
+}
+
+#[derive(Clone, Debug)]
+enum Action {
+    Input(char),
+    Enter,
+    Backspace,
+}
+#[derive(Debug)]
+struct Edit {
+    bytes: Range<usize>,
+    replacement: String,
+    // Character selection relative to the start of the change.
+    selection: (usize, usize),
+    pair: Option<Pair>,
+}
+
+impl Edit {
+    fn plain(bytes: Range<usize>, replacement: String) -> Self {
+        let col = replacement.chars().count();
+        Self {
+            bytes,
+            replacement,
+            selection: (col, col),
+            pair: None,
+        }
+    }
+}
+
+fn closer(c: char) -> Option<char> {
+    match c {
+        '(' => Some(')'),
+        '[' => Some(']'),
+        '{' => Some('}'),
+        '\'' | '"' | '\u{60}' => Some(c),
+        _ => None,
+    }
+}
+
+impl Rules {
+    fn for_document(app: &VSCodeClone, tab: &EditorTab) -> Self {
+        let mode = |id: &str| {
+            policy(
+                app.string_settings.get(id).map(String::as_str),
+                app.custom_setting(id, true),
+            )
+        };
+        let (width, spaces) = app.indentation();
+        Self {
+            ext: VSCodeClone::syntax_extension_for(tab),
+            tab: width.max(1),
+            spaces,
+            use_stops: app.custom_setting("editor.useTabStops", true),
+            brackets: mode("editor.autoClosingBrackets"),
+            quotes: mode("editor.autoClosingQuotes"),
+            comments: mode("editor.autoClosingComments"),
+            delete: mode("editor.autoClosingDelete"),
+            overtype: mode("editor.autoClosingOvertype"),
+            surround: app.str_setting("editor.autoSurround", "languageDefined"),
+            indent: app.str_setting("editor.autoIndent", "full"),
+            colorize: app.custom_setting("editor.bracketPairColorization.enabled", true),
+        }
+    }
+
+    fn indentation(&self, prefix: &str) -> String {
+        let n = indentation::column(prefix, usize::MAX, self.tab);
+        let target = n.saturating_sub(1) / self.tab * self.tab;
+        if self.spaces {
+            " ".repeat(target)
+        } else {
+            "\t".repeat(target / self.tab)
+        }
+    }
+
+    fn newline(&self, source: &str, span: Range<usize>, cache: &syntax::Cache) -> Option<Edit> {
+        if self.indent == "none" {
+            return None;
+        }
+        let before = source[..span.start].rsplit('\n').next().unwrap_or_default();
+        let base = &before[..before.len() - before.trim_start_matches([' ', '\t']).len()];
+        let after = source[span.end..].split('\n').next().unwrap_or_default();
+        let mut insert = String::from("\n");
+        insert.push_str(base);
+        let prev = before.trim_end().chars().next_back();
+        let opener = prev
+            .and_then(closer)
+            .filter(|c| matches!(c, ')' | '}' | ']'));
+        let code = if opener.is_some() || prev == Some(':') {
+            !cache.get(source, &self.ext, self.colorize).in_literal(
+                span.start
+                    .saturating_sub(before.len() - before.trim_end().len() + 1),
+            )
+        } else {
+            false
+        };
+        let colon = prev == Some(':') && matches!(self.ext.as_str(), "py" | "pyi" | "yaml" | "yml");
+        let indent = code && self.indent != "keep" && (opener.is_some() || colon);
+        if indent {
+            insert.push_str(&indentation::tab_string(self.tab, self.spaces, 0));
+        }
+        let caret = insert.chars().count();
+        let mut span = span;
+        if indent && opener.is_some_and(|ch| after.trim_start().starts_with(ch)) {
+            span.end += after.len() - after.trim_start().len();
+            insert.push('\n');
+            insert.push_str(base);
+        }
+        let mut edit = Edit::plain(span, insert);
+        edit.selection = (caret, caret);
+        Some(edit)
+    }
+
+    fn backspace(&self, source: &str, at: usize, marks: &Pairs) -> Option<Edit> {
+        if at == 0 {
+            return None;
+        }
+        let before = source[..at].chars().next_back()?;
+        let after = source[at..].chars().next();
+        if self.delete != Policy::Never
+            && (self.delete == Policy::Always || marks.closing(at))
+            && after.is_some()
+            && closer(before) == after
+        {
+            return Some(Edit::plain(at - 1..at + 1, String::new()));
+        }
+        let prefix = source[..at].rsplit('\n').next().unwrap_or_default();
+        if self.use_stops && before == ' ' && prefix.trim_matches([' ', '\t']).is_empty() {
+            let width = indentation::column(prefix, usize::MAX, self.tab);
+            let spaces = (width.saturating_sub(1) % self.tab + 1)
+                .min(prefix.bytes().rev().take_while(|ch| *ch == b' ').count());
+            if spaces > 1 {
+                return Some(Edit::plain(at - spaces..at, String::new()));
+            }
+        }
+        None
+    }
+    fn character(
+        &self,
+        source: &str,
+        span: Range<usize>,
+        ch: char,
+        marks: &Pairs,
+        cache: &syntax::Cache,
+    ) -> Option<Edit> {
+        let ext = self.ext.as_str();
+        let at = span.start;
+        let left = &source[..at];
+        let next = source[span.end..].chars().next();
+        let quote = matches!(ch, '\'' | '"' | '\u{60}');
+        if span.is_empty()
+            && next == Some(ch)
+            && (quote || matches!(ch, ')' | ']' | '}'))
+            && self.overtype != Policy::Never
+            && (self.overtype == Policy::Always || marks.closing(at))
+        {
+            let mut edit = Edit::plain(span, String::new());
+            edit.selection = (1, 1);
+            return Some(edit);
+        }
+        if span.is_empty()
+            && matches!(ch, ')' | ']' | '}')
+            && !matches!(self.indent.as_str(), "none" | "keep")
+        {
+            let prefix = left.rsplit('\n').next().unwrap_or("");
+            if !prefix.is_empty() && prefix.trim_matches([' ', '\t']).is_empty() {
+                let previous = left[..at - prefix.len()]
+                    .lines()
+                    .rev()
+                    .find(|line| !line.trim().is_empty())
+                    .unwrap_or_default();
+                if previous.trim_end().chars().next_back().and_then(closer) == Some(ch)
+                    || previous.starts_with(prefix)
+                {
+                    return Some(Edit::plain(
+                        at - prefix.len()..at,
+                        format!("{}{ch}", self.indentation(prefix)),
+                    ));
+                }
+            }
+        }
+        if ch == '*'
+            && self.comments != Policy::Never
+            && left.ends_with("/*")
+            && !source[at..].trim_start().starts_with("*/")
+            && matches!(
+                ext,
+                "js" | "ts" | "jsx" | "tsx" | "java" | "php" | "css" | "c" | "cpp" | "h" | "cs"
+            )
+            && span.is_empty()
+        {
+            let mut edit = Edit::plain(span, "* */".into());
+            edit.selection = (2, 2);
+            return Some(edit);
+        }
+        let close = closer(ch)?;
+        let mode = if quote { self.quotes } else { self.brackets };
+        let supported = match ch {
+            '\u{60}' => matches!(
+                ext,
+                "js" | "jsx"
+                    | "ts"
+                    | "tsx"
+                    | "mjs"
+                    | "cjs"
+                    | "go"
+                    | "sh"
+                    | "bash"
+                    | "md"
+                    | "markdown"
+                    | "sql"
+            ),
+            '\'' => !matches!(
+                ext,
+                "rs" | "rust" | "json" | "jsonc" | "txt" | "" | "md" | "markdown"
+            ),
+            '"' => !matches!(ext, "txt" | "" | "md" | "markdown"),
+            _ => true,
+        };
+        if !span.is_empty() {
+            if self.surround == "never"
+                || (self.surround == "quotes" && !quote)
+                || (self.surround == "brackets" && quote)
+                || (!supported && self.surround == "languageDefined")
+            {
+                return None;
+            }
+            let value = &source[span.clone()];
+            if value.trim().is_empty() {
+                return None;
+            }
+            let mut edit = Edit::plain(span, format!("{ch}{value}{close}"));
+            edit.selection = (1, 1 + value.chars().count());
+            return Some(edit);
+        }
+        if mode == Policy::Never || (!supported && mode != Policy::Always) {
+            return None;
+        }
+        if mode != Policy::Always {
+            let whitespace = next.is_none_or(char::is_whitespace);
+            if !whitespace
+                && (mode == Policy::Whitespace
+                    || !next.is_some_and(|c| {
+                        matches!(
+                            c,
+                            ')' | ']' | '}' | ';' | ',' | ':' | '>' | '"' | '\'' | '\u{60}'
+                        )
+                    }))
+            {
+                return None;
+            }
+            if quote {
+                if left.bytes().rev().take_while(|b| *b == b'\\').count() % 2 != 0 {
+                    return None;
+                }
+                if ch == '\'' && left.ends_with(char::is_alphanumeric) {
+                    return None;
+                }
+                if !left.is_empty() && at < source.len() {
+                    let doc = cache.get(source, ext, self.colorize);
+                    if doc.in_literal(at - 1) && doc.in_literal(at) && !doc.in_comment(at) {
+                        return None;
+                    }
+                }
+            }
+        }
+        let mut edit = Edit::plain(span, format!("{ch}{close}"));
+        edit.selection = (1, 1);
+        edit.pair = Some(Pair {
+            left: at,
+            right: at + 1,
+            opener: ch as u8,
+            closer: close as u8,
+        });
+        Some(edit)
+    }
+
+    fn plan(
+        &self,
+        text: &str,
+        range: Range<usize>,
+        action: Action,
+        marks: &Pairs,
+        cache: &syntax::Cache,
+    ) -> Option<Edit> {
+        match action {
+            Action::Enter => self.newline(text, range, cache),
+            Action::Backspace if range.is_empty() => self.backspace(text, range.start, marks),
+            Action::Backspace => None,
+            Action::Input(ch) => self.character(text, range, ch, marks, cache),
+        }
+    }
+}
+
+fn apply(source: &mut String, edit: Edit, marks: &mut Pairs) -> (usize, usize) {
+    let index = source[..edit.bytes.start].chars().count();
+    if edit.bytes.is_empty() && edit.replacement.is_empty() {
+        marks.0.retain(|m| m.right != edit.bytes.start);
+    } else {
+        marks.splice(edit.bytes.clone(), edit.replacement.len());
+        source.replace_range(edit.bytes, &edit.replacement);
+        if let Some(mark) = edit.pair {
+            marks.insert(mark);
+        }
+    }
+    (index + edit.selection.0, index + edit.selection.1)
+}
+
+impl VSCodeClone {
+    pub(super) fn smart_typing(&mut self, ctx: &egui::Context) {
+        if !self.editor_focused
+            || self.command_palette
+            || self.terminal_focused
+            || self.inline_chat_open
+        {
+            return;
+        }
+        let events = ctx.input(|i| i.events.clone());
+        let action = events.iter().enumerate().find_map(|(index, event)| {
+            let action = match event {
+                egui::Event::Key {
+                    key: Key::Backspace,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } if modifiers.is_none() => Action::Backspace,
+                egui::Event::Key {
+                    key: Key::Enter,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } if modifiers.is_none() && !self.completion_open => Action::Enter,
+                egui::Event::Text(t) if t.len() == 1 && "()[]{}'\"\u{60}*".contains(t.as_str()) => {
+                    Action::Input(t.as_bytes()[0] as char)
+                }
+                _ => return None,
+            };
+            Some((index, action))
+        });
+        let Some((index, action)) = action else {
+            return;
+        };
+        // If a frame contains multiple typed characters, keep the original
+        // event order. A bulk paste belongs to the normal text buffer.
+        if events
+            .iter()
+            .enumerate()
+            .any(|(i, e)| i != index && matches!(e, egui::Event::Text(_) | egui::Event::Paste(_)))
+        {
+            return;
+        }
+        let Some(tab) = self.tabs.get(self.active_tab).filter(|t| {
+            t.editable() && t.extra_cursors.is_empty() && t.extra_selections.is_empty()
+        }) else {
+            return;
+        };
+        let rules = Rules::for_document(self, tab);
+        let tab = &mut self.tabs[self.active_tab];
+        let range = if self.editor_selection_len > 0 {
+            let byte = |index| {
+                tab.content
+                    .char_indices()
+                    .nth(index)
+                    .map_or(tab.content.len(), |(byte, _)| byte)
+            };
+            byte(self.editor_selection_start)..byte(self.editor_selection_end)
+        } else {
+            let at = byte_index_at(&tab.content, tab.cursor_line, tab.cursor_col);
+            at..at
+        };
+        tab.pairs.validate(&tab.content);
+        let Some(edit) = rules.plan(&tab.content, range, action, &tab.pairs, &tab.syntax) else {
+            return;
+        };
+        let changed = !edit.bytes.is_empty() || !edit.replacement.is_empty();
+        let selected = apply(&mut tab.content, edit, &mut tab.pairs);
+        tab.selection_request = Some(selected);
+        (tab.cursor_line, tab.cursor_col) = line_col_at_char(&tab.content, selected.1);
+        if changed {
+            tab.preview = false;
+            self.last_edit_at = Some(std::time::Instant::now());
+            self.ghost_text = None;
+        }
+        ctx.input_mut(|i| {
+            i.events.remove(index);
+        });
+        ctx.request_repaint();
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn rules(ext: &str) -> Rules {
+        Rules {
+            ext: ext.into(),
+            tab: 4,
+            spaces: true,
+            use_stops: true,
+            brackets: Policy::Auto,
+            quotes: Policy::Auto,
+            comments: Policy::Auto,
+            delete: Policy::Auto,
+            overtype: Policy::Auto,
+            surround: "languageDefined".into(),
+            indent: "full".into(),
+            colorize: true,
+        }
+    }
+    fn plan(rules: &Rules, text: &str, span: Range<usize>, action: Action) -> Option<Edit> {
+        rules.plan(
+            text,
+            span,
+            action,
+            &Pairs::default(),
+            &syntax::Cache::default(),
+        )
+    }
+
+    #[test]
+    fn generated_closers_follow_edits_without_swallowing_existing_characters() {
+        let r = rules("rs");
+        let mut marks = Pairs::default();
+        let mut text = String::from("f");
+        let edit = plan(&r, &text, 1..1, Action::Input('(')).unwrap();
+        assert_eq!(apply(&mut text, edit, &mut marks), (2, 2));
+        assert_eq!(text, "f()");
+        assert!(plan(&r, &text, 2..2, Action::Backspace).is_none());
+        assert!(plan(&r, &text, 2..2, Action::Input(')')).is_none());
+        assert!(r.backspace(&text, 2, &marks).is_some());
+        let changed = "🍎f(π)";
+        marks.changed(&text, "🍎f()");
+        marks.changed("🍎f()", changed);
+        text = changed.into();
+        let end = text.len() - 1;
+        let edit = r
+            .character(&text, end..end, ')', &marks, &syntax::Cache::default())
+            .unwrap();
+        assert_eq!(apply(&mut text, edit, &mut marks), (5, 5));
+        assert_eq!(text, changed);
+        assert!(marks.0.is_empty());
+    }
+
+    #[test]
+    fn selected_text_is_preserved_and_remains_selected() {
+        let mut text = String::from("aδ文b");
+        let edit = plan(&rules("js"), &text, 1..6, Action::Input('[')).unwrap();
+        assert_eq!(apply(&mut text, edit, &mut Pairs::default()), (2, 4));
+        assert_eq!(text, "a[δ文]b");
+    }
+    #[test]
+    fn mode_language_and_lookahead_control_pairing() {
+        let mut r = rules("rs");
+        assert!(plan(&r, "id", 0..0, Action::Input('(')).is_none());
+        assert!(plan(&r, "", 0..0, Action::Input('\'')).is_none());
+        r.brackets = Policy::Never;
+        assert!(plan(&r, "", 0..0, Action::Input('[')).is_none());
+        r.brackets = Policy::Always;
+        assert!(plan(&r, "id", 0..0, Action::Input('(')).is_some());
+        assert!(plan(&rules("txt"), "", 0..0, Action::Input('"')).is_none());
+        assert_eq!(
+            plan(&rules("ts"), "", 0..0, Action::Input('\u{60}'))
+                .unwrap()
+                .replacement,
+            "\u{60}\u{60}"
+        );
+        assert_eq!(
+            plan(&rules("py"), "if a:", 5..5, Action::Enter)
+                .unwrap()
+                .replacement,
+            "\n    "
+        );
+    }
+    #[test]
+    fn indent_between_braces_and_backspace_to_tab_stop() {
+        let edit = plan(&rules("rs"), "    { }", 5..5, Action::Enter).unwrap();
+        assert_eq!(edit.bytes, 5..6);
+        assert_eq!(edit.replacement, "\n        \n    ");
+        assert_eq!(edit.selection, (9, 9));
+        let delete = plan(&rules("rs"), "      xx", 6..6, Action::Backspace).unwrap();
+        assert_eq!(delete.bytes, 4..6);
+        assert_eq!(
+            plan(&rules("rs"), "// {", 4..4, Action::Enter)
+                .unwrap()
+                .replacement,
+            "\n"
+        );
+    }
+}

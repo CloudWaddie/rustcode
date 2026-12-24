@@ -7,6 +7,7 @@ mod encoding;
 mod matching;
 mod find;
 mod syntax;
+mod typing;
 use syntax::highlight_job;
 mod history;
 mod search;
@@ -1226,6 +1227,7 @@ struct EditorTab {
     selection_request: Option<(usize,usize)>,
     history: history::History,
     syntax: syntax::Cache,
+    pairs: typing::Pairs,
     viewport_height: f32,
     crlf: bool,
     encoding: FileEncoding,
@@ -1264,6 +1266,7 @@ impl EditorTab {
             selection_request: None,
             history: history::History::default(),
             syntax: syntax::Cache::default(),
+            pairs: typing::Pairs::default(),
             viewport_height: 0.,
             crlf: false,
             encoding: FileEncoding::Utf8,
@@ -1317,6 +1320,7 @@ impl EditorTab {
             selection_request: None,
             history: history::History::default(),
             syntax: syntax::Cache::default(),
+            pairs: typing::Pairs::default(),
             viewport_height: 0.,
             crlf,
             encoding,
@@ -1355,6 +1359,7 @@ impl EditorTab {
             selection_request: None,
             history: history::History::default(),
             syntax: syntax::Cache::default(),
+            pairs: typing::Pairs::default(),
             viewport_height: 0.,
             crlf: false,
             encoding: FileEncoding::Utf8,
@@ -1393,6 +1398,7 @@ impl EditorTab {
             selection_request: None,
             history: history::History::default(),
             syntax: syntax::Cache::default(),
+            pairs: typing::Pairs::default(),
             viewport_height: 0.,
             crlf: false,
             encoding: FileEncoding::Utf8,
@@ -1431,6 +1437,7 @@ impl EditorTab {
             selection_request: None,
             history: history::History::default(),
             syntax: syntax::Cache::default(),
+            pairs: typing::Pairs::default(),
             viewport_height: 0.,
             crlf: false,
             encoding: FileEncoding::Utf8,
@@ -1959,8 +1966,6 @@ pub struct VSCodeClone {
     fs_watch_rx: std::sync::mpsc::Receiver<notify::Result<notify::Event>>,
     editor_cursor_restore: bool,
     editor_focus_request: bool,
-    auto_close_backtrack: usize,
-    overtype_forward: usize,
     snippet_tabstops: Vec<(usize, usize)>,
     snippet_tabstop_index: usize,
     snippet_advance_pending: bool,
@@ -2583,8 +2588,6 @@ impl VSCodeClone {
             fs_watch_rx: fs_rx,
             editor_cursor_restore: false,
             editor_focus_request: false,
-            auto_close_backtrack: 0,
-            overtype_forward: 0,
             snippet_tabstops: Vec::new(),
             snippet_tabstop_index: 0,
             snippet_advance_pending: false,
@@ -4598,119 +4601,7 @@ impl VSCodeClone {
                 }
             }
         }
-        let mut suppress_backspace = None;
-        if self.editor_focused && !self.command_palette {
-            let events = ctx.input(|i| i.events.clone());
-            for (event_index, event) in events.iter().enumerate() {
-                if let egui::Event::Key { key: Key::Backspace, pressed: true, repeat: false, modifiers, .. } = event {
-                    if !modifiers.is_none() || suppress_backspace.is_some() { continue; }
-                    if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-                        if tab.read_only || tab.welcome || tab.settings_ui || tab.keybindings_ui || self.editor_selection_len > 0 { continue; }
-                        let cursor = byte_index_at(&tab.content, tab.cursor_line, tab.cursor_col);
-                        let bytes = tab.content.as_bytes();
-                        if cursor > 0 && cursor < bytes.len() {
-                            let pair = matches!((bytes[cursor - 1], bytes[cursor]), (b'(', b')') | (b'[', b']') | (b'{', b'}') | (b'\'', b'\'') | (b'"', b'"'));
-                            if pair {
-                                tab.content.replace_range(cursor - 1..cursor + 1, "");
-                                let before_cursor = cursor - 1;
-                                tab.cursor_line = tab.content[..before_cursor].matches('\n').count();
-                                tab.cursor_col = tab.content[..before_cursor].rsplit('\n').next().map(|text| text.chars().count()).unwrap_or(0);
-                                suppress_backspace = Some(event_index);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        if let Some(event_index) = suppress_backspace {
-            ctx.input_mut(|input| {
-                if input.events.get(event_index).is_some() { input.events[event_index] = egui::Event::Text(String::new()); }
-            });
-        }
-        let mut replacement_text: Option<(usize, String)> = None;
-        if self.editor_focused && !self.command_palette {
-            let events = ctx.input(|i| i.events.clone());
-            if let Some(tab) = self.tabs.get(self.active_tab) {
-                if !tab.read_only && !tab.welcome && !tab.settings_ui && !tab.keybindings_ui {
-                    for (event_index, event) in events.iter().enumerate() {
-                        if let egui::Event::Text(text) = event {
-                            let mut chars = text.chars();
-                            if let Some(ch) = chars.next() {
-                                if chars.next().is_none() && replacement_text.is_none() {
-                                    let mut close = match ch { '(' => ')', '[' => ']', '{' => '}', '"' => '"', '\'' if matches!(Self::syntax_extension_for(tab).as_str(), "py" | "js" | "ts" | "css") => '\'', _ => '\0' };
-                                    let mut insertion = close;
-                                    if ch == '*' && matches!(Self::syntax_extension_for(tab).as_str(), "rs" | "js" | "ts" | "json" | "toml" | "css" | "c" | "cpp" | "h") {
-                                        let cursor = byte_index_at(&tab.content, tab.cursor_line, tab.cursor_col);
-                                        if cursor > 0 && tab.content.as_bytes().get(cursor - 1) == Some(&b'/') {
-                                            close = '/';
-                                            insertion = '*';
-                                        }
-                                    }
-                                    if close != '\0' {
-                                        if self.editor_selection_len > 0 {
-                                            let selected: String = tab.content.chars().skip(self.editor_selection_start).take(self.editor_selection_len).collect();
-                                            replacement_text = Some((event_index, if insertion == '*' { format!("{ch}{selected}*/") } else { format!("{ch}{selected}{close}") }));
-                                        } else {
-                                            replacement_text = Some((event_index, if insertion == '*' { format!("{ch}*/") } else { format!("{ch}{close}") }));
-                                            self.auto_close_backtrack = 1;
-                                        }
-                                    } else if matches!(ch, ')' | ']' | '}' | '"') && self.editor_selection_len == 0 {
-                                        let cursor = byte_index_at(&tab.content, tab.cursor_line, tab.cursor_col);
-                                        if tab.content.as_bytes().get(cursor) == Some(&(ch as u8)) {
-                                            replacement_text = Some((event_index, String::new()));
-                                            self.overtype_forward = 1;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        if let Some((event_index, text)) = replacement_text {
-            ctx.input_mut(|input| {
-                if let Some(egui::Event::Text(target)) = input.events.get_mut(event_index) { *target = text; }
-            });
-        }
-        let mut enter_edit: Option<(usize, String)> = None;
-        if self.editor_focused && !self.command_palette && !self.completion_open {
-            if let Some(tab) = self.tabs.get(self.active_tab) {
-                if !tab.read_only && !tab.welcome && !tab.settings_ui && !tab.keybindings_ui {
-                    let events = ctx.input(|i| i.events.clone());
-                    for (event_index, event) in events.iter().enumerate() {
-                        if let egui::Event::Key { key: Key::Enter, pressed: true, repeat: false, modifiers, .. } = event {
-                            if modifiers.is_none() && enter_edit.is_none() {
-                                let line = tab.content.lines().nth(tab.cursor_line).unwrap_or("");
-                                let base_indent: String = line.chars().take(tab.cursor_col).take_while(|ch| matches!(ch,' '|'\t')).collect();
-                                let mut indent = base_indent.clone();
-                                let before: String = line.chars().take(tab.cursor_col).collect();
-                                let opener = before.trim_end().chars().last().filter(|ch| matches!(ch, '{' | '[' | '('));
-                                if opener.is_some() {
-                                    indent.push_str(&indentation::tab_string(tab_size,insert_spaces,0));
-                                }
-                                let cursor = byte_index_at(&tab.content, tab.cursor_line, tab.cursor_col);
-                                let next = tab.content.as_bytes().get(cursor).copied().unwrap_or(0) as char;
-                                let closes = matches!((opener.unwrap_or('\0'), next), ('{', '}') | ('[', ']') | ('(', ')'));
-                                if closes {
-                                    enter_edit = Some((event_index, format!("\n{indent}\n{base_indent}")));
-                                    self.auto_close_backtrack = base_indent.chars().count() + 1;
-                                } else {
-                                    enter_edit = Some((event_index, format!("\n{indent}")));
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        if let Some((event_index, text)) = enter_edit {
-            ctx.input_mut(|input| {
-                if input.events.get(event_index).is_some() {
-                    input.events[event_index] = egui::Event::Text(text);
-                }
-            });
-        }
+        self.smart_typing(ctx);
         let mut save = false;
         let mut save_all = false;
         let mut save_as = false;
@@ -9552,7 +9443,6 @@ impl VSCodeClone {
         let semantic_highlighting = self.custom_setting("editor.semanticHighlighting.enabled", true);
         let folding_enabled = self.custom_setting("editor.folding", true);
         let linked_editing_on = self.custom_setting("editor.linkedEditing", true);
-        let auto_close_on = self.custom_setting("editor.autoClosingBrackets", true);
         let word_wrap_col = self.num_setting("editor.wordWrapColumn", 80.0).clamp(20.0, 400.0);
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
             let extension = Self::syntax_extension_for(tab);
@@ -9666,42 +9556,19 @@ impl VSCodeClone {
                         state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(primary_after_edit))));
                         state.store(ui.ctx(), output.response.id);
                     }
-                    if output.response.changed() && tab.extra_cursors.is_empty() && tab.extra_selections.is_empty() {
-                        let (diff_start, old_end, new_end) = char_diff_range(&content_before_edit, &tab.content);
-                        let inserted: String = tab.content.chars().skip(diff_start).take(new_end.saturating_sub(diff_start)).collect();
-                        if auto_close_on && old_end == diff_start && inserted.chars().count() == 1
-                            && !code.as_ref().is_some_and(|doc|doc.in_literal(content_before_edit.char_indices().nth(diff_start).map_or(content_before_edit.len(),|(b,_)|b))) {
-                            let closing = match inserted.chars().next() {
-                                Some('(') => Some(')'),
-                                Some('[') => Some(']'),
-                                Some('{') => Some('}'),
-                                Some('"') => Some('"'),
-                                Some('\'') => Some('\''),
-                                _ => None,
-                            };
-                            if let Some(close_ch) = closing {
-                                let after_char = tab.content.chars().nth(new_end);
-                                if after_char.is_none_or(|c| c.is_whitespace() || matches!(c, ')' | ']' | '}' | ',' | ';')) {
-                                    tab.content = replace_char_range(&tab.content, new_end, new_end, &close_ch.to_string());
-                                    let mut state = output.state.clone();
-                                    state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(new_end))));
-                                    state.store(ui.ctx(), output.response.id);
+                    if output.response.changed() {
+                        if linked_editing_on && tab.extra_cursors.is_empty() && tab.extra_selections.is_empty() &&
+                            matches!(Self::syntax_extension_for(tab).as_str(),"html"|"xml"|"svg"|"jsx"|"tsx"|"vue"|"svelte") {
+                            let old_line = content_before_edit.split('\n').nth(tab.cursor_line);
+                            let new_line = tab.content.split('\n').nth(tab.cursor_line);
+                            if let Some((old,new)) = old_line.zip(new_line) {
+                                if let Some(synced) = sync_linked_html_tag(new,old) {
+                                    let start=byte_index_at(&tab.content,tab.cursor_line,0);
+                                    tab.content.replace_range(start..start+new.len(),&synced);
                                 }
                             }
                         }
-                        if linked_editing_on {
-                            let old_lines: Vec<&str> = content_before_edit.lines().collect();
-                            let new_lines: Vec<&str> = tab.content.lines().collect();
-                            if old_lines.len() == new_lines.len() {
-                                if let (Some(ol), Some(nl)) = (old_lines.get(tab.cursor_line), new_lines.get(tab.cursor_line)) {
-                                    if let Some(synced) = sync_linked_html_tag(nl, ol) {
-                                        let mut rebuilt: Vec<String> = new_lines.iter().map(|s| s.to_string()).collect();
-                                        rebuilt[tab.cursor_line] = synced;
-                                        tab.content = rebuilt.join("\n");
-                                    }
-                                }
-                            }
-                        }
+                        tab.pairs.changed(&content_before_edit,&tab.content);
                     }
                     if output.response.changed() && (!tab.extra_cursors.is_empty() || !tab.extra_selections.is_empty()) {
                         let (diff_start, old_end, new_end) = char_diff_range(&content_before_edit, &tab.content);
@@ -10199,16 +10066,6 @@ impl VSCodeClone {
                     self.editor_focus_request = false;
                 }
                 if focused_group { self.editor_focused = output.response.has_focus(); }
-                if self.auto_close_backtrack > 0 || self.overtype_forward > 0 {
-                    if let Some(cursor) = output.cursor_range {
-                        let index = if self.overtype_forward > 0 { cursor.primary.index.0 + self.overtype_forward } else { cursor.primary.index.0.saturating_sub(self.auto_close_backtrack) };
-                        let mut state = output.state.clone();
-                        state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(index))));
-                        state.store(ui.ctx(), output.response.id);
-                    }
-                    self.auto_close_backtrack = 0;
-                    self.overtype_forward = 0;
-                }
                 if self.smart_home_pending {
                     let line_start: usize = tab.content.lines().take(tab.cursor_line).map(|line| line.chars().count() + 1).sum();
                     let mut state = output.state.clone();

@@ -41,6 +41,7 @@ pub(super) struct Snapshot {
     line_starts: Vec<usize>,
     brackets: Vec<Bracket>,
     literals: Vec<Range<usize>>,
+    comments: Vec<Range<usize>>,
     pub scopes: Vec<(usize, usize)>,
     pub diagnostics: Vec<(usize, usize, String)>,
 }
@@ -128,6 +129,13 @@ impl Snapshot {
         let (l1, c1) = self.position(start.byte);
         let (l2, c2) = self.position(start.partner?);
         Some((l1, c1, l2, c2))
+    }
+
+    pub fn in_comment(&self, byte: usize) -> bool {
+        let index = self.comments.partition_point(|span| span.end <= byte);
+        self.comments
+            .get(index)
+            .is_some_and(|span| span.contains(&byte))
     }
 
     pub fn in_literal(&self, byte: usize) -> bool {
@@ -337,6 +345,9 @@ impl Painter<'_> {
             return;
         }
         self.append(range.start, self.style.palette.editor_fg);
+        if role == Role::Comment {
+            self.output.comments.push(range.clone());
+        }
         if matches!(
             role,
             Role::String | Role::Comment | Role::Regex | Role::Escape | Role::StringKey

@@ -478,9 +478,9 @@ impl VSCodeClone {
             sw: 0,
             se: 0,
         };
-        p.rect_filled(header, top, PANEL_ALT());
+        p.rect_filled(header, top, tab_bar_bg());
         let tab = Rect::from_min_size(header.min + Vec2::splat(1.), Vec2::new(61., TAB_H - 1.));
-        p.rect_filled(tab, top, BG());
+        p.rect_filled(tab, top, sidebar_bg());
         p.text(
             header.left_center() + Vec2::new(17., -2.),
             Align2::LEFT_CENTER,
@@ -934,7 +934,7 @@ impl VSCodeClone {
         } else {
             CornerRadius::same(8)
         };
-        p.rect_filled(input, corner, BG());
+        p.rect_filled(input, corner, themed("input.background", BG()));
         p.rect_stroke(input, corner, Stroke::new(1., stroke), StrokeKind::Inside);
         let has_file = has_file && input.height() >= 99.;
         if has_file {
@@ -1170,7 +1170,7 @@ impl VSCodeClone {
     pub(super) fn draw_chat(&mut self, ui: &mut Ui, rect: Rect) {
         let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
         let radius = CornerRadius::same(FLOATING_PANEL_RADIUS);
-        p.rect_filled(rect, radius, BG());
+        p.rect_filled(rect, radius, sidebar_bg());
         if rect.width() < 135. || rect.height() < 108. {
             return;
         }
@@ -1285,7 +1285,7 @@ impl VSCodeClone {
             let fill = if BG() == THEME_2026_DARK.bg {
                 Color32::from_rgb(32, 37, 40)
             } else {
-                mix(BG(), ACCENT(), 0.1)
+                mix(sidebar_bg(), ACCENT(), 0.035)
             };
             let focused = ui.memory(|m| m.has_focus(chat_input_id())) || self.chat_focus_request;
             p.rect_filled(card, round, fill);

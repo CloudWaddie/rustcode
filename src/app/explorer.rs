@@ -1090,7 +1090,18 @@ impl VSCodeClone {
                 } else {
                     ACTIVE()
                 };
-                p.rect_filled(bounds, 4, fill);
+                p.rect_filled(
+                    bounds,
+                    4,
+                    themed(
+                        if active {
+                            "list.activeSelectionBackground"
+                        } else {
+                            "list.inactiveSelectionBackground"
+                        },
+                        fill,
+                    ),
+                );
                 if active {
                     p.rect_stroke(
                         bounds,

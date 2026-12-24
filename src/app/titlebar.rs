@@ -100,7 +100,15 @@ impl VSCodeClone {
         let p = ui.painter().clone();
         let focused = ui.input(|i| i.viewport().focused.unwrap_or(true));
         let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
-        p.rect_filled(rect, 0, if focused { BG() } else { EDITOR_BG() });
+        p.rect_filled(
+            rect,
+            0,
+            if focused {
+                themed("titleBar.activeBackground", BG())
+            } else {
+                themed("titleBar.inactiveBackground", EDITOR_BG())
+            },
+        );
         let drag = ui.interact(
             rect,
             ui.scope_id().with("title-drag"),
@@ -388,15 +396,12 @@ impl VSCodeClone {
 
     pub(super) fn draw_info_bar(&mut self, ui: &mut Ui, rect: Rect) {
         let p = ui.painter().clone();
-        p.rect_filled(
-            rect,
-            0,
-            if BG() == THEME_2026_DARK.bg {
-                Color32::from_rgb(54, 55, 56)
-            } else {
-                ACTIVE()
-            },
-        );
+        let default = if BG() == THEME_2026_DARK.bg {
+            Color32::from_rgb(54, 55, 56)
+        } else {
+            themed("list.activeSelectionBackground", ACTIVE())
+        };
+        p.rect_filled(rect, 0, themed("banner.background", default));
         let center = rect.center().y;
         let close =
             Rect::from_center_size(rect.right_center() - Vec2::new(21., 0.), Vec2::splat(24.));

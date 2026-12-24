@@ -3893,8 +3893,10 @@ impl VSCodeClone {
 
     fn draw_activity_bar(&mut self, ui: &mut Ui, rect: Rect) {
         let p = ui.painter().clone();
-        p.rect_filled(rect, CornerRadius::ZERO, BG());
-        vline(&p, rect, rect.right() - 0.5, HOVER());
+        let bar=themed("activityBar.background",BG());
+        let active_background=themed("activityBar.activeBackground",themed("list.activeSelectionBackground",ACTIVE()));
+        p.rect_filled(rect, CornerRadius::ZERO, bar);
+        vline(&p, rect, rect.right() - 0.5, themed("activityBar.border",HOVER()));
         let items = [
             (icons::FILES, Activity::Explorer, "Explorer (Ctrl+Shift+E)"),
             (icons::SEARCH, Activity::Search, "Search (Ctrl+Shift+F)"),
@@ -3913,11 +3915,11 @@ impl VSCodeClone {
             let response = Self::hover_response(ui, r, &format!("activity-{i}")).on_hover_text(*tooltip);
             let t = ui.ctx().animate_bool(response.id.with("activity-active"), active);
             if t > 0.01 {
-                p.rect_filled(r.shrink(2.0), CornerRadius::same(5), mix(BG(), ACTIVE(), t));
-                p.rect_filled(Rect::from_min_size(Pos2::new(rect.left() + 4.0, r.top() + 1.0), Vec2::new(1.0, r.height() - 2.0)), CornerRadius::ZERO, mix(BG(), HOVER(), t));
+                p.rect_filled(r.shrink(2.0), CornerRadius::same(5), mix(bar, colors_over(bar,active_background), t));
+                p.rect_filled(Rect::from_min_size(Pos2::new(rect.left() + 4.0, r.top() + 1.0), Vec2::new(1.0, r.height() - 2.0)), CornerRadius::ZERO, mix(bar, colors_over(bar,HOVER()), t));
             }
             Self::paint_hover(ui, &response, r.shrink(2.0), 7, 0x10);
-            p.text(r.center() + Vec2::new(0.0, 0.5), Align2::CENTER_CENTER, icon.to_string(), font(24.0), if active { FG_BRIGHT() } else { FG_DIM() });
+            p.text(r.center() + Vec2::new(0.0, 0.5), Align2::CENTER_CENTER, icon.to_string(), font(24.0), if active { themed("activityBar.foreground",FG_BRIGHT()) } else { themed("activityBar.inactiveForeground",FG_DIM()) });
             if matches!(activity,Activity::SourceControl|Activity::Testing) || (*activity==Activity::Run && self.debug_active) {
                 let change_count = if *activity==Activity::Run{1}else if *activity==Activity::Testing{self.testing.badge()}else{self.scm.count()};
                 if change_count > 0 {
@@ -3956,8 +3958,8 @@ impl VSCodeClone {
         let radius = if self.str_setting("workbench.sideBar.location", "left") == "right" {
             CornerRadius { nw: FLOATING_PANEL_RADIUS, ne: 0, sw: FLOATING_PANEL_RADIUS, se: 0 }
         } else { CornerRadius { nw: 0, ne: FLOATING_PANEL_RADIUS, sw: 0, se: FLOATING_PANEL_RADIUS } };
-        p.rect_filled(rect, radius, BG());
-        p.rect_stroke(rect, radius, Stroke::new(1.0, BORDER()), StrokeKind::Inside);
+        p.rect_filled(rect, radius, sidebar_bg());
+        p.rect_stroke(rect, radius, Stroke::new(1.0, themed("sideBar.border",BORDER())), StrokeKind::Inside);
         match self.activity {
             Activity::Explorer => self.draw_explorer(ui, rect),
             Activity::Search => self.draw_search_sidebar(ui, rect),
@@ -4400,7 +4402,7 @@ impl VSCodeClone {
         let code=cache.get(&tab.content,&extension,bracket_pair_colorization);
         let mut options=self.viewport_options(ui,tab,text_rect,&active_lsp_folds);
         if let Some(frame)=comparison {frame.configure(&mut options);}
-        let semantic_highlighting=self.custom_setting("editor.semanticHighlighting.enabled",true);
+        let semantic_highlighting=self.custom_setting("editor.semanticHighlighting.enabled",semantic_highlighting().unwrap_or(true));
         let tokens=tab.path.as_ref().filter(|path|tab.editable() && semantic_highlighting &&
             self.lsp_versions.get(*path).is_some_and(|(_,hash)|self.lsp_semantic_requested.get(*path)==Some(hash)))
             .and_then(|path|self.lsp_semantic_tokens.get(path)).map_or(&[][..],Vec::as_slice);
@@ -4462,10 +4464,10 @@ impl VSCodeClone {
             let y = rect.top() + first as f32 * editor_line_height() - self.editor_scroll;
             let h = rows.count(cursor_line) as f32 * editor_line_height();
             if hl_mode == "line" || hl_mode == "all" {
-                p.rect_filled(Rect::from_min_size(Pos2::new(text_rect.left(), y), Vec2::new(text_rect.width(),h)), 0, LINE_HIGHLIGHT());
+                p.rect_filled(Rect::from_min_size(Pos2::new(text_rect.left(), y), Vec2::new(text_rect.width(),h)), 0, themed("editor.lineHighlightBackground",LINE_HIGHLIGHT()));
             }
             if hl_mode == "gutter" || hl_mode == "all" {
-                p.rect_filled(Rect::from_min_size(Pos2::new(chrome.gutter.left(), y),Vec2::new(chrome.gutter.width(),h)),0,LINE_HIGHLIGHT());
+                p.rect_filled(Rect::from_min_size(Pos2::new(chrome.gutter.left(), y),Vec2::new(chrome.gutter.width(),h)),0,themed("editor.lineHighlightBackground",LINE_HIGHLIGHT()));
             }
         }
         if let Some(frame)=comparison {
@@ -4824,7 +4826,7 @@ impl VSCodeClone {
                 } else {
                     line + 1
                 };
-                p.text(Pos2::new(chrome.gutter.right() - 27.0, y - 1.0), Align2::RIGHT_CENTER, display_num.to_string(), editor_mono(), if active { EDITOR_FG() } else { FG_DIM() });
+                p.text(Pos2::new(chrome.gutter.right() - 27.0, y - 1.0), Align2::RIGHT_CENTER, display_num.to_string(), editor_mono(), if active { themed("editorLineNumber.activeForeground",EDITOR_FG()) } else { themed("editorLineNumber.foreground",FG_DIM()) });
             }
             if active && visual_index==cursor_visual_line && self.editor_focused && focused_group &&
                 matches!(cursor_style.as_str(),"block"|"block-outline"|"underline"|"underline-thin") {
@@ -5069,11 +5071,12 @@ impl VSCodeClone {
             ui.scope_builder(UiBuilder::new().max_rect(text_rect).layout(Layout::top_down(Align::Min)), |ui| {
                 ui.set_clip_rect(text_rect.intersect(ui.clip_rect()));
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
+                let cursor_color=themed("editorCursor.foreground",EDITOR_FG());
                 let caret=&mut ui.visuals_mut().text_cursor;
                 caret.blink=cursor_blink;
                 caret.stroke=match cursor_style.as_str(){
-                    "line-thin"=>Stroke::new(1.,EDITOR_FG()),
-                    "line"=>Stroke::new(cursor_width,EDITOR_FG()),
+                    "line-thin"=>Stroke::new(1.,cursor_color),
+                    "line"=>Stroke::new(cursor_width,cursor_color),
                     _=>Stroke::NONE
                 };
                 let mut scroll_area = egui::ScrollArea::new([content_size.x>text_rect.width(),true])
@@ -7653,6 +7656,7 @@ impl eframe::App for VSCodeClone {
             });
         }
         self.frame_counter += 1;
+        self.sync_theme(root_ui.ctx(),false);
         if root_ui.input(|i|i.viewport().close_requested())
             && self.tabs.iter().chain(self.grid.other_tabs()).any(EditorTab::dirty)
             && !self.save_workspace_state(){
@@ -8164,19 +8168,20 @@ impl eframe::App for VSCodeClone {
 }
 
 fn semantic_token_color(kind: &str) -> Color32 {
+    if let Some(c)=semantic_color(kind){return c}
     match kind {
         "keyword" | "controlFlow" => SYN_KEYWORD(),
         "string" | "charLiteral" => SYN_STRING(),
         "comment" => SYN_COMMENT(),
-        "struct" | "enum" | "type" | "typeAlias" | "builtinType" | "namespace" | "module" => Color32::from_rgb(0x4e, 0xc9, 0xb0),
+        "struct" | "enum" | "type" | "typeAlias" | "builtinType" | "namespace" | "module" => SYN_TYPE(),
         "function" | "method" | "macro" | "attribute" => SYN_FUNCTION(),
-        "number" => if current_palette()==THEME_2026_DARK {Color32::from_rgb(181,206,168)} else {SYN_NUMBER()},
-        "enumMember" | "readonly" => if current_palette()==THEME_2026_DARK{Color32::from_rgb(0x79, 0xc0, 0xff)}else{SYN_NUMBER()},
-        "property" => Color32::from_rgb(0xc9, 0xd1, 0xd9),
+        "number" => if base_theme("Dark 2026") {Color32::from_rgb(181,206,168)} else {SYN_NUMBER()},
+        "enumMember" | "readonly" => if base_theme("Dark 2026"){Color32::from_rgb(0x79, 0xc0, 0xff)}else{SYN_NUMBER()},
+        "property" => if base_theme("Dark 2026"){SYN_VARIABLE()}else{SYN_PROPERTY()},
         "selfKeyword" | "selfType" => SYN_KEYWORD(),
-        "parameter" => if current_palette()==THEME_2026_DARK{Color32::from_rgb(0xff, 0xa6, 0x57)}else{SYN_PROPERTY()},
+        "parameter" => if base_theme("Dark 2026"){Color32::from_rgb(0xff, 0xa6, 0x57)}else{SYN_PROPERTY()},
         "variable" => SYN_VARIABLE(),
-        "punctuation" | "operator" => Color32::from_rgb(0xd4, 0xd4, 0xd4),
+        "punctuation" | "operator" => SYN_OPERATOR(),
         _ => EDITOR_FG(),
     }
 }

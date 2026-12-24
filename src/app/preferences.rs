@@ -328,7 +328,7 @@ impl VSCodeClone {
     pub(super) fn load_user_settings(&mut self) {
         if self.preferences.defaults.is_empty() {
             let mut defaults = self.snapshot_settings();
-            defaults.insert("workbench.colorTheme".into(), json!("2026 Dark"));
+            defaults.insert("workbench.colorTheme".into(), json!("Dark 2026"));
             defaults.insert("editor.lineHeight".into(), json!(0));
             defaults.insert("editor.renderWhitespace".into(), json!("selection"));
             self.preferences.defaults = defaults;
@@ -448,6 +448,12 @@ impl VSCodeClone {
                     .map(|f| f.path.as_path()),
             );
         }
+        configure_themes(
+            self.extension_host.active_packages(),
+            self.extension_host.revision,
+            &self.preferences.user,
+            &self.preferences.workspace,
+        );
         let folders: Vec<_> = self
             .scope
             .folders
@@ -503,6 +509,36 @@ impl VSCodeClone {
             extension,
             &json!({"type":"configurationResult","id":id,"error":result.err()}),
         );
+    }
+    pub(super) fn theme_setting(&self, ctx: &egui::Context) -> &'static str {
+        if !self.custom_setting("window.autoDetectColorScheme", false) {
+            "workbench.colorTheme"
+        } else if ctx.system_theme() == Some(egui::Theme::Light) {
+            "workbench.preferredLightColorTheme"
+        } else {
+            "workbench.preferredDarkColorTheme"
+        }
+    }
+    pub(super) fn sync_theme(&self, ctx: &egui::Context, force: bool) {
+        if self.theme_picker {
+            return;
+        }
+        let key = self.theme_setting(ctx);
+        if !force && key == "workbench.colorTheme" {
+            return;
+        }
+        let fallback = if key == "workbench.preferredLightColorTheme" {
+            "Light 2026"
+        } else {
+            "Dark 2026"
+        };
+        let name = self
+            .setting_value(key)
+            .and_then(Value::as_str)
+            .unwrap_or(fallback);
+        if !apply_theme(name) {
+            apply_theme(fallback);
+        }
     }
     pub(super) fn setting_value(&self, id: &str) -> Option<&Value> {
         self.language_setting(id)
@@ -799,12 +835,6 @@ impl VSCodeClone {
                 }
             }
         }
-        if let Some(theme) = value
-            .get("workbench.colorTheme")
-            .and_then(serde_json::Value::as_str)
-        {
-            crate::theme::apply_theme(theme);
-        }
         self.minimap_enabled = value
             .get("editor.minimap.enabled")
             .and_then(serde_json::Value::as_bool)
@@ -998,7 +1028,9 @@ impl VSCodeClone {
         );
         root.insert(
             "workbench.colorTheme".into(),
-            serde_json::json!(crate::theme::current_theme_name("2026 Dark")),
+            self.setting_value("workbench.colorTheme")
+                .cloned()
+                .unwrap_or_else(|| serde_json::json!("Dark 2026")),
         );
         root.insert(
             "window.zoomLevel".into(),
@@ -1052,7 +1084,7 @@ mod tests {
     fn toggling_welcome_leaves_workspace_values_out_of_user_settings() {
         let before = Settings::from_iter([
             ("editor.tabSize".into(), json!(8)),
-            ("workbench.colorTheme".into(), json!("2026 Dark")),
+            ("workbench.colorTheme".into(), json!("Dark 2026")),
         ]);
         let mut after = before.clone();
         after.insert("workbench.startupEditor".into(), json!("none"));

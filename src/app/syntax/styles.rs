@@ -1,6 +1,6 @@
 use super::*;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Role {
     Text,
     Keyword,
@@ -33,19 +33,71 @@ pub(super) struct ColorScheme {
     palette: Palette,
     dark_2026: bool,
     light_2026: bool,
+    overrides: HashMap<Role, Color32>,
 }
 
 impl ColorScheme {
     pub fn new(palette: Palette) -> Self {
+        use Role::*;
+        let active = palette == current_palette();
+        let mut overrides = HashMap::new();
+        if active {
+            for (role, scope) in [
+                (Keyword, "keyword"),
+                (Declaration, "storage.type"),
+                (Control, "keyword.control"),
+                (Type, "entity.name.type"),
+                (Function, "entity.name.function"),
+                (Builtin, "support.function"),
+                (Variable, "variable.other.readwrite"),
+                (Constant, "constant.language"),
+                (Parameter, "variable.parameter"),
+                (Property, "variable.other.property"),
+                (Operator, "keyword.operator"),
+                (Comment, "comment.line"),
+                (String, "string.quoted"),
+                (StringKey, "support.type.property-name"),
+                (Number, "constant.numeric"),
+                (Escape, "constant.character.escape"),
+                (Regex, "string.regexp"),
+                (Tag, "entity.name.tag"),
+                (Attribute, "entity.other.attribute-name"),
+                (Selector, "entity.other.attribute-name.class"),
+                (TagDelimiter, "punctuation.definition.tag"),
+                (Value, "string.unquoted"),
+                (Invalid, "invalid"),
+            ] {
+                if let Some(fg) = token_color(scope) {
+                    overrides.insert(role, fg);
+                }
+            }
+            for (n, key) in [
+                "editorBracketHighlight.foreground1",
+                "editorBracketHighlight.foreground2",
+                "editorBracketHighlight.foreground3",
+            ]
+            .iter()
+            .enumerate()
+            {
+                let color = themed(key, Color32::TRANSPARENT);
+                if color.a() != 0 {
+                    overrides.insert(Bracket(n), color);
+                }
+            }
+        }
         Self {
             palette,
-            dark_2026: palette == THEME_2026_DARK,
-            light_2026: palette == THEME_2026_LIGHT,
+            dark_2026: active && base_theme("Dark 2026"),
+            light_2026: active && base_theme("Light 2026"),
+            overrides,
         }
     }
 
     pub fn get(&self, role: Role) -> Color32 {
         use Role::*;
+        if let Some(&color) = self.overrides.get(&role) {
+            return color;
+        }
         let p = &self.palette;
         let rgb = Color32::from_rgb;
         let modern = |dark, light, other| {

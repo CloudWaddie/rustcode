@@ -7,8 +7,10 @@ pub(super) struct Drag {
     before: Vec<Span>,
 }
 fn color() -> Color32 {
-    let fill = SELECTION();
-    Color32::from_rgb(fill.r(), fill.g(), fill.b())
+    colors_over(
+        EDITOR_BG(),
+        themed("editor.selectionBackground", SELECTION()),
+    )
 }
 
 impl EditorTab {

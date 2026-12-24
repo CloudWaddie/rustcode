@@ -62,7 +62,28 @@ pub(super) fn indexed(index: usize) -> Color32 {
     match index {
         0..=15 => {
             let n = palette[index];
-            Color32::from_rgb((n >> 16) as u8, (n >> 8) as u8, n as u8)
+            let key = [
+                "terminal.ansiBlack",
+                "terminal.ansiRed",
+                "terminal.ansiGreen",
+                "terminal.ansiYellow",
+                "terminal.ansiBlue",
+                "terminal.ansiMagenta",
+                "terminal.ansiCyan",
+                "terminal.ansiWhite",
+                "terminal.ansiBrightBlack",
+                "terminal.ansiBrightRed",
+                "terminal.ansiBrightGreen",
+                "terminal.ansiBrightYellow",
+                "terminal.ansiBrightBlue",
+                "terminal.ansiBrightMagenta",
+                "terminal.ansiBrightCyan",
+                "terminal.ansiBrightWhite",
+            ][index];
+            themed(
+                key,
+                Color32::from_rgb((n >> 16) as u8, (n >> 8) as u8, n as u8),
+            )
         }
         16..=231 => {
             let n = (index - 16) as u8;
@@ -70,14 +91,21 @@ pub(super) fn indexed(index: usize) -> Color32 {
             Color32::from_rgb(val(n / 36), val(n / 6 % 6), val(n % 6))
         }
         232..=255 => Color32::from_gray(8 + (index - 232) as u8 * 10),
-        i if i == NamedColor::Background as usize => BG(),
-        i if i == NamedColor::Foreground as usize || i == NamedColor::Cursor as usize => {
+        i if i == NamedColor::Background as usize => {
+            themed("terminal.background", themed("panel.background", BG()))
+        }
+        i if i == NamedColor::Cursor as usize => themed(
+            "terminalCursor.foreground",
+            indexed(NamedColor::Foreground as usize),
+        ),
+        i if i == NamedColor::Foreground as usize => themed(
+            "terminal.foreground",
             if BG().r() > 140 {
                 Color32::from_gray(51)
             } else {
                 Color32::from_gray(204)
-            }
-        }
+            },
+        ),
         i if (NamedColor::DimBlack as usize..=NamedColor::DimWhite as usize).contains(&i) => {
             mix(BG(), indexed(i - NamedColor::DimBlack as usize), 0.66)
         }
@@ -198,6 +226,8 @@ pub(super) fn draw(ui: &mut Ui, g: Geometry, s: &Session, display: Display<'_>) 
         .painter()
         .with_clip_rect(g.body.intersect(ui.clip_rect()));
     let term = &s.term;
+    let background = color(term, Color::Named(NamedColor::Background));
+    p.rect_filled(g.body, 0, background);
     let content = term.renderable_content();
     let offset = content.display_offset;
     let cursor = content.cursor.point;
@@ -245,7 +275,10 @@ pub(super) fn draw(ui: &mut Ui, g: Geometry, s: &Session, display: Display<'_>) 
         }
         if selected {
             bg = if display.focused {
-                Color32::from_rgb(38, 79, 120)
+                themed(
+                    "terminal.selectionBackground",
+                    Color32::from_rgb(38, 79, 120),
+                )
             } else {
                 ACTIVE()
             };
@@ -260,11 +293,11 @@ pub(super) fn draw(ui: &mut Ui, g: Geometry, s: &Session, display: Display<'_>) 
         if cursor_here {
             cursor_rect = Some(r);
             if display.focused && display.style == "block" {
-                fg = BG();
+                fg = themed("terminalCursor.background", background);
                 bg = cursor_color;
             }
         }
-        if bg != BG() {
+        if bg != background {
             p.rect_filled(r, 0, bg);
         }
         if !flags.contains(Flags::HIDDEN) && cell.c != ' ' {

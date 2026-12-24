@@ -601,12 +601,7 @@ impl VSCodeClone {
                     guide.done[section] |= 1 << i;
                     match (section, i) {
                         (0, 0) => self.focus_chat(),
-                        (0, 1) => {
-                            self.show_picker("");
-                            self.theme_picker = true;
-                            self.theme_before_picker =
-                                crate::theme::current_theme_name("2026 Dark");
-                        }
+                        (0, 1) => self.show_themes(),
                         (0, 2) => self.open_settings(),
                         (1, 0) => self.show_picker(""),
                         (1, 1) => self.show_picker(">"),

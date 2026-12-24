@@ -49,7 +49,8 @@ impl Info {
                 let mut readme = format!("# {}\n\n{}", card.title, card.description);
                 if card.id == "vscode.theme-defaults" {
                     readme.push_str("\n\n## Color themes\n\n");
-                    for (theme, _) in BUILTIN_THEMES {
+                    for choice in theme_choices().iter().filter(|c| c.owner.is_none()) {
+                        let theme = &choice.label;
                         readme.push_str(&format!("- {theme}\n"));
                     }
                 }
@@ -274,6 +275,12 @@ impl VSCodeClone {
                     self.package_prompt(ui.ctx(), card.clone(), false);
                 }
                 x += 70.;
+            }
+            if enabled && area.right() - x >= 300. && card.has_themes() {
+                if action_button(ui, rect(x, y, 103., 24.), "Set Color Theme", false, true) {
+                    self.show_package_themes(&card.id);
+                }
+                x += 111.;
             }
             let btn = rect(x, y, 73., 24.);
             let resp = ui.interact(btn, ui.scope_id().with("extension-switch"), Sense::click());

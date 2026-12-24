@@ -115,6 +115,7 @@ enum Target {
     Symbol(Option<PathBuf>, Address, u64),
     Position(Address),
     Theme(String),
+    BrowseThemes,
     Prefix(&'static str),
     NewFile(String),
     Clone(String),
@@ -198,6 +199,7 @@ pub(super) struct Picker {
     file_symbols: Option<(PathBuf, Vec<Item>)>,
     cancelled: Arc<AtomicBool>,
     pub dirty: bool,
+    theme_owner: Option<String>,
 }
 
 impl Drop for Picker {
@@ -380,10 +382,55 @@ impl VSCodeClone {
     pub(super) fn show_themes(&mut self) {
         self.show_picker("");
         self.theme_picker = true;
-        self.theme_before_picker = crate::theme::current_theme_name("2026 Dark");
+        self.theme_before_picker = crate::theme::current_theme_name("Dark 2026");
         self.picker.mode = Mode::Themes;
     }
 
+    pub(super) fn show_package_themes(&mut self, id: &str) {
+        self.show_themes();
+        self.picker.theme_owner = Some(id.into());
+    }
+
+    fn color_themes(&self, query: &str, owner: Option<&str>) -> Vec<Item> {
+        let mut out = vec![];
+        let mut previous = "";
+        let query = query.trim();
+        let mut browse = Item::new("Browse Additional Color Themes...", Target::BrowseThemes);
+        if query.is_empty() && owner.is_none() {
+            out.push(browse.clone())
+        }
+        for choice in theme_choices() {
+            if owner.is_some() && choice.owner.as_deref() != owner {
+                continue;
+            }
+            let rank = if query.is_empty() {
+                0
+            } else {
+                let Some(rank) = fuzzy_score(query, &choice.label)
+                    .or_else(|| fuzzy_score(query, choice.description()))
+                else {
+                    continue;
+                };
+                rank
+            };
+            let mut item = Item::new(&choice.label, Target::Theme(choice.id.clone()));
+            item.detail = choice.description().to_owned();
+            if query.is_empty() && owner.is_none() && choice.group != previous {
+                previous = choice.group;
+                item.group = choice.group.into();
+            }
+            item.rank = rank;
+            out.push(item)
+        }
+        if !query.is_empty() {
+            out.sort_by_key(|item| (item.rank, item.label.len()));
+            if owner.is_none() {
+                browse.rank = usize::MAX;
+                out.push(browse);
+            }
+        }
+        out
+    }
     pub(super) fn show_recent(&mut self) {
         self.show_picker("");
         self.picker.mode = Mode::Recent;
@@ -853,11 +900,7 @@ impl VSCodeClone {
                     item
                 })
                 .collect(),
-            Mode::Themes => crate::theme::BUILTIN_THEMES
-                .iter()
-                .filter(|(name, _)| fuzzy_score(&q, name).is_some())
-                .map(|(name, _)| Item::new(*name, Target::Theme((*name).into())))
-                .collect(),
+            Mode::Themes => self.color_themes(&q, state.theme_owner.as_deref()),
             Mode::Url => {
                 let target = q.trim();
                 let url = if target.contains("://") {
@@ -1017,8 +1060,24 @@ impl VSCodeClone {
             Target::Position(at) => self.goto_address(at),
             Target::Document(action) => self.apply_choice(action, mode),
             Target::Theme(name) => {
-                crate::theme::apply_theme(&name);
-                self.save_user_settings();
+                if !apply_theme(&name) {
+                    apply_theme(&self.theme_before_picker);
+                    self.notify(format!("Could not read color theme '{name}'."));
+                } else {
+                    let key = self.theme_setting(ui.ctx());
+                    let workspace = self.inspect_setting(true, None, key).1;
+                    if let Err(error) =
+                        self.update_setting(workspace, None, key, Some(serde_json::json!(name)))
+                    {
+                        apply_theme(&self.theme_before_picker);
+                        self.notify(error);
+                    }
+                    self.sync_theme(ui.ctx(), true);
+                }
+            }
+            Target::BrowseThemes => {
+                apply_theme(&self.theme_before_picker);
+                self.extension_action(ui.ctx(), "@category:Themes ");
             }
             Target::Prefix(prefix) => self.show_picker(prefix),
             Target::Url(url) => ui.ctx().open_url(egui::OpenUrl::new_tab(url)),
@@ -1054,6 +1113,7 @@ impl VSCodeClone {
     }
 
     pub(super) fn open_at(&mut self, path: PathBuf, at: Option<Address>, side: bool) {
+        self.explorer.focused = false;
         self.focus_destination(&path, side);
         self.open_here(path, false);
         if let Some(address) = at {
@@ -1139,7 +1199,7 @@ impl VSCodeClone {
                     state
                         .items
                         .iter()
-                        .position(|i| i.label == self.theme_before_picker)
+                        .position(|i| matches!(&i.target,Target::Theme(id) if *id==self.theme_before_picker))
                         .unwrap_or_default()
                 } else {
                     0
@@ -1233,8 +1293,53 @@ impl VSCodeClone {
         let p = ui.painter().clone();
         ui.interact(root, id.with("backdrop"), Sense::click());
         popup(&p, area);
-        let input = Rect::from_min_size(area.min + Vec2::splat(7.), Vec2::new(w - 14., 25.));
-        p.rect_filled(input, 4, BG());
+        p.rect_filled(
+            area.shrink(1.),
+            7,
+            themed("quickInput.background", PANEL_ALT()),
+        );
+        let mut input = Rect::from_min_size(area.min + Vec2::splat(7.), Vec2::new(w - 14., 25.));
+        let auto = self.custom_setting("window.autoDetectColorScheme", false);
+        if state.mode == Mode::Themes && input.width() > 128. {
+            let center = input.right_center() - Vec2::X * 11.;
+            input.max.x -= 27.;
+            let button = Rect::from_center_size(center, Vec2::splat(22.));
+            let response = ui
+                .interact(button, id.with("detect-scheme"), Sense::click())
+                .on_hover_text(if auto {
+                    "Disable system color mode detection"
+                } else {
+                    "Enable system color mode detection"
+                });
+            if response.hovered() {
+                p.rect_filled(button, 4, HOVER());
+            }
+            p.circle_stroke(center, 6.5, Stroke::new(1., FG_DIM()));
+            p.add(egui::Shape::convex_polygon(
+                (0..=20)
+                    .map(|i| {
+                        center + Vec2::angled((i as f32 / 20. + 0.5) * std::f32::consts::PI) * 6.5
+                    })
+                    .collect(),
+                if auto { ACCENT() } else { FG_DIM() },
+                Stroke::NONE,
+            ));
+            if response.clicked() {
+                self.dismiss_picker(&ctx, true);
+                if let Err(err) = self.update_setting(
+                    false,
+                    None,
+                    "window.autoDetectColorScheme",
+                    Some(serde_json::json!(!auto)),
+                ) {
+                    self.notify(err);
+                }
+                self.sync_theme(&ctx, true);
+                self.show_themes();
+                return;
+            }
+        }
+        p.rect_filled(input, 4, themed("input.background", BG()));
         p.rect_stroke(
             input,
             4,
@@ -1244,7 +1349,13 @@ impl VSCodeClone {
         let hint = match state.mode {
             Mode::Tasks(mode) => self.tasks.hint(mode),
             Mode::Document(mode) => mode.hint(),
-            Mode::Themes => "Select Color Theme (↑↓ to preview)",
+            Mode::Themes => {
+                if auto {
+                    "Select Color Theme (detect system color mode enabled)"
+                } else {
+                    "Select Color Theme (detect system color mode disabled)"
+                }
+            }
             Mode::Recent => "Select to open (hold Ctrl to open a file to the side)",
             Mode::Url => "Enter a website to open in your default browser...",
             Mode::Clone => "Provide repository URL or press Escape to cancel",
@@ -1321,12 +1432,37 @@ impl VSCodeClone {
             let hit = ui.interact(r.intersect(port), id.with(("row", i)), Sense::click());
             let selected = i == self.command_selected;
             if selected {
-                port_p.rect_filled(r, 4, BUTTON());
+                if theme_kind().starts_with("hc-") {
+                    port_p.rect_stroke(r, 4, Stroke::new(1., ACCENT()), StrokeKind::Inside);
+                } else {
+                    port_p.rect_filled(
+                        r,
+                        4,
+                        themed(
+                            "quickInputList.focusBackground",
+                            themed("list.activeSelectionBackground", BUTTON()),
+                        ),
+                    );
+                }
             } else if hit.hovered() {
                 port_p.rect_filled(r, 4, HOVER());
             }
-            let fg = if selected { Color32::WHITE } else { FG() };
-            let dim = if selected { Color32::WHITE } else { FG_DIM() };
+            let fg = if selected {
+                themed(
+                    "quickInputList.focusForeground",
+                    themed(
+                        "list.activeSelectionForeground",
+                        if theme_kind().starts_with("hc-") {
+                            FG()
+                        } else {
+                            Color32::WHITE
+                        },
+                    ),
+                )
+            } else {
+                themed("quickInput.foreground", FG())
+            };
+            let dim = if selected { fg } else { FG_DIM() };
             let mut right = r.right() - 8.;
             if hit.clicked() {
                 choose = Some(i);
@@ -1385,6 +1521,11 @@ impl VSCodeClone {
                     side = true;
                     choose = Some(i);
                 }
+                if matches!(item.target, Target::Theme(_))
+                    && action(icons::SETTINGS_GEAR, "Manage Color Theme")
+                {
+                    configure = Some(i);
+                }
                 if matches!(item.target, Target::Command(_))
                     && state.mode == Mode::Quick
                     && action(icons::SETTINGS_GEAR, "Configure Keybinding")
@@ -1398,6 +1539,7 @@ impl VSCodeClone {
                     let (glyph, color) = self.workbench_file_icon(&item.label);
                     Some((glyph, color, seti_font(18.)))
                 }
+                Target::BrowseThemes => Some((icons::ADD, dim, font(16.))),
                 Target::Folder(_) => Some((icons::FOLDER, dim, font(16.))),
                 Target::Task(_) if item.folder => Some((icons::FOLDER, dim, font(16.))),
                 Target::Document(document::Action::Language(_, ref id)) => {
@@ -1498,6 +1640,21 @@ impl VSCodeClone {
                 state.items.push(Item::message("No matching results"));
             }
         } else if let Some(i) = configure {
+            if let Target::Theme(name) = &state.items[i].target {
+                let owner = theme_choices()
+                    .into_iter()
+                    .find(|d| &d.id == name)
+                    .and_then(|c| c.owner);
+                self.dismiss_picker(&ctx, true);
+                self.extension_action(
+                    &ctx,
+                    &format!(
+                        "@id:{}",
+                        owner.as_deref().unwrap_or("vscode.theme-defaults")
+                    ),
+                );
+                return;
+            }
             self.bindings.query = match &state.items[i].target {
                 Target::Command(action) => format!(
                     "@command:{}",

@@ -127,6 +127,9 @@ impl TextMateGrammar {
 }
 
 pub fn scope_color(scope: &str) -> Color32 {
+    if let Some(color) = crate::theme::token_color(scope) {
+        return color;
+    }
     if scope.starts_with("comment") {
         crate::theme::SYN_COMMENT()
     } else if scope.starts_with("string") {

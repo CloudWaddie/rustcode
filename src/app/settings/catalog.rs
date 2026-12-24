@@ -383,6 +383,42 @@ pub(super) const ITEMS: &[Item] = &[
     ),
     (
         "Workbench",
+        "window.autoDetectColorScheme",
+        "Window: Auto Detect Color Scheme",
+        "Switch between the preferred dark and light themes when the system appearance changes.",
+    ),
+    (
+        "Workbench",
+        "workbench.preferredLightColorTheme",
+        "Workbench: Preferred Light Color Theme",
+        "Color theme used when the operating system uses light mode.",
+    ),
+    (
+        "Workbench",
+        "workbench.preferredDarkColorTheme",
+        "Workbench: Preferred Dark Color Theme",
+        "Color theme used when the operating system uses dark mode.",
+    ),
+    (
+        "Workbench",
+        "workbench.colorCustomizations",
+        "Workbench: Color Customizations",
+        "Override colors in the workbench, optionally for specific themes.",
+    ),
+    (
+        "Text Editor",
+        "editor.tokenColorCustomizations",
+        "Editor: Token Color Customizations",
+        "Override syntax colors and TextMate rules.",
+    ),
+    (
+        "Text Editor",
+        "editor.semanticTokenColorCustomizations",
+        "Editor: Semantic Token Color Customizations",
+        "Customize the colors of semantic tokens returned by a language server.",
+    ),
+    (
+        "Workbench",
         "workbench.colorTheme",
         "Workbench: Color Theme",
         "Specifies the color theme used in the workbench.",
@@ -1107,7 +1143,12 @@ pub(super) fn kind(id: &str) -> Kind {
         "explorer.sortOrder" => Select(&["default", "mixed", "filesFirst", "type", "modified"]),
         "terminal.integrated.cursorStyle" => Select(&["block", "line", "underline"]),
         "telemetry.telemetryLevel" => Select(&["off"]),
-        "workbench.colorTheme" => Select(&["2026 Dark"]),
+        "workbench.colorTheme" | "workbench.preferredDarkColorTheme" => Select(&["Dark 2026"]),
+        "workbench.preferredLightColorTheme" => Select(&["Light 2026"]),
+        "window.autoDetectColorScheme" => Toggle(false),
+        "workbench.colorCustomizations"
+        | "editor.semanticTokenColorCustomizations"
+        | "editor.tokenColorCustomizations" => Json,
         "editor.formatOnSave"
         | "editor.linkedEditing"
         | "editor.smoothScrolling"

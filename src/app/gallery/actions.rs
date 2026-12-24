@@ -262,6 +262,7 @@ impl VSCodeClone {
         }
         let mut pending = std::mem::take(&mut self.gallery.pending);
         let mut reload = false;
+        let mut choose_theme = None;
         for (key, rx) in pending.drain(..) {
             let Some(result) = receive(&rx) else {
                 self.gallery.pending.push((key, rx));
@@ -278,6 +279,9 @@ impl VSCodeClone {
                         local.version()
                     ));
                     self.gallery.selected = Some(local.id.clone());
+                    if !self.gallery.auto.contains(&local.id) && Entry::local(&local).has_themes() {
+                        choose_theme = Some(local.id.clone());
+                    }
                 }
                 Ok(Done::Removed(id)) => {
                     self.gallery.updates.remove(&id);
@@ -290,6 +294,15 @@ impl VSCodeClone {
         if reload {
             self.refresh_extensions(ctx, true);
         }
+        if let Some(id) = choose_theme
+            && !self.command_palette
+            && !self.gallery.modal()
+            && theme_choices()
+                .iter()
+                .any(|t| t.owner.as_ref() == Some(&id))
+        {
+            self.show_package_themes(&id);
+        }
     }
     pub(super) fn manage_action(&mut self, ctx: &egui::Context, item: Card, action: &str) {
         match action {
@@ -300,6 +313,7 @@ impl VSCodeClone {
                     action.ends_with("-workspace"),
                     action.starts_with("enable"),
                 ),
+            "set-theme" => self.show_package_themes(&item.id),
             "auto" => self.auto_update(&item),
             "install" | "uninstall" | "update" => {
                 self.package_prompt(ctx, item, action == "uninstall")
@@ -511,6 +525,14 @@ impl VSCodeClone {
                         }
                     } else {
                         salt = "ext-manage";
+                        if self
+                            .gallery
+                            .installed(&card.id)
+                            .is_some_and(|c| c.has_themes())
+                            && enabled
+                        {
+                            list.extend([("Set Color Theme", "set-theme", "", true), sep]);
+                        }
                         list.extend([
                             ("Enable", "enable", "", !enabled),
                             (

@@ -63,6 +63,13 @@ impl Entry {
             source: Source::Registry(release),
         })
     }
+    pub fn has_themes(&self) -> bool {
+        self.local_manifest().is_some_and(|m| {
+            m["contributes"]["themes"]
+                .as_array()
+                .is_some_and(|a| !a.is_empty())
+        })
+    }
     pub fn builtin(&self) -> bool {
         matches!(self.source, Source::Builtin(..))
     }

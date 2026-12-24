@@ -230,7 +230,7 @@ impl VSCodeClone {
             sw: 0,
             se: 0,
         };
-        p.rect_filled(bar.shrink2(Vec2::new(1., 0.)), top, PANEL_ALT());
+        p.rect_filled(bar.shrink2(Vec2::new(1., 0.)), top, tab_bar_bg());
         let markdown = Self::syntax_extension_for(&self.tabs[self.active_tab]) == "md";
         let mut toolbar = vec![
             (icons::ELLIPSIS, "More Actions…", "more"),
@@ -372,9 +372,11 @@ impl VSCodeClone {
                     .unwrap_or_else(|| tab.title.clone()),
             );
             let active = index == self.active_tab;
-            let fg = slot
-                .color
-                .unwrap_or(if active { FG_BRIGHT() } else { FG() });
+            let fg = slot.color.unwrap_or(if active {
+                themed("tab.activeForeground", FG_BRIGHT())
+            } else {
+                themed("tab.inactiveForeground", FG())
+            });
             let center_y = tr.center().y;
             let close_rect =
                 Rect::from_center_size(Pos2::new(tr.right() - 16., center_y), Vec2::splat(20.));
@@ -387,7 +389,7 @@ impl VSCodeClone {
                 });
             if active {
                 let fill = Rect::from_min_max(tr.min + Vec2::splat(1.), tr.max - Vec2::X);
-                painter.rect_filled(fill, top, EDITOR_BG());
+                painter.rect_filled(fill, top, themed("tab.activeBackground", EDITOR_BG()));
             } else if response.hovered() || close_response.hovered() {
                 painter.rect_filled(tr.shrink(1.), top, HOVER());
             }

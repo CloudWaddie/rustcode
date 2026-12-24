@@ -189,16 +189,24 @@ impl VSCodeClone {
         let p = ui.painter().clone();
         let focused = ui.input(|i| i.viewport().focused.unwrap_or(true));
         let bg = if self.debug_active {
-            WORKBENCH_2026_DARK.status_bar_debugging_background
-        } else if focused {
-            BG()
+            themed(
+                "statusBar.debuggingBackground",
+                WORKBENCH_2026_DARK.status_bar_debugging_background,
+            )
+        } else if !focused {
+            themed("statusBar.inactiveBackground", EDITOR_BG())
+        } else if self.scope.is_empty() {
+            themed(
+                "statusBar.noFolderBackground",
+                themed("statusBar.background", BG()),
+            )
         } else {
-            EDITOR_BG()
+            themed("statusBar.background", BG())
         };
         let fg = if self.debug_active {
-            Color32::WHITE
+            themed("statusBar.debuggingForeground", Color32::WHITE)
         } else {
-            FG_DIM()
+            themed("statusBar.foreground", FG_DIM())
         };
         p.rect_filled(rect, 0, bg);
         let row = Rect::from_min_size(
@@ -240,9 +248,9 @@ impl VSCodeClone {
                     chip,
                     4,
                     if resp.hovered() {
-                        BUTTON_HOVER()
+                        themed("statusBarItem.prominentHoverBackground", BUTTON_HOVER())
                     } else {
-                        ACCENT()
+                        themed("statusBarItem.prominentBackground", ACTIVE())
                     },
                 );
                 p.text(
@@ -250,7 +258,7 @@ impl VSCodeClone {
                     Align2::CENTER_CENTER,
                     icons::SHIELD.to_string(),
                     font(16.),
-                    Color32::WHITE,
+                    themed("statusBarItem.prominentForeground", fg),
                 );
                 if full {
                     p.text(
@@ -258,7 +266,7 @@ impl VSCodeClone {
                         Align2::LEFT_CENTER,
                         "Restricted Mode",
                         font(12.),
-                        Color32::WHITE,
+                        themed("statusBarItem.prominentForeground", fg),
                     );
                 }
                 if resp.clicked() {

@@ -236,6 +236,7 @@ impl VSCodeClone {
         let Some(mut popup) = self.settings.menu.take() else {
             return;
         };
+        let themes;
         let mut entries: Vec<(String, &str, &str, bool)> = Vec::new();
         let salt = match popup.menu {
             Menu::Filters => {
@@ -295,11 +296,14 @@ impl VSCodeClone {
                     )
                     .0,
                 );
-                let names = if id == "workbench.colorTheme" {
-                    BUILTIN_THEMES
-                        .iter()
-                        .map(|(name, _)| *name)
-                        .collect::<Vec<_>>()
+                let names = if matches!(
+                    id,
+                    "workbench.colorTheme"
+                        | "workbench.preferredLightColorTheme"
+                        | "workbench.preferredDarkColorTheme"
+                ) {
+                    themes = theme_choices();
+                    themes.iter().map(|c| c.id.as_str()).collect::<Vec<_>>()
                 } else if let Kind::Select(values) = kind(id) {
                     values.to_vec()
                 } else {

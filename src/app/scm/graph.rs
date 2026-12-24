@@ -10,7 +10,7 @@ pub(super) struct Edge {
     pub color: usize,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(in crate::app) struct Node {
     pub hash: String,
     pub parents: Vec<String>,

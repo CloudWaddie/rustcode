@@ -376,7 +376,9 @@ impl VSCodeClone {
                     );
                 }
             } else {
-                let (icon, color, face) = if tab.trust_ui {
+                let (icon, color, face) = if tab.multi_diff.is_some(){
+                    ('\u{ec23}',FG(),font(16.))
+                }else if tab.trust_ui {
                     (icons::SHIELD, FG_DIM(), font(16.))
                 } else if tab.settings_ui {
                     (icons::SETTINGS_GEAR, FG_DIM(), font(16.))
@@ -552,6 +554,7 @@ impl VSCodeClone {
                     "split" => self.split_active_editor(),
                     "preview" => self.toggle_markdown_preview(false),
                     "side" => self.toggle_markdown_preview(true),
+                    name if name.starts_with("multi-")=>self.multi_diff_action(name),
                     _ => self.diff_action(action),
                 }
             }

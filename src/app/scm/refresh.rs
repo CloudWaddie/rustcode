@@ -92,6 +92,13 @@ impl VSCodeClone {
             match rx.try_recv() {
                 Ok(scan) => {
                     self.scm.scan = None;
+                    if self.scm.repos.len() != scan.repos.len()
+                        || self.scm.repos.iter().zip(&scan.repos).any(|(a, b)| {
+                            a.root != b.root || a.head != b.head || a.entries != b.entries
+                        })
+                    {
+                        self.scm.revision = self.scm.revision.wrapping_add(1);
+                    }
                     self.scm.repos = scan.repos;
                     self.scm.bases = scan.bases;
                     for tab in self.tabs.iter_mut().chain(&mut self.right_tabs) {
@@ -197,6 +204,9 @@ impl VSCodeClone {
             if elapsed < Duration::from_millis(180) {
                 ctx.request_repaint_after(Duration::from_millis(180) - elapsed);
                 return;
+            }
+            if self.git_status_dirty {
+                self.scm.revision = self.scm.revision.wrapping_add(1);
             }
             self.git_status_dirty = false;
             self.scm.last_scan = Some(Instant::now());

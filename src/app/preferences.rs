@@ -543,6 +543,7 @@ impl VSCodeClone {
         if matches!(key, "files.exclude" | "explorer.sortOrder") {
             self.refresh_files();
         }
+        if key.starts_with("git."){self.git_status_dirty=true;}
         if key.starts_with("search.") || key == "files.exclude" {
             self.search.invalidate();
         }

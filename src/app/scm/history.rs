@@ -72,7 +72,11 @@ impl History {
     }
 }
 
-fn changed_files(root: &Path, hash: &str, parent: Option<&str>) -> Result<Vec<Entry>, String> {
+pub(in crate::app) fn changed_files(
+    root: &Path,
+    hash: &str,
+    parent: Option<&str>,
+) -> Result<Vec<Entry>, String> {
     let mut args = vec![
         "diff-tree",
         "-r",
@@ -395,6 +399,7 @@ impl VSCodeClone {
         scroll(ui, port, &mut view.offset, total);
         let origin = port.top() - view.offset.round();
         let mut index = 0usize;
+        let mut review = None;
         let mut toggle = None;
         let mut open = None;
         let mut menu = None;
@@ -493,10 +498,10 @@ impl VSCodeClone {
                         id,
                         right - 10.,
                         mid,
-                        '\u{eb64}',
+                        '\u{ec23}',
                         "Show Commit Changes",
                     ) {
-                        toggle = Some(node);
+                        review = Some(node);
                     }
                     right -= 24.;
                 }
@@ -598,6 +603,9 @@ impl VSCodeClone {
             &mut view.offset,
         );
         self.scm.view.history = view;
+        if let Some(node) = review {
+            self.open_commit_review(&repo.root, node);
+        }
         if let Some(node) = toggle {
             self.history_toggle(repo, node, false);
         }

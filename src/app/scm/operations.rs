@@ -15,6 +15,7 @@ pub(super) enum Job {
     Patch(patch::Patch),
     Unstage(Vec<Entry>),
     Discard(Entry),
+    DiscardAll(Vec<Entry>),
     Commit {
         message: String,
         all: bool,
@@ -62,6 +63,7 @@ impl Job {
             }
             Self::Stage(_) => "Stage Changes",
             Self::Unstage(_) => "Unstage Changes",
+            Self::DiscardAll(_) => "Discard All Changes",
             Self::Discard(_) => "Discard Changes",
             Self::Commit { amend: true, .. } => "Commit (Amend)",
             Self::Commit { .. } => "Commit",
@@ -219,6 +221,23 @@ pub(super) fn execute(root: &Path, job: &Job) -> Result<String, String> {
         Job::Patch(patch) => patch.apply(root),
         Job::Stage(entries) => index(root, entries, true),
         Job::Unstage(entries) => index(root, entries, false),
+        Job::DiscardAll(entries) => {
+            let current = repository::inspect(root, "mixed")?;
+            if entries.iter().any(|e| {
+                !current
+                    .entries
+                    .iter()
+                    .any(|f| f.path == e.path && f.code == e.code && !f.index())
+            }) {
+                return Err(
+                    "The list of changes has changed. Review the files and try again.".into(),
+                );
+            }
+            for entry in entries {
+                execute(root, &Job::Discard(entry.clone()))?;
+            }
+            Ok(format!("Discarded {} changes.", entries.len()))
+        }
         Job::Discard(e) => {
             let path = relative(root, &e.path)?;
             if e.index() || e.group == Group::Conflict {
@@ -308,7 +327,12 @@ impl VSCodeClone {
             self.notify("A Git operation is already in progress.");
             return;
         }
-        if let Job::Discard(entry) = &job {
+        let discarded: &[Entry] = match &job {
+            Job::Discard(e) => std::slice::from_ref(e),
+            Job::DiscardAll(entries) => entries,
+            _ => &[],
+        };
+        for entry in discarded {
             if self
                 .tabs
                 .iter()
@@ -391,6 +415,7 @@ impl VSCodeClone {
                         | Job::Detach(_)
                         | Job::Pull
                         | Job::Sync
+                        | Job::DiscardAll(_)
                         | Job::Discard(_)
                         | Job::PopStash
                         | Job::Stash
@@ -415,6 +440,27 @@ impl VSCodeClone {
         ctx.request_repaint();
     }
 
+    pub(super) fn discard_all(&mut self, repo: &Repository, group: Group) {
+        let entries = repo
+            .entries
+            .iter()
+            .filter(|e| e.group == group && matches!(group, Group::Working | Group::Untracked))
+            .cloned()
+            .collect::<Vec<_>>();
+        if !entries.is_empty() {
+            self.queue_git(&repo.root, Job::DiscardAll(entries));
+        }
+    }
+    pub(in crate::app) fn toggle_git_entry(&mut self, root: &Path, e: &Entry) {
+        self.queue_git(
+            root,
+            if e.index() {
+                Job::Unstage(vec![e.clone()])
+            } else {
+                Job::Stage(vec![e.clone()])
+            },
+        );
+    }
     pub(super) fn queue_git(&mut self, root: &Path, job: Job) {
         let confirm = match &job {
             Job::Rebase(revision)=>Some((format!("Rebase the current branch onto ‘{revision}’? Local commits will be rewritten."),"Rebase")),
@@ -422,6 +468,7 @@ impl VSCodeClone {
             Job::Merge(revision)=>Some((format!("Merge ‘{revision}’ into the current branch?"),"Merge")),
             Job::CherryPick(hash)=>Some((format!("Apply commit {} to the current branch?",hash.get(..8).unwrap_or(hash)),"Cherry-Pick")),
             Job::Submodules=>Some(("Initialize and update submodules recursively? Git may download content from remotes listed in this repository.".into(),"Update Submodules")),
+            Job::DiscardAll(entries)=>Some((format!("Discard unstaged changes in {} files? Tracked files will be restored from the index. {} untracked files will be moved to the trash.",entries.len(),entries.iter().filter(|e|e.code=='?').count()),"Discard All Changes")),
             Job::Discard(entry) => {
                 let file = entry.path.file_name().unwrap_or_default().to_string_lossy();
                 Some(if entry.code == '?' {

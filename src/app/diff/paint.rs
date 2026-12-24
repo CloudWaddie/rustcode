@@ -20,7 +20,7 @@ pub(super) fn tint(removed: bool, strong: bool) -> Color32 {
     }
 }
 
-fn hatch(p: &egui::Painter, rect: Rect) {
+pub(super) fn hatch(p: &egui::Painter, rect: Rect) {
     let clip = rect.intersect(p.clip_rect());
     if !clip.is_positive() {
         return;

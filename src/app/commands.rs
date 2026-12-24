@@ -184,6 +184,7 @@ pub(super) const COMMANDS: &[(&str, &str, &str)] = &[
     ("Git: Unstage Changes", "git-unstage", ""),
     ("Git: Commit (Amend)", "git-amend", ""),
     ("Git: Continue Rebase", "git-rebase-continue", ""),
+    ("Git: Open Staged Changes", "git-open-staged", ""),
     ("Git: Open Changes", "git-open-changes", ""),
     ("Git: Pop Stash", "git-pop-stash", ""),
     ("Git: Rebase Branch...", "git-rebase", ""),
@@ -198,11 +199,7 @@ pub(super) const COMMANDS: &[(&str, &str, &str)] = &[
     ("Git: Stash", "git-stash", ""),
     ("Git: Unstage All Changes", "git-unstage-all", ""),
     ("Git: Update Submodules", "git-submodule-update", ""),
-    (
-        "Git: View All Changes (Multi-Diff Editor)",
-        "multi-diff-editor",
-        "",
-    ),
+    ("Git: Open All Changes", "multi-diff-editor", ""),
     ("Go to Bracket", "go-bracket", "Ctrl+Shift+\\"),
     ("Go to Definition", "go-definition", "F12"),
     ("Go to File...", "quick-open", "Ctrl+P"),
@@ -835,6 +832,11 @@ impl VSCodeClone {
             "peek-definition" => self.peek_definition_at_cursor(),
             "find-references" => self.find_references(),
             "rename-symbol" => self.open_symbol_rename(),
+            "git-open-staged" => {
+                if let Some(repo) = self.scm.active().cloned() {
+                    self.open_change_group(&repo, Some(scm::Group::Index));
+                }
+            }
             "git-open-changes" => {
                 if let Some(path) = self
                     .tabs

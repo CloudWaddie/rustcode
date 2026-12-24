@@ -183,6 +183,9 @@ impl VSCodeClone {
                 if *g == Group::Index {
                     items.push(("Unstage All Changes", "group-stage", "", not_busy));
                 } else {
+                    if *g != Group::Conflict {
+                        items.push(("Discard All Changes", "discard-all", "", not_busy));
+                    }
                     items.push(("Stage All Changes", "group-stage", "", not_busy));
                 }
                 items.extend([
@@ -296,7 +299,7 @@ impl VSCodeClone {
         if let Target::Node(hash) = menu.target {
             if let Some(node) = repo.graph.iter().find(|n| n.hash == hash) {
                 match action {
-                    "node-open" => self.history_toggle(&repo, node, true),
+                    "node-open" => self.open_commit_review(&repo.root, node),
                     "copy-id" => ui.ctx().copy_text(hash),
                     "copy-message" => ui.ctx().copy_text(node.subject.clone()),
                     "branch-from" => self.create_git_branch(Some(hash)),
@@ -332,6 +335,11 @@ impl VSCodeClone {
             "clone" => self.show_clone(),
             "checkout" => self.open_git_branch_picker(),
             "new-branch" => self.create_git_branch(None),
+            "discard-all" => {
+                if let Target::Group(g) = menu.target {
+                    self.discard_all(&repo, g);
+                }
+            }
             "group-stage" => {
                 if let Target::Group(g) = menu.target {
                     let files = repo

@@ -964,6 +964,7 @@ struct EditorTab {
     multi: multicursor::State,
     image: Option<image::RgbaImage>,
     diff_original: Option<diff::State>,
+    multi_diff: Option<diff::Multi>,
     webview_html: Option<(String, String, String)>,
 }
 
@@ -1004,6 +1005,7 @@ impl EditorTab {
             multi: multicursor::State::default(),
             image: None,
             diff_original: None,
+            multi_diff: None,
             webview_html: None,
         }
     }
@@ -1063,6 +1065,7 @@ impl EditorTab {
             multi: multicursor::State::default(),
             image: image_data,
             diff_original: None,
+            multi_diff: None,
             webview_html: None,
         }
     }
@@ -1103,6 +1106,7 @@ impl EditorTab {
             multi: multicursor::State::default(),
             image: None,
             diff_original: None,
+            multi_diff: None,
             webview_html: None,
         }
     }
@@ -1143,6 +1147,7 @@ impl EditorTab {
             multi: multicursor::State::default(),
             image: None,
             diff_original: None,
+            multi_diff: None,
             webview_html: None,
         }
     }
@@ -1183,6 +1188,7 @@ impl EditorTab {
             multi: multicursor::State::default(),
             image: None,
             diff_original: None,
+            multi_diff: None,
             webview_html: None,
         }
     }
@@ -6079,6 +6085,8 @@ impl VSCodeClone {
             self.draw_extension_detail_editor(ui, editor_body);
         } else if self.tabs.get(self.active_tab).is_some_and(|tab| tab.webview_html.is_some()) {
             self.draw_webview_tab(ui, editor_body);
+        } else if self.tabs.get(self.active_tab).is_some_and(|tab|tab.multi_diff.is_some()){
+            self.draw_multi_diff(ui,editor_body);
         } else if self.tabs.get(self.active_tab).is_some_and(EditorTab::comparison) {
             let body=self.draw_diff_editor(ui,editor_body);
             if self.find.visible && group==self.focused_editor_group && let Some(body)=body {
@@ -9671,26 +9679,6 @@ impl VSCodeClone {
         self.active_tab = self.tabs.len() - 1;
     }
 
-    fn open_multi_diff_editor(&mut self) {
-        let out = std::process::Command::new("git")
-            .args(["diff", "HEAD"])
-            .current_dir(&self.workspace)
-            .output()
-            .ok()
-            .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
-            .unwrap_or_default();
-        let body = if out.trim().is_empty() {
-            "# Multi-Diff Editor\n\nWorking tree is clean — no uncommitted changes against HEAD.\n".to_string()
-        } else {
-            out
-        };
-        let mut tab = EditorTab::untitled(self.tabs.len() + 1);
-        tab.title = "All Changes (Multi-Diff)".into();
-        tab.content = body;
-        self.tabs.push(tab);
-        self.active_tab = self.tabs.len() - 1;
-    }
-
     fn open_issue_reporter(&mut self) {
         let os = std::env::consts::OS;
         let arch = std::env::consts::ARCH;
@@ -10641,7 +10629,7 @@ impl eframe::App for VSCodeClone {
         if filesystem_changed { self.search.invalidate(); self.refresh_files(); self.git_status_dirty = true; }
         self.poll_git_action(root_ui.ctx());
         self.poll_git(root_ui.ctx());
-        if self.workspace_trusted && !self.scope.is_empty() && self.scm.active().is_some() && self.custom_setting("git.autofetch", false) && self.last_git_fetch.map_or(true, |time| time.elapsed() > std::time::Duration::from_secs(300)) {
+        if self.workspace_trusted && !self.scope.is_empty() && self.scm.active().is_some() && self.custom_setting("git.autofetch", false) && self.last_git_fetch.map_or(true, |time| time.elapsed() > std::time::Duration::from_secs(self.num_setting("git.autofetchPeriod",180.).clamp(30.,86400.) as u64)) {
             self.last_git_fetch = Some(std::time::Instant::now());
             self.scm_command("fetch");
         }

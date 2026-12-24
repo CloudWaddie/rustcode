@@ -283,7 +283,7 @@ impl VSCodeClone {
                 mix(EDITOR_BG(), FG(), 0.12),
             );
             let shift = if git && editable { 9. } else { 0. };
-            let mut button = |center: f32, glyph: char, title: &str| {
+            let button = |center: f32, glyph: char, title: &str| {
                 let rect = Rect::from_center_size(Pos2::new(x, center), Vec2::new(20., 18.));
                 let response = ui
                     .interact(rect, id.with((title, i)), Sense::click())
@@ -397,6 +397,13 @@ impl VSCodeClone {
 }
 impl VSCodeClone {
     pub(in crate::app) fn diff_actions(&self) -> Vec<(char, &'static str, &'static str)> {
+        if let Some(multi) = self
+            .tabs
+            .get(self.active_tab)
+            .and_then(|tab| tab.multi_diff.as_ref())
+        {
+            return multi.actions();
+        }
         let Some(state) = self
             .tabs
             .get(self.active_tab)

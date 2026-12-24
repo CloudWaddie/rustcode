@@ -375,6 +375,8 @@ pub(in crate::app) fn palette_action(command: &str) -> Option<&'static str> {
         "git.stageAll" => "git-stage-all",
         "git.stash" => "git-stash",
         "git.unstageAll" => "git-unstage-all",
+        "git.openAllChanges" => "multi-diff-editor",
+        "git.openAllStagedChanges" => "git-open-staged",
         "git.openChange" => "git-open-changes",
         _ if command.starts_with("rustCode.action.") => {
             let id = command.strip_prefix("rustCode.action.")?;

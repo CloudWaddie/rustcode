@@ -31,7 +31,7 @@ pub(super) enum Sort {
 }
 
 impl Group {
-    fn title(self) -> &'static str {
+    pub(in crate::app) fn title(self) -> &'static str {
         match self {
             Group::Conflict => "Merge Changes",
             Group::Index => "Staged Changes",
@@ -469,6 +469,34 @@ impl VSCodeClone {
                             );
                         }
                         right -= 22.;
+                        if !staged {
+                            if action(
+                                ui,
+                                &p,
+                                port,
+                                id,
+                                right - 8.,
+                                mid,
+                                icons::DISCARD,
+                                "Discard All Changes",
+                            ) {
+                                self.discard_all(repo, group);
+                            }
+                            right -= 22.;
+                        }
+                        if action(
+                            ui,
+                            &p,
+                            port,
+                            id,
+                            right - 8.,
+                            mid,
+                            '\u{ec23}',
+                            "Open All Changes",
+                        ) {
+                            self.open_change_group(repo, Some(group));
+                        }
+                        right -= 22.;
                     }
                     label(
                         &p,
@@ -596,7 +624,7 @@ impl VSCodeClone {
         );
     }
 
-    pub(super) fn entry_label(
+    pub(in crate::app) fn entry_label(
         &self,
         p: &egui::Painter,
         root: &Path,

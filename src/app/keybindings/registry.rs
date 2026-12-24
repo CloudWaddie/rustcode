@@ -253,6 +253,8 @@ pub(super) const DEFAULTS: &[(&str, &str, &str)] = &[
     ("git.fetch", "Git: Fetch", ""),
     ("git.pull", "Git: Pull", ""),
     ("git.push", "Git: Push", ""),
+    ("git.openAllChanges", "Git: Open All Changes", ""),
+    ("git.openAllStagedChanges", "Git: Open Staged Changes", ""),
     ("git.openChange", "Git: Open Changes", ""),
     ("git.stashPop", "Git: Pop Stash", ""),
     ("git.stageAll", "Git: Stage All Changes", ""),

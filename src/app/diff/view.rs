@@ -64,7 +64,7 @@ impl Frame {
     }
 }
 
-fn use_side(mode: Mode, width: f32, side: bool, auto: bool, threshold: f32) -> bool {
+pub(super) fn use_side(mode: Mode, width: f32, side: bool, auto: bool, threshold: f32) -> bool {
     width >= 300.
         && match mode {
             Mode::Auto => side && (!auto || width >= threshold),

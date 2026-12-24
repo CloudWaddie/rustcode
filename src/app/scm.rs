@@ -12,13 +12,14 @@ use operations::{Confirm, Job, Running};
 mod repository;
 pub(super) use graph::Node;
 pub(super) use repository::Entry;
-use repository::{Group, Repository};
+pub(super) use repository::{Group, Repository};
 mod refresh;
 use refresh::Scan;
 mod branches;
 mod changes;
 mod commit;
 mod history;
+pub(super) use history::changed_files;
 mod menu;
 mod view;
 use controls::{label, scrollbar, text_width, tool_button};
@@ -42,6 +43,7 @@ fn scroll(ui: &mut Ui, port: Rect, offset: &mut f32, height: f32) {
 
 #[derive(Default)]
 pub(super) struct State {
+    pub revision: u64,
     repos: Vec<Arc<Repository>>,
     selected: Option<PathBuf>,
     scan: Option<mpsc::Receiver<Scan>>,

@@ -6,6 +6,8 @@ use std::{rc::Rc, sync::Arc};
 
 mod engine;
 mod files;
+mod multi;
+pub(super) use multi::Multi;
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) enum Source {

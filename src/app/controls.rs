@@ -15,21 +15,61 @@ pub(super) fn take_plain_key(input: &mut egui::InputState, key: Key) -> bool {
 
 /// A key may be released before the frame is drawn. Use the modifiers
 /// recorded at the press, especially when scanning or restoring many tabs.
-pub(super) fn key_modifiers(ctx: &egui::Context) -> egui::Modifiers {
-    ctx.input(|input| {
-        input
-            .events
-            .iter()
-            .find_map(|event| match event {
-                egui::Event::Key {
-                    modifiers,
-                    pressed: true,
-                    ..
-                } => Some(*modifiers),
-                _ => None,
-            })
-            .unwrap_or(input.modifiers)
+pub(super) fn is_modifier(key: Key) -> bool {
+    matches!(
+        key,
+        Key::AltLeft
+            | Key::AltRight
+            | Key::ShiftLeft
+            | Key::ShiftRight
+            | Key::ControlLeft
+            | Key::ControlRight
+            | Key::SuperLeft
+            | Key::SuperRight
+    )
+}
+
+fn shortcut_modifiers(events: &[egui::Event]) -> Option<egui::Modifiers> {
+    // winit can batch the modifier down, the letter, and the release into
+    // one frame. The first event precedes the modifier becoming active.
+    events.iter().find_map(|event| match event {
+        egui::Event::Key {
+            key,
+            modifiers,
+            pressed: true,
+            ..
+        } if !is_modifier(*key) => Some(*modifiers),
+        _ => None,
     })
+}
+
+pub(super) fn key_modifiers(ctx: &egui::Context) -> egui::Modifiers {
+    ctx.input(|i| shortcut_modifiers(&i.events).unwrap_or(i.modifiers))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn uses_the_letter_in_a_batched_shortcut() {
+        use egui::Modifiers as M;
+        let key = |key, modifiers, pressed| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers,
+        };
+        let keys = [
+            key(Key::ControlLeft, M::NONE, true),
+            key(Key::AltRight, M::CTRL, true),
+            key(Key::Enter, M::CTRL | M::ALT, true),
+            key(Key::ControlLeft, M::ALT, false),
+        ];
+        assert_eq!(shortcut_modifiers(&keys), Some(M::CTRL | M::ALT));
+        assert!(shortcut_modifiers(&keys[..2]).is_none());
+        assert!(!is_modifier(Key::H));
+    }
 }
 
 pub(super) fn text_width(p: &egui::Painter, text: &str, id: FontId) -> f32 {

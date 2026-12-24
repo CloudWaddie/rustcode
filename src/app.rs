@@ -1,4 +1,5 @@
 mod chat;
+mod workspace;
 mod comments;
 mod welcome;
 mod preferences;
@@ -142,7 +143,7 @@ fn marketplace_search(query: &str) -> Result<Vec<MarketplaceExtension>, String> 
 
 fn installed_extension_metadata() -> Vec<MarketplaceExtension> {
     let mut out = Vec::new();
-    let Some(root) = config_dir().map(|path| path.join("extensions")) else { return out; };
+    let Some(root) = extensions_dir() else { return out; };
     let Ok(entries) = fs::read_dir(root) else { return out; };
     for entry in entries.flatten() {
         let manifest = entry.path().join("extension/package.json");
@@ -167,7 +168,7 @@ fn install_extension_vsix(id: &str, url: &str) -> Result<(), String> {
     std::io::Read::read_to_end(&mut limited, &mut bytes).map_err(|error| error.to_string())?;
     if bytes.len() < 100 { return Err("downloaded extension package is empty".into()); }
     let safe_id: String = id.chars().map(|ch| if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_') { ch } else { '_' }).collect();
-    let Some(root) = config_dir().map(|path| path.join("extensions")) else { return Err("extension directory unavailable".into()); };
+    let Some(root) = extensions_dir() else { return Err("extension directory unavailable".into()); };
     let package_dir = root.join(&safe_id);
     fs::create_dir_all(&package_dir).map_err(|error| error.to_string())?;
     let package = root.join(format!("{safe_id}.vsix"));
@@ -479,7 +480,12 @@ fn file_icon(name: &str) -> (char, Color32) {
     icon_key.and_then(seti_icon).or_else(|| seti_icon("_default")).unwrap_or((icons::SETI_FILE, Color32::from_rgb(0xd4, 0xd7, 0xd6)))
 }
 
-fn config_dir() -> Option<PathBuf> {
+fn extensions_dir()->Option<PathBuf>{
+    crate::cli::config().extensions.clone().or_else(||config_dir().map(|d|d.join("extensions")))
+}
+
+pub(crate) fn config_dir() -> Option<PathBuf> {
+    if let Some(base)=&crate::cli::config().data{return Some(base.join("User"));}
     #[cfg(windows)]
     { return std::env::var_os("APPDATA").map(PathBuf::from).map(|path| path.join("rust-code")); }
     #[cfg(target_os = "macos")]
@@ -1231,7 +1237,10 @@ impl EditorTab {
     fn file(path: PathBuf) -> Self {
         let is_image = matches!(path.extension().and_then(|extension| extension.to_str()).map(str::to_ascii_lowercase).as_deref(), Some("png" | "jpg" | "jpeg" | "gif" | "bmp" | "ico"));
         let image_data = if is_image { image::open(&path).ok().map(|image| image.to_rgba8()) } else { None };
-        let raw_bytes = if image_data.is_some() { Vec::new() } else { fs::read(&path).unwrap_or_default() };
+        let result = if image_data.is_some() { Ok(Vec::new()) } else { fs::read(&path) };
+        let disk_fingerprint = result.as_ref().ok().map(|data| documents::fingerprint(data));
+        let read_error = result.as_ref().err().filter(|e|e.kind()!=std::io::ErrorKind::NotFound).map(|e|format!("Cannot open {}. {e}",path.display()));
+        let raw_bytes=result.unwrap_or_default();
         let is_utf16 = raw_bytes.starts_with(&[0xff,0xfe]) || raw_bytes.starts_with(&[0xfe,0xff]);
         let decoded = if !is_utf16 && raw_bytes.iter().take(8192).any(|byte| *byte == 0) { None } else { decode_file_text(&raw_bytes) };
         let is_binary = decoded.is_none();
@@ -1239,7 +1248,8 @@ impl EditorTab {
             "The file is not displayed in the text editor because it is either binary or uses an unsupported text encoding.".to_string(),
             FileEncoding::Utf8
         ));
-        let raw_content = decoded_content;
+        let failed = read_error.is_some();
+        let raw_content = read_error.unwrap_or(decoded_content);
         let crlf = raw_content.contains("\r\n");
         let content = raw_content.replace("\r\n", "\n");
         let detected_indent = indentation::detect(&content);
@@ -1254,7 +1264,7 @@ impl EditorTab {
             welcome: false,
             settings_ui: false,
             keybindings_ui: false,
-            read_only: image_data.is_some() || is_binary,
+            read_only: failed || image_data.is_some() || is_binary,
             pinned: false,
             preview: true,
             markdown_mode: tabs::MarkdownMode::Source,
@@ -1271,7 +1281,7 @@ impl EditorTab {
             encoding,
             modified_time: fs::metadata(&path).and_then(|metadata| metadata.modified()).ok(),
             disk_format: (crlf,encoding),
-            disk_fingerprint: Some(documents::fingerprint(&raw_bytes)),
+            disk_fingerprint,
             cursor_line: 0,
             cursor_col: 0,
             folded_lines: HashSet::new(),
@@ -2047,7 +2057,11 @@ pub struct VSCodeClone {
     folder_dialog_open: bool,
     about_open: bool,
     folder_path_input: String,
+    clone_rx: Option<std::sync::mpsc::Receiver<Result<PathBuf,String>>>,
+    window: workspace::Window,
+    state_slot: Option<session::Slot>,
     pending_workspace: Option<PathBuf>,
+    pending_request:Option<crate::cli::Request>,
 
     renaming_path: Option<PathBuf>,
     explorer: explorer::Explorer,
@@ -2170,7 +2184,7 @@ pub struct VSCodeClone {
     profiles: Vec<String>,
     profile_picker_open: bool,
     profile_new_name: String,
-    workspace_folders: Vec<PathBuf>,
+    scope: workspace::Scope,
     discovered_ports: Vec<(u16, String, String)>,
     manual_ports: Vec<u16>,
     port_input: String,
@@ -2406,21 +2420,17 @@ impl VSCodeClone {
         self.popup_open_frame == ctx.cumulative_frame_nr()
     }
 
-    pub fn new(workspace: PathBuf) -> Self {
-        let original_workspace = workspace.clone();
-        let workspace = workspace.canonicalize().unwrap_or(original_workspace);
-        let workspace_name = workspace
-            .file_name()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_else(|| "workspace".into());
-        let tree = FileNode::read(&workspace);
-        let terminal_cwd = workspace.clone();
-        let mut expanded = HashSet::new();
-        expanded.insert(workspace.clone());
+    fn new(scope: workspace::Scope) -> Self {
+        let workspace=scope.main_path();
+        let workspace_name=scope.name();
+        let tree=scope.read_tree(&[".git","node_modules","target"],"default");
+        let terminal_cwd=workspace.clone();
+        let mut expanded=HashSet::from([workspace.clone()]);
+        expanded.extend(scope.folders.iter().map(|f|f.path.clone()));
         let (fs_tx, fs_rx) = std::sync::mpsc::channel();
         let mut fs_watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| { let _ = fs_tx.send(event); }).ok();
         if let Some(watcher) = &mut fs_watcher {
-            if watcher.watch(&workspace, notify::RecursiveMode::Recursive).is_err() {fs_watcher=None;}
+            if scope.folders.iter().any(|folder| watcher.watch(&folder.path,notify::RecursiveMode::Recursive).is_err()){fs_watcher=None;}
         }
         let mut app = Self {
             workspace,
@@ -2428,7 +2438,7 @@ impl VSCodeClone {
             tree,
             expanded,
             activity: Activity::Explorer,
-            sidebar_visible: true,
+            sidebar_visible: !scope.is_empty(),
             zen_mode: false,
             frame_counter: 0,
             zen_fullscreen_request: false,
@@ -2478,7 +2488,7 @@ impl VSCodeClone {
             extension_search_query: String::new(),
             extension_installing: HashSet::new(),
             extension_install_rx: None,
-            extension_host: ExtensionHostManager::new(config_dir().map(|path| path.join("extensions")).unwrap_or_default()),
+            extension_host: ExtensionHostManager::new(extensions_dir().unwrap_or_default()),
             extension_editor_state: None,
             extension_input_box: None,
             extension_quick_pick: None,
@@ -2663,7 +2673,11 @@ impl VSCodeClone {
             folder_dialog_open: false,
             about_open: false,
             folder_path_input: String::new(),
+            clone_rx: None,
+            window: workspace::Window::default(),
+            state_slot: None,
             pending_workspace: None,
+            pending_request: None,
 
             renaming_path: None,
             explorer: explorer::Explorer::default(),
@@ -2786,7 +2800,7 @@ impl VSCodeClone {
             profiles: vec!["Default".into()],
             profile_picker_open: false,
             profile_new_name: String::new(),
-            workspace_folders: Vec::new(),
+            scope,
             discovered_ports: Vec::new(),
             manual_ports: Vec::new(),
             port_input: String::new(),
@@ -2858,12 +2872,13 @@ impl VSCodeClone {
         };
         // Trust belongs to the workspace state. Read it before loading any
         // workspace options, starting extensions or launching a language server.
+        app.claim_state();
         app.load_workspace_state();
         app.load_user_settings();
         if app.inspect_setting(true,None,"files.exclude").0.is_some() || app.string_settings.contains_key("explorer.sortOrder"){
             app.refresh_files();
         }
-        let ext_dir = config_dir().map(|d| d.join("extensions"));
+        let ext_dir=extensions_dir().filter(|_|!crate::cli::config().disable_extensions);
         crate::textmate::load_workspace_grammars(&app.workspace, ext_dir.as_deref());
         app.remember_workspace();
         app.activate_workspace_services();
@@ -2887,7 +2902,7 @@ impl VSCodeClone {
     }
 
     fn activate_workspace_services(&mut self) {
-        if !self.workspace_trusted {return;}
+        if !self.workspace_trusted || crate::cli::config().disable_extensions || self.scope.is_empty() {return;}
         self.extension_host.set_workspace(self.workspace.clone());
         for info in self.extension_host.infos.clone() {
             let enabled = self.extension_installed.get(&info.id).copied().unwrap_or(true);
@@ -2913,16 +2928,22 @@ impl VSCodeClone {
             .or_else(||self.string_settings.get(id).and_then(|s|s.trim().parse::<f32>().ok())).filter(|n|n.is_finite()).unwrap_or(default)
     }
 
-    fn state_file(&self) -> Option<PathBuf> {
-        use std::hash::{Hash, Hasher};
+    fn default_state_file(&self) -> Option<PathBuf> {
+        if let Some(base)=&crate::cli::config().data{return Some(base.join("User/workspaceStorage").join(format!("{}.json",self.scope.id())));}
         #[cfg(windows)]
         let state_home = std::env::var_os("LOCALAPPDATA").or_else(||std::env::var_os("APPDATA")).map(PathBuf::from)?;
         #[cfg(not(windows))]
         let state_home = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state")))?;
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        self.workspace.to_string_lossy().hash(&mut hasher);
-        Some(state_home.join("rust-code").join(format!("{}.json", hasher.finish())))
+        Some(state_home.join("rust-code").join(format!("{}.json",self.scope.id())))
+    }
+
+    fn state_file(&self)->Option<PathBuf>{
+        self.state_slot.as_ref().map(|s|s.path.clone()).or_else(||self.default_state_file())
+    }
+
+    fn claim_state(&mut self) {
+        self.state_slot = self.default_state_file().and_then(|file|session::Slot::claim(file).ok());
     }
 
     fn load_workspace_state(&mut self) {
@@ -2955,8 +2976,9 @@ impl VSCodeClone {
         }
         if let Some(paths) = value.get("expanded").and_then(serde_json::Value::as_array) {
             self.expanded = paths.iter().filter_map(serde_json::Value::as_str).map(PathBuf::from)
-                .filter(|p| p.starts_with(&self.workspace) && p.is_dir()).collect();
+                .filter(|p| self.scope.root(p).is_some() && p.is_dir()).collect();
         }
+        self.explorer.collapsed = value.get("explorerCollapsed").and_then(serde_json::Value::as_bool).unwrap_or(false);
         self.info_visible = value.get("infoVisible").and_then(serde_json::Value::as_bool).unwrap_or(true);
         self.recent_commands = value.get("recentCommands").and_then(serde_json::Value::as_array)
             .into_iter().flatten().filter_map(serde_json::Value::as_str).take(10).map(String::from).collect();
@@ -3011,8 +3033,8 @@ impl VSCodeClone {
         }
     }
 
-    fn save_workspace_state(&mut self) {
-        let Some(file) = self.state_file() else { return; };
+    fn save_workspace_state(&mut self) -> bool {
+        let Some(file) = self.state_slot.as_ref().map(|slot|slot.path.clone()) else {return false;};
         if let Some(parent) = file.parent() { let _ = fs::create_dir_all(parent); }
         let (files,active_file) = session::save_group(&self.tabs,self.active_tab);
         let (right_files,right_active) = session::save_group(&self.right_tabs,self.right_active_tab);
@@ -3038,6 +3060,7 @@ impl VSCodeClone {
             "version": 2,
             "recentCommands": self.recent_commands,
             "expanded": self.expanded,
+            "explorerCollapsed": self.explorer.collapsed,
             "infoVisible": self.info_visible,
             "sidebarVisible": self.sidebar_visible,
             "chatVisible": self.chat_visible,
@@ -3064,7 +3087,7 @@ impl VSCodeClone {
             "breakpointConditions": breakpoint_conditions,
             "functionBreakpoints": self.function_breakpoints,
         });
-        if let Ok(data) = serde_json::to_vec_pretty(&value) { let _ = crate::storage::write_private(&file, &data); }
+        serde_json::to_vec_pretty(&value).is_ok_and(|data|crate::storage::write_private(&file,&data).is_ok())
     }
 
     fn swap_editor_groups(&mut self) {
@@ -3107,7 +3130,7 @@ impl VSCodeClone {
         let patterns=self.explorer_exclusions();
         let excludes=patterns.iter().map(String::as_str).collect::<Vec<_>>();
         let sort_order = self.str_setting("explorer.sortOrder", "default");
-        self.tree = FileNode::read_with_options(&self.workspace, &excludes, &sort_order);
+        self.tree = self.scope.read_tree(&excludes, &sort_order);
         self.git_status_dirty = true;
     }
 
@@ -3403,7 +3426,7 @@ impl VSCodeClone {
     }
 
     fn activate_language_extensions(&mut self, path: &Path) {
-        if !self.workspace_trusted {return;}
+        if !self.workspace_trusted || self.scope.root(path).is_none() || crate::cli::config().disable_extensions {return;}
         let lower = path.file_name().map(|name| name.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
         let mut languages = Vec::new();
         if lower.ends_with(".rs") { languages.push("rust"); }
@@ -4320,7 +4343,16 @@ impl VSCodeClone {
     fn workspace_tree_signature(&self) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        for path in self.workspace_files() {
+        let mut paths = self.workspace_files();
+        paths.extend(self.scope.folders.iter().map(|folder|folder.path.clone()));
+        fn visit_dirs(nodes:&[FileNode],paths:&mut Vec<PathBuf>) {
+            for node in nodes.iter().filter(|n| n.is_dir) {
+                paths.push(node.path.clone());
+                visit_dirs(&node.children,paths);
+            }
+        }
+        visit_dirs(&self.tree,&mut paths);
+        for path in paths {
             path.hash(&mut hasher);
             if let Ok(metadata) = fs::metadata(&path) {
                 metadata.len().hash(&mut hasher);
@@ -4928,9 +4960,7 @@ impl VSCodeClone {
         if save_as { self.open_save_as_picker(); }
         if zoom_reset { self.zoom_level = 0; self.save_user_settings(); }
         if zoom_delta != 0 { self.zoom_level = (self.zoom_level + zoom_delta).clamp(-4, 8); self.save_user_settings(); }
-        if new_window {
-            if let Ok(exe) = std::env::current_exe() { let _ = crate::quiet_command(exe).spawn(); }
-        }
+        if new_window && let Err(e)=crate::cli::new_window(){self.notify(e);}
         if keyboard_hover {
             if let Some(tab) = self.tabs.get(self.active_tab) {
                 if let Some(path) = tab.path.clone().filter(|path| path_lsp_language(path).is_some()) {
@@ -5076,7 +5106,7 @@ impl VSCodeClone {
         let title_h = if self.zen_mode && self.custom_setting("zenMode.hideActivityBar", true) { 0.0 } else { TITLE_H };
         if title_h > 0.0 { self.draw_titlebar(ui, Rect::from_min_size(rect.min, Vec2::new(rect.width(), TITLE_H))); }
         let mut y = rect.top() + title_h;
-        if self.info_visible && !self.workspace_trusted && !self.zen_mode {
+        if self.info_visible && self.restricted_window() && !self.zen_mode {
             self.draw_info_bar(ui, Rect::from_min_size(Pos2::new(rect.left(), y), Vec2::new(rect.width(), INFO_H)));
             y += INFO_H;
         }
@@ -6581,6 +6611,7 @@ impl VSCodeClone {
     }
 
     fn refresh_timeline(&mut self){
+                if !self.workspace_trusted {self.timeline_cache.clear();return;}
                 let mut command = crate::quiet_command("git");
                 command.args(["log", "-8", "--pretty=format:%h%x00%s"]).current_dir(&self.workspace);
                 if let Some(path) = self.tabs.get(self.active_tab).and_then(|tab| tab.path.as_ref()) {
@@ -6740,22 +6771,15 @@ impl VSCodeClone {
         self.active_tab = self.tabs.len() - 1;
     }
 
-    fn open_file_diff(&mut self, left: PathBuf, right: PathBuf, title: Option<String>) {
-        let mut diff = crate::quiet_command("diff").args(["-u"]).arg(&left).arg(&right).output()
-            .ok().and_then(|output| String::from_utf8(output.stdout).ok()).unwrap_or_default();
-        if diff.trim().is_empty() { diff = "No differences.".into(); }
-        self.untitled_count += 1;
-        let mut tab = EditorTab::untitled(self.untitled_count);
-        tab.title = title.unwrap_or_else(|| format!("{} ↔ {}", left.file_name().unwrap_or_default().to_string_lossy(), right.file_name().unwrap_or_default().to_string_lossy()));
-        tab.content = diff.clone();
-        tab.saved = diff;
-        tab.language_override = Some("Diff".into());
-        tab.read_only = true;
-        self.tabs.push(tab);
-        self.active_tab = self.tabs.len() - 1;
+    fn open_file_diff(&mut self,left:PathBuf,right:PathBuf,title:Option<String>){
+        if let Err(err)=self.compare_files(&left,&right,title){self.notify(err);}
     }
 
     fn git_status(&mut self) -> String {
+        if self.scope.is_empty() || !self.workspace_trusted {
+            self.git_status_dirty=false;
+            return String::new();
+        }
         if self.git_status_dirty {
             let output = crate::quiet_command("git")
                 .arg("-C")
@@ -6853,6 +6877,15 @@ impl VSCodeClone {
         let more_r = Rect::from_center_size(Pos2::new(rect.right() - 18.0, rect.top() + 18.0), Vec2::splat(20.0));
         Self::draw_icon_button_sized(ui, more_r, icons::ELLIPSIS, "scm-more", false, 12.0);
         let status = self.git_status();
+        if !self.workspace_trusted || self.scope.is_empty(){
+            let no_folder=self.scope.is_empty();
+            let button=Rect::from_min_size(rect.min+Vec2::new(20.,50.),Vec2::new(rect.width()-40.,26.));
+            if Self::text_button(ui,button,if no_folder{"Open Folder"}else{"Manage Workspace Trust"},"scm-open",true){
+                if no_folder {self.open_folder_picker()}else{self.trust_dialog_open=true;}
+            }
+            if Self::text_button(ui,button.translate(Vec2::new(0.,38.)),"Clone Repository","scm-clone",true){self.show_clone();}
+            return;
+        }
         let is_git_repo = self.workspace.join(".git").exists() || !self.git_branch_cache.is_empty();
         if !is_git_repo && status.trim().is_empty() {
             p.text(Pos2::new(rect.left() + 16.0, rect.top() + 56.0), Align2::LEFT_CENTER, "No source control providers registered.", font(12.0), FG_DIM());
@@ -7282,7 +7315,7 @@ impl VSCodeClone {
                 let publisher_label = if verified { format!("{} {}", icons::VERIFIED, publisher_display) } else { publisher_display.clone() };
                 p.text(row.left_top() + Vec2::new(53.0, 40.0), Align2::LEFT_CENTER, publisher_label, font(9.5), if verified { Color32::from_rgb(0x48, 0xa0, 0xc7) } else { FG_DIM() });
                 let safe_id: String = id.chars().map(|ch| if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_') { ch } else { '_' }).collect();
-                let extension_dir = config_dir().map(|path| path.join("extensions").join(&safe_id));
+                let extension_dir = extensions_dir().map(|path|path.join(&safe_id));
                 let can_uninstall = installed && extension_dir.as_ref().is_some_and(|path| path.exists());
                 let action = if installed { if can_uninstall { "Uninstall" } else { "Disable" } } else { "Install" };
                 let action_rect = Rect::from_min_size(Pos2::new(row.right() - 66.0, row.top() + 28.0), Vec2::new(55.0, 19.0));
@@ -7297,7 +7330,7 @@ impl VSCodeClone {
                     if installed {
                         if can_uninstall {
                             if let Some(path) = extension_dir { let _ = fs::remove_dir_all(path); }
-                            if let Some(root) = config_dir() { let _ = fs::remove_file(root.join("extensions").join(format!("{safe_id}.vsix"))); }
+                            if let Some(root) = extensions_dir() {let _=fs::remove_file(root.join(format!("{safe_id}.vsix")));}
                             self.notify(format!("{} uninstalled", name));
                         } else {
                             self.notify(format!("{} disabled", name));
@@ -9424,7 +9457,7 @@ impl VSCodeClone {
     fn ensure_active_lsp_language(&mut self) {
         let Some(path) = self.tabs.get(self.active_tab).and_then(|tab| tab.path.clone()) else { return; };
         let Some(language) = path_lsp_language(&path) else { return; };
-        if !self.workspace_trusted || (language=="rust" && self.extension_installed.get("rust-lang.rust-analyzer")==Some(&false)) {return;}
+        if !self.workspace_trusted || crate::cli::config().disable_extensions || self.scope.root(&path).is_none() || (language=="rust" && self.extension_installed.get("rust-lang.rust-analyzer")==Some(&false)) {return;}
         if self.lsp_failed_languages.contains(language) { return; }
         if self.lsp_language.as_deref() == Some(language) || self.lsp_startup_language.as_deref() == Some(language) { return; }
         if let Some(client) = self.lsp.take() {
@@ -12441,14 +12474,27 @@ impl VSCodeClone {
         p.rect_filled(root, CornerRadius::ZERO, Color32::from_black_alpha((70.0 * t) as u8));
         p.rect_filled(rect, CornerRadius::same(6), PANEL_ALT());
         p.rect_stroke(rect, CornerRadius::same(6), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
-        p.text(rect.left_top() + Vec2::new(22.0, 30.0), Align2::LEFT_CENTER, "Do you trust the authors of the files in this folder?", bold(13.0), FG());
-        p.text(rect.left_top() + Vec2::new(22.0, 65.0), Align2::LEFT_CENTER, self.workspace.to_string_lossy().chars().take(72).collect::<String>(), font(11.5), FG_DIM());
+        let (question, paths) = if self.scope.multi() {
+            ("Do you trust the authors of all folders in this workspace?", self.scope.folders.iter().map(|f|f.path.display().to_string()).collect::<Vec<_>>())
+        } else if self.scope.is_empty(){
+            ("Do you trust the authors of the files in this window?",self.tabs.iter().chain(&self.right_tabs).filter_map(|t|t.path.as_ref()).map(|p|p.display().to_string()).collect())
+        } else {
+            ("Do you trust the authors of the files in this folder?",vec![self.workspace.display().to_string()])
+        };
+        p.text(rect.left_top() + Vec2::new(22.0, 30.0),Align2::LEFT_CENTER,question,bold(13.),FG());
+        let names=Rect::from_min_size(rect.min+Vec2::new(22.,44.),Vec2::new(rect.width()-44.,40.));
+        let mut list=paths.join("\n");
+        if paths.len()>2 {list=format!("{} locations · {}",paths.len(),paths.join(", "));}
+        if controls::label(&p,names,&list,font(11.5),FG_DIM()) || paths.len()>2 {
+            ui.interact(names,ui.scope_id().with("trust-paths"),Sense::hover()).on_hover_text(paths.join("\n"));
+        }
         p.text(rect.left_top() + Vec2::new(22.0, 98.0), Align2::LEFT_CENTER, "Trusting this workspace enables all rust-code features, including", font(11.5), FG());
         p.text(rect.left_top() + Vec2::new(22.0, 118.0), Align2::LEFT_CENTER, "tasks, debugging, terminal commands, and language intelligence.", font(11.5), FG());
         let trust = Rect::from_min_size(Pos2::new(rect.right() - 180.0, rect.bottom() - 47.0), Vec2::new(78.0, 29.0));
         let cancel = Rect::from_min_size(Pos2::new(rect.right() - 91.0, rect.bottom() - 47.0), Vec2::new(70.0, 29.0));
         if Self::text_button(ui, trust, "Trust", "trust-workspace", true) {
             self.workspace_trusted = true;
+            self.git_status_dirty = true;
             self.load_user_settings();
             self.activate_workspace_services();
             self.info_visible = false;
@@ -13143,63 +13189,6 @@ impl VSCodeClone {
         }
     }
 
-    fn add_folder_to_workspace(&mut self) {
-        if let Some(folder) = rfd::FileDialog::new().pick_folder() {
-            if folder != self.workspace && !self.workspace_folders.contains(&folder) {
-                self.workspace_folders.push(folder.clone());
-                let name = folder.file_name().and_then(|n| n.to_str()).unwrap_or("folder").to_string();
-                let children = FileNode::read(&folder);
-                self.tree.push(FileNode { name: format!("[Workspace] {name}"), path: folder.clone(), is_dir: true, children });
-                self.notify(format!("Added folder '{}' to workspace", folder.display()));
-            }
-        }
-    }
-
-    fn save_workspace_as(&mut self) {
-        if let Some(dest) = rfd::FileDialog::new().set_file_name("workspace.code-workspace").add_filter("VS Code Workspace", &["code-workspace"]).save_file() {
-            let mut folders = vec![serde_json::json!({ "path": self.workspace.to_string_lossy() })];
-            for f in &self.workspace_folders {
-                folders.push(serde_json::json!({ "path": f.to_string_lossy() }));
-            }
-            let doc = serde_json::json!({ "folders": folders, "settings": {} });
-            match fs::write(&dest, serde_json::to_string_pretty(&doc).unwrap_or_default()) {
-                Ok(_) => self.notify(format!("Saved workspace to {}", dest.display())),
-                Err(e) => self.notify(format!("Failed to save workspace: {e}")),
-            }
-        }
-    }
-
-    fn open_workspace_file(&mut self) {
-        if let Some(src) = rfd::FileDialog::new().add_filter("VS Code Workspace", &["code-workspace"]).pick_file() {
-            if let Ok(raw) = fs::read_to_string(&src) {
-                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
-                    if let Some(arr) = v.get("folders").and_then(|x| x.as_array()) {
-                        let base = src.parent().unwrap_or(Path::new("."));
-                        let mut paths: Vec<PathBuf> = Vec::new();
-                        for item in arr {
-                            if let Some(ps) = item.get("path").and_then(|x| x.as_str()) {
-                                let p = PathBuf::from(ps);
-                                let abs = if p.is_absolute() { p } else { base.join(p) };
-                                if abs.is_dir() { paths.push(abs); }
-                            }
-                        }
-                        if let Some(first) = paths.first().cloned() {
-                            self.workspace = first;
-                            self.workspace_folders = paths.into_iter().skip(1).collect();
-                            self.refresh_files();
-                            for extra in self.workspace_folders.clone() {
-                                let name = extra.file_name().and_then(|n| n.to_str()).unwrap_or("folder").to_string();
-                                let children = FileNode::read(&extra);
-                                self.tree.push(FileNode { name: format!("[Workspace] {name}"), path: extra, is_dir: true, children });
-                            }
-                            self.notify(format!("Opened workspace {}", src.file_name().and_then(|n| n.to_str()).unwrap_or("")));
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     fn draw_merge_editor(&mut self, ui: &mut Ui, root: Rect) {
         // Show floating "Resolve in Merge Editor" button if active file has conflict markers
         let has_conflicts = self.tabs.get(self.active_tab).is_some_and(|t| t.content.contains("<<<<<<<") && t.content.contains("=======") && t.content.contains(">>>>>>>"));
@@ -13567,7 +13556,7 @@ impl VSCodeClone {
         let bin_mb = exe.as_ref().and_then(|p| fs::metadata(p).ok()).map(|m| m.len() as f64 / (1024.0 * 1024.0)).unwrap_or(0.0);
         let report = format!(
             "# Startup Performance — rust-code\n\n| Metric | Value |\n|---|---|\n| Process ID | {pid} |\n| Executable Size | {bin_mb:.1} MB |\n| Resident Memory | {rss_line} |\n| OS Threads | {threads_line} |\n| Loaded Extensions | {} |\n| Open Editor Tabs | {} |\n| Workspace Folders | {} |\n",
-            self.extension_host.infos.len(), self.tabs.len(), self.workspace_folders.len().max(1)
+            self.extension_host.infos.len(), self.tabs.len(), self.scope.folders.len()
         );
         let mut tab = EditorTab::untitled(self.tabs.len() + 1);
         tab.title = "Startup Performance".into();
@@ -14487,6 +14476,12 @@ impl eframe::App for VSCodeClone {
             });
         }
         self.frame_counter += 1;
+        if root_ui.input(|i|i.viewport().close_requested())
+            && self.tabs.iter().chain(&self.right_tabs).any(EditorTab::dirty)
+            && !self.save_workspace_state(){
+            root_ui.ctx().send_viewport_cmd(ViewportCommand::CancelClose);
+            self.notify("Could not save window state. Save or discard unsaved files before closing.");
+        }
         if std::env::var_os("RUST_CODE_FPS_LOG").is_some() && self.frame_counter % 60 == 0 { eprintln!("frame {}", self.frame_counter); }
         if self.zen_fullscreen_request {
             self.zen_fullscreen_request = false;
@@ -14495,16 +14490,19 @@ impl eframe::App for VSCodeClone {
                 root_ui.ctx().send_viewport_cmd(ViewportCommand::Fullscreen(target));
             }
         }
-        if self.extension_results.is_empty() && self.extension_search_rx.is_none() && self.extension_search_query != "@popular" {
+        if self.activity==Activity::Extensions && self.extension_results.is_empty() && self.extension_search_rx.is_none() && self.extension_search_query != "@popular" {
             let (tx, rx) = std::sync::mpsc::channel();
             std::thread::spawn(move || { let _ = tx.send(marketplace_search("")); });
             self.extension_search_rx = Some(rx);
             self.extension_search_query = "@popular".into();
         }
         {
-            let workspace_name = self.workspace.file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default();
+            let workspace_name = &self.workspace_name;
             let (tab_name, dirty) = self.tabs.get(self.active_tab).map(|tab| (tab.title.clone(), tab.content != tab.saved)).unwrap_or_default();
-            let title = if tab_name.is_empty() {
+            let title = if workspace_name.is_empty(){
+                if tab_name.is_empty(){"Visual Studio Code".into()}
+                else{format!("{}{} - Visual Studio Code",if dirty{"● "}else{""},tab_name)}
+            }else if tab_name.is_empty() {
                 format!("{workspace_name} - Visual Studio Code")
             } else {
                 format!("{}{} - {} - Visual Studio Code", if dirty { "\u{25cf} " } else { "" }, tab_name, workspace_name)
@@ -14551,10 +14549,9 @@ impl eframe::App for VSCodeClone {
             }
             self.editor_fonts_installed_for = Some(self.editor_font_family.clone());
         }
-        if let Some(path) = self.pending_workspace.take() {
-            self.save_workspace_state();
-            *self = VSCodeClone::new(path);
-        }
+        self.poll_window(ctx);
+        self.poll_clone();
+        self.switch_pending();
         let focus_right = self.editor_split && self.focused_editor_group == 1;
         if focus_right { self.swap_editor_groups(); }
         self.record_editor_frame(false);
@@ -15030,7 +15027,7 @@ impl eframe::App for VSCodeClone {
             || !self.notifications.is_empty()
             || !self.extension_notifications.is_empty()
             || (self.panel_visible && self.bottom_tab == 3);
-        let tick_ms = if needs_fast_tick { 160 } else { 600 };
+        let tick_ms = if needs_fast_tick { 160 } else { 450 };
         ctx.request_repaint_after(std::time::Duration::from_millis(tick_ms));
     }
 }

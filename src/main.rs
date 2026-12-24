@@ -1,6 +1,8 @@
 #![windows_subsystem = "windows"]
 
 mod app;
+mod cli;
+mod instance;
 mod copilot;
 mod dap;
 mod debug;
@@ -210,14 +212,30 @@ fn install_fonts(ctx: &egui::Context) {
 }
 
 fn main() -> eframe::Result<()> {
-    let workspace = std::env::args()
-        .nth(1)
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")));
+    let launch = match cli::from_env() {
+        Ok(Some(launch)) => launch,
+        Ok(None) => return Ok(()),
+        Err(message) => {
+            eprintln!("rust-code: {message}");
+            std::process::exit(2);
+        }
+    };
+    match instance::forward(&launch) {
+        Ok(true) => return Ok(()),
+        Ok(false) => {}
+        Err(message) => {
+            eprintln!("rust-code: {message}");
+            std::process::exit(1);
+        }
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Visual Studio Code")
-            .with_inner_size([1440.0, 900.0])
+            .with_inner_size(if launch.request.has_workspace() {
+                [1440.0, 900.0]
+            } else {
+                [1200., 800.]
+            })
             .with_min_inner_size([800.0, 520.0])
             .with_decorations(false)
             .with_resizable(true),
@@ -234,7 +252,7 @@ fn main() -> eframe::Result<()> {
                 options.zoom_with_keyboard = false;
             });
             install_fonts(&cc.egui_ctx);
-            Ok(Box::new(VSCodeClone::new(workspace)))
+            Ok(Box::new(VSCodeClone::launch(launch.request)?))
         }),
     )
 }

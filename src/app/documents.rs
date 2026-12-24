@@ -252,7 +252,7 @@ impl VSCodeClone {
             self.refresh_files();
         }
         if Self::settings_file().as_ref() == Some(&path)
-            || path == self.workspace.join(".vscode/settings.json")
+            || self.workspace_preferences().as_ref() == Some(&path)
         {
             self.load_user_settings();
         }

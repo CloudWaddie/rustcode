@@ -47,7 +47,7 @@ fn edit_text(
 }
 
 fn write_verified(options: &Options, file: &File, bytes: &[u8]) -> io::Result<fs::Metadata> {
-    let meta = regular_file(&options.root, &file.path)?;
+    let meta = regular_file(options.root_for(&file.path)?, &file.path)?;
     if meta.permissions().readonly() {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
@@ -58,7 +58,7 @@ fn write_verified(options: &Options, file: &File, bytes: &[u8]) -> io::Result<fs
     temp.write_all(bytes)?;
     temp.as_file().set_permissions(meta.permissions())?;
     temp.as_file().sync_all()?;
-    regular_file(&options.root, &file.path)?;
+    regular_file(options.root_for(&file.path)?, &file.path)?;
     let current = read_limited(&file.path, options.max_bytes)?;
     if Some(documents::fingerprint(&current)) != file.disk {
         return Err(changed());
@@ -108,7 +108,7 @@ impl Transaction {
             }
             (tab.content.clone(), tab.crlf, tab.encoding, tab.dirty())
         } else {
-            regular_file(&options.root, &file.path)?;
+            regular_file(options.root_for(&file.path)?, &file.path)?;
             let bytes = read_limited(&file.path, options.max_bytes)?;
             if Some(documents::fingerprint(&bytes)) != file.disk {
                 return Err(changed());

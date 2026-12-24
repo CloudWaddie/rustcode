@@ -198,6 +198,11 @@ impl VSCodeClone {
     }
 
     pub(super) fn rename_entry(&mut self, path: &Path, name: &str) -> io::Result<PathBuf> {
+        if !self.scope.mutable_entry(path) {
+            return Err(io::Error::other(
+                "Choose an item inside a workspace folder.",
+            ));
+        }
         let parent = path
             .parent()
             .ok_or_else(|| io::Error::other("Missing parent folder."))?;
@@ -216,6 +221,9 @@ impl VSCodeClone {
         } else {
             target.parent().unwrap_or(&self.workspace).to_owned()
         };
+        if !self.scope.mutable_entry(&source) || self.scope.root(&directory).is_none() {
+            return;
+        }
         if cut && source.parent() == Some(directory.as_path()) {
             return;
         }
@@ -283,7 +291,7 @@ impl VSCodeClone {
             || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter))
         {
             self.explorer.delete = None;
-            if path == self.workspace || !path.starts_with(&self.workspace) {
+            if !self.scope.mutable_entry(&path) {
                 self.notify("Choose an item inside the workspace.");
                 return;
             }

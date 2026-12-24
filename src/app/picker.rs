@@ -21,6 +21,7 @@ enum Mode {
     Recent,
     Themes,
     NewFile,
+    Clone,
     Document(DocumentPicker),
 }
 
@@ -39,6 +40,9 @@ fn one_based(n: i64, count: usize) -> usize {
 }
 
 impl Address {
+    pub(super) fn new(line: i64, column: i64) -> Self {
+        Self { line, column }
+    }
     pub(super) fn from_scalar(source: &str, line: usize, col: usize) -> Self {
         let text = source.split('\n').nth(line).unwrap_or_default();
         Self {
@@ -111,6 +115,7 @@ enum Target {
     Theme(String),
     Prefix(&'static str),
     NewFile(String),
+    Clone(String),
     Document(document::Action),
     Message,
 }
@@ -365,6 +370,10 @@ impl VSCodeClone {
         self.show_picker("");
         self.picker.mode = Mode::Recent;
     }
+    pub(super) fn show_clone(&mut self) {
+        self.show_picker("");
+        self.picker.mode = Mode::Clone;
+    }
     pub(super) fn show_new_file(&mut self) {
         self.show_picker("");
         self.picker.mode = Mode::NewFile;
@@ -462,9 +471,14 @@ impl VSCodeClone {
         );
         if only_recent {
             for path in &self.recent_workspaces {
-                if path.is_dir() && seen.insert(path.clone()) {
+                if (path.is_dir()
+                    || (path.is_file() && path.extension().is_some_and(|e| e == "code-workspace")))
+                    && seen.insert(path.clone())
+                {
                     if let Some(rank) = fuzzy_score(&needle, &path.to_string_lossy()) {
-                        out.push(Item::file(path.clone(), &self.workspace, at, rank, true));
+                        let mut item = Item::file(path.clone(), &self.workspace, at, rank, true);
+                        item.target = Target::Folder(path.clone());
+                        out.push(item);
                     }
                 }
             }
@@ -478,14 +492,20 @@ impl VSCodeClone {
                 continue;
             }
             let basename = path.file_name().unwrap_or_default().to_string_lossy();
-            let relative = path
-                .strip_prefix(&self.workspace)
-                .unwrap_or(path)
-                .to_string_lossy();
+            let label = self.scope.label_path(path);
+            let relative = label.to_string_lossy();
             let Some(rank) = file_rank(&needle, &relative, &basename) else {
                 continue;
             };
-            out.push(Item::file(path.clone(), &self.workspace, at, rank, true));
+            let mut item = Item::file(path.clone(), &self.workspace, at, rank, true);
+            if self.scope.multi() {
+                item.detail = label
+                    .parent()
+                    .unwrap_or(Path::new(""))
+                    .display()
+                    .to_string();
+            }
+            out.push(item);
         }
         out[folders..].sort_by_key(|item| item.rank);
         if let Some(first) = out.get_mut(folders) {
@@ -509,14 +529,20 @@ impl VSCodeClone {
                     continue;
                 }
                 let basename = path.file_name().unwrap_or_default().to_string_lossy();
-                let relative = path
-                    .strip_prefix(&self.workspace)
-                    .unwrap_or(&path)
-                    .to_string_lossy();
+                let label = self.scope.label_path(&path);
+                let relative = label.to_string_lossy();
                 let Some(rank) = file_rank(&needle, &relative, &basename) else {
                     continue;
                 };
-                out.push(Item::file(path, &self.workspace, at, rank, false));
+                let mut item = Item::file(path, &self.workspace, at, rank, false);
+                if self.scope.multi() {
+                    item.detail = label
+                        .parent()
+                        .unwrap_or(Path::new(""))
+                        .display()
+                        .to_string();
+                }
+                out.push(item);
             }
             out[recent..].sort_by_key(|item| item.rank);
             if let Some(first) = out.get_mut(recent) {
@@ -764,6 +790,19 @@ impl VSCodeClone {
                 .filter(|(name, _)| fuzzy_score(&q, name).is_some())
                 .map(|(name, _)| Item::new(*name, Target::Theme((*name).into())))
                 .collect(),
+            Mode::Clone => {
+                if q.trim().is_empty() {
+                    vec![Item::message("Provide an HTTPS repository URL to clone")]
+                } else {
+                    match workspace::repository(&q) {
+                        Ok((url, name)) => vec![Item::new(
+                            format!("Clone {name} from {}", url.host_str().unwrap_or("")),
+                            Target::Clone(q),
+                        )],
+                        Err(message) => vec![Item::message(message)],
+                    }
+                }
+            }
             Mode::NewFile => {
                 let mut list = Vec::new();
                 if !q.trim().is_empty() {
@@ -858,7 +897,7 @@ impl VSCodeClone {
             }
             Target::File(path, at) => self.open_at(path, at, side),
             Target::Folder(path) => {
-                if path != self.workspace {
+                if Some(path.as_path()) != self.scope.recent_path() {
                     self.pending_workspace = Some(path);
                 }
             }
@@ -885,8 +924,15 @@ impl VSCodeClone {
                 self.save_user_settings();
             }
             Target::Prefix(prefix) => self.show_picker(prefix),
+            Target::Clone(url) => self.clone_repository(&url),
             Target::NewFile(name) => {
                 let path = Path::new(&name);
+                if self.scope.is_empty() {
+                    if let Some(target) = rfd::FileDialog::new().set_file_name(&name).save_file() {
+                        self.open_file(target);
+                    }
+                    return;
+                }
                 if !path.is_relative()
                     || path
                         .components()
@@ -1092,6 +1138,7 @@ impl VSCodeClone {
             Mode::Document(mode) => mode.hint(),
             Mode::Themes => "Select Color Theme (↑↓ to preview)",
             Mode::Recent => "Select to open (hold Ctrl to open a file to the side)",
+            Mode::Clone => "Provide repository URL or press Escape to cancel",
             Mode::NewFile => "Select File Type or Enter File Name...",
             Mode::Quick => "Search files by name (append : to go to line or @ to go to symbol)",
         };

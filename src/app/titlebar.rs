@@ -162,7 +162,11 @@ impl VSCodeClone {
         label(
             &p,
             name_rect,
-            &self.workspace_name,
+            if self.workspace_name.is_empty() {
+                "Search"
+            } else {
+                &self.workspace_name
+            },
             font(13.),
             if cc.hovered() { FG() } else { FG_DIM() },
         );
@@ -401,7 +405,13 @@ impl VSCodeClone {
             font(16.),
             ACCENT(),
         );
-        let full = "Restricted Mode is intended for safe code browsing. Trust this folder to enable all features.";
+        let full = if self.scope.multi() {
+            "Restricted Mode is intended for safe code browsing. Trust this workspace to enable all features."
+        } else if self.scope.is_empty() {
+            "Restricted Mode is intended for safe code browsing. Trust this window to enable all features."
+        } else {
+            "Restricted Mode is intended for safe code browsing. Trust this folder to enable all features."
+        };
         let msg = if rect.width() < 780. {
             "Restricted Mode limits workspace features."
         } else {

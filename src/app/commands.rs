@@ -78,6 +78,7 @@ pub(super) const COMMANDS: &[(&str, &str, &str)] = &[
     ("File: New Text File", "new", "Ctrl+N"),
     ("File: Open File...", "open-file", "Ctrl+O"),
     ("File: Open Folder...", "open-folder", ""),
+    ("Git: Clone", "git-clone", ""),
     ("File: Open Recent...", "recent", "Ctrl+R"),
     ("File: Reopen Closed Editor", "reopen-closed", ""),
     ("File: Reveal Active File in Explorer View", "reveal", ""),
@@ -324,7 +325,7 @@ impl VSCodeClone {
             return;
         }
         if !self.workspace_trusted
-            && (action.starts_with("git-")
+            && ((action.starts_with("git-") && action != "git-clone")
                 || matches!(
                     action,
                     "tasks-build"
@@ -404,7 +405,7 @@ impl VSCodeClone {
                         self.focus_explorer(ui.ctx());
                     } else {
                         let to_copy = if action == "relative-path" {
-                            path.strip_prefix(&self.workspace).unwrap_or(&path)
+                            self.scope.relative(&path)
                         } else {
                             &path
                         };
@@ -428,6 +429,7 @@ impl VSCodeClone {
             "new" => self.new_untitled(),
             "open-file" => self.open_file_picker(),
             "open-folder" => self.open_folder_picker(),
+            "git-clone" => self.show_clone(),
             "customize-layout" => self.toggle_layout_picker(ui.ctx()),
             "sidebar" => self.sidebar_visible = !self.sidebar_visible,
             "panel" => self.panel_visible = !self.panel_visible,

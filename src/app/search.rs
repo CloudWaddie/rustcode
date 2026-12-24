@@ -207,12 +207,19 @@ impl Search {
             .then(|| (self.replacement.clone(), self.preserve));
         Options {
             root: app.workspace.clone(),
+            extra_roots: app
+                .scope
+                .folders
+                .iter()
+                .skip(1)
+                .map(|f| f.path.clone())
+                .collect(),
             query,
             include: self.include.clone(),
             exclude: self.exclude.clone(),
             defaults,
             ignore: !self.ignore_off && app.custom_setting("search.useIgnoreFiles", true),
-            open_only: self.open_only,
+            open_only: self.open_only || app.scope.is_empty(),
             max_results: app
                 .num_setting("search.maxResults", 20000.)
                 .clamp(1., 200000.) as usize,
@@ -269,7 +276,11 @@ impl Search {
                 .chain(&app.right_tabs)
                 .filter(|t| t.editable())
             {
-                if let Some(path) = tab.path.as_ref().filter(|p| p.starts_with(&app.workspace)) {
+                if let Some(path) = tab
+                    .path
+                    .as_ref()
+                    .filter(|p| options.open_only || app.scope.root(p).is_some())
+                {
                     docs.entry(path.clone()).or_insert_with(|| OpenDoc {
                         text: tab.content.clone(),
                         disk: tab.disk_fingerprint,

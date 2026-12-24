@@ -34,6 +34,65 @@ struct TabSlot {
     rect: Rect,
     badge: String,
     color: Option<Color32>,
+    description: String,
+}
+
+/// Match the shortest distinguishing suffix for tabs with the same name.
+/// Use the user's workspace folder names even when the physical names match.
+fn descriptions(scope: &workspace::Scope, tabs: &[EditorTab], format: &str) -> Vec<String> {
+    let mut output = vec![String::new(); tabs.len()];
+    let mut groups = HashMap::<&str, Vec<usize>>::new();
+    for (i, tab) in tabs.iter().enumerate() {
+        if tab.path.is_some() && tab.diff_original.is_none() {
+            groups.entry(&tab.title).or_default().push(i);
+        }
+    }
+    for group in groups.values() {
+        if group.len() == 1 && !matches!(format, "short" | "medium" | "long") {
+            continue;
+        }
+        let parents = group
+            .iter()
+            .map(|&i| {
+                let path = tabs[i].path.as_deref().unwrap();
+                let label = if format == "long" {
+                    path.to_path_buf()
+                } else {
+                    scope.label_path(path)
+                };
+                label.parent().unwrap_or(Path::new("")).to_owned()
+            })
+            .collect::<Vec<_>>();
+        for (n, &index) in group.iter().enumerate() {
+            let parent = &parents[n];
+            let parts = parent.components().collect::<Vec<_>>();
+            let directory = match format {
+                "long" | "medium" => parent.clone(),
+                "short" => parent.file_name().map(PathBuf::from).unwrap_or_default(),
+                _ => {
+                    let mut depth = 1;
+                    while depth < parts.len() {
+                        let end = parts[parts.len() - depth..].iter().collect::<PathBuf>();
+                        if parents
+                            .iter()
+                            .enumerate()
+                            .all(|(m, p)| m == n || !p.ends_with(&end))
+                        {
+                            break;
+                        }
+                        depth += 1;
+                    }
+                    parts[parts.len().saturating_sub(depth)..].iter().collect()
+                }
+            };
+            output[index] = if directory.as_os_str().is_empty() && group.len() > 1 {
+                ".".to_owned()
+            } else {
+                directory.to_string_lossy().into_owned()
+            };
+        }
+    }
+    output
 }
 
 pub(super) fn moved_index(index: usize, from: usize, to: usize) -> usize {
@@ -220,7 +279,12 @@ impl VSCodeClone {
         if self.git_status_dirty {
             self.git_status();
         }
-        for index in 0..self.tabs.len() {
+        let descriptions = descriptions(
+            &self.scope,
+            &self.tabs,
+            &self.str_setting("workbench.editor.labelFormat", "default"),
+        );
+        for (index, description) in descriptions.into_iter().enumerate() {
             let active = self.active_tab == index;
             if mode == "single" && !active {
                 continue;
@@ -232,7 +296,12 @@ impl VSCodeClone {
             } else {
                 text_width(&p, &badge, font(11.)).ceil() + 8.
             };
-            let width = (text_width(&p, &tab.title, font(13.)).ceil() + 60. + extra)
+            let detail = if description.is_empty() {
+                0.
+            } else {
+                text_width(&p, &description, font(11.)).ceil() + 6.
+            };
+            let width = (text_width(&p, &tab.title, font(13.)).ceil() + 60. + extra + detail)
                 .clamp(84., 285.)
                 .min(port.width());
             let bounds = Rect::from_min_size(Pos2::new(x, bar.top()), Vec2::new(width, TAB_H));
@@ -244,6 +313,7 @@ impl VSCodeClone {
                 rect: bounds,
                 badge,
                 color,
+                description,
             });
             x += width;
         }
@@ -354,6 +424,14 @@ impl VSCodeClone {
                 fg,
                 tab.replaceable(),
             );
+            if !slot.description.is_empty() {
+                let mut detail = title;
+                detail.min.x += text_width(&p, &tab.title, font(13.)).ceil() + 6.;
+                detail.min.y += 2.;
+                if detail.is_positive() {
+                    label(&painter, detail, &slot.description, font(11.), FG_DIM());
+                }
+            }
             if tab.dirty() && !close_response.hovered() {
                 painter.circle_filled(close_rect.center(), 4., fg);
             } else if tab.pinned || active || response.hovered() || close_response.hovered() {
@@ -538,22 +616,41 @@ impl VSCodeClone {
         let painter = p.with_clip_rect(port.intersect(ui.clip_rect()));
         let mut folders = Vec::new();
         if self.str_setting("breadcrumbs.filePath", "on") == "on" {
-            if let Some(parent) = tab
-                .path
-                .as_deref()
-                .and_then(Path::parent)
-                .and_then(|d| d.strip_prefix(&self.workspace).ok())
-            {
-                let mut prefix = PathBuf::new();
-                for part in parent {
+            if let Some(parent) = tab.path.as_deref().and_then(Path::parent) {
+                let root = self.scope.root(parent);
+                let mut prefix = root.map(Path::to_owned).unwrap_or_default();
+                if let Some(root) = root
+                    && self.scope.multi()
+                    && let Some(folder) = self.scope.folders.iter().find(|f| f.path == root)
+                {
+                    folders.push((
+                        folder.name.clone(),
+                        folder.path.clone(),
+                        text_width(&p, &folder.name, font(13.)) + 16.,
+                    ));
+                }
+                for part in self.scope.relative(parent).components() {
                     prefix.push(part);
-                    let name = part.to_string_lossy();
+                    if matches!(part, std::path::Component::RootDir) {
+                        continue;
+                    }
+                    let name = part.as_os_str().to_string_lossy();
                     let width = text_width(&p, &name, font(13.)) + 16.;
                     folders.push((name.into_owned(), prefix.clone(), width));
                 }
             }
         }
-        let file_w = text_width(&p, &tab.title, font(13.)).ceil() + 21.;
+        let title = if tab.diff_original.is_some() {
+            tab.path
+                .as_deref()
+                .and_then(Path::file_name)
+                .and_then(|s| s.to_str())
+                .unwrap_or(&tab.title)
+        } else {
+            &tab.title
+        };
+        let file_w = text_width(&p, title, font(13.)).ceil() + 21.;
+        let mut directory = None;
         let mut x = port.left() + 17.;
         let mut quick = None;
         let mut total = folders.iter().map(|item| item.2).sum::<f32>();
@@ -585,7 +682,7 @@ impl VSCodeClone {
                 FG_DIM(),
             );
             if resp.clicked() {
-                quick = Some(format!("{}/", path.display()));
+                directory = Some((hit.left_bottom(), path.clone()));
             }
             x += w;
         }
@@ -593,7 +690,7 @@ impl VSCodeClone {
             .intersect(port);
         let file = Self::hover_response(ui, fh, "breadcrumb-file");
         Self::paint_hover(ui, &file, fh, 3, 0x14);
-        let (icon, color) = file_icon(&tab.title);
+        let (icon, color) = file_icon(title);
         painter.text(
             fh.left_center() + Vec2::new(9., 0.),
             Align2::CENTER_CENTER,
@@ -604,7 +701,7 @@ impl VSCodeClone {
         label(
             &painter,
             Rect::from_min_max(fh.min + Vec2::new(21., -2.), fh.max + Vec2::new(2., -2.)),
-            &tab.title,
+            title,
             font(13.),
             FG_DIM(),
         );
@@ -680,16 +777,19 @@ impl VSCodeClone {
                     FG_DIM(),
                 );
                 if resp.clicked() {
-                    quick = Some("@".into());
+                    quick = Some("@");
                 }
                 x += w;
             }
+        }
+        if let Some((pos, path)) = directory {
+            self.open_breadcrumb_menu(ui.ctx(), pos, &path);
         }
         if let Some((pos, Some(path))) = open_siblings {
             self.open_breadcrumb_menu(ui.ctx(), pos, &path);
         }
         if let Some(prefix) = quick {
-            self.show_picker(&prefix);
+            self.show_picker(prefix);
         }
         if action {
             self.toggle_markdown_preview(false);
@@ -818,6 +918,28 @@ mod tests {
         assert_eq!(strip.offset, 200.);
         strip.arrange(1, 0., 90., 100., 400., 0.);
         assert_eq!(strip.offset, 0.);
+    }
+
+    #[test]
+    fn duplicate_labels_use_the_shortest_distinct_parent() {
+        let tabs = [
+            "app/client/src/index.ts",
+            "app/server/src/index.ts",
+            "app/README.md",
+            "app/docs/index.ts",
+        ]
+        .map(|s| {
+            let mut tab = EditorTab::untitled(1);
+            let path = PathBuf::from(s);
+            tab.title = path.file_name().unwrap().to_string_lossy().into_owned();
+            tab.path = Some(path);
+            tab
+        });
+        let output = descriptions(&workspace::Scope::default(), &tabs, "default");
+        assert_eq!(Path::new(&output[0]), Path::new("client/src"));
+        assert_eq!(Path::new(&output[1]), Path::new("server/src"));
+        assert_eq!(output[2], "");
+        assert_eq!(output[3], "docs");
     }
 
     #[test]

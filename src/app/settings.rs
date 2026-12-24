@@ -150,7 +150,7 @@ impl VSCodeClone {
             self.settings.pane = Some(pane);
         }
     }
-    fn close_preferences(&mut self) {
+    pub(super) fn close_preferences(&mut self) {
         self.settings.remember();
         self.settings.menu = None;
         self.settings.pane = None;

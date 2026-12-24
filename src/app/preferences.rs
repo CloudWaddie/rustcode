@@ -47,6 +47,13 @@ fn read_map(file: &Path) -> Result<Settings, String> {
     let raw = read(file)?;
     let doc = parse_document(&raw)?;
     match doc.to_serde_value() {
+        Some(Value::Object(mut map)) if file.extension().is_some_and(|e| e == "code-workspace") => {
+            match map.remove("settings") {
+                Some(Value::Object(scope)) => Ok(scope),
+                None => Ok(Settings::new()),
+                _ => Err("Workspace settings must be a JSON object.".into()),
+            }
+        }
         Some(Value::Object(map)) => Ok(map),
         None if doc.value().is_none() => Ok(Settings::new()),
         _ => Err("Settings must be a JSON object.".into()),
@@ -65,11 +72,27 @@ pub(super) fn as_input(value: &Value) -> CstInputValue {
     }
 }
 
+#[cfg(test)]
 fn patch_document(raw: &str, edits: &Settings, removed: &[&str]) -> Result<String, String> {
+    patch_scope(raw, edits, removed, false)
+}
+
+fn patch_scope(
+    raw: &str,
+    edits: &Settings,
+    removed: &[&str],
+    nested: bool,
+) -> Result<String, String> {
     let doc = parse_document(raw)?;
     let obj = doc
         .object_value_or_create()
         .ok_or("Settings must be a JSON object.")?;
+    let obj = if nested {
+        obj.object_value_or_create("settings")
+            .ok_or("Workspace settings must be a JSON object.")?
+    } else {
+        obj
+    };
     for name in removed {
         if let Some(prop) = obj.get(name) {
             prop.remove();
@@ -91,6 +114,7 @@ fn patch_document(raw: &str, edits: &Settings, removed: &[&str]) -> Result<Strin
     let parsed = parse_document(&new)?
         .to_serde_value()
         .ok_or("Empty settings document.")?;
+    let parsed = if nested { &parsed["settings"] } else { &parsed };
     if edits.iter().any(|(k, v)| parsed.get(k) != Some(v))
         || removed.iter().any(|k| parsed.get(*k).is_some())
     {
@@ -143,8 +167,18 @@ fn changes(previous: &Settings, current: &Settings) -> Settings {
 }
 
 impl VSCodeClone {
-    fn workspace_preferences(&self) -> PathBuf {
-        self.workspace.join(".vscode/settings.json")
+    pub(super) fn workspace_preferences(&self) -> Option<PathBuf> {
+        if let Some(doc) = &self.scope.document {
+            return Some(doc.clone());
+        }
+        if self.scope.multi() {
+            // Untitled multi-root settings belong to the window. Never
+            // write them into the first folder's .vscode directory.
+            return self
+                .default_state_file()
+                .map(|p| p.with_extension("settings.json"));
+        }
+        (!self.scope.is_empty()).then(|| self.workspace.join(".vscode/settings.json"))
     }
 
     pub(super) fn search_exclusions(&self) -> Vec<String> {
@@ -188,9 +222,11 @@ impl VSCodeClone {
         {
             self.recent_workspaces = list;
         }
-        self.recent_workspaces
-            .retain(|path| *path != self.workspace);
-        self.recent_workspaces.insert(0, self.workspace.clone());
+        let Some(current) = self.scope.recent_path() else {
+            return;
+        };
+        self.recent_workspaces.retain(|path| path != current);
+        self.recent_workspaces.insert(0, current.to_owned());
         self.recent_workspaces.truncate(12);
         if let (Some(file), Ok(bytes)) = (file, serde_json::to_vec_pretty(&self.recent_workspaces))
         {
@@ -241,7 +277,7 @@ impl VSCodeClone {
         let Some(path) = &tab.path else {
             return;
         };
-        let relative = path.strip_prefix(&self.workspace).unwrap_or(path);
+        let relative = self.scope.relative(path);
         let name = Path::new(path.file_name().unwrap_or_default());
         for scope in [&self.preferences.workspace, &self.preferences.user] {
             if let Some(assoc) = scope.get("files.associations").and_then(Value::as_object) {
@@ -296,7 +332,7 @@ impl VSCodeClone {
         }
         for (workspace, file) in [
             (false, Self::settings_file()),
-            (true, Some(self.workspace_preferences())),
+            (true, self.workspace_preferences()),
         ] {
             let Some(file) = file else { continue };
             match read_map(&file) {
@@ -456,6 +492,7 @@ impl VSCodeClone {
             name = format!("[{lang}]");
             let path = if workspace {
                 self.workspace_preferences()
+                    .ok_or("Open a folder or workspace to change Workspace settings.")?
             } else {
                 Self::settings_file().ok_or("No user settings directory.")?
             };
@@ -525,6 +562,7 @@ impl VSCodeClone {
     ) -> Result<(), String> {
         let file = if workspace {
             self.workspace_preferences()
+                .ok_or("Open a folder or workspace to change Workspace settings.")?
         } else {
             Self::settings_file().ok_or("No user settings directory.")?
         };
@@ -542,9 +580,13 @@ impl VSCodeClone {
         if workspace
             && file.exists()
             && !self.workspace_trusted
-            && !file
-                .canonicalize()
-                .is_ok_and(|f| f.starts_with(&self.workspace))
+            && !file.canonicalize().is_ok_and(|f| {
+                if self.scope.multi() {
+                    f == file
+                } else {
+                    f.starts_with(&self.workspace)
+                }
+            })
         {
             return Err("The workspace settings link points outside this folder.".into());
         }
@@ -552,7 +594,11 @@ impl VSCodeClone {
             return Err("The workspace settings directory is a symbolic link.".into());
         }
         let old = read(&file)?;
-        let new = patch_document(&old, edits, removed)?;
+        let nested = workspace && self.scope.document.is_some();
+        if nested && !file.is_file() {
+            return Err("Workspace file is no longer available.".into());
+        }
+        let new = patch_scope(&old, edits, removed, nested)?;
         if old != new {
             crate::storage::write_private(&file, new.as_bytes()).map_err(|e| e.to_string())?;
             if let Ok(modified) = fs::metadata(&file).and_then(|m| m.modified()) {
@@ -577,7 +623,11 @@ impl VSCodeClone {
 
     pub(super) fn open_settings_json(&mut self, workspace: bool) {
         let file = if workspace {
-            self.workspace_preferences()
+            let Some(path) = self.workspace_preferences() else {
+                self.notify("Open a folder or workspace to change Workspace settings.");
+                return;
+            };
+            path
         } else {
             let Some(file) = Self::settings_file() else {
                 return;
@@ -585,6 +635,10 @@ impl VSCodeClone {
             file
         };
         if !file.exists() {
+            if workspace && self.scope.document.is_some() {
+                self.notify("Workspace file is no longer available.");
+                return;
+            }
             if workspace && !self.workspace_trusted && file.parent().is_some_and(Path::is_symlink) {
                 self.notify("The workspace settings directory is a symbolic link.");
                 return;
@@ -900,5 +954,21 @@ mod tests {
         assert!(allowed_folder_key("editor.tabSize", false));
         assert!(allowed_folder_key("editor.formatOnSave", true));
         assert!(!allowed_folder_key("extensions.installed", true));
+    }
+
+    #[test]
+    fn workspace_settings_stay_nested_and_keep_the_project_intact() {
+        let doc = "{\n // Keep my folders\n \"folders\": [{\"path\":\".\"}],\n \"tasks\": {},\n}\n";
+        let edits = Settings::from_iter([("editor.tabSize".to_string(), json!(6))]);
+        let edited = patch_scope(doc, &edits, &[], true).unwrap();
+        assert!(edited.contains("// Keep my folders"));
+        let parsed = parse_document(&edited).unwrap().to_serde_value().unwrap();
+        assert_eq!(parsed["settings"]["editor.tabSize"], 6);
+        assert_eq!(parsed["folders"][0]["path"], ".");
+        assert!(parsed.get("editor.tabSize").is_none());
+        let removed = patch_scope(&edited, &Settings::new(), &["editor.tabSize"], true).unwrap();
+        assert!(!removed.contains("editor.tabSize"));
+        assert!(removed.contains("tasks"));
+        assert!(patch_scope(r#"{"settings":[]}"#, &edits, &[], true).is_err());
     }
 }

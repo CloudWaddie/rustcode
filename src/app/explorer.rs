@@ -11,6 +11,7 @@ pub(super) struct Explorer {
     pub selected: Option<PathBuf>,
     pub delete: Option<PathBuf>,
     pub focused: bool,
+    pub collapsed: bool,
     active: Option<PathBuf>,
     scroll: f32,
     reveal: bool,
@@ -22,6 +23,84 @@ pub(super) struct Explorer {
     typed: String,
     typed_at: Option<Instant>,
     timeline_file: Option<PathBuf>,
+}
+
+// Lay out whole runs of like-coloured text so links may wrap within the
+// paragraph without leaving a rectangular hit target over surrounding text.
+fn prompt(
+    ui: &mut Ui,
+    left: f32,
+    top: f32,
+    width: f32,
+    text: &str,
+    link: &str,
+    suffix: &str,
+) -> (f32, bool) {
+    let p = ui.painter().clone();
+    let mut x = left;
+    let mut y = top;
+    let mut clicked = false;
+    let space = controls::text_width(&p, " ", font(13.));
+    for (i, (part, action)) in [(text, false), (link, true), (suffix, false)]
+        .into_iter()
+        .enumerate()
+    {
+        if part.is_empty() {
+            continue;
+        }
+        if i == 1 || part.starts_with(' ') {
+            x += space;
+        }
+        let mut run = String::new();
+        let paint = |ui: &mut Ui, x: f32, y: f32, run: &str| {
+            let rect = p.text(
+                Pos2::new(x, y + 9.),
+                Align2::LEFT_CENTER,
+                run,
+                font(13.),
+                if action { LINK() } else { FG() },
+            );
+            if !action {
+                return false;
+            }
+            let r = ui
+                .interact(
+                    rect,
+                    ui.scope_id().with(("empty-link", y.to_bits())),
+                    Sense::click(),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            if r.hovered() {
+                p.line_segment(
+                    [rect.left_bottom(), rect.right_bottom()],
+                    Stroke::new(1., LINK()),
+                );
+            }
+            r.clicked()
+        };
+        for word in part.split_whitespace() {
+            let candidate = if run.is_empty() {
+                word.to_owned()
+            } else {
+                format!("{run} {word}")
+            };
+            if x + controls::text_width(&p, &candidate, font(13.)) > left + width + 1.
+                && (!run.is_empty() || x > left)
+            {
+                if !run.is_empty() {
+                    clicked |= paint(ui, x, y, &run);
+                }
+                x = left;
+                y += 18.;
+                run = word.to_owned();
+            } else {
+                run = candidate;
+            }
+        }
+        clicked |= paint(ui, x, y, &run);
+        x += controls::text_width(&p, &run, font(13.));
+    }
+    (y + 18., clicked)
 }
 
 fn parent_row(rows: &[Row], current: usize) -> Option<usize> {
@@ -37,14 +116,21 @@ fn scroll_to_item(offset: f32, index: usize, height: f32) -> f32 {
 impl VSCodeClone {
     fn file_rows(&self) -> Vec<Row> {
         let mut rows = Vec::new();
-        if self.expanded.contains(&self.workspace) {
-            collect_rows(
-                &self.tree,
-                &self.expanded,
-                0,
-                self.custom_setting("explorer.compactFolders", true),
-                &mut rows,
-            );
+        let compact = self.custom_setting("explorer.compactFolders", true);
+        if self.scope.multi() && !self.explorer.collapsed {
+            for node in &self.tree {
+                rows.push(Row {
+                    path: node.path.clone(),
+                    name: node.name.clone(),
+                    depth: 0,
+                    is_dir: true,
+                });
+                if self.expanded.contains(&node.path) {
+                    collect_rows(&node.children, &self.expanded, 1, compact, &mut rows);
+                }
+            }
+        } else if !self.scope.multi() && self.expanded.contains(&self.workspace) {
+            collect_rows(&self.tree, &self.expanded, 0, compact, &mut rows);
         }
         rows
     }
@@ -70,12 +156,9 @@ impl VSCodeClone {
     }
 
     fn select_file_row(&mut self, path: PathBuf, reveal: bool) {
-        if reveal && path.starts_with(&self.workspace) {
-            for parent in path
-                .ancestors()
-                .skip(1)
-                .take_while(|p| p.starts_with(&self.workspace))
-            {
+        if reveal && let Some(root) = self.scope.root(&path) {
+            self.explorer.collapsed = false;
+            for parent in path.ancestors().skip(1).take_while(|p| p.starts_with(root)) {
                 self.expanded.insert(parent.to_path_buf());
             }
             self.explorer.reveal = true;
@@ -85,7 +168,9 @@ impl VSCodeClone {
 
     fn collapse_explorer(&mut self) {
         self.expanded.clear();
-        self.expanded.insert(self.workspace.clone());
+        if !self.scope.multi() {
+            self.expanded.insert(self.workspace.clone());
+        }
         self.explorer.scroll = 0.;
         self.explorer.selected = None;
     }
@@ -120,11 +205,19 @@ impl VSCodeClone {
     }
 
     pub(super) fn new_explorer_entry(&mut self, folder: bool) {
+        if self.scope.is_empty() {
+            if folder {
+                self.open_folder_picker();
+            } else {
+                self.new_untitled();
+            }
+            return;
+        }
         let dir = self
             .explorer
             .selected
             .as_deref()
-            .filter(|p| p.starts_with(&self.workspace))
+            .filter(|p| self.scope.root(p).is_some())
             .map(|p| self.directory_for(p))
             .unwrap_or_else(|| self.workspace.clone());
         self.begin_name_edit(dir, folder, None);
@@ -306,7 +399,7 @@ impl VSCodeClone {
         let path = current
             .map(|n| rows[n].path.clone())
             .unwrap_or_else(|| self.workspace.clone());
-        let is_root = path == self.workspace;
+        let is_root = !self.scope.mutable_entry(&path);
         let mut handled = false;
         let mut side = false;
         for event in ctx.input(|i| i.events.clone()) {
@@ -344,12 +437,12 @@ impl VSCodeClone {
                         Key::PageDown => next = Some(index + page),
                         Key::ArrowRight if path.is_dir() => {
                             if !self.expanded.insert(path.clone())
-                                && (is_root
+                                && (current.is_none()
                                     || rows
                                         .get(index + 1)
                                         .is_some_and(|r| r.depth > rows[index].depth))
                             {
-                                next = Some(if is_root { 0 } else { index + 1 });
+                                next = Some(if current.is_none() { 0 } else { index + 1 });
                             }
                         }
                         Key::ArrowLeft => {
@@ -413,6 +506,12 @@ impl VSCodeClone {
     }
 
     fn explorer_action(&mut self, ctx: &egui::Context, path: PathBuf, name: &str) {
+        if matches!(name, "delete" | "rename" | "cut") && !self.scope.mutable_entry(&path) {
+            return;
+        }
+        if self.scope.is_empty() && matches!(name, "new-file" | "new-folder" | "paste") {
+            return;
+        }
         match name {
             "open" | "preview" | "open-side" => {
                 self.open_tree_row(ctx, path, name == "preview", name == "open-side")
@@ -435,12 +534,9 @@ impl VSCodeClone {
             }
             "paste" => self.paste_explorer_clipboard(path),
             "copy-path" => ctx.copy_text(path.to_string_lossy().into_owned()),
-            "copy-rel-path" => ctx.copy_text(
-                path.strip_prefix(&self.workspace)
-                    .unwrap_or(&path)
-                    .to_string_lossy()
-                    .into_owned(),
-            ),
+            "copy-rel-path" => {
+                ctx.copy_text(self.scope.relative(&path).to_string_lossy().into_owned())
+            }
             "open-containing" => Self::open_folder_in_os(&self.directory_for(&path)),
             "open-terminal" => {
                 self.panel_visible = true;
@@ -545,7 +641,7 @@ impl VSCodeClone {
         let Some((path, pos)) = self.explorer_menu.clone() else {
             return;
         };
-        let root_dir = path == self.workspace;
+        let root_dir = !self.scope.mutable_entry(&path);
         let mut items = if path.is_dir() {
             vec![
                 ("New File…", "new-file", "", true),
@@ -632,7 +728,7 @@ impl VSCodeClone {
         if self.explorer.active != active_path {
             self.explorer.active = active_path.clone();
             if self.custom_setting("explorer.autoReveal", true) && !self.creating_file {
-                if let Some(path) = active_path.filter(|p| p.starts_with(&self.workspace)) {
+                if let Some(path) = active_path.filter(|p| self.scope.root(p).is_some()) {
                     self.select_file_row(path, true);
                 } else if !self.explorer.focused {
                     self.explorer.selected = None;
@@ -660,9 +756,15 @@ impl VSCodeClone {
             rect.min + Vec2::new(5., 33.),
             Vec2::new(rect.width() - 11., 28.),
         );
-        let expanded = self.expanded.contains(&self.workspace);
+        let separate_header = self.scope.multi() || self.scope.is_empty();
+        let expanded = if separate_header {
+            !self.explorer.collapsed
+        } else {
+            self.expanded.contains(&self.workspace)
+        };
         let tools = (ui.rect_contains_pointer(rect) || self.explorer.focused || self.creating_file)
-            && expanded;
+            && expanded
+            && !self.scope.is_empty();
         let tool_count = if !tools {
             0
         } else if rect.width() < 212. {
@@ -692,20 +794,29 @@ impl VSCodeClone {
             button.min + Vec2::new(24., 0.),
             button.max - Vec2::new(3., 0.),
         );
-        if label(&p, name_rect, &self.workspace_name, bold(12.), FG()) {
-            root.clone().on_hover_text(&self.workspace_name);
+        let name = if self.scope.is_empty() && !self.scope.multi() {
+            "No Folder Opened"
+        } else {
+            &self.workspace_name
+        };
+        if label(&p, name_rect, name, bold(12.), FG()) {
+            root.clone().on_hover_text(name);
         }
         if root.clicked() {
             if expanded {
-                self.expanded.remove(&self.workspace);
                 self.end_name_edit();
+            }
+            if separate_header {
+                self.explorer.collapsed = expanded;
+            } else if expanded {
+                self.expanded.remove(&self.workspace);
             } else {
                 self.expanded.insert(self.workspace.clone());
             }
             self.explorer.selected = None;
             self.focus_explorer(ui.ctx());
         }
-        if root.secondary_clicked() {
+        if root.secondary_clicked() && !self.scope.is_empty() {
             self.explorer_menu = Some((
                 self.workspace.clone(),
                 root.interact_pointer_pos().unwrap_or(header.center()),
@@ -765,16 +876,102 @@ impl VSCodeClone {
             Pos2::new(rect.left() + 1., header.bottom()),
             outline.right_top() - Vec2::X,
         );
-        if port.is_positive() {
+        if port.is_positive() && expanded {
             ui.scope_builder(
                 UiBuilder::new().id_salt("explorer-tree").max_rect(port),
                 |ui| {
                     ui.set_clip_rect(port.intersect(ui.clip_rect()));
-                    self.draw_file_rows(ui, port);
+                    if self.scope.is_empty() {
+                        self.draw_empty_explorer(ui, port);
+                    } else {
+                        self.draw_file_rows(ui, port);
+                    }
                 },
             );
         }
         self.draw_explorer_details(ui, rect, outline, timeline);
+    }
+
+    fn draw_empty_explorer(&mut self, ui: &mut Ui, port: Rect) {
+        if self.explorer.focused {
+            ui.painter().rect_stroke(
+                port,
+                0,
+                Stroke::new(1., controls::focus_border()),
+                StrokeKind::Inside,
+            );
+        }
+        let padding = 20_f32.min((port.width() - 60.).max(0.) / 2.);
+        let left = port.left() + padding;
+        let width = (port.width() - 2. * padding - 1.).max(1.);
+        let mut y = port.top() + 12.;
+        let button = |ui: &mut Ui, y: f32, text: &str, salt: &str| {
+            let bounds = Rect::from_min_size(Pos2::new(left, y), Vec2::new(width, 26.));
+            Self::text_button(ui, bounds, text, salt, true)
+        };
+        y = prompt(
+            ui,
+            left,
+            y,
+            width,
+            "You have not yet opened a folder.",
+            "",
+            "",
+        )
+        .0 + 14.;
+        if button(ui, y, "Open Folder", "open-empty-folder") {
+            self.open_folder_picker();
+        }
+        y += 38.;
+        if self
+            .tabs
+            .iter()
+            .chain(&self.right_tabs)
+            .any(|t| t.path.is_some() || t.editable())
+        {
+            if prompt(
+                ui,
+                left,
+                y,
+                width,
+                "Opening a folder will close all currently open editors. To keep them open,",
+                "add a folder",
+                " instead.",
+            )
+            .1
+            {
+                self.add_folder_to_workspace();
+            }
+        } else {
+            y = prompt(
+                ui,
+                left,
+                y,
+                width,
+                "You can clone a repository locally.",
+                "",
+                "",
+            )
+            .0 + 14.;
+            if button(ui, y, "Clone Repository", "clone-empty-folder") {
+                self.show_clone();
+            }
+            if prompt(
+                ui,
+                left,
+                y + 38.,
+                width,
+                "To learn more about how to use Git and source control in VS Code",
+                "read our docs",
+                ".",
+            )
+            .1
+            {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(
+                    "https://code.visualstudio.com/docs/sourcecontrol/overview",
+                ));
+            }
+        }
     }
 
     fn draw_file_rows(&mut self, ui: &mut Ui, port: Rect) {
@@ -904,10 +1101,18 @@ impl VSCodeClone {
             } else if response.hovered() {
                 p.rect_filled(bounds, 4, HOVER());
             }
-            let x = bounds.left() + 18. + row.depth as f32 * 14.;
+            let indent = |level: usize| {
+                bounds.left() + 18. + level as f32 * 14.
+                    - if level > 0 && self.scope.multi() {
+                        6.
+                    } else {
+                        0.
+                    }
+            };
+            let x = indent(row.depth);
             if paint_guides {
                 for level in 0..row.depth {
-                    let x = bounds.left() + 18. + level as f32 * 14.;
+                    let x = indent(level);
                     vline(&p, bounds, x + 0.5, BORDER());
                 }
             }

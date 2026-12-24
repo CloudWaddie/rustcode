@@ -244,7 +244,7 @@ impl VSCodeClone {
                 self.mark_popup_open(ui.ctx());
             }
         }
-        if !self.workspace_trusted {
+        if self.restricted_window() {
             let full = strip.0.width() >= 420.;
             let width = if full {
                 text_width(&p, "Restricted Mode", font(12.)).ceil() + 36.

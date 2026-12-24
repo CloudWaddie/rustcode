@@ -3189,6 +3189,7 @@ dependencies = [
  "portable-pty",
  "regex",
  "rfd",
+ "serde",
  "serde_json",
  "tempfile",
  "tree-sitter",
@@ -3211,6 +3212,7 @@ dependencies = [
  "tree-sitter-yaml",
  "ttf-parser",
  "ureq",
+ "url",
  "vt100",
 ]
 

@@ -296,7 +296,7 @@ impl VSCodeClone {
             }
             "copy" | "relative" | "breadcrumbs" => {
                 if let Some(path) = path {
-                    let relative = path.strip_prefix(&self.workspace).unwrap_or(&path);
+                    let relative = self.scope.relative(&path);
                     let text = match action {
                         "copy" => path.display().to_string(),
                         "breadcrumbs" => relative
@@ -671,10 +671,7 @@ impl VSCodeClone {
             );
         }
         scrollbar(ui, id.with("scroll"), port, total, &mut menu.scroll);
-        if key(Key::ArrowLeft)
-            && menu.parent.starts_with(&self.workspace)
-            && menu.parent != self.workspace
-        {
+        if key(Key::ArrowLeft) && self.scope.root(&menu.parent) != Some(menu.parent.as_path()) {
             if let Some(parent) = menu.parent.parent() {
                 menu = BreadcrumbMenu::read(menu.pos, parent, Some(&menu.parent));
             }

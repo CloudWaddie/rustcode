@@ -698,9 +698,7 @@ impl Search {
                         Rect::from_min_max(Pos2::new(x + 52., y - 11.), Pos2::new(right, y + 11.));
                     label(&p, area, &name, font(13.), FG());
                     if !self.tree
-                        && let Some(parent) = path
-                            .parent()
-                            .and_then(|p| p.strip_prefix(&app.workspace).ok())
+                        && let Some(parent) = app.scope.label_path(path).parent()
                     {
                         area.min.x += text_width(&p, &name, font(13.)) + 6.;
                         label(&p, area, &parent.to_string_lossy(), font(12.), FG_DIM());

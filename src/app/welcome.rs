@@ -210,7 +210,7 @@ impl VSCodeClone {
         let recents: Vec<_> = self
             .recent_workspaces
             .iter()
-            .filter(|path| **path != self.workspace)
+            .filter(|path| Some(path.as_path()) != self.scope.recent_path())
             .take(5)
             .cloned()
             .collect();
@@ -277,7 +277,10 @@ impl VSCodeClone {
                     FG_DIM(),
                 );
                 if resp.clicked() {
-                    if path.is_dir() {
+                    if path.is_dir()
+                        || (path.is_file()
+                            && path.extension().is_some_and(|e| e == "code-workspace"))
+                    {
                         self.pending_workspace = Some(path.clone());
                     } else {
                         self.notify(format!(

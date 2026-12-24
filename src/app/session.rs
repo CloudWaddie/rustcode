@@ -4,6 +4,63 @@ use super::*;
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+/// A second window can have different unsaved contents for the same file.
+/// Keep its recovery data separate while retaining the original state path.
+pub(super) struct Slot {
+    pub path: PathBuf,
+    _guard: fs::File,
+}
+impl Slot {
+    pub(super) fn claim(base: PathBuf) -> std::io::Result<Self> {
+        use std::fs::TryLockError;
+        let parent = base.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+        fs::create_dir_all(parent)?;
+        for index in 0..128 {
+            let path = if index == 0 {
+                base.clone()
+            } else {
+                base.with_extension(format!("window-{index}.json"))
+            };
+            let lock = path.with_extension("lock");
+            if lock.is_symlink() {
+                return Err(std::io::Error::other("Invalid session lock."));
+            }
+            let guard = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(lock)?;
+            match guard.try_lock() {
+                Ok(()) => {
+                    return Ok(Self {
+                        path,
+                        _guard: guard,
+                    });
+                }
+                Err(TryLockError::WouldBlock) => continue,
+                Err(TryLockError::Error(err)) => return Err(err),
+            }
+        }
+        Err(std::io::Error::other(
+            "Too many windows for this workspace.",
+        ))
+    }
+}
+
+#[test]
+fn concurrent_sessions_get_separate_recovery_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.json");
+    let first = Slot::claim(path.clone()).unwrap();
+    let second = Slot::claim(path.clone()).unwrap();
+    assert_eq!(first.path, path);
+    assert_ne!(first.path, second.path);
+    drop(first);
+    let replacement = Slot::claim(path.clone()).unwrap();
+    assert_eq!(replacement.path, path);
+}
+
 pub(super) fn new_editor_id() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     NEXT.fetch_add(1, Ordering::Relaxed)

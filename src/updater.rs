@@ -67,7 +67,11 @@ fn check_and_install() -> Result<UpdateOutcome, String> {
     if std::env::var_os("RUST_CODE_DISABLE_UPDATE").is_some() {
         return Ok(UpdateOutcome::Current);
     }
-    let current = option_env!("RUST_CODE_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"));
+    // Local builds must not be silently replaced by an unrelated release
+    // after the user copies the executable out of the target directory.
+    let Some(current) = option_env!("RUST_CODE_VERSION") else {
+        return Ok(UpdateOutcome::DevelopmentBuild);
+    };
     let release = latest_release()?;
     let tag = release.get("tag_name").and_then(Value::as_str).unwrap_or_default();
     let latest = tag.trim_start_matches('v');

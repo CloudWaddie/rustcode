@@ -17,6 +17,7 @@ use std::{
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Options {
     pub root: PathBuf,
+    pub extra_roots: Vec<PathBuf>,
     pub query: Query,
     pub include: String,
     pub exclude: String,
@@ -26,6 +27,23 @@ pub(super) struct Options {
     pub max_results: usize,
     pub max_bytes: u64,
     pub preview_regex: Option<(String, bool)>,
+}
+
+fn containing_root<'a>(roots: &'a [PathBuf], path: &Path) -> Option<&'a Path> {
+    roots
+        .iter()
+        .map(PathBuf::as_path)
+        .filter(|base| path.starts_with(base))
+        .max_by_key(|p| p.components().count())
+}
+impl Options {
+    pub(super) fn root_for(&self, path: &Path) -> io::Result<&Path> {
+        std::iter::once(self.root.as_path())
+            .chain(self.extra_roots.iter().map(PathBuf::as_path))
+            .filter(|base| path.starts_with(base))
+            .max_by_key(|base| base.components().count())
+            .ok_or_else(|| io::ErrorKind::PermissionDenied.into())
+    }
 }
 
 pub(super) struct OpenDoc {
@@ -288,7 +306,12 @@ fn scan(
     let mut tree = ignore::WalkBuilder::new(&root);
     let ignore = options.ignore;
     let excluded = filter.exclude.clone();
-    let base = root.clone();
+    let mut roots = vec![root.clone()];
+    for path in &options.extra_roots {
+        tree.add(path);
+        roots.push(path.clone());
+    }
+    let mut seen = std::collections::HashSet::new();
     tree.hidden(false)
         .parents(false)
         .ignore(ignore)
@@ -301,10 +324,9 @@ fn scan(
         .filter_entry(move |entry| {
             entry.depth() == 0
                 || (!entry.path_is_symlink()
-                    && entry
-                        .path()
-                        .strip_prefix(&base)
-                        .is_ok_and(|rel| !excluded.is_match(rel)))
+                    && containing_root(&roots, entry.path())
+                        .and_then(|base| entry.path().strip_prefix(base).ok())
+                        .is_some_and(|rel| !excluded.is_match(rel)))
         });
     let files: Box<dyn Iterator<Item = Result<PathBuf, ()>>> = if options.open_only {
         let mut paths = buffers.keys().cloned().collect::<Vec<_>>();
@@ -325,7 +347,17 @@ fn scan(
             batch.skipped += 1;
             continue;
         };
-        if !path.strip_prefix(&root).is_ok_and(|rel| filter.allows(rel)) {
+        if !options.extra_roots.is_empty() && !seen.insert(path.clone()) {
+            continue;
+        }
+        let relative = options
+            .root_for(&path)
+            .ok()
+            .and_then(|base| path.strip_prefix(base).ok())
+            .or_else(|| {
+                (options.open_only && buffers.contains_key(&path)).then_some(path.as_path())
+            });
+        if !relative.is_some_and(|rel| filter.allows(rel)) {
             continue;
         }
         let doc = if let Some(doc) = buffers.remove(&path) {
@@ -396,6 +428,28 @@ pub(super) fn run_test(options: Options, docs: HashMap<PathBuf, OpenDoc>) -> Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn searches_each_root_once_with_relative_includes() {
+        let temp = tempfile::tempdir().unwrap();
+        for (name, text) in [
+            ("client", "fox"),
+            ("server", "fox"),
+            ("client/nested", "fox"),
+        ] {
+            let dir = temp.path().join(name);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("sample.txt"), text).unwrap();
+        }
+        let mut options = opts(&temp.path().join("client"));
+        options.extra_roots = vec![
+            temp.path().join("server"),
+            temp.path().join("client/nested"),
+        ];
+        options.query.text = "fox".into();
+        options.include = "*.txt".into();
+        let hits = run_test(options, HashMap::new());
+        assert_eq!(hits.len(), 3);
+    }
     fn opts(root: &Path) -> Options {
         Options {
             root: root.to_owned(),

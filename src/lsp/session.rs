@@ -35,7 +35,7 @@ fn capabilities() -> Value {
             "documentSymbol":{"hierarchicalDocumentSymbolSupport":true},
             "codeLens":{},"inlayHint":{},"publishDiagnostics":{"versionSupport":true},
             "foldingRange":{"rangeLimit":5000,"lineFoldingOnly":true},
-            "codeAction":{"codeActionLiteralSupport":{"codeActionKind":{"valueSet":["","quickfix","refactor","refactor.extract","refactor.inline","refactor.rewrite","source","source.organizeImports","source.fixAll"]}}},
+            "codeAction":{"dataSupport":true,"disabledSupport":true,"isPreferredSupport":true,"honorsChangeAnnotations":true,"resolveSupport":{"properties":["edit","command"]},"codeActionLiteralSupport":{"codeActionKind":{"valueSet":["","quickfix","refactor","refactor.extract","refactor.inline","refactor.rewrite","source","source.organizeImports","source.fixAll"]}}},
             "semanticTokens":{
                 "tokenTypes":["namespace","type","class","enum","interface","struct","typeParameter","parameter","variable","property","enumMember","event","function","method","macro","keyword","modifier","comment","string","number","regexp","operator","decorator"],
                 "tokenModifiers":["declaration","definition","readonly","static","deprecated","abstract","async","modification","documentation","defaultLibrary"],

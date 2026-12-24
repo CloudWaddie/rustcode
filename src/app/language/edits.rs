@@ -414,8 +414,10 @@ impl VSCodeClone {
                     && let Some(name) = command["command"].as_str().filter(|name| !name.is_empty())
                 {
                     let args = command["arguments"].as_array().cloned().unwrap_or_default();
-                    self.extension_host
-                        .execute_with_args(name, Value::Array(args));
+                    self.extension_host.send_to(
+                        &owner,
+                        &json!({"type":"codeActionCommand","command":name,"args":args}),
+                    );
                 }
             }
             Reply::Server(language, id, command) => {

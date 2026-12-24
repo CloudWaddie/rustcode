@@ -245,32 +245,33 @@ impl LspClient {
         .ok()
     }
 
+    pub fn supports_actions(&self) -> bool {
+        self.has_provider("codeActionProvider")
+    }
+
+    pub fn resolves_actions(&self) -> bool {
+        self.capabilities["codeActionProvider"]["resolveProvider"] == true
+    }
+
     pub fn code_action(
         &mut self,
         path: &Path,
-        line: usize,
-        character: usize,
-        mut diagnostics: Vec<Value>,
+        range: &Value,
+        diagnostics: Vec<Value>,
+        only: &str,
+        trigger: u8,
     ) -> Option<u64> {
-        let character = self.column(path, line, character);
-        for diagnostic in &mut diagnostics {
-            for key in ["start", "end"] {
-                let Some(pos) = diagnostic
-                    .get_mut("range")
-                    .and_then(|range| range.get_mut(key))
-                else {
-                    continue;
-                };
-                if let (Some(l), Some(c)) = (pos["line"].as_u64(), pos["character"].as_u64()) {
-                    pos["character"] = json!(self.column(path, l as usize, c as usize));
-                }
-            }
+        let mut context = json!({"diagnostics":diagnostics,"triggerKind":trigger});
+        if !only.is_empty() {
+            context["only"] = json!([only]);
         }
-        self.request("textDocument/codeAction", json!({
-            "textDocument": {"uri": file_uri(path)},
-            "range": {"start": {"line": line, "character": character}, "end": {"line": line, "character": character}},
-            "context": {"diagnostics": diagnostics}
-        })).ok()
+        self.request(
+            "textDocument/codeAction",
+            json!({
+                "textDocument":{"uri":file_uri(path)},"range":range,"context":context
+            }),
+        )
+        .ok()
     }
 
     pub fn rename(

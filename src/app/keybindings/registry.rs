@@ -507,6 +507,14 @@ pub(super) const DEFAULTS: &[(&str, &str, &str)] = &[
         "",
     ),
     ("editor.action.quickFix", "Quick Fix...", "ctrl+."),
+    ("editor.action.refactor", "Refactor...", "ctrl+shift+r"),
+    ("editor.action.sourceAction", "Source Action...", ""),
+    (
+        "editor.action.organizeImports",
+        "Organize Imports",
+        "shift+alt+o",
+    ),
+    ("editor.action.fixAll", "Fix All", ""),
     ("redo", "Redo", "ctrl+y"),
     ("redo", "Redo", "ctrl+shift+z"),
     (

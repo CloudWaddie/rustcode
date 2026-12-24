@@ -259,7 +259,6 @@ impl VSCodeClone {
                     self.lsp_semantic_requested.remove(path);
                     self.lsp_semantic_tokens.remove(path);
                     if self.lsp_active_document.as_deref() == Some(path) {
-                        self.lsp_code_actions.clear();
                         self.lsp_signature_last = None;
                         self.lsp_hover_last = None;
                     }

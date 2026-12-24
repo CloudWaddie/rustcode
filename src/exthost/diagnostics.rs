@@ -36,6 +36,15 @@ impl Diagnostics {
             .map(|(_, event)| event)
             .collect()
     }
+    // Keep code, data, source and relatedInformation for servers that use
+    // the diagnostic payload to generate their fixes.
+    pub fn server_problems(&self, path: &Path) -> impl Iterator<Item = &Value> {
+        self.0
+            .get(&(LSP.into(), 0, path.to_owned()))
+            .and_then(|e| e["diagnostics"].as_array())
+            .into_iter()
+            .flatten()
+    }
     pub fn extension_problems(&self, path: &Path) -> Vec<Problem> {
         self.0
             .iter()

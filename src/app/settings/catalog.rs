@@ -371,6 +371,18 @@ pub(super) const ITEMS: &[Item] = &[
     ),
     (
         "Text Editor",
+        "editor.lightbulb.enabled",
+        "Editor: Lightbulb Enabled",
+        "Shows the lightbulb when the editor has code actions available.",
+    ),
+    (
+        "Text Editor",
+        "editor.codeActionWidget.showHeaders",
+        "Editor: Code Action Widget Show Headers",
+        "Groups actions under headers in the code action menu.",
+    ),
+    (
+        "Text Editor",
         "editor.links",
         "Editor: Links",
         "Controls whether the editor should detect links and make them clickable.",
@@ -1162,6 +1174,8 @@ pub(super) fn kind(id: &str) -> Kind {
         "editor.inlayHints.fontSize" => Number(0., 0., 72.),
         "editor.codeLensFontSize" => Number(0., 0., 72.),
         "editor.showFoldingControls" => Select(&["mouseover", "always", "never"]),
+        "editor.lightbulb.enabled" => Select(&["onCode", "on", "off"]),
+        "editor.codeActionWidget.showHeaders" => Toggle(true),
         "editor.cursorWidth" => Number(2., 1., 20.),
         "files.autoSaveDelay" => Number(1000., 0., 3600000.),
         "editor.wordWrapColumn" => Number(80., 1., 10000.),

@@ -48,6 +48,7 @@ for (const [method,kind,providers] of [
     providers.set(id,{selector,provider,languages,options});
     send({type:'register'+kind+'Provider',id,languages});
     return makeDisposable(() => {
+      if (kind==='CodeAction') cancelActionQuery(id);
       providers.delete(id);
       send({type:'unregister'+kind+'Provider',id});
     });

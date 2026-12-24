@@ -2,6 +2,8 @@
 //! languages in sync so edits across files use the same version.
 use super::*;
 use serde_json::{Value, json};
+mod actions;
+pub(super) use actions::Actions;
 mod connections;
 mod edits;
 pub(super) use edits::Review;
@@ -11,7 +13,6 @@ pub(super) use requests::Requests;
 impl VSCodeClone {
     pub(super) fn clear_lsp_session_state(&mut self) {
         self.suggest.close();
-        self.lsp_code_action_last = None;
         self.lsp_hover_request = None;
         self.lsp_hover_last = None;
         self.lsp_hover_text = None;
@@ -19,8 +20,7 @@ impl VSCodeClone {
         self.lsp_signature_request = None;
         self.lsp_signature_last = None;
         self.lsp_signature_text = None;
-        self.lsp_code_action_request = None;
-        self.lsp_code_actions.clear();
+        self.dismiss_code_actions();
         self.lsp_document_highlight_request = None;
         self.lsp_document_highlight_last = None;
         self.pending_lsp_signature = None;
@@ -103,7 +103,8 @@ impl VSCodeClone {
             }
             let stale = message.pointer("/error/code").and_then(Value::as_i64) == Some(-32801);
             if let Some(id) = id
-                && self.receive_document_response(language, id, &message)
+                && (self.server_action_response(language, id, &message)
+                    || self.receive_document_response(language, id, &message))
             {
                 continue;
             }
@@ -216,46 +217,6 @@ impl VSCodeClone {
                     self.lsp_document_highlights.insert(path, highlights);
                     self.lsp_document_highlight_request = None;
                 }
-            }
-            if self.lsp_code_action_request.is_some() && self.lsp_code_action_request == id {
-                let mut actions = Vec::new();
-                for action in message
-                    .get("result")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                {
-                    let Some(title) = action.get("title").and_then(Value::as_str) else {
-                        continue;
-                    };
-                    if action.get("disabled").is_some()
-                        || (action.get("edit").is_none() && action.get("command").is_none())
-                    {
-                        continue;
-                    }
-                    actions.push((
-                        title.to_owned(),
-                        json!({
-                            "language":language,
-                            "edit":action.get("edit").cloned().unwrap_or_else(||json!({})),
-                            "command":action["command"],
-                            "arguments":action["arguments"]
-                        }),
-                    ));
-                    if actions.len() >= 8 {
-                        break;
-                    }
-                }
-                for action in actions {
-                    if !self
-                        .lsp_code_actions
-                        .iter()
-                        .any(|(title, _)| title == &action.0)
-                    {
-                        self.lsp_code_actions.push(action);
-                    }
-                }
-                self.lsp_code_action_request = None;
             }
             if let Some((request_id, path, expand)) = self.lsp_selection_request.clone() {
                 if id == Some(request_id) {

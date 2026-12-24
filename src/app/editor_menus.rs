@@ -536,7 +536,7 @@ impl VSCodeClone {
             "format" => self.format_active_document(),
             "commands" => self.show_picker(">"),
             "occurrences" => self.pick_occurrence(multicursor::Pick::All),
-            "refactor" | "source" => self.request_code_actions(),
+            "refactor" | "source" => self.request_code_actions(action),
             "cut" => self.copy_editor_text(ui.ctx(), true),
             "copy" => self.copy_editor_text(ui.ctx(), false),
             "paste" => self.editor_paste(),
@@ -545,22 +545,24 @@ impl VSCodeClone {
                 self.inline_chat_input.clear();
             }
             "chat" => self.attach_chat_tab(self.active_tab),
-            "explain" | "fix" | "review" => {
-                let prompt = match action {
-                    "explain" => "Explain this code.",
-                    "fix" => "Find and correct problems in this code.",
-                    _ => "Review this code for bugs and suggest improvements.",
-                };
-                let selection = self.selected_editor_text().unwrap_or_default();
-                self.chat_input = if selection.is_empty() {
-                    prompt.into()
-                } else {
-                    format!("{prompt}\n\n{selection}")
-                };
-                self.attach_chat_tab(self.active_tab);
-            }
+            "explain" | "fix" | "review" => self.prepare_chat_action(action),
             _ => {}
         }
+    }
+
+    pub(super) fn prepare_chat_action(&mut self, action: &str) {
+        let prompt = match action {
+            "explain" => "Explain this code.",
+            "fix" => "Find and correct problems in this code.",
+            _ => "Review this code for bugs and suggest improvements.",
+        };
+        let selection = self.selected_editor_text().unwrap_or_default();
+        self.chat_input = if selection.is_empty() {
+            prompt.into()
+        } else {
+            format!("{prompt}\n\n{selection}")
+        };
+        self.attach_chat_tab(self.active_tab);
     }
 }
 pub(super) struct BreadcrumbMenu {

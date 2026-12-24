@@ -590,3 +590,47 @@ test('workspace edits preserve interleaved file operations, contents and review 
   assert.equal(edit.size,1);
   assert.equal(edit.fileOperations().length,3);
 });
+test('lazy code actions retain originals, check filters and invalidate late queries', async () => {
+  const {vscode:v,sent,queryCodeActions,resolveCodeAction,reviveCommandValue}=host('queryCodeActions,resolveCodeAction,reviveCommandValue');
+  const file=path.join(__dirname,'action.ts');
+  const range=new v.Range(0,2,0,6);
+  let released, cancelled=false, resolveCount=0;
+  const action=new v.CodeAction('Rename',v.CodeActionKind.RefactorRewrite);
+  const sub=v.languages.registerCodeActionsProvider('typescript',{
+    async provideCodeActions(doc,selection,ctx,token){
+      assert.ok(range.isEqual(selection));
+      if(ctx.triggerKind===2) {
+        token.onCancellationRequested(()=>cancelled=true);
+        await new Promise(r=>released=r);
+      }
+      return [action];
+    },
+    resolveCodeAction(item){
+      assert.equal(action,item);
+      resolveCount++;
+      item.edit=new v.WorkspaceEdit();
+      item.edit.replace(v.Uri.file(file),range,'name');
+      item.command={command:'report',arguments:[v.Uri.file(file),range]};
+    }
+  },{providedCodeActionKinds:[v.CodeActionKind.Refactor]});
+  const providerId=sent.at(-1).id;
+  const req={providerId,file,text:'😀word',language:'typescript',range:range.toJSON()};
+  const pending=queryCodeActions({...req,requestId:1,triggerKind:2});
+  await queryCodeActions({...req,requestId:2,only:'quickfix'});
+  assert.equal(cancelled,true);
+  assert.deepEqual(sent.at(-1).actions,[]);
+  released();
+  await pending;
+  await queryCodeActions({...req,requestId:3,only:'refactor'});
+  const {resolve}=sent.at(-1).actions[0];
+  assert.equal(resolveCount,0);
+  await resolveCodeAction({...resolve,requestId:4});
+  const result=sent.at(-1).action;
+  assert.equal(resolveCount,1);
+  assert.equal(result.entries[0].operations[0].value,'name');
+  assert.ok(reviveCommandValue(result.command.arguments)[1].isEqual(range));
+  assert.equal(sent.filter(msg=>msg.requestId===1).length,0);
+  sub.dispose();
+  await resolveCodeAction({...resolve,requestId:5});
+  assert.equal(sent.at(-1).action,null);
+});

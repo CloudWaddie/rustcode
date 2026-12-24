@@ -309,6 +309,11 @@ pub(super) const COMMANDS: &[(&str, &str, &str)] = &[
     ("References: Show Type Hierarchy", "type-hierarchy", ""),
     ("Remote-SSH: Connect to Host...", "remote-window", ""),
     ("Rename Symbol", "rename-symbol", "F2"),
+    ("Quick Fix...", "quick-fix", "Ctrl+."),
+    ("Refactor...", "code-refactor", "Ctrl+Shift+R"),
+    ("Source Action...", "source-action", ""),
+    ("Organize Imports", "organize-imports", "Shift+Alt+O"),
+    ("Fix All", "code-fix-all", ""),
     ("Replace", "replace", "Ctrl+H"),
     (
         "Run: Run Without Debugging",
@@ -977,6 +982,11 @@ impl VSCodeClone {
             "all-references" => self.find_all_references(),
             "all-implementations" => self.find_all_implementations(),
             "rename-symbol" => self.open_symbol_rename(),
+            "quick-fix" => self.request_code_actions(""),
+            "code-refactor" => self.request_code_actions("refactor"),
+            "source-action" => self.request_code_actions("source"),
+            "organize-imports" => self.request_code_actions("source.organizeImports"),
+            "code-fix-all" => self.request_code_actions("source.fixAll"),
             "git-open-staged" => {
                 if let Some(repo) = self.scm.active().cloned() {
                     self.open_change_group(&repo, Some(scm::Group::Index));

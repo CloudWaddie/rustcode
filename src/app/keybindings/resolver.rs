@@ -172,6 +172,9 @@ fn decide(
                 "editor.action.addCursorsToLineEnds"
                     | "editor.action.changeAll"
                     | "editor.action.formatDocument"
+                    | "editor.action.quickFix"
+                    | "editor.action.refactor"
+                    | "editor.action.organizeImports"
                     | "editor.action.peekDefinition"
                     | "workbench.action.files.copyPathOfActiveFile"
                     | "copyRelativeFilePath"
@@ -355,6 +358,11 @@ pub(in crate::app) fn palette_action(command: &str) -> Option<&'static str> {
         return Some(entry.2);
     }
     Some(match command {
+        "editor.action.quickFix" => "quick-fix",
+        "editor.action.refactor" => "code-refactor",
+        "editor.action.sourceAction" => "source-action",
+        "editor.action.organizeImports" => "organize-imports",
+        "editor.action.fixAll" => "code-fix-all",
         "notifications.showList" => "notice-show",
         "notifications.hideList" => "notice-hide",
         "notifications.toggleList" => "notice-toggle",

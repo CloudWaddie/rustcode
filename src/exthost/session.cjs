@@ -109,29 +109,10 @@ function receiveMessage(line) {
     const element = treeElements.get(message.nodeId);
     runCommand(message.command, element === undefined ? [] : [element]).catch(reportError);
   }
-  if (message.type === 'codeActionRequest') {
-    const entry = matchingProvider(codeActionProviders,message);
-    if (!entry || !entry.provider || typeof entry.provider.provideCodeActions !== 'function') {
-      send({ type: 'codeActionResult', requestId: message.requestId, actions: [] });
-    } else {
-      const document = getDocument(message);
-      const range = Range.of(message.range || { start: { line: message.line || 0, character: message.character || 0 }, end: { line: message.line || 0, character: message.character || 0 } });
-      const token = { isCancellationRequested: false, onCancellationRequested() { return makeDisposable(() => {}); } };
-      const diagnostics = getDiagnostics(document.uri).filter(d=>range.intersection(d.range));
-      if (!diagnostics.length) {
-        for (const d of message.diagnostics || []) diagnostics.push(fromDiagnostic({...d,severity:Math.max(0,(d.severity||1)-1)}));
-      }
-      const context = { diagnostics, triggerKind: message.triggerKind || 1, only: message.only ? new CodeActionKind(message.only) : undefined };
-      const serializeAction = (action) => ({
-        title: action.title || '', kind: action.kind && action.kind.value || action.kind || '',
-        entries: workspaceEntries(action.edit),
-        command: typeof action.command === 'object' && action.command ? { command: action.command.command || '', arguments: action.command.arguments || [] } : (typeof action.command === 'string' ? { command: action.command, arguments: [] } : null)
-      });
-      Promise.resolve().then(() => entry.provider.provideCodeActions(document, range, context, token)).then((result) => {
-        send({ type: 'codeActionResult', requestId: message.requestId, actions: (Array.isArray(result) ? result : []).map(serializeAction) });
-      }).catch(() => send({ type: 'codeActionResult', requestId: message.requestId, actions: [] }));
-    }
-  }
+  if (message.type === 'codeActionRequest') queryCodeActions(message).catch(reportError);
+  if (message.type === 'codeActionCancel') cancelActionQuery(message.providerId,message.requestId);
+  if (message.type === 'codeActionResolve') resolveCodeAction(message).catch(reportError);
+  if (message.type === 'codeActionCommand') runCommand(message.command,reviveCommandValue(message.args||[])).catch(reportError);
   if (message.type === 'renameRequest') {
     const entry = matchingProvider(renameProviders,message);
     if (!entry || !entry.provider || typeof entry.provider.provideRenameEdits !== 'function') {

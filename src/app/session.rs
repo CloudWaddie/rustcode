@@ -39,7 +39,7 @@ impl EditorTab {
         Some(json!({
             "kind":kind,"path": self.path, "title":self.title,
             "line":self.cursor_line, "col":self.cursor_col,
-            "language":self.language_override, "crlf":self.crlf, "encoding":encoding_state_name(self.encoding),
+            "indentation":self.indent_override, "language":self.language_override, "crlf":self.crlf, "encoding":encoding_state_name(self.encoding),
             "foldedLines":self.folded_lines,"pinned":self.pinned,"preview":self.replaceable(),
             "unsavedContent": self.dirty().then_some(self.content.as_str()),
             "diskFingerprint": self.disk_fingerprint,
@@ -65,7 +65,15 @@ impl EditorTab {
                 if !path.is_file() && !entry.get("unsavedContent").is_some_and(Value::is_string) {
                     return None;
                 }
-                Self::file(path)
+                let mut tab = Self::file(path);
+                if let Some(encoding @ (FileEncoding::Latin1 | FileEncoding::Legacy(_))) = entry
+                    .get("encoding")
+                    .and_then(Value::as_str)
+                    .and_then(encoding_from_state_name)
+                {
+                    let _ = tab.reopen_with(encoding);
+                }
+                tab
             }
             _ => return None,
         };
@@ -89,6 +97,14 @@ impl EditorTab {
         tab.cursor_col = tab
             .cursor_col
             .min(lines.nth(tab.cursor_line).unwrap_or("").chars().count());
+        if let Some(settings) = entry.get("indentation").and_then(Value::as_array) {
+            if let (Some(size), Some(spaces)) = (
+                settings.first().and_then(Value::as_u64),
+                settings.get(1).and_then(Value::as_bool),
+            ) {
+                tab.indent_override = Some((size.clamp(1, 16) as usize, spaces));
+            }
+        }
         tab.language_override = entry
             .get("language")
             .and_then(Value::as_str)

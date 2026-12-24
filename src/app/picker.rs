@@ -1,7 +1,9 @@
 //! Quick Open and the Command Palette share a text input, result viewport and
 //! keyboard navigation. Results keep native paths, independent of display text.
 use super::*;
+mod document;
 use controls::{focus_border, keycaps, label, popup, scrollbar, text_width};
+pub(super) use document::{DocumentPicker, language_id, language_label};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -19,6 +21,7 @@ enum Mode {
     Recent,
     Themes,
     NewFile,
+    Document(DocumentPicker),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,6 +104,7 @@ enum Target {
     Theme(String),
     Prefix(&'static str),
     NewFile(String),
+    Document(document::Action),
     Message,
 }
 
@@ -768,6 +772,7 @@ impl VSCodeClone {
                 list
             }
             Mode::Recent => self.pick_files(&q, true),
+            Mode::Document(mode) => self.document_choices(mode, &q),
             Mode::Quick => {
                 if let Some(query) = q.strip_prefix('>') {
                     return self.pick_commands(query);
@@ -833,7 +838,7 @@ impl VSCodeClone {
         ctx.request_repaint();
     }
 
-    fn choose_item(&mut self, ui: &mut Ui, item: Item, side: bool) {
+    fn choose_item(&mut self, ui: &mut Ui, item: Item, side: bool, mode: Mode) {
         if matches!(item.target, Target::Message) {
             return;
         }
@@ -868,6 +873,7 @@ impl VSCodeClone {
                 }
             }
             Target::Position(at) => self.goto_address(at),
+            Target::Document(action) => self.apply_choice(action, mode),
             Target::Theme(name) => {
                 crate::theme::apply_theme(&name);
                 self.save_user_settings();
@@ -981,7 +987,13 @@ impl VSCodeClone {
                 state.items.push(Item::message(text));
             }
             if changed {
-                self.command_selected = if first && state.mode == Mode::Themes {
+                self.command_selected = if first && matches!(state.mode, Mode::Document(_)) {
+                    state
+                        .items
+                        .iter()
+                        .position(|i| i.rank == 1)
+                        .unwrap_or_default()
+                } else if first && state.mode == Mode::Themes {
                     state
                         .items
                         .iter()
@@ -1071,6 +1083,7 @@ impl VSCodeClone {
             StrokeKind::Inside,
         );
         let hint = match state.mode {
+            Mode::Document(mode) => mode.hint(),
             Mode::Themes => "Select Color Theme (↑↓ to preview)",
             Mode::Recent => "Select to open (hold Ctrl to open a file to the side)",
             Mode::NewFile => "Select File Type or Enter File Name...",
@@ -1194,6 +1207,10 @@ impl VSCodeClone {
                     Some((glyph, color, seti_font(18.)))
                 }
                 Target::Folder(_) => Some((icons::FOLDER, dim, font(16.))),
+                Target::Document(document::Action::Language(_, id)) => {
+                    let (glyph, color) = file_icon(&format!("file.{}", document::extension(id)));
+                    Some((glyph, color, seti_font(18.)))
+                }
                 Target::Symbol(_, _, kind) => Some((
                     symbol_icon(kind),
                     if selected { fg } else { LINK() },
@@ -1210,6 +1227,9 @@ impl VSCodeClone {
                     color,
                 );
                 left += 22.;
+            }
+            if i > 0 && !item.group.is_empty() {
+                port_p.hline(r.x_range(), r.top(), Stroke::new(1., BORDER()));
             }
             if !item.group.is_empty() && right - left > 250. {
                 let used = port_p.text(
@@ -1281,7 +1301,7 @@ impl VSCodeClone {
                 .cloned()
             {
                 if !matches!(item.target, Target::Message) {
-                    self.choose_item(ui, item, side);
+                    self.choose_item(ui, item, side, state.mode);
                     return;
                 }
             }

@@ -339,7 +339,7 @@ impl VSCodeClone {
             }
             "language" => {
                 self.select_tab(index);
-                self.language_menu_open = true;
+                self.show_document_picker(picker::DocumentPicker::Language);
                 self.mark_popup_open(ui.ctx());
             }
             "chat" => self.attach_chat_tab(index),

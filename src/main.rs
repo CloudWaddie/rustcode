@@ -187,6 +187,16 @@ fn install_fonts(ctx: &egui::Context) {
         FontFamily::Name("bold".into()),
         vec![if fonts.font_data.contains_key("SystemUIBold") { "SystemUIBold".into() } else { "DejaVuSansBold".into() }, if fonts.font_data.contains_key("SystemUI") { "SystemUI".into() } else { "DejaVuSans".into() }, "codicon".into(), "seti".into()],
     );
+    // The same font bytes are shared for all 16 possible tab advances.
+    let mono = if fonts.font_data.contains_key("SystemMono") { "SystemMono" } else { "DejaVuSansMono" };
+    let source=fonts.font_data[mono].clone();
+    for width in 1..=16 {
+        let name=format!("tab-{width}");
+        let mut data = (*source).clone();
+        data.tweak.tab_size = width as f32;
+        fonts.font_data.insert(name.clone(), Arc::new(data));
+        fonts.families.insert(FontFamily::Name(name.clone().into()), vec![name]);
+    }
     ctx.set_fonts(fonts);
     ctx.all_styles_mut(|style| {
         style.visuals.text_options.color_transfer_function = egui::epaint::FontColorTransferFunction::Gamma(0.88);

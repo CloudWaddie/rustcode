@@ -2,6 +2,9 @@ mod chat;
 mod welcome;
 mod preferences;
 mod controls;
+mod indentation;
+mod encoding;
+use encoding::{FileEncoding,decode_file_text,encode_file_text,encoding_from_state_name,encoding_state_name};
 mod documents;
 mod groups;
 mod explorer;
@@ -751,18 +754,18 @@ fn line_utf16_col_at_char(text: &str, target: usize) -> (usize, usize) {
 
 fn line_col_at_char(text: &str, target: usize) -> (usize, usize) {
     let mut index = 0usize;
-    for (line, text) in text.lines().enumerate() {
+    for (line, text) in text.split('\n').enumerate() {
         let len = text.chars().count();
         if target <= index + len { return (line, target.saturating_sub(index)); }
         index += len + 1;
     }
-    let line = text.lines().count().saturating_sub(1);
-    (line, text.lines().last().map(|line| line.chars().count()).unwrap_or(0))
+    let line = text.split('\n').count().saturating_sub(1);
+    (line, text.split('\n').last().map(|line| line.chars().count()).unwrap_or(0))
 }
 
 fn char_index_at_line_col(text: &str, target_line: usize, target_col: usize) -> usize {
     let mut index = 0usize;
-    for (line, text) in text.lines().enumerate() {
+    for (line, text) in text.split('\n').enumerate() {
         let len = text.chars().count();
         if line == target_line { return index + target_col.min(len); }
         index += len + 1;
@@ -1212,6 +1215,9 @@ struct EditorTab {
     preview: bool,
     markdown_mode: tabs::MarkdownMode,
     language_override: Option<String>,
+    detected_indent: indentation::Detection,
+    indent_override: Option<(usize, bool)>,
+    selection_request: Option<(usize,usize)>,
     crlf: bool,
     encoding: FileEncoding,
     modified_time: Option<std::time::SystemTime>,
@@ -1225,58 +1231,6 @@ struct EditorTab {
     image: Option<image::RgbaImage>,
     diff_original: Option<String>,
     webview_html: Option<(String, String, String)>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum FileEncoding { Utf8, Utf8Bom, Utf16Le, Utf16Be }
-
-fn decode_file_text(bytes: &[u8]) -> (String, FileEncoding) {
-    if bytes.starts_with(&[0xff, 0xfe]) {
-        let units: Vec<u16> = bytes[2..].chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect();
-        return (String::from_utf16_lossy(&units), FileEncoding::Utf16Le);
-    }
-    if bytes.starts_with(&[0xfe, 0xff]) {
-        let units: Vec<u16> = bytes[2..].chunks_exact(2).map(|pair| u16::from_be_bytes([pair[0], pair[1]])).collect();
-        return (String::from_utf16_lossy(&units), FileEncoding::Utf16Be);
-    }
-    if bytes.starts_with(&[0xef, 0xbb, 0xbf]) { return (String::from_utf8_lossy(&bytes[3..]).to_string(), FileEncoding::Utf8Bom); }
-    (String::from_utf8_lossy(bytes).to_string(), FileEncoding::Utf8)
-}
-
-fn decode_file_text_as(bytes: &[u8], encoding: FileEncoding) -> String {
-    match encoding {
-        FileEncoding::Utf8 => String::from_utf8_lossy(bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes)).to_string(),
-        FileEncoding::Utf8Bom => String::from_utf8_lossy(bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes)).to_string(),
-        FileEncoding::Utf16Le => {
-            let bytes = bytes.strip_prefix(&[0xff, 0xfe]).unwrap_or(bytes);
-            let units: Vec<u16> = bytes.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect();
-            String::from_utf16_lossy(&units)
-        }
-        FileEncoding::Utf16Be => {
-            let bytes = bytes.strip_prefix(&[0xfe, 0xff]).unwrap_or(bytes);
-            let units: Vec<u16> = bytes.chunks_exact(2).map(|pair| u16::from_be_bytes([pair[0], pair[1]])).collect();
-            String::from_utf16_lossy(&units)
-        }
-    }
-}
-
-fn encoding_state_name(encoding: FileEncoding) -> &'static str {
-    match encoding {
-        FileEncoding::Utf8 => "utf8",
-        FileEncoding::Utf8Bom => "utf8bom",
-        FileEncoding::Utf16Le => "utf16le",
-        FileEncoding::Utf16Be => "utf16be",
-    }
-}
-
-fn encoding_from_state_name(name: &str) -> Option<FileEncoding> {
-    match name {
-        "utf8" => Some(FileEncoding::Utf8),
-        "utf8bom" => Some(FileEncoding::Utf8Bom),
-        "utf16le" => Some(FileEncoding::Utf16Le),
-        "utf16be" => Some(FileEncoding::Utf16Be),
-        _ => None,
-    }
 }
 
 impl EditorTab {
@@ -1296,6 +1250,9 @@ impl EditorTab {
             preview: true,
             markdown_mode: tabs::MarkdownMode::Source,
             language_override: None,
+            detected_indent: indentation::Detection::Unknown,
+            indent_override: None,
+            selection_request: None,
             crlf: false,
             encoding: FileEncoding::Utf8,
             modified_time: None,
@@ -1317,17 +1274,16 @@ impl EditorTab {
         let image_data = if is_image { image::open(&path).ok().map(|image| image.to_rgba8()) } else { None };
         let raw_bytes = if image_data.is_some() { Vec::new() } else { fs::read(&path).unwrap_or_default() };
         let is_utf16 = raw_bytes.starts_with(&[0xff,0xfe]) || raw_bytes.starts_with(&[0xfe,0xff]);
-        let is_binary = !is_utf16 && (raw_bytes.iter().take(8192).any(|byte| *byte == 0) || std::str::from_utf8(&raw_bytes).is_err());
-        let (decoded_content, encoding) = if image_data.is_some() {
-            (String::new(), FileEncoding::Utf8)
-        } else if is_binary {
-            ("The file is not displayed in the text editor because it is either binary or uses an unsupported text encoding.".to_string(), FileEncoding::Utf8)
-        } else {
-            decode_file_text(&raw_bytes)
-        };
+        let decoded = if !is_utf16 && raw_bytes.iter().take(8192).any(|byte| *byte == 0) { None } else { decode_file_text(&raw_bytes) };
+        let is_binary = decoded.is_none();
+        let (decoded_content,encoding)=decoded.unwrap_or_else(||(
+            "The file is not displayed in the text editor because it is either binary or uses an unsupported text encoding.".to_string(),
+            FileEncoding::Utf8
+        ));
         let raw_content = decoded_content;
         let crlf = raw_content.contains("\r\n");
         let content = raw_content.replace("\r\n", "\n");
+        let detected_indent = indentation::detect(&content);
         let title = path.file_name().unwrap_or_default().to_string_lossy().to_string();
         Self {
             view_id: session::new_editor_id(),
@@ -1344,6 +1300,9 @@ impl EditorTab {
             preview: true,
             markdown_mode: tabs::MarkdownMode::Source,
             language_override: None,
+            detected_indent,
+            indent_override: None,
+            selection_request: None,
             crlf,
             encoding,
             modified_time: fs::metadata(&path).and_then(|metadata| metadata.modified()).ok(),
@@ -1376,6 +1335,9 @@ impl EditorTab {
             preview: false,
             markdown_mode: tabs::MarkdownMode::Source,
             language_override: None,
+            detected_indent: indentation::Detection::Unknown,
+            indent_override: None,
+            selection_request: None,
             crlf: false,
             encoding: FileEncoding::Utf8,
             modified_time: None,
@@ -1408,6 +1370,9 @@ impl EditorTab {
             preview: false,
             markdown_mode: tabs::MarkdownMode::Source,
             language_override: None,
+            detected_indent: indentation::Detection::Unknown,
+            indent_override: None,
+            selection_request: None,
             crlf: false,
             encoding: FileEncoding::Utf8,
             modified_time: None,
@@ -1440,6 +1405,9 @@ impl EditorTab {
             preview: false,
             markdown_mode: tabs::MarkdownMode::Source,
             language_override: None,
+            detected_indent: indentation::Detection::Unknown,
+            indent_override: None,
+            selection_request: None,
             crlf: false,
             encoding: FileEncoding::Utf8,
             modified_time: None,
@@ -1461,35 +1429,6 @@ impl EditorTab {
     }
 }
 
-
-fn detect_indentation(content: &str, fallback_size: usize) -> (usize, bool) {
-    let mut tab_lines = 0usize;
-    let mut widths = [0usize; 9];
-    for line in content.lines().filter(|line| !line.trim().is_empty()) {
-        if line.starts_with('\t') { tab_lines += 1; continue; }
-        let spaces = line.chars().take_while(|ch| *ch == ' ').count();
-        if spaces > 0 { widths[spaces.min(8)] += 1; }
-    }
-    let space_lines: usize = widths.iter().sum();
-    if tab_lines > space_lines / 2 && tab_lines > 0 { return (fallback_size, false); }
-    let two = widths[2] + widths[6];
-    let four = widths[4] + widths[8];
-    if two > four && two > 0 { (2, true) } else if four > 0 { (4, true) } else { (fallback_size, true) }
-}
-
-fn encoded_line_endings(content: &str, crlf: bool) -> String {
-    if crlf { content.replace('\n', "\r\n") } else { content.to_string() }
-}
-
-fn encode_file_text(content: &str, crlf: bool, encoding: FileEncoding) -> Vec<u8> {
-    let text = encoded_line_endings(content, crlf);
-    match encoding {
-        FileEncoding::Utf8 => text.into_bytes(),
-        FileEncoding::Utf8Bom => [vec![0xef, 0xbb, 0xbf], text.into_bytes()].concat(),
-        FileEncoding::Utf16Le => [vec![0xff, 0xfe], text.encode_utf16().flat_map(u16::to_le_bytes).collect()].concat(),
-        FileEncoding::Utf16Be => [vec![0xfe, 0xff], text.encode_utf16().flat_map(u16::to_be_bytes).collect()].concat(),
-    }
-}
 
 fn matching_bracket(content: &str, line: usize, col: usize) -> Option<(usize, usize, usize, usize)> {
     let lines: Vec<&str> = content.lines().collect();
@@ -1628,7 +1567,7 @@ fn json_position(value: &serde_json::Value) -> Option<(usize, usize)> {
 }
 
 fn completion_prefix(text: &str, byte_index: usize) -> (usize, String) {
-    let before = &text[..byte_index.min(text.len())];
+    let before = &text[..text.floor_char_boundary(byte_index.min(text.len()))];
     let mut start = before.len();
     for (index, ch) in before.char_indices().rev() {
         if ch.is_alphanumeric() || ch == '_' { start = index; } else { break; }
@@ -1712,7 +1651,7 @@ fn completion_rank(label: &str, prefix: &str) -> (u8, usize) {
     let prefix_lower = prefix.to_lowercase();
     if label_lower.starts_with(&prefix_lower) { return (0, label.len()); }
     let boundary = label.char_indices().any(|(index, ch)| {
-        index > 0 && ch.is_uppercase() && label_lower[index..].starts_with(&prefix_lower)
+        index > 0 && ch.is_uppercase() && label[index..].to_lowercase().starts_with(&prefix_lower)
     });
     if boundary { return (1, label.len()); }
     if label_lower.contains(&prefix_lower) { return (2, label.len()); }
@@ -1904,7 +1843,7 @@ fn path_from_file_uri(uri: &str) -> Option<PathBuf> {
     let mut index = 0;
     while index < bytes.len() {
         if bytes[index] == b'%' && index + 2 < bytes.len() {
-            if let Ok(value) = u8::from_str_radix(&encoded[index + 1..index + 3], 16) {
+            if let Some(value) = encoded.get(index+1..index+3).and_then(|s|u8::from_str_radix(s,16).ok()) {
                 out.push(value);
                 index += 3;
                 continue;
@@ -1989,7 +1928,7 @@ pub struct VSCodeClone {
     trust_dialog_open: bool,
     task_picker_open: bool,
     task_picker_selected: usize,
-    language_menu_selected: usize,
+
     tabs: Vec<EditorTab>,
     active_tab: usize,
     open_menu: Option<&'static str>,
@@ -2225,10 +2164,10 @@ pub struct VSCodeClone {
     tab_menu: Option<editor_menus::TabMenu>,
     group_locked: [bool; 2],
     breadcrumb_file_menu: Option<editor_menus::BreadcrumbMenu>,
-    language_menu_open: bool,
-    encoding_menu_open: bool,
-    eol_menu_open: bool,
-    indentation_menu_open: bool,
+
+
+
+
     explorer_clipboard: Option<(PathBuf, bool)>,
     folder_dialog_open: bool,
     about_open: bool,
@@ -2869,7 +2808,7 @@ impl VSCodeClone {
             new_file_name: String::new(),
             creating_file: false,
             task_picker_selected: 0,
-            language_menu_selected: 0,
+
             creating_folder: false,
             explorer_menu: None,
             editor_menu: None,
@@ -2878,10 +2817,10 @@ impl VSCodeClone {
             color_picker: None,
             tab_menu: None,
             group_locked: [false;2],
-            language_menu_open: false,
-            encoding_menu_open: false,
-            eol_menu_open: false,
-            indentation_menu_open: false,
+
+
+
+
             explorer_clipboard: None,
             folder_dialog_open: false,
             about_open: false,
@@ -3711,7 +3650,11 @@ impl VSCodeClone {
             copy.restore_position=true;
             copy.pinned=false;
             copy
-        } else { EditorTab::file(path) };
+        } else {
+            let mut file=EditorTab::file(path);
+            self.apply_file_association(&mut file);
+            file
+        };
         new_tab.preview = preview;
         let replace_at = self.tabs.iter().position(|t| t.replaceable() && (preview || t.welcome));
         if let Some(index) = replace_at {
@@ -3722,11 +3665,6 @@ impl VSCodeClone {
             self.active_tab = self.tabs.len() - 1;
         }
         self.record_tab_mru();
-        if self.custom_setting("editor.detectIndentation", true) {
-            let (size, spaces) = detect_indentation(&self.tabs[self.active_tab].content, self.tab_size);
-            self.tab_size = size;
-            self.insert_spaces = spaces;
-        }
         self.editor_scroll = 0.0;
     }
 
@@ -4470,35 +4408,6 @@ impl VSCodeClone {
         }
     }
 
-    fn convert_indentation(&mut self, to_spaces: bool) {
-        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-            let trailing_newline = tab.content.ends_with('\n');
-            let converted: Vec<String> = tab.content.lines().map(|line| {
-                let indent_len = line.chars().take_while(|ch| matches!(ch, ' ' | '\t')).count();
-                let indent: String = line.chars().take(indent_len).collect();
-                let rest: String = line.chars().skip(indent_len).collect();
-                let converted_indent = if to_spaces {
-                    indent.chars().flat_map(|ch| if ch == '\t' { vec![' '; self.tab_size] } else { vec![ch] }).collect()
-                } else {
-                    let spaces = indent.chars().count();
-                    format!("{}{}", "\t".repeat(spaces / self.tab_size), " ".repeat(spaces % self.tab_size))
-                };
-                format!("{converted_indent}{rest}")
-            }).collect();
-            tab.content = converted.join("\n");
-            if trailing_newline && !tab.content.is_empty() { tab.content.push('\n'); }
-            self.insert_spaces = to_spaces;
-            self.save_user_settings();
-        }
-    }
-
-    fn trim_trailing_whitespace(&mut self) {
-        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-            tab.content = tab.content.lines().map(|line| line.trim_end()).collect::<Vec<_>>().join("\n");
-            if tab.saved.ends_with('\n') && !tab.content.is_empty() { tab.content.push('\n'); }
-        }
-    }
-
     fn toggle_block_comment(&mut self) {
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
             let total = tab.content.chars().count();
@@ -4567,25 +4476,6 @@ impl VSCodeClone {
         });
     }
 
-    fn indent_active_line(&mut self, indent: bool) {
-        let Some(tab) = self.tabs.get_mut(self.active_tab) else { return; };
-        if tab.welcome || tab.settings_ui || tab.keybindings_ui { return; }
-        let Some((start, _, line)) = Self::active_line_range(&tab.content, tab.cursor_line) else { return; };
-        if indent {
-            tab.content.insert_str(start, &" ".repeat(self.tab_size));
-            tab.cursor_col += self.tab_size;
-        } else {
-            let removable = line.chars().take(self.tab_size).take_while(|ch| *ch == ' ').count();
-            if removable > 0 {
-                tab.content.replace_range(start..start + removable, "");
-                tab.cursor_col = tab.cursor_col.saturating_sub(removable);
-            } else if line.starts_with('\t') {
-                tab.content.replace_range(start..start + 1, "");
-                tab.cursor_col = tab.cursor_col.saturating_sub(1);
-            }
-        }
-    }
-
     fn selected_editor_text(&self) -> Option<String> {
         if self.editor_selection_len == 0 { return None; }
         let tab = self.tabs.get(self.active_tab)?;
@@ -4609,49 +4499,11 @@ impl VSCodeClone {
         }
     }
 
-    fn indent_selection_lines(&mut self, indent: bool) {
-        let Some(tab) = self.tabs.get_mut(self.active_tab) else { return; };
-        if tab.welcome || tab.settings_ui || tab.keybindings_ui || tab.read_only { return; }
-        let line_of_char = |target: usize| {
-            let mut line = 0usize;
-            for (index, ch) in tab.content.chars().enumerate() {
-                if index >= target { break; }
-                if ch == '\n' { line += 1; }
-            }
-            line
-        };
-        let start_line = if self.editor_selection_len > 0 { line_of_char(self.editor_selection_start) } else { tab.cursor_line };
-        let mut end_line = if self.editor_selection_len > 0 { line_of_char(self.editor_selection_end) } else { tab.cursor_line };
-        if end_line > start_line {
-            let end_col = tab.content.lines().nth(end_line).map(|_| {
-                let line_start_chars: usize = tab.content.lines().take(end_line).map(|line| line.chars().count() + 1).sum();
-                self.editor_selection_end.saturating_sub(line_start_chars)
-            }).unwrap_or(0);
-            if end_col == 0 { end_line -= 1; }
-        }
-        for line_index in (start_line..=end_line).rev() {
-            let Some((start, _, line)) = Self::active_line_range(&tab.content, line_index) else { continue; };
-            if indent {
-                tab.content.insert_str(start, &" ".repeat(self.tab_size));
-                if line_index == tab.cursor_line { tab.cursor_col += self.tab_size; }
-            } else {
-                let removable = line.chars().take(self.tab_size).take_while(|ch| *ch == ' ').count();
-                if removable > 0 {
-                    tab.content.replace_range(start..start + removable, "");
-                    if line_index == tab.cursor_line { tab.cursor_col = tab.cursor_col.saturating_sub(removable); }
-                } else if line.starts_with('\t') {
-                    tab.content.replace_range(start..start + 1, "");
-                    if line_index == tab.cursor_line { tab.cursor_col = tab.cursor_col.saturating_sub(1); }
-                }
-            }
-        }
-    }
-
     fn insert_line_relative(&mut self, below: bool) {
         let Some(tab) = self.tabs.get_mut(self.active_tab) else { return; };
         if tab.welcome || tab.settings_ui || tab.keybindings_ui || tab.read_only { return; }
         let Some((start, end, line)) = Self::active_line_range(&tab.content, tab.cursor_line) else { return; };
-        let indent: String = line.chars().take_while(|ch| *ch == ' ').collect();
+        let indent: String = line.chars().take_while(|ch| matches!(ch,' '|'\t')).collect();
         if below {
             let insert_at = end.saturating_sub(usize::from(end > start && tab.content.as_bytes().get(end.saturating_sub(1)) == Some(&b'\n')));
             tab.content.insert_str(insert_at, &format!("\n{indent}"));
@@ -4762,6 +4614,12 @@ impl VSCodeClone {
                 self.ctrl_k_at=None;
                 return;
             }
+            if ctx.input_mut(|i|i.consume_key(egui::Modifiers::NONE,Key::M)){
+                ctx.input_mut(|i|i.events.retain(|event|!matches!(event,egui::Event::Text(t) if t.eq_ignore_ascii_case("m"))));
+                self.ctrl_k_at=None;
+                self.show_document_picker(picker::DocumentPicker::Language);
+                return;
+            }
             if ctx.input_mut(|i|i.consume_key(egui::Modifiers::NONE, Key::V)) {
                 ctx.input_mut(|i|i.events.retain(|e|!matches!(e,egui::Event::Text(t) if t.eq_ignore_ascii_case("v"))));
                 self.toggle_markdown_preview(true);
@@ -4769,6 +4627,7 @@ impl VSCodeClone {
                 return;
             }
         }
+        let (tab_size,insert_spaces)=self.indentation();
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
         for file in dropped {
             let path = file.path().to_path_buf();
@@ -4782,7 +4641,7 @@ impl VSCodeClone {
                     if modifiers.ctrl || modifiers.alt || modifiers.command { continue; }
                     self.snippet_advance_pending = true;
                     if modifiers.shift && self.snippet_tabstop_index > 0 {
-                        self.snippet_tabstop_index -= 2;
+                        self.snippet_tabstop_index = self.snippet_tabstop_index.saturating_sub(2);
                     }
                     ctx.input_mut(|input| {
                         if input.events.get(event_index).is_some() { input.events[event_index] = egui::Event::Text(String::new()); }
@@ -4791,18 +4650,22 @@ impl VSCodeClone {
                 }
             }
         }
-        if self.editor_focused && self.snippet_tabstops.is_empty() {
+        if self.editor_focused && self.snippet_tabstops.is_empty() && !self.completion_open {
             let events = ctx.input(|i| i.events.clone());
             for (event_index, event) in events.iter().enumerate() {
                 if let egui::Event::Key { key: Key::Tab, pressed: true, repeat: false, modifiers, .. } = event {
                     if modifiers.ctrl || modifiers.alt || modifiers.command { continue; }
+                    let Some(tab)=self.tabs.get(self.active_tab).filter(|t|t.editable()) else {break;};
                     if modifiers.shift || self.editor_selection_len > 0 {
                         self.indent_selection_lines(!modifiers.shift);
-                        ctx.input_mut(|input| {
-                            if input.events.get(event_index).is_some() { input.events[event_index] = egui::Event::Text(String::new()); }
-                        });
-                        break;
+                        ctx.input_mut(|input| {input.events.remove(event_index);});
+                    } else {
+                        let line=tab.content.split('\n').nth(tab.cursor_line).unwrap_or("");
+                        let column=indentation::column(line,tab.cursor_col,tab_size);
+                        let text=indentation::tab_string(tab_size,insert_spaces,column);
+                        ctx.input_mut(|input|input.events[event_index]=egui::Event::Text(text));
                     }
+                    break;
                 }
             }
         }
@@ -4934,12 +4797,12 @@ impl VSCodeClone {
                         if let egui::Event::Key { key: Key::Enter, pressed: true, repeat: false, modifiers, .. } = event {
                             if modifiers.is_none() && enter_edit.is_none() {
                                 let line = tab.content.lines().nth(tab.cursor_line).unwrap_or("");
-                                let base_indent: String = line.chars().take_while(|ch| *ch == ' ').collect();
+                                let base_indent: String = line.chars().take(tab.cursor_col).take_while(|ch| matches!(ch,' '|'\t')).collect();
                                 let mut indent = base_indent.clone();
                                 let before: String = line.chars().take(tab.cursor_col).collect();
                                 let opener = before.trim_end().chars().last().filter(|ch| matches!(ch, '{' | '[' | '('));
                                 if opener.is_some() {
-                                    indent.extend(std::iter::repeat(' ').take(self.tab_size));
+                                    indent.push_str(&indentation::tab_string(tab_size,insert_spaces,0));
                                 }
                                 let cursor = byte_index_at(&tab.content, tab.cursor_line, tab.cursor_col);
                                 let next = tab.content.as_bytes().get(cursor).copied().unwrap_or(0) as char;
@@ -4971,7 +4834,8 @@ impl VSCodeClone {
         let mut keyboard_hover = false;
         let mut zoom_reset = false;
         let mut chord_k = false;
-        let mut swallow_chord_text = false;
+        let mut chord_text=None;
+        let mut chord_clipboard=false;
         let mut palette = false;
         let mut menu_mnemonic: Option<&'static str> = None;
         let mut palette_command_mode = false;
@@ -5038,8 +4902,10 @@ impl VSCodeClone {
         let mut document_symbols = false;
         let keybinding_rules = user_keybinding_rules();
         let mut custom_commands = Vec::new();
-        ctx.input(|input| {
-            for event in &input.events {
+        let editor_owns_keys=!self.terminal_focused;
+        let key_events=ctx.input(|input|input.events.clone());
+        {
+            for event in &key_events {
                 if let egui::Event::Key { key, pressed: true, modifiers, .. } = event {
                     if self.keybinding_edit.is_some() { continue; }
                     if let Some((_, _, _, command, _)) = keybinding_rules.iter().find(|(rule_modifiers, rule_key, chord, _, when)| {
@@ -5065,58 +4931,39 @@ impl VSCodeClone {
                         self.ctrl_k_at = None;
                         continue;
                     }
-                    if modifiers.ctrl && *key == Key::K && !modifiers.shift { chord_k = true; self.ctrl_k_at = Some(std::time::Instant::now()); }
-                    if *key == Key::S && self.ctrl_k_at.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2)) {
-                        if modifiers.ctrl { keybindings = true; } else { save_all = true; }
-                    } else if modifiers.ctrl && modifiers.shift && *key == Key::S {
+                    if modifiers.ctrl && *key == Key::K && !modifiers.shift && editor_owns_keys {
+                        chord_k = true;
+                        self.ctrl_k_at = Some(std::time::Instant::now());
+                        continue;
+                    }
+                    if self.ctrl_k_at.take().is_some() {
+                        chord_k=false;
+                        match (*key,modifiers.ctrl) {
+                            (Key::S,true)=>keybindings=true,
+                            (Key::S,false)=>{save_all=true;chord_text=Some("s");}
+                            (Key::O,true)=>self.open_folder_picker(),
+                            (Key::I,true)=>keyboard_hover=true,
+                            (Key::C|Key::U,true)=>{toggle_comment=true;chord_clipboard=true;}
+                            (Key::Num0,true)=>self.fold_all_regions(),
+                            (Key::J,true)=>self.unfold_all_regions(),
+                            (Key::X,true)=>{trim_whitespace=true;chord_clipboard=true;}
+                            (Key::W,true)=>self.close_all_editors(),
+                            (Key::Z,false)=>{self.toggle_zen_mode();chord_text=Some("z");}
+                            (Key::R,true)=>{self.watch_workspace_files();self.refresh_files();self.notify("Workbench reloaded");}
+                            (Key::Escape,_)=>{}
+                            _=>continue,
+                        }
+                        continue;
+                    }
+                    if modifiers.ctrl && modifiers.shift && *key == Key::S {
                         save_as = true;
                     } else if modifiers.ctrl && *key == Key::S {
                         save = true;
                     }
                     if *key == Key::F1 { palette = true; palette_command_mode = true; }
                     if modifiers.ctrl && modifiers.shift && *key == Key::P { palette = true; palette_command_mode = true; }
-                    if modifiers.ctrl && !modifiers.shift && *key == Key::O {
-                        if self.ctrl_k_at.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2)) { self.open_folder_picker(); self.ctrl_k_at = None; }
-                        else { self.open_file_picker(); }
-                    }
-                    if *key == Key::I && modifiers.ctrl && self.ctrl_k_at.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2)) {
-                        keyboard_hover = true;
-                    }
-                    if *key == Key::M && !modifiers.shift && self.ctrl_k_at.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2)) {
-                        self.language_menu_open = true;
-                        self.ctrl_k_at = None;
-                    }
-                    if (*key == Key::C || *key == Key::U) && modifiers.ctrl && self.ctrl_k_at.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2)) {
-                        toggle_comment = true;
-                    }
-                    if *key == Key::Num0 && modifiers.ctrl && self.ctrl_k_at.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2)) {
-                        self.fold_all_regions();
-                        self.ctrl_k_at = None;
-                    }
-                    if *key == Key::J && modifiers.ctrl && self.ctrl_k_at.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2)) {
-                        self.unfold_all_regions();
-                        self.ctrl_k_at = None;
-                    }
-                    if *key == Key::X && modifiers.ctrl && !modifiers.shift && self.ctrl_k_at.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2)) {
-                        trim_whitespace = true;
-                    }
-                    if *key == Key::W && modifiers.ctrl && self.ctrl_k_at.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2)) {
-                        self.close_all_editors();
-                        self.ctrl_k_at = None;
-                        swallow_chord_text = true;
-                    }
-                    if *key == Key::Z && !modifiers.ctrl && self.ctrl_k_at.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2)) {
-                        self.toggle_zen_mode();
-                        self.ctrl_k_at = None;
-                        swallow_chord_text = true;
-                    }
-                    if *key == Key::R && modifiers.ctrl && self.ctrl_k_at.is_none() {self.show_recent();}
-                    if *key == Key::R && modifiers.ctrl && self.ctrl_k_at.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2)) {
-                        self.watch_workspace_files();
-                        self.refresh_files();
-                        self.notify("Workbench reloaded");
-                        self.ctrl_k_at = None;
-                    }
+                    if modifiers.ctrl && !modifiers.shift && *key == Key::O { self.open_file_picker(); }
+                    if *key == Key::R && modifiers.ctrl {self.show_recent();}
                     if modifiers.ctrl && (*key == Key::Plus || *key == Key::Equals) { zoom_delta = 1; }
                     if modifiers.ctrl && *key == Key::Minus { zoom_delta = -1; }
                     if modifiers.ctrl && modifiers.shift && *key == Key::Num0 { zoom_reset = true; }
@@ -5260,10 +5107,6 @@ impl VSCodeClone {
                     if *key == Key::Escape {
                         if self.editor_context_menu.is_some() { self.editor_context_menu = None; consumed_escape = true; }
                         else if self.open_menu.is_some() { self.open_menu = None; consumed_escape = true; }
-                        else if self.indentation_menu_open { self.indentation_menu_open = false; consumed_escape = true; }
-                        else if self.encoding_menu_open { self.encoding_menu_open = false; consumed_escape = true; }
-                        else if self.eol_menu_open { self.eol_menu_open = false; consumed_escape = true; }
-                        else if self.language_menu_open { self.language_menu_open = false; consumed_escape = true; }
                         else if self.branch_menu_open { self.branch_menu_open = false; consumed_escape = true; }
                         self.editor_menu = None; self.tab_menu = None; self.explorer_menu = None;
                     }
@@ -5277,7 +5120,17 @@ impl VSCodeClone {
                     }
                 }
             }
-        });
+        }
+        // egui's Emacs bindings delete text on Ctrl+H/K/U/W. The workbench
+        // owns these keys, including both strokes of a Ctrl+K chord.
+        if editor_owns_keys {
+            ctx.input_mut(|i|i.events.retain(|event|match event {
+                egui::Event::Key {key: Key::H|Key::K|Key::U|Key::W,modifiers,..} if modifiers.ctrl => false,
+                egui::Event::Text(text) if chord_text.is_some_and(|key|text.eq_ignore_ascii_case(key))=>false,
+                egui::Event::Copy|egui::Event::Cut if chord_clipboard=>false,
+                _=>true,
+            }));
+        }
         for command in custom_commands {
             match command.as_str() {
                 "workbench.action.showCommands" => { palette = true; palette_command_mode = true; }
@@ -5479,9 +5332,6 @@ impl VSCodeClone {
             }
         }
         if chord_k { self.ctrl_k_at = Some(std::time::Instant::now()); }
-        if swallow_chord_text {
-            ctx.input_mut(|i| i.events.retain(|event| !matches!(event, egui::Event::Text(text) if text.len() == 1 && !text.chars().next().unwrap().is_control())));
-        }
         if keybindings { self.open_keybindings(); self.ctrl_k_at = None; }
         if save_all { self.save_all(); self.ctrl_k_at = None; }
         if save_as { self.open_save_as_picker(); }
@@ -5527,8 +5377,8 @@ impl VSCodeClone {
         if insert_line_below { self.insert_line_relative(true); }
         if insert_line_above { self.insert_line_relative(false); }
         if let Some(cut) = copy_empty_selection { self.copy_active_line_to_clipboard(cut); }
-        if indent_line { self.indent_active_line(true); }
-        if outdent_line { self.indent_active_line(false); }
+        if indent_line { self.indent_selection_lines(true); }
+        if outdent_line { self.indent_selection_lines(false); }
         if let Some(direction) = copy_line { self.copy_active_line(direction); }
         if find_direction != 0 && self.find_visible { self.jump_to_find_match(find_direction); }
         if navigate_history != 0 { self.navigate_history(navigate_history); }
@@ -5680,10 +5530,6 @@ impl VSCodeClone {
         self.draw_trust_dialog(ui, rect);
         self.draw_confirm_close(ui, rect);
         self.draw_delete_dialog(ui, rect);
-        self.draw_language_menu(ui, rect);
-        self.draw_encoding_menu(ui, rect);
-        self.draw_eol_menu(ui, rect);
-        self.draw_indentation_menu(ui, rect);
         self.draw_task_picker(ui, rect);
         self.draw_extension_ui_requests(ui, rect);
         self.draw_notifications(ui, rect);
@@ -9268,6 +9114,7 @@ impl VSCodeClone {
     }
 
     fn draw_code_editor(&mut self, ui: &mut Ui, rect: Rect) {
+        let (tab_size,_)=self.indentation();
         let mut p = ui.painter().clone();
         if ui.input(|i| i.pointer.secondary_pressed()) {
             if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
@@ -9631,7 +9478,7 @@ impl VSCodeClone {
                     if text.trim().is_empty() { return None; }
                     let mut cols = 0usize;
                     for ch in text.chars() {
-                        if ch == ' ' { cols += 1; } else if ch == '\t' { cols += self.tab_size; } else { break; }
+                        if ch == ' ' { cols += 1; } else if ch == '\t' { cols += tab_size; } else { break; }
                     }
                     Some(cols)
                 };
@@ -9642,10 +9489,10 @@ impl VSCodeClone {
                     effective = match (before, after) { (Some(a), Some(b)) => Some(a.min(b)), (Some(a), None) => Some(a), (None, Some(b)) => Some(b), _ => None };
                 }
                 if let Some(cols) = effective {
-                    if cols >= self.tab_size {
+                    if cols >= tab_size {
                         let guide_char_w = ui.fonts_mut(|f| f.glyph_width(&editor_mono(), 'm'));
-                        let tab_w = guide_char_w * self.tab_size as f32;
-                        let levels = cols / self.tab_size;
+                        let tab_w = guide_char_w * tab_size as f32;
+                        let levels = cols / tab_size;
                         for level in 0..levels {
                             let x = (text_left + level as f32 * tab_w + 1.0).min(rect.right() - 1.0);
                             let shade = if level + 1 == levels { 16 } else { 10 };
@@ -9748,7 +9595,7 @@ impl VSCodeClone {
                 }
                 if self.custom_setting("editor.guides.bracketPairs", true) {
                     let spaces = text.chars().take_while(|ch| *ch == ' ').count();
-                    for indent in (self.tab_size..=spaces).step_by(self.tab_size.max(1)) {
+                    for indent in (tab_size..=spaces).step_by(tab_size.max(1)) {
                         let x = text_left + indent as f32 * indent_char_w;
                         p.line_segment([Pos2::new(x, y - editor_line_height() * 0.5 + 2.0), Pos2::new(x, y + editor_line_height() * 0.5 - 2.0)], Stroke::new(1.0, Color32::from_rgb(0x2a, 0x2b, 0x2c)));
                     }
@@ -10127,6 +9974,7 @@ impl VSCodeClone {
                 }
                 apply_folding_to_layout(&mut job, buf.as_str(), &layout_lines, &folded_lines, &active_lsp_folds);
                 }
+                indentation::apply_tab_stops(&mut job,tab_size);
                 job.wrap.max_width = if word_wrap {
                     let col_w = word_wrap_col * ui.fonts_mut(|f| f.glyph_width(&editor_mono(), 'm'));
                     wrap_width.min(col_w.max(120.0))
@@ -10146,6 +9994,7 @@ impl VSCodeClone {
                 let primary_before_edit = self.previous_primary_cursor;
                 let scroll_output = scroll_area.show(ui, |ui| {
                         egui::TextEdit::multiline(&mut tab.content)
+                            .lock_focus(true)
                             .id(ui.scope_id().with(("editor-input",tab.view_id)))
                             .interactive(!tab.read_only && !self.command_palette && !self.trust_dialog_open && self.confirm_close.is_none() && self.layout_picker.is_none() && self.editor_context_menu.is_none() && self.tab_menu.is_none() && self.breadcrumb_file_menu.is_none() && !self.inline_chat_open && !(self.terminal_focused && self.panel_visible && self.bottom_tab == 3))
                             .frame(Frame::NONE)
@@ -10358,7 +10207,12 @@ impl VSCodeClone {
                     }
                     if ui.input(|i| i.pointer.primary_released()) || !box_modifiers { self.box_select_anchor = None; }
                 }
-                if let Some((restore_line, restore_col)) = restore_cursor_position {
+                if let Some((start,end))=tab.selection_request.take() {
+                    let mut state=output.state.clone();
+                    state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(start),egui::text::CCursor::new(end))));
+                    state.store(ui.ctx(),output.response.id);
+                    ui.ctx().request_repaint();
+                } else if let Some((restore_line, restore_col)) = restore_cursor_position {
                     let line_start: usize = tab.content.lines().take(restore_line).map(|line| line.chars().count() + 1).sum();
                     let cursor_index = line_start + restore_col;
                     let mut state = output.state.clone();
@@ -14120,244 +13974,6 @@ impl VSCodeClone {
         if ui.input(|i| i.key_pressed(Key::Escape)) { self.task_picker_open = false; }
     }
 
-    fn draw_eol_menu(&mut self, ui: &mut Ui, root: Rect) {
-        if !self.eol_menu_open { return; }
-        let entries = [("LF", false), ("CRLF", true)];
-        let width = 165.0;
-        let height = entries.len() as f32 * 24.0 + 34.0;
-        let rect = Rect::from_min_size(Pos2::new(root.right() - width - 190.0, root.bottom() - height - STATUS_H - 4.0), Vec2::new(width, height));
-        let p = ui.painter().clone();
-        p.rect_filled(rect, CornerRadius::same(4), PANEL_ALT());
-        p.rect_stroke(rect, CornerRadius::same(4), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
-        p.text(rect.left_top() + Vec2::new(12.0, 15.0), Align2::LEFT_CENTER, "Select End of Line Sequence", bold(10.5), FG_DIM());
-        let mut chosen = None;
-        for (index, (label, crlf)) in entries.iter().enumerate() {
-            let row = Rect::from_min_size(Pos2::new(rect.left() + 3.0, rect.top() + 28.0 + index as f32 * 24.0), Vec2::new(rect.width() - 6.0, 23.0));
-            let response = Self::hover_response(ui, row, &format!("eol-{label}"));
-            Self::paint_hover(ui, &response, row, 3, 0x16);
-            let active = self.tabs.get(self.active_tab).is_some_and(|tab| tab.crlf == *crlf);
-            if active { p.text(row.left_center() + Vec2::new(10.0, 0.0), Align2::CENTER_CENTER, icons::CHECK.to_string(), font(9.5), FG()); }
-            p.text(row.left_center() + Vec2::new(24.0, 0.0), Align2::LEFT_CENTER, *label, font(11.0), if active { FG() } else { FG_DIM() });
-            if response.clicked() { chosen = Some(*crlf); }
-        }
-        if let Some(crlf) = chosen {
-            if let Some(tab) = self.tabs.get_mut(self.active_tab).filter(|tab| !tab.welcome && !tab.settings_ui && !tab.keybindings_ui) { tab.crlf = crlf; }
-            self.eol_menu_open = false;
-        }
-        if ui.input(|i| i.key_pressed(Key::Escape)) { self.eol_menu_open = false; }
-        if ui.input(|i| i.pointer.any_click()) && !self.popup_opening_this_frame(ui.ctx()) {
-            if let Some(pointer) = ui.input(|i| i.pointer.interact_pos()) {
-                if !rect.contains(pointer) && !self.popup_opening_this_frame(ui.ctx()) { self.eol_menu_open = false; }
-            }
-        }
-    }
-
-    fn draw_encoding_menu(&mut self, ui: &mut Ui, root: Rect) {
-        if !self.encoding_menu_open { return; }
-        let entries = [
-            ("UTF-8", FileEncoding::Utf8),
-            ("UTF-8 with BOM", FileEncoding::Utf8Bom),
-            ("UTF-16 LE", FileEncoding::Utf16Le),
-            ("UTF-16 BE", FileEncoding::Utf16Be),
-        ];
-        let width = 258.0;
-        let height = entries.len() as f32 * 48.0 + 60.0;
-        let rect = Rect::from_min_size(Pos2::new(root.right() - width - 105.0, root.bottom() - height - STATUS_H - 4.0), Vec2::new(width, height));
-        let p = ui.painter().clone();
-        p.rect_filled(rect, CornerRadius::same(4), PANEL_ALT());
-        p.rect_stroke(rect, CornerRadius::same(4), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
-        let mut chosen = None;
-        let mut y = rect.top() + 7.0;
-        for (section_index, section) in ["Reopen with Encoding", "Save with Encoding"].iter().enumerate() {
-            p.text(Pos2::new(rect.left() + 12.0, y + 8.0), Align2::LEFT_CENTER, section, bold(10.5), FG_DIM());
-            y += 24.0;
-            for (index, (label, encoding)) in entries.iter().enumerate() {
-                let row = Rect::from_min_size(Pos2::new(rect.left() + 3.0, y), Vec2::new(rect.width() - 6.0, 22.0));
-                let response = Self::hover_response(ui, row, &format!("encoding-{section_index}-{label}"));
-                Self::paint_hover(ui, &response, row, 3, 0x16);
-                let active = self.tabs.get(self.active_tab).is_some_and(|tab| tab.encoding == *encoding);
-                if active { p.text(row.left_center() + Vec2::new(10.0, 0.0), Align2::CENTER_CENTER, icons::CHECK.to_string(), font(9.5), FG()); }
-                p.text(row.left_center() + Vec2::new(24.0, 0.0), Align2::LEFT_CENTER, *label, font(11.0), if active { FG() } else { FG_DIM() });
-                if response.clicked() { chosen = Some((*encoding, section_index == 0)); }
-                y += 23.0;
-            }
-            y += 9.0;
-        }
-        if let Some((encoding, reopen)) = chosen {
-            if let Some(tab) = self.tabs.get_mut(self.active_tab).filter(|tab| !tab.welcome && !tab.settings_ui && !tab.keybindings_ui) {
-                if reopen && tab.dirty() {
-                    self.encoding_menu_open=false;
-                    self.notify("Save or revert changes before reopening with another encoding.");
-                    return;
-                }
-                if reopen {
-                    if let Some(path) = tab.path.clone() {
-                        if let Ok(bytes) = fs::read(&path) {
-                            let decoded = decode_file_text_as(&bytes, encoding);
-                            tab.crlf = decoded.contains("\r\n");
-                            let normalized = decoded.replace("\r\n", "\n");
-                            tab.content = normalized.clone();
-                            tab.saved = normalized;
-                            tab.disk_format=(tab.crlf,encoding);
-                            tab.disk_fingerprint=Some(documents::fingerprint(&bytes));
-                        }
-                    }
-                }
-                tab.encoding = encoding;
-            }
-            if !reopen {self.save_active();}
-            self.encoding_menu_open = false;
-        }
-        if ui.input(|i| i.key_pressed(Key::Escape)) { self.encoding_menu_open = false; }
-        if ui.input(|i| i.pointer.any_click()) && !self.popup_opening_this_frame(ui.ctx()) {
-            if let Some(pointer) = ui.input(|i| i.pointer.interact_pos()) {
-                if !rect.contains(pointer) && !self.popup_opening_this_frame(ui.ctx()) { self.encoding_menu_open = false; }
-            }
-        }
-    }
-
-    fn draw_language_menu(&mut self, ui: &mut Ui, root: Rect) {
-        if !self.language_menu_open { return; }
-        let languages: &[(&str, &str)] = &[
-            ("Agent", "chatagent"), ("Batch", "bat"), ("BibTeX", "bibtex"), ("Binary", "code-text-binary"), ("C", "c"), ("C#", "csharp"), ("C++", "cpp"),
-            ("Clojure", "clojure"), ("Code Snippets", "snippets"), ("CoffeeScript", "coffeescript"), ("Compose", "dockercompose"), ("CSS", "css"),
-            ("CUDA C++", "cuda-cpp"), ("Dart", "dart"), ("Diff", "diff"), ("Dockerfile", "dockerfile"), ("F#", "fsharp"), ("Go", "go"),
-            ("Groovy", "groovy"), ("Handlebars", "handlebars"), ("HTML", "html"), ("Ini", "ini"), ("Java", "java"), ("JavaScript", "javascript"),
-            ("JavaScript React", "javascriptreact"), ("JSON", "json"), ("JSON with Comments", "jsonc"), ("Julia", "julia"), ("Kotlin", "kotlin"),
-            ("Less", "less"), ("Lua", "lua"), ("Makefile", "makefile"), ("Markdown", "markdown"), ("Objective-C", "objective-c"), ("Perl", "perl"),
-            ("PHP", "php"), ("Plain Text", "plaintext"), ("PowerShell", "powershell"), ("Python", "python"), ("R", "r"), ("Ruby", "ruby"),
-            ("Rust", "rust"), ("SCSS", "scss"), ("Shell Script", "shellscript"), ("SQL", "sql"), ("Swift", "swift"), ("TOML", "toml"),
-            ("TypeScript", "typescript"), ("TypeScript React", "typescriptreact"), ("XML", "xml"), ("YAML", "yaml"),
-        ];
-        let total = languages.len() + 4;
-        self.language_menu_selected = self.language_menu_selected.min(total - 1);
-        if ui.input(|i| i.key_pressed(Key::ArrowDown)) { self.language_menu_selected = (self.language_menu_selected + 1) % total; }
-        if ui.input(|i| i.key_pressed(Key::ArrowUp)) { self.language_menu_selected = (self.language_menu_selected + total - 1) % total; }
-        let mut selected: Option<Option<String>> = None;
-        if ui.input(|i| i.key_pressed(Key::Enter)) {
-            if self.language_menu_selected < 4 { selected = Some(None); }
-            else { selected = Some(Some(languages[self.language_menu_selected - 4].0.to_string())); }
-        }
-        let width = 560.0f32.min(root.width() - 160.0);
-        let visible_rows = 14.0f32;
-        let height = 38.0 + visible_rows * 22.0 + 8.0;
-        let rect = Rect::from_min_size(Pos2::new(root.center().x - width / 2.0, root.top() + 46.0), Vec2::new(width, height));
-        let p = ui.painter().clone();
-        p.rect_filled(rect, CornerRadius::same(5), PANEL_ALT());
-        p.rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
-        let input_rect = Rect::from_min_size(Pos2::new(rect.left() + 6.0, rect.top() + 5.0), Vec2::new(width - 12.0, 26.0));
-        p.rect_filled(input_rect, CornerRadius::same(2), BG());
-        p.rect_stroke(input_rect, CornerRadius::same(2), Stroke::new(1.0, ACCENT()), StrokeKind::Inside);
-        p.text(input_rect.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, "Select Language Mode", font(11.5), FG_DIM());
-        let ext = self.tabs.get(self.active_tab).and_then(|tab| tab.path.clone()).and_then(|path| path.extension().map(|e| e.to_string_lossy().to_string())).unwrap_or_else(|| "py".into());
-        let lang_name = self.tabs.get(self.active_tab).map(|tab| Self::language_for(tab)).unwrap_or_else(|| "Python".into());
-        let special: [String; 4] = [
-            "Auto Detect".to_string(),
-            format!("Configure File Association for '.{ext}'..."),
-            format!("Configure '{lang_name}' language based settings..."),
-            format!("Search Marketplace Extensions for '.{ext}'..."),
-        ];
-        let scroll_offset = if self.language_menu_selected >= visible_rows as usize { (self.language_menu_selected + 1 - visible_rows as usize) as f32 * 22.0 } else { 0.0 };
-        p.with_clip_rect(Rect::from_min_size(Pos2::new(rect.left(), rect.top() + 34.0), Vec2::new(width, height - 38.0)));
-        let mut row_y = rect.top() + 36.0 - scroll_offset;
-        for index in 0..total {
-            let row = Rect::from_min_size(Pos2::new(rect.left() + 4.0, row_y), Vec2::new(width - 8.0, 21.0));
-            let response = Self::hover_response(ui, row, &format!("language-row-{index}"));
-            if index == self.language_menu_selected && row_y >= rect.top() + 33.0 { p.rect_filled(row, CornerRadius::same(3), BUTTON()); }
-            else if row_y >= rect.top() + 33.0 { Self::paint_hover(ui, &response, row, 3, 0x14); }
-            if row_y >= rect.top() + 30.0 && row_y < rect.bottom() {
-                if index < 4 {
-                    let label = &special[index];
-                    let key_only = index == 0;
-                    p.text(row.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, label, font(11.5), if key_only { FG_BRIGHT() } else { FG() });
-                } else {
-                    let (language, ident) = languages[index - 4];
-                    let icon_ext = match ident {
-                        "shellscript" => "sh", "cpp" => "cpp", "csharp" => "cs", "fsharp" => "fs",
-                        "javascriptreact" => "jsx", "typescriptreact" => "tsx", "objective-c" => "m",
-                        "plaintext" => "txt", "jsonc" => "jsonc", "dockercompose" => "yml",
-                        "snippets" => "code-snippets", "code-text-binary" => "bin",
-                        other => other,
-                    };
-                    let (icon_glyph, icon_color) = file_icon(&format!("x.{icon_ext}"));
-                    p.text(row.left_center() + Vec2::new(13.0, 0.0), Align2::CENTER_CENTER, icon_glyph.to_string(), font(12.0), icon_color);
-                    p.text(row.left_center() + Vec2::new(26.0, 0.0), Align2::LEFT_CENTER, language, font(11.5), FG());
-                    let name_w = ui.fonts_mut(|f| f.layout_no_wrap((*language).to_string(), font(11.5), FG()).size().x);
-                    p.text(row.left_center() + Vec2::new(26.0 + name_w + 6.0, 0.0), Align2::LEFT_CENTER, format!("({ident})"), font(10.5), FG_DIM());
-                }
-                if response.clicked() {
-                    if index < 4 { selected = Some(None); } else { selected = Some(Some(languages[index - 4].0.to_string())); }
-                }
-            }
-            row_y += 22.0;
-        }
-        if let Some(language) = selected {
-            if let Some(language) = language {
-                if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-                    tab.language_override = (language != "Plain Text").then_some(language);
-                }
-            }
-            self.language_menu_open = false;
-        }
-        if ui.input(|i| i.key_pressed(Key::Escape)) { self.language_menu_open = false; }
-        if ui.input(|i| i.pointer.any_click()) && !self.popup_opening_this_frame(ui.ctx()) {
-            if let Some(pointer) = ui.input(|i| i.pointer.interact_pos()) {
-                if !rect.contains(pointer) { self.language_menu_open = false; }
-            }
-        }
-    }
-
-    fn draw_indentation_menu(&mut self, ui: &mut Ui, root: Rect) {
-        if !self.indentation_menu_open { return; }
-        let options = [
-            ("Indent Using Spaces", "spaces"),
-            ("Indent Using Tabs", "tabs"),
-            ("Change Tab Display Size", "tab-size"),
-            ("Detect Indentation from Content", "detect"),
-            ("Convert Indentation to Spaces", "convert-spaces"),
-            ("Convert Indentation to Tabs", "convert-tabs"),
-            ("Trim Trailing Whitespace", "trim"),
-        ];
-        let width = 560.0f32.min(root.width() - 160.0);
-        let height = 38.0 + options.len() as f32 * 22.0 + 8.0;
-        let rect = Rect::from_min_size(Pos2::new(root.center().x - width / 2.0, root.top() + 46.0), Vec2::new(width, height));
-        let p = ui.painter().clone();
-        p.rect_filled(rect, CornerRadius::same(5), PANEL_ALT());
-        p.rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
-        let input_rect = Rect::from_min_size(Pos2::new(rect.left() + 6.0, rect.top() + 5.0), Vec2::new(width - 12.0, 26.0));
-        p.rect_filled(input_rect, CornerRadius::same(2), BG());
-        p.rect_stroke(input_rect, CornerRadius::same(2), Stroke::new(1.0, ACCENT()), StrokeKind::Inside);
-        p.text(input_rect.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, "Select Action", font(11.5), FG_DIM());
-        p.text(input_rect.right_center() + Vec2::new(-8.0, 0.0), Align2::RIGHT_CENTER, "change view", font(10.0), ACCENT());
-        let mut selected = None;
-        for (index, (label, action)) in options.iter().enumerate() {
-            let row = Rect::from_min_size(Pos2::new(rect.left() + 4.0, rect.top() + 36.0 + index as f32 * 22.0), Vec2::new(width - 8.0, 21.0));
-            let response = Self::hover_response(ui, row, &format!("indentation-option-{action}"));
-            if index == 0 { p.rect_filled(row, CornerRadius::same(3), BUTTON()); } else { Self::paint_hover(ui, &response, row, 3, 0x14); }
-            p.text(row.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, *label, font(11.5), FG());
-            if response.clicked() { selected = Some(*action); }
-        }
-        if ui.input(|i| i.key_pressed(Key::Enter)) { selected = Some(options[0].1); }
-        if let Some(action) = selected {
-            match action {
-                "spaces" => self.insert_spaces = true,
-                "tabs" => self.insert_spaces = false,
-                "convert-spaces" => self.convert_indentation(true),
-                "convert-tabs" => self.convert_indentation(false),
-                "trim" => self.trim_trailing_whitespace(),
-                _ => {}
-            }
-            self.save_user_settings();
-            self.indentation_menu_open = false;
-        }
-        if ui.input(|i| i.key_pressed(Key::Escape)) { self.indentation_menu_open = false; }
-        if ui.input(|i| i.pointer.any_click()) && !self.popup_opening_this_frame(ui.ctx()) {
-            if let Some(pointer) = ui.input(|i| i.pointer.interact_pos()) {
-                if !rect.contains(pointer) { self.indentation_menu_open = false; }
-            }
-        }
-    }
-
     fn draw_notification_center(&mut self, ui: &mut Ui, root: Rect) {
         if !self.notification_center_open { return; }
         let width = 450.0_f32.min(root.width() - 24.0);
@@ -14723,6 +14339,8 @@ impl VSCodeClone {
     }
 
     fn format_active_document(&mut self) {
+        if !self.tabs.get(self.active_tab).is_some_and(EditorTab::editable){return;}
+        let (tab_size,insert_spaces)=self.indentation();
         if let Some((path, language, content)) = self.tabs.get(self.active_tab).and_then(|tab| tab.path.clone().and_then(|path| path_lsp_language(&path).map(|language| (path, language.to_string(), tab.content.clone())))) {
             if let Some((extension, provider_id)) = self.extension_format_providers.iter()
                 .filter(|(_, _, languages)| languages.iter().any(|language_pattern| language_pattern == "*" || language_pattern == &language))
@@ -14738,8 +14356,8 @@ impl VSCodeClone {
                     "file":path.to_string_lossy(),
                     "language":language,
                     "text":content,
-                    "tabSize":self.tab_size,
-                    "insertSpaces":self.insert_spaces
+                    "tabSize":tab_size,
+                    "insertSpaces":insert_spaces
                 }));
                 return;
             }
@@ -14747,7 +14365,7 @@ impl VSCodeClone {
         if let Some((path, language)) = self.tabs.get(self.active_tab).and_then(|tab| tab.path.clone().and_then(|path| path_lsp_language(&path).map(|language| (path, language)))) {
             if matches!(language, "typescript" | "html" | "css" | "markdown") {
                 if let Some(lsp) = &mut self.lsp {
-                    if let Some(id) = lsp.formatting(&path, self.tab_size, self.insert_spaces) {
+                    if let Some(id) = lsp.formatting(&path, tab_size, insert_spaces) {
                         self.lsp_format_request = Some((id, path));
                     }
                 }
@@ -17468,7 +17086,7 @@ fn highlight_job(text: &str, extension: &str) -> egui::text::LayoutJob {
                 push_section(&mut job, start, i, color);
                 continue;
             }
-            i += 1;
+            i += text[i..].chars().next().unwrap().len_utf8();
             let color = if matches!(byte, b':' | b';' | b',' | b'(' | b')' | b'[' | b']') { SYN_OPERATOR() } else { EDITOR_FG() };
             push_section(&mut job, start, i, color);
         }
@@ -17511,7 +17129,9 @@ fn highlight_job(text: &str, extension: &str) -> egui::text::LayoutJob {
                 while inner < end && (bytes[inner].is_ascii_alphanumeric() || matches!(bytes[inner], b'-' | b'_' | b':')) { inner += 1; }
                 if inner > name_start { push_section(&mut job, name_start, inner, SYN_KEYWORD()); }
                 while inner < end {
+                    let whitespace=inner;
                     while inner < end && bytes[inner].is_ascii_whitespace() { inner += 1; }
+                    if whitespace<inner {push_section(&mut job,whitespace,inner,EDITOR_FG());}
                     if inner >= end { break; }
                     if bytes[inner] == b'>' || (bytes[inner] == b'/' && bytes.get(inner + 1) == Some(&b'>')) {
                         push_section(&mut job, inner, end, SYN_OPERATOR());
@@ -17534,7 +17154,7 @@ fn highlight_job(text: &str, extension: &str) -> egui::text::LayoutJob {
                     let attribute_start = inner;
                     while inner < end && !bytes[inner].is_ascii_whitespace() && !matches!(bytes[inner], b'=' | b'>' | b'/') { inner += 1; }
                     if inner > attribute_start { push_section(&mut job, attribute_start, inner, SYN_VARIABLE()); }
-                    else { inner += 1; }
+                    else { push_section(&mut job,inner,inner+1,EDITOR_FG()); inner += 1; }
                 }
                 cursor = end;
             } else {
@@ -17740,7 +17360,7 @@ fn markdown_inline_spans(content: &str) -> Vec<(usize, usize, bool, bool, bool)>
                 }
             }
             let Some((delimiter, add_bold, add_italic, add_strike)) = opener else {
-                cursor += 1;
+                cursor += content[cursor..end].chars().next().unwrap().len_utf8();
                 continue;
             };
             let inner_start = cursor + delimiter.len();
@@ -17806,6 +17426,17 @@ b
 ");
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[1], (Some(1), None));
+    }
+
+    #[test]
+    fn highlights_unicode_without_cutting_characters_or_dropping_source() {
+        let text="☕ café **محتوى** _λ_ <a href=\"📚\">宇</a> 日本語\n\tα≤β\n";
+        for language in ["md","rs","css","html","py","js","json","diff","txt"] {
+            let job=super::highlight_job(text,language);
+            let output:String=job.sections.iter().map(|section|&job.text[section.byte_range.start.0..section.byte_range.end.0]).collect();
+            assert_eq!(output,text,"{language}");
+        }
+        assert_eq!(super::completion_rank("İFile","fi").0,1);
     }
 
     #[test]

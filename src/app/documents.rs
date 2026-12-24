@@ -73,6 +73,9 @@ impl EditorTab {
         if self.saved != other.saved {
             other.saved.clone_from(&self.saved);
         }
+        other.detected_indent = self.detected_indent;
+        other.indent_override = self.indent_override;
+        other.language_override.clone_from(&self.language_override);
         other.crlf = self.crlf;
         other.encoding = self.encoding;
         other.disk_format = self.disk_format;
@@ -88,7 +91,7 @@ impl EditorTab {
             return Err(io::Error::other("This editor is read-only."));
         }
         let next = rules.prepare(&self.content);
-        let bytes = encode_file_text(&next, self.crlf, self.encoding);
+        let bytes = encode_file_text(&next, self.crlf, self.encoding)?;
         let exists = path.try_exists()?;
         if exists {
             if !path.is_file() {
@@ -143,7 +146,15 @@ impl EditorTab {
                 return false;
             };
             if self.disk_fingerprint != Some(fingerprint(&bytes)) {
-                let fresh = Self::file(path);
+                let mut fresh = Self::file(path);
+                if matches!(
+                    self.encoding,
+                    FileEncoding::Legacy(_) | FileEncoding::Latin1
+                ) {
+                    let _ = fresh.reopen_with(self.encoding);
+                }
+                fresh.language_override.clone_from(&self.language_override);
+                fresh.indent_override = self.indent_override;
                 fresh.update_copy(self);
                 self.read_only = fresh.read_only;
                 self.image = fresh.image;
@@ -296,7 +307,7 @@ mod tests {
             FileEncoding::Utf16Le,
             FileEncoding::Utf16Be,
         ] {
-            let original = encode_file_text("\tfirst\nλ🚀  \nend", true, encoding);
+            let original = encode_file_text("\tfirst\nλ🚀  \nend", true, encoding).unwrap();
             fs::write(&file, &original).unwrap();
             let mut tab = EditorTab::file(file.clone());
             tab.save_to(&file, SaveRules::default(), false).unwrap();
@@ -305,7 +316,7 @@ mod tests {
             tab.save_to(&file, SaveRules::default(), false).unwrap();
             assert_eq!(
                 fs::read(&file).unwrap(),
-                encode_file_text("short", true, encoding)
+                encode_file_text("short", true, encoding).unwrap()
             );
         }
     }

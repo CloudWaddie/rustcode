@@ -156,6 +156,94 @@ impl VSCodeClone {
         }
     }
 
+    pub(super) fn associate_language(&mut self, ext: &str, id: &str) -> Result<(), String> {
+        let path = Self::settings_file().ok_or("No user settings directory.")?;
+        let current = read_map(&path)?;
+        let mut assoc = current
+            .get("files.associations")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        assoc.insert(format!("*.{ext}"), json!(id));
+        let mut edits = Settings::new();
+        edits.insert("files.associations".into(), Value::Object(assoc));
+        self.patch_preferences(false, &edits, &[])
+    }
+
+    pub(super) fn configure_language(&mut self, id: &str) -> Result<(), String> {
+        let key = format!("[{id}]");
+        let path = Self::settings_file().ok_or("No user settings directory.")?;
+        if !read_map(&path)?.contains_key(&key) {
+            let mut patch = Settings::new();
+            patch.insert(key.clone(), json!({}));
+            self.patch_preferences(false, &patch, &[])?;
+        }
+        self.open_settings_json(false);
+        if let Some(tab) = self
+            .tabs
+            .get_mut(self.active_tab)
+            .filter(|tab| tab.path.as_ref() == Some(&path))
+        {
+            if let Some(line) = tab.content.lines().position(|line| line.contains(&key)) {
+                tab.cursor_line = line;
+                tab.cursor_col = 0;
+                tab.restore_position = true;
+                self.editor_scroll_target =
+                    Some((line.saturating_sub(3) as f32) * editor_line_height());
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn apply_file_association(&self, tab: &mut EditorTab) {
+        let Some(path) = &tab.path else {
+            return;
+        };
+        let relative = path.strip_prefix(&self.workspace).unwrap_or(path);
+        let name = Path::new(path.file_name().unwrap_or_default());
+        for scope in [&self.preferences.workspace, &self.preferences.user] {
+            if let Some(assoc) = scope.get("files.associations").and_then(Value::as_object) {
+                for (pat, id) in assoc {
+                    let candidate = if pat.contains('/') { relative } else { name };
+                    if let Some(label) = id.as_str().and_then(picker::language_label) {
+                        if globset::Glob::new(pat)
+                            .is_ok_and(|g| g.compile_matcher().is_match(candidate))
+                        {
+                            tab.language_override = Some(label.into());
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn indentation_defaults(&self, tab: &EditorTab) -> (usize, bool, bool) {
+        let mut size = self.tab_size;
+        let mut spaces = self.insert_spaces;
+        let mut detect = self.custom_setting("editor.detectIndentation", true);
+        if let Some(id) = picker::language_id(&Self::language_for(tab)) {
+            let key = format!("[{id}]");
+            for scope in [&self.preferences.user, &self.preferences.workspace] {
+                if let Some(value) = scope.get(&key) {
+                    if let Some(n) = value.get("editor.tabSize").and_then(Value::as_u64) {
+                        size = n.clamp(1, 16) as usize;
+                    }
+                    if let Some(b) = value.get("editor.insertSpaces").and_then(Value::as_bool) {
+                        spaces = b;
+                    }
+                    if let Some(b) = value
+                        .get("editor.detectIndentation")
+                        .and_then(Value::as_bool)
+                    {
+                        detect = b;
+                    }
+                }
+            }
+        }
+        (size.clamp(1, 16), spaces, detect)
+    }
+
     pub(super) fn load_user_settings(&mut self) {
         if self.preferences.defaults.is_empty() {
             let mut defaults = self.snapshot_settings();

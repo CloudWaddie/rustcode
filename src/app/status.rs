@@ -59,14 +59,7 @@ fn hover(ui: &mut Ui, rect: Rect, id: &str, tip: &str) -> Response {
 }
 
 fn visible_column(line: &str, col: usize, tab_size: usize) -> usize {
-    let width = tab_size.max(1);
-    1 + line.chars().take(col).fold(0, |pos, c| {
-        if c == '\t' {
-            pos + width - pos % width
-        } else {
-            pos + c.len_utf16()
-        }
-    })
+    1 + indentation::column(line, col, tab_size.max(1))
 }
 
 fn position_text(tab: &EditorTab, tab_size: usize, selected: usize) -> String {
@@ -429,15 +422,11 @@ impl VSCodeClone {
                 && t.image.is_none()
                 && t.webview_html.is_none()
         }) {
-            let position = position_text(tab, self.tab_size, self.editor_selection_len);
+            let (tab_size, insert_spaces) = self.indentation();
+            let position = position_text(tab, tab_size, self.editor_selection_len);
             let language = Self::language_for(tab);
             let crlf = tab.crlf;
-            let encoding = match tab.encoding {
-                FileEncoding::Utf8 => "UTF-8",
-                FileEncoding::Utf8Bom => "UTF-8 with BOM",
-                FileEncoding::Utf16Le => "UTF-16 LE",
-                FileEncoding::Utf16Be => "UTF-16 BE",
-            };
+            let encoding = tab.encoding.label();
             let path = tab.path.clone();
             let line = tab.cursor_line;
             let reserve = text_width(&p, &position, font(12.)).ceil() + 16.;
@@ -460,15 +449,15 @@ impl VSCodeClone {
                         fg,
                     );
                     if resp.clicked() {
-                        self.language_menu_open = true;
+                        self.show_document_picker(picker::DocumentPicker::Language);
                         self.mark_popup_open(ui.ctx());
                     }
                 }
             }
-            let indent = if self.insert_spaces {
-                format!("Spaces: {}", self.tab_size)
+            let indent = if insert_spaces {
+                format!("Spaces: {}", tab_size)
             } else {
-                format!("Tab Size: {}", self.tab_size)
+                format!("Tab Size: {}", tab_size)
             };
             for (text, tip, id) in [
                 (
@@ -484,9 +473,9 @@ impl VSCodeClone {
                 }
                 if strip.item(ui, true, text, tip, id, fg) {
                     match id {
-                        "eol" => self.eol_menu_open = true,
-                        "encoding" => self.encoding_menu_open = true,
-                        _ => self.indentation_menu_open = true,
+                        "eol" => self.show_document_picker(picker::DocumentPicker::Eol),
+                        "encoding" => self.show_document_picker(picker::DocumentPicker::Encoding),
+                        _ => self.show_document_picker(picker::DocumentPicker::Indent),
                     }
                     self.mark_popup_open(ui.ctx());
                 }

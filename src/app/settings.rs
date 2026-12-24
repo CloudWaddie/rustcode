@@ -113,6 +113,11 @@ impl VSCodeClone {
     pub(super) fn open_settings(&mut self) {
         self.open_preferences(Pane::Settings);
     }
+    pub(super) fn settings_sync_menu(&mut self, root: Rect) {
+        self.open_settings();
+        self.settings
+            .show(Menu::Sync, root.center() - Vec2::new(150., 38.));
+    }
     pub(super) fn open_keybindings(&mut self) {
         self.open_preferences(Pane::Keys);
     }
@@ -201,11 +206,19 @@ impl VSCodeClone {
         // Some native surfaces (terminal, drag handlers, keyboard navigation)
         // read raw events in addition to egui Responses. While a modal owns
         // the frame those events must reach only that modal.
-        if self.settings.is_open() {
+        let has_menu = self.open_menu.is_some();
+        if self.settings.is_open() || has_menu {
             let input = ui.input_mut(|i| {
                 let original = i.clone();
                 i.events.clear();
-                i.pointer = Default::default();
+                if !has_menu
+                    || !i
+                        .pointer
+                        .hover_pos()
+                        .is_some_and(|pos| pos.y < root.top() + TITLE_H)
+                {
+                    i.pointer = Default::default();
+                }
                 i.smooth_scroll_delta = Vec2::ZERO;
                 i.modifiers = egui::Modifiers::NONE;
                 original
@@ -214,6 +227,15 @@ impl VSCodeClone {
             ui.input_mut(|i| *i = input);
         } else {
             self.draw_root(ui, root);
+        }
+        self.draw_menu_overlay(ui, root);
+        if self.developer_tools {
+            let ctx = ui.ctx().clone();
+            egui::Window::new("Developer Tools")
+                .open(&mut self.developer_tools)
+                .default_width(390.)
+                .vscroll(true)
+                .show(&ctx, |ui| ctx.inspection_ui(ui));
         }
         let Some(pane) = self.settings.pane else {
             return;

@@ -653,7 +653,7 @@ impl VSCodeClone {
             let (glyph, fg) = if *dir {
                 (icons::CHEVRON_RIGHT, FG_DIM())
             } else {
-                file_icon(name)
+                self.workbench_file_icon(name)
             };
             p.text(
                 row.left_center() + Vec2::X * 15.,

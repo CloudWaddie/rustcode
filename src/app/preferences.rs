@@ -363,6 +363,16 @@ impl VSCodeClone {
                 .map(|(k, v)| (k.clone(), v.clone())),
         );
         self.preferences.languages.clear();
+        // The built-in Markdown extension contributes these language defaults.
+        if !crate::cli::config().disable_extensions
+            && !self.preferences.user.contains_key("editor.wordWrap")
+            && !self.preferences.workspace.contains_key("editor.wordWrap")
+        {
+            self.preferences.languages.insert(
+                "markdown".to_owned(),
+                Settings::from_iter([("editor.wordWrap".to_owned(), json!("on"))]),
+            );
+        }
         for (workspace, scope) in [
             (false, &self.preferences.user),
             (true, &self.preferences.workspace),

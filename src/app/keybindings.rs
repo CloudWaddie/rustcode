@@ -313,6 +313,12 @@ impl State {
         })
     }
 
+    pub(super) fn menu_shortcut(&self, action: &str, title: &str, default: &str) -> String {
+        if self.user.is_empty() {
+            return default.into();
+        }
+        self.shortcut(&command_id(action, title), default)
+    }
     pub(super) fn shortcut(&self, id: &str, default: &str) -> String {
         if let Some(positive) = self.user.iter().rev().find(|r| r.id == id) {
             return resolver::display(&positive.key);

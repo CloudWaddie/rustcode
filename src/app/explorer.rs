@@ -259,7 +259,7 @@ impl VSCodeClone {
         let (glyph, color, face) = if self.creating_folder {
             (icons::CHEVRON_RIGHT, FG_DIM(), font(14.))
         } else {
-            let (glyph, color) = file_icon(&self.new_file_name);
+            let (glyph, color) = self.workbench_file_icon(&self.new_file_name);
             (glyph, color, seti_font(17.))
         };
         p.text(
@@ -1133,7 +1133,7 @@ impl VSCodeClone {
                     FG_DIM(),
                 );
             } else {
-                let (icon, color) = file_icon(&row.name);
+                let (icon, color) = self.workbench_file_icon(&row.name);
                 p.text(
                     center,
                     Align2::CENTER_CENTER,

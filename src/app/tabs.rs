@@ -259,7 +259,9 @@ impl VSCodeClone {
         };
         p.rect_filled(bar.shrink2(Vec2::new(1., 0.)), top, PANEL_ALT());
         let markdown = Self::syntax_extension_for(&self.tabs[self.active_tab]) == "md";
-        let actions = if bar.width() < 92. {
+        let actions = if bar.width() < 92.
+            || self.str_setting("workbench.editor.editorActionsLocation", "default") == "hidden"
+        {
             0
         } else if bar.width() < 160. {
             1
@@ -395,7 +397,7 @@ impl VSCodeClone {
                 } else if tab.keybindings_ui {
                     (icons::KEYBOARD, FG_DIM(), font(16.))
                 } else {
-                    let (icon, color) = file_icon(&tab.title);
+                    let (icon, color) = self.workbench_file_icon(&tab.title);
                     (icon, color, seti_font(18.))
                 };
                 painter.text(
@@ -690,7 +692,7 @@ impl VSCodeClone {
             .intersect(port);
         let file = Self::hover_response(ui, fh, "breadcrumb-file");
         Self::paint_hover(ui, &file, fh, 3, 0x14);
-        let (icon, color) = file_icon(title);
+        let (icon, color) = self.workbench_file_icon(title);
         painter.text(
             fh.left_center() + Vec2::new(9., 0.),
             Align2::CENTER_CENTER,

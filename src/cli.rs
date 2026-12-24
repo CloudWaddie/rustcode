@@ -235,6 +235,9 @@ pub fn from_env() -> Result<Option<Launch>, String> {
 }
 
 pub fn new_window() -> Result<(), String> {
+    open_window(&[])
+}
+pub fn open_window(paths: &[PathBuf]) -> Result<(), String> {
     let mut command = crate::quiet_command(std::env::current_exe().map_err(|e| e.to_string())?);
     command.arg("--new-window");
     let options = config();
@@ -247,7 +250,11 @@ pub fn new_window() -> Result<(), String> {
     if options.disable_extensions {
         command.arg("--disable-extensions");
     }
-    command.spawn().map_err(|e| e.to_string())?;
+    command
+        .arg("--")
+        .args(paths)
+        .spawn()
+        .map_err(|e| e.to_string())?;
     Ok(())
 }
 

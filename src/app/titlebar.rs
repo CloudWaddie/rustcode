@@ -77,16 +77,18 @@ impl VSCodeClone {
             if response.clicked()
                 || (switching && !open && ui.input(|i| i.pointer.delta() != Vec2::ZERO))
             {
-                self.open_menu = if open { None } else { Some(text) };
-                self.menu_selected = 0;
-                self.mark_popup_open(ui.ctx());
+                if open {
+                    self.open_menu = None;
+                } else {
+                    self.begin_menu(ui.ctx(), text, false);
+                }
             }
             if self.open_menu == Some(text)
                 || (overflow && self.open_menu.is_some_and(|m| MENUS[index..].contains(&m)))
             {
                 self.menu_anchor = hit.left();
             }
-            x += size - if index == 1 { 1. } else { 0. };
+            x += size - if index == 1 || index == 4 { 1. } else { 0. };
             if overflow {
                 break;
             }

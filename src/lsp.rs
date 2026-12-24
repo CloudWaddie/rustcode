@@ -281,6 +281,13 @@ impl LspClient {
         })).ok()
     }
 
+    pub fn declaration(&mut self,path:&Path,line:usize,character:usize)->Option<u64>{
+        self.request("textDocument/declaration",json!({
+            "textDocument":{"uri":file_uri(path)},
+            "position":{"line":line,"character":character}
+        })).ok()
+    }
+
     pub fn definition(&mut self, path: &Path, line: usize, character: usize) -> Option<u64> {
         self.request("textDocument/definition", json!({
             "textDocument": {"uri": file_uri(path)},

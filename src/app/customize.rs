@@ -229,7 +229,11 @@ impl VSCodeClone {
         self.centered_layout = false;
         self.sidebar_width = SIDEBAR_W;
         self.chat_width = CHAT_W;
-        self.panel_height = 250.0;
+        self.panel_height = 292.0;
+        self.panel_width = 320.;
+        self.panel_maximized = false;
+        self.string_settings
+            .insert("workbench.panel.defaultLocation".into(), "bottom".into());
         self.editor_split_ratio = 0.5;
         if self.zen_mode {
             self.toggle_zen_mode();

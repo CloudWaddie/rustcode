@@ -22,6 +22,7 @@ enum Mode {
     Themes,
     NewFile,
     Clone,
+    Url,
     Document(DocumentPicker),
 }
 
@@ -116,6 +117,7 @@ enum Target {
     Prefix(&'static str),
     NewFile(String),
     Clone(String),
+    Url(String),
     Document(document::Action),
     Message,
 }
@@ -369,6 +371,10 @@ impl VSCodeClone {
     pub(super) fn show_recent(&mut self) {
         self.show_picker("");
         self.picker.mode = Mode::Recent;
+    }
+    pub(super) fn show_url_picker(&mut self) {
+        self.show_picker("");
+        self.picker.mode = Mode::Url;
     }
     pub(super) fn show_clone(&mut self) {
         self.show_picker("");
@@ -790,6 +796,27 @@ impl VSCodeClone {
                 .filter(|(name, _)| fuzzy_score(&q, name).is_some())
                 .map(|(name, _)| Item::new(*name, Target::Theme((*name).into())))
                 .collect(),
+            Mode::Url => {
+                let target = q.trim();
+                let url = if target.contains("://") {
+                    target.to_owned()
+                } else {
+                    format!("https://{target}")
+                };
+                if url::Url::parse(&url).is_ok_and(|u| {
+                    matches!(u.scheme(), "https" | "http")
+                        && u.has_host()
+                        && u.username().is_empty()
+                        && u.password().is_none()
+                }) {
+                    vec![Item::new(
+                        format!("Open {url} in Default Browser"),
+                        Target::Url(url),
+                    )]
+                } else {
+                    vec![Item::message("Enter an HTTP or HTTPS URL")]
+                }
+            }
             Mode::Clone => {
                 if q.trim().is_empty() {
                     vec![Item::message("Provide an HTTPS repository URL to clone")]
@@ -924,6 +951,7 @@ impl VSCodeClone {
                 self.save_user_settings();
             }
             Target::Prefix(prefix) => self.show_picker(prefix),
+            Target::Url(url) => ui.ctx().open_url(egui::OpenUrl::new_tab(url)),
             Target::Clone(url) => self.clone_repository(&url),
             Target::NewFile(name) => {
                 let path = Path::new(&name);
@@ -1138,6 +1166,7 @@ impl VSCodeClone {
             Mode::Document(mode) => mode.hint(),
             Mode::Themes => "Select Color Theme (↑↓ to preview)",
             Mode::Recent => "Select to open (hold Ctrl to open a file to the side)",
+            Mode::Url => "Enter a website to open in your default browser...",
             Mode::Clone => "Provide repository URL or press Escape to cancel",
             Mode::NewFile => "Select File Type or Enter File Name...",
             Mode::Quick => "Search files by name (append : to go to line or @ to go to symbol)",
@@ -1256,12 +1285,12 @@ impl VSCodeClone {
             let mut left = r.left() + 9.;
             let icon = match item.target {
                 Target::File(..) => {
-                    let (glyph, color) = file_icon(&item.label);
+                    let (glyph, color) = self.workbench_file_icon(&item.label);
                     Some((glyph, color, seti_font(18.)))
                 }
                 Target::Folder(_) => Some((icons::FOLDER, dim, font(16.))),
                 Target::Document(document::Action::Language(_, id)) => {
-                    let (glyph, color) = file_icon(&format!("file.{}", document::extension(id)));
+                    let (glyph, color) = self.workbench_file_icon(&format!("file.{}", document::extension(id)));
                     Some((glyph, color, seti_font(18.)))
                 }
                 Target::Symbol(_, _, kind) => Some((

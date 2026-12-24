@@ -77,6 +77,80 @@ pub(super) struct LayoutSizes<'a> {
 }
 
 impl LayoutSizes<'_> {
+    /// Reserve a vertical panel before sizing the sidebars so a narrow
+    /// window can shrink them without taking the editor's final columns.
+    fn docked(
+        mut self,
+        rect: Rect,
+        position: &str,
+        panel_width: f32,
+        maximized: bool,
+    ) -> WorkbenchLayout {
+        if self.panel <= 0.5 {
+            return self.arrange(rect);
+        }
+        if maximized {
+            self.panel = 0.;
+            let mut result = self.arrange(rect);
+            result.panel = Some(result.editor);
+            return result;
+        }
+        if matches!(position, "left" | "right") {
+            self.panel = 0.;
+            let max_width = (rect.width()
+                - MIN_EDITOR
+                - if self.activity { ACTIVITY_W } else { 0. }
+                - 3. * self.gap)
+                .max(0.);
+            let width = panel_width.min(max_width);
+            if width <= 0.5 {
+                return self.arrange(rect);
+            }
+            let stride = width + self.gap;
+            let small = Rect::from_min_max(rect.min, rect.max - Vec2::X * stride);
+            let mut workbench = self.arrange(small);
+            let editor = workbench.editor;
+            for r in [
+                &mut workbench.activity,
+                &mut workbench.sidebar,
+                &mut workbench.chat,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if r.left() >= editor.right() {
+                    *r = r.translate(Vec2::X * stride);
+                }
+            }
+            let x = if position == "left" {
+                workbench.editor = editor.translate(Vec2::X * stride);
+                editor.left()
+            } else {
+                editor.right() + workbench.gap
+            };
+            workbench.panel = Some(Rect::from_min_size(
+                Pos2::new(x, editor.top()),
+                Vec2::new(width, editor.height()),
+            ));
+            return workbench;
+        }
+        let mut workbench = self.arrange(rect);
+        if position == "top" {
+            let flip = |r: Rect| {
+                let sum = rect.top() + rect.bottom() - workbench.gap;
+                Rect::from_min_max(
+                    Pos2::new(r.left(), sum - r.bottom()),
+                    Pos2::new(r.right(), sum - r.top()),
+                )
+            };
+            workbench.panel = workbench.panel.map(flip);
+            workbench.sidebar = workbench.sidebar.map(flip);
+            workbench.chat = workbench.chat.map(flip);
+            workbench.editor = flip(workbench.editor);
+        }
+        workbench
+    }
+
     pub fn arrange(self, rect: Rect) -> WorkbenchLayout {
         let Self {
             primary_right,
@@ -215,6 +289,69 @@ impl LayoutSizes<'_> {
 }
 
 impl VSCodeClone {
+    fn horizontal_activity_bar(&mut self, ui: &mut Ui, rect: Rect) {
+        let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+        p.rect_filled(rect, 6, BG());
+        let items = [
+            (icons::FILES, Activity::Explorer, "Explorer"),
+            (icons::SEARCH, Activity::Search, "Search"),
+            (
+                icons::SOURCE_CONTROL,
+                Activity::SourceControl,
+                "Source Control",
+            ),
+            (icons::RUN, Activity::Run, "Run and Debug"),
+            (icons::EXTENSIONS, Activity::Extensions, "Extensions"),
+            (icons::BEAKER, Activity::Testing, "Testing"),
+        ];
+        let count = if self.activity == Activity::Testing
+            || self.custom_setting("testing.alwaysShow", false)
+            || !self.test_items.is_empty()
+        {
+            6
+        } else {
+            5
+        };
+        let pitch = ((rect.width() - 8.) / (count + 1) as f32).clamp(12., 36.);
+        for (i, (glyph, activity, tooltip)) in items.iter().enumerate().take(count) {
+            let center = Pos2::new(rect.left() + 4. + pitch * (i as f32 + 0.5), rect.center().y);
+            let bounds = Rect::from_center_size(center, Vec2::new(pitch - 2., 30.));
+            let response = ui
+                .interact(
+                    bounds,
+                    ui.scope_id().with(("activity-inline", i)),
+                    Sense::click(),
+                )
+                .on_hover_text(*tooltip);
+            let active = self.activity == *activity;
+            if active || response.hovered() {
+                p.rect_filled(bounds, 5, if active { ACTIVE() } else { HOVER() });
+            }
+            p.text(
+                center,
+                Align2::CENTER_CENTER,
+                glyph.to_string(),
+                font(20_f32.min(pitch - 2.)),
+                if active { FG_BRIGHT() } else { FG_DIM() },
+            );
+            if response.clicked() {
+                self.activity = *activity;
+                match self.activity {
+                    Activity::Explorer => self.focus_explorer(ui.ctx()),
+                    Activity::Search => self.show_search(false),
+                    _ => self.explorer.focused = false,
+                }
+            }
+        }
+        let more = Rect::from_center_size(
+            rect.right_center() - Vec2::X * (pitch * 0.5 + 4.),
+            Vec2::splat((pitch - 2.).min(28.)),
+        );
+        if Self::draw_icon_button(ui, more, icons::SETTINGS_GEAR, "horizontal-gear", false) {
+            self.begin_menu(ui.ctx(), "gear", false);
+        }
+    }
+
     pub(super) fn draw_workbench(&mut self, ui: &mut Ui, rect: Rect) {
         if self.chat.maximized && self.chat_visible && !self.zen_mode {
             let area = rect.shrink2(Vec2::new(FLOATING_PANEL_MARGIN, 0.));
@@ -241,10 +378,11 @@ impl VSCodeClone {
             self.panel_visible && !self.zen_mode,
         );
         let compact = self.str_setting("workbench.layoutDensity", "default") == "compact";
+        let panel_position = self.str_setting("workbench.panel.defaultLocation", "bottom");
+        let activity_position = self.str_setting("workbench.activityBar.location", "default");
         let layout = LayoutSizes {
             primary_right: self.str_setting("workbench.sideBar.location", "left") == "right",
-            activity: !self.zen_mode
-                && self.str_setting("workbench.activityBar.location", "default") != "hidden",
+            activity: !self.zen_mode && activity_position == "default",
             sidebar: self.sidebar_width * side_t,
             chat: self.chat_width * chat_t,
             panel: self.panel_height * panel_t,
@@ -252,7 +390,12 @@ impl VSCodeClone {
             gap: if compact { 0.0 } else { FLOATING_PANEL_MARGIN },
             split_columns: self.editor_split && !self.editor_split_horizontal,
         }
-        .arrange(rect);
+        .docked(
+            rect,
+            &panel_position,
+            self.panel_width * panel_t,
+            self.panel_maximized,
+        );
 
         if let Some(r) = layout.activity {
             self.draw_activity_bar(ui, r);
@@ -263,7 +406,21 @@ impl VSCodeClone {
                     UiBuilder::new().id_salt("primary-sidebar").max_rect(r),
                     |ui| {
                         ui.set_clip_rect(r.intersect(ui.clip_rect()));
-                        self.draw_sidebar(ui, r);
+                        let mut body = r;
+                        if matches!(activity_position.as_str(), "top" | "bottom")
+                            && r.height() > 80.
+                        {
+                            let mut bar = r;
+                            if activity_position == "top" {
+                                bar.max.y = bar.top() + 36.;
+                                body.min.y = bar.bottom();
+                            } else {
+                                bar.min.y = bar.bottom() - 36.;
+                                body.max.y = bar.top();
+                            }
+                            self.horizontal_activity_bar(ui, bar);
+                        }
+                        self.draw_sidebar(ui, body);
                     },
                 );
             }
@@ -279,7 +436,9 @@ impl VSCodeClone {
                 );
             }
         }
-        self.draw_editor_groups(ui, layout.editor);
+        if !self.panel_maximized || layout.panel.is_none() {
+            self.draw_editor_groups(ui, layout.editor);
+        }
         if let Some(r) = layout.panel {
             if panel_t > 0.9 {
                 ui.scope_builder(UiBuilder::new().id_salt("panel").max_rect(r), |ui| {
@@ -287,24 +446,52 @@ impl VSCodeClone {
                     self.draw_bottom_panel(ui, r);
                 });
             }
-            let y = r.top() - layout.gap * 0.5;
-            let sash =
-                Rect::from_center_size(Pos2::new(r.center().x, y), Vec2::new(r.width(), 6.0));
-            let response = ui.interact(
-                sash,
-                ui.scope_id().with("panel-sash"),
-                Sense::click_and_drag(),
-            );
-            if response.hovered() || response.dragged() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
-                ui.painter().rect_filled(sash.shrink2(Vec2::Y), 2, ACCENT());
-            }
-            if response.double_clicked() {
-                self.panel_height = 250.0;
-            }
-            if response.dragged() {
-                self.panel_height = (r.height() - response.drag_delta().y)
-                    .clamp(100.0, (rect.height() - 100.0).max(100.0));
+            if !self.panel_maximized {
+                let side = matches!(panel_position.as_str(), "left" | "right");
+                let before = matches!(panel_position.as_str(), "left" | "top");
+                let sign = if before { 1. } else { -1. };
+                let axis = if side { Vec2::X } else { Vec2::Y };
+                let length = if side { r.width() } else { r.height() };
+                let center = r.center() + axis * sign * ((length + layout.gap) * 0.5);
+                let sash = Rect::from_center_size(
+                    center,
+                    if side {
+                        Vec2::new(6., r.height())
+                    } else {
+                        Vec2::new(r.width(), 6.)
+                    },
+                );
+                let response = ui.interact(
+                    sash,
+                    ui.scope_id().with("panel-sash"),
+                    Sense::click_and_drag(),
+                );
+                if response.hovered() || response.dragged() {
+                    ui.ctx().set_cursor_icon(if side {
+                        egui::CursorIcon::ResizeHorizontal
+                    } else {
+                        egui::CursorIcon::ResizeVertical
+                    });
+                    ui.painter().rect_filled(sash.shrink2(axis), 2, ACCENT());
+                }
+                if response.double_clicked() {
+                    if side {
+                        self.panel_width = 320.;
+                    } else {
+                        self.panel_height = 292.;
+                    }
+                } else if response.dragged() {
+                    let delta = response.drag_delta().dot(axis) * sign;
+                    if side {
+                        self.panel_width = (length + delta).clamp(
+                            165.,
+                            (length + layout.editor.width() - MIN_EDITOR).max(165.),
+                        );
+                    } else {
+                        self.panel_height =
+                            (length + delta).clamp(100., (rect.height() - 100.).max(100.));
+                    }
+                }
             }
         }
         for (is_chat, r, is_right) in [
@@ -447,6 +634,52 @@ mod tests {
                                 );
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn panels_fit_on_each_edge_with_either_sidebar_position() {
+        for width in [444., 620., 800., 1440., 1920.] {
+            for position in ["top", "bottom", "left", "right"] {
+                for primary_right in [true, false] {
+                    for alignment in ["center", "justify", "left", "right"] {
+                        let frame = window(width);
+                        let layout = LayoutSizes {
+                            panel: 292.,
+                            primary_right,
+                            alignment,
+                            ..defaults()
+                        }
+                        .docked(frame, position, 320., false);
+                        let areas = [
+                            layout.panel,
+                            layout.activity,
+                            layout.sidebar,
+                            layout.chat,
+                            Some(layout.editor),
+                        ];
+                        for (i, area) in areas.iter().enumerate() {
+                            let Some(area) = area else {
+                                continue;
+                            };
+                            assert!(
+                                area.is_positive() && frame.contains_rect(*area),
+                                "{layout:?}"
+                            );
+                            for other in areas.iter().skip(i + 1).flatten() {
+                                assert!(!area.intersect(*other).is_positive(), "{layout:?}");
+                            }
+                        }
+                        let panel = layout.panel.unwrap();
+                        assert!(match position {
+                            "top" => panel.bottom() <= layout.editor.top(),
+                            "bottom" => panel.top() >= layout.editor.bottom(),
+                            "left" => panel.right() <= layout.editor.left(),
+                            _ => panel.left() >= layout.editor.right(),
+                        });
                     }
                 }
             }

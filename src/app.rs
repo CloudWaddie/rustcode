@@ -1,5 +1,6 @@
 mod chat;
 mod workspace;
+mod menus;
 mod comments;
 mod welcome;
 mod preferences;
@@ -1838,7 +1839,11 @@ pub struct VSCodeClone {
     tabs: Vec<EditorTab>,
     active_tab: usize,
     open_menu: Option<&'static str>,
-    menu_selected: usize,
+    menus: menus::State,
+    developer_tools: bool,
+    last_edit_location: Option<(PathBuf,usize,usize)>,
+    last_task_command: Option<(usize,String)>,
+    select_previous_occurrence_pending: bool,
     menu_anchor: f32,
     visible_menu_count: usize,
     layout_picker: Option<customize::LayoutPicker>,
@@ -2071,6 +2076,8 @@ pub struct VSCodeClone {
     sidebar_width: f32,
     chat_width: f32,
     panel_height: f32,
+    panel_width: f32,
+    panel_maximized: bool,
     editor_content_height: f32,
     right_tab_mru: Vec<usize>,
     groups_swapped: bool,
@@ -2452,7 +2459,11 @@ impl VSCodeClone {
             tabs: vec![EditorTab::welcome()],
             active_tab: 0,
             open_menu: None,
-            menu_selected: 0,
+            menus: menus::State::default(),
+            developer_tools: false,
+            last_edit_location: None,
+            last_task_command: None,
+            select_previous_occurrence_pending: false,
             menu_anchor: 35.0,
             visible_menu_count: 6,
             layout_picker: None,
@@ -2686,7 +2697,9 @@ impl VSCodeClone {
             timeline_cache: Vec::new(),
             sidebar_width: SIDEBAR_W,
             chat_width: CHAT_W,
-            panel_height: 190.0,
+            panel_height: 292.0,
+            panel_width: 320.0,
+            panel_maximized: false,
             editor_content_height: 0.,
             right_tab_mru: Vec::new(),
             groups_swapped: false,
@@ -2914,6 +2927,11 @@ impl VSCodeClone {
         if let Some(path)=active.and_then(|tab|tab.path.clone()) { self.activate_language_extensions(&path); }
     }
 
+    fn workbench_file_icon(&self,name:&str)->(char,Color32){
+        if self.string_settings.get("workbench.iconTheme").is_some_and(|v|v=="none"){return (' ', Color32::TRANSPARENT);}
+        file_icon(name)
+    }
+
     fn settings_file() -> Option<PathBuf> {
         config_dir().map(|path| path.join("settings.json"))
     }
@@ -2956,6 +2974,9 @@ impl VSCodeClone {
         self.sidebar_width = value.get("sidebarWidth").and_then(serde_json::Value::as_f64).unwrap_or(self.sidebar_width as f64) as f32;
         self.chat_width = value.get("chatWidth").and_then(serde_json::Value::as_f64).unwrap_or(self.chat_width as f64) as f32;
         if (self.chat_width - 290.0).abs() < f32::EPSILON { self.chat_width = CHAT_W; }
+        self.panel_width=value.get("panelWidth").and_then(serde_json::Value::as_f64).unwrap_or(320.) as f32;
+        self.panel_maximized=value.get("panelMaximized").and_then(serde_json::Value::as_bool).unwrap_or(false);
+        self.bottom_tab=value.get("panelTab").and_then(serde_json::Value::as_u64).unwrap_or(3).min(4) as usize;
         self.panel_height = value.get("panelHeight").and_then(serde_json::Value::as_f64).unwrap_or(self.panel_height as f64) as f32;
         self.workspace_trusted = value.get("workspaceTrusted").and_then(serde_json::Value::as_bool).unwrap_or(false);
         self.launch_configuration_selected = value.get("launchConfigurationSelected").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
@@ -3068,6 +3089,9 @@ impl VSCodeClone {
             "sidebarWidth": self.sidebar_width,
             "chatWidth": self.chat_width,
             "panelHeight": self.panel_height,
+            "panelWidth": self.panel_width,
+            "panelMaximized": self.panel_maximized,
+            "panelTab": self.bottom_tab,
             "activity": activity,
             "files": files,
             "recentFiles": self.recent_files.iter().map(|path| path.to_string_lossy()).collect::<Vec<_>>(),
@@ -3166,7 +3190,7 @@ impl VSCodeClone {
     }
 
     fn navigate_history(&mut self, direction: isize) {
-        self.record_navigation();
+        if self.navigation_index + 1 >= self.navigation_history.len() as isize {self.record_navigation();}
         let target_index = self.navigation_index + direction;
         if target_index < 0 || target_index >= self.navigation_history.len() as isize { return; }
         let Some((path, line, col)) = self.navigation_history.get(target_index as usize).cloned() else { return; };
@@ -4486,7 +4510,6 @@ impl VSCodeClone {
         let mut keyboard_hover = false;
         let mut zoom_reset = false;
         let mut palette = false;
-        let mut menu_mnemonic: Option<&'static str> = None;
         let mut palette_command_mode = false;
         let mut sidebar = false;
         let mut panel = false;
@@ -4574,17 +4597,6 @@ impl VSCodeClone {
                     if modifiers.ctrl && *key == Key::Minus { zoom_delta = -1; }
                     if modifiers.ctrl && modifiers.shift && *key == Key::Num0 { zoom_reset = true; }
                     else if modifiers.ctrl && *key == Key::Num0 { explorer = true; }
-                    if modifiers.alt && !modifiers.shift && !modifiers.ctrl {
-                        menu_mnemonic = match key {
-                            Key::F => Some("File"),
-                            Key::E => Some("Edit"),
-                            Key::S => Some("Selection"),
-                            Key::V => Some("View"),
-                            Key::G => Some("Go"),
-                            Key::R => Some("Run"),
-                            _ => None,
-                        };
-                    }
                     if *key == Key::Escape && !modifiers.ctrl && !modifiers.alt && !modifiers.shift { clear_cursors = true; }
                     if modifiers.ctrl && !modifiers.shift && *key == Key::U { undo_cursor = true; }
                     if modifiers.ctrl && !modifiers.shift && *key == Key::P { palette = true; }
@@ -4936,25 +4948,6 @@ impl VSCodeClone {
         }
         if breakpoint_toggle { self.toggle_breakpoint(); }
         if palette { self.show_picker(if palette_command_mode {">"} else {""}); }
-        if let Some(menu) = menu_mnemonic { self.open_menu = Some(menu); self.mark_popup_open(ctx); }
-        if self.open_menu.is_some() {
-            let menu_order = ["File", "Edit", "Selection", "View", "Go", "Run", "..."];
-            let mut nav = 0i32;
-            ctx.input(|input| {
-                if input.key_pressed(Key::ArrowRight) { nav = 1; }
-                if input.key_pressed(Key::ArrowLeft) { nav = -1; }
-            });
-            if nav != 0 {
-                if let Some(current) = self.open_menu {
-                    if let Some(index) = menu_order.iter().position(|name| *name == current) {
-                        let next = (index as i32 + nav).rem_euclid(menu_order.len() as i32) as usize;
-                        self.open_menu = Some(menu_order[next]);
-                        self.menu_selected = 0;
-                        self.mark_popup_open(ctx);
-                    }
-                }
-            }
-        }
         if keybindings { self.open_keybindings(); }
         if save_all { self.save_all(); }
         if save_as { self.open_save_as_picker(); }
@@ -5117,7 +5110,6 @@ impl VSCodeClone {
         if self.editor_split && self.groups_swapped as usize!=self.focused_editor_group { self.swap_editor_groups(); }
         if status_visible { self.draw_statusbar(ui, Rect::from_min_max(Pos2::new(rect.left(), status_y), rect.max)); }
         self.draw_debug_toolbar(ui, content);
-        self.draw_menu_overlay(ui, rect);
         self.draw_ctrl_tab_switcher(ui, rect);
         self.draw_editor_context_menu(ui, rect);
         self.draw_confirm_replace_all(ui, rect);
@@ -5359,7 +5351,7 @@ impl VSCodeClone {
             let r = Rect::from_min_size(Pos2::new(rect.left() + 8.0, top+1.), Vec2::splat(36.0));
             if Self::draw_icon_button_sized(ui, r, *icon, &format!("activity-bottom-{i}"), false, 24.0) {
                 if i == 0 { self.accounts_menu_open = !self.accounts_menu_open; self.remote_menu_open = false; self.mark_popup_open(ui.ctx()); }
-                if i == 1 { self.open_menu = Some("gear"); self.accounts_menu_open = false; self.mark_popup_open(ui.ctx()); }
+                if i==1 {self.begin_menu(ui.ctx(),"gear",false);self.accounts_menu_open=false;}
             }
         }
     }
@@ -5583,6 +5575,7 @@ impl VSCodeClone {
         self.panel_visible = true;
         self.bottom_tab = 3;
         self.terminal_write_line(&command);
+        self.last_task_command=Some((self.active_terminal,command));
     }
 
     fn task_command(&self, wanted_group: &str) -> Option<String> {
@@ -7741,7 +7734,11 @@ impl VSCodeClone {
         let text_rect=chrome.text;
         let gutter_w=text_rect.left()-rect.left();
         let text_right=text_rect.right();
-        if ui.input(|i| i.modifiers.alt && !i.modifiers.ctrl && i.pointer.primary_clicked()) {
+        let ctrl_multi = self.str_setting("editor.multiCursorModifier","alt")=="ctrlCmd";
+        let multi_pressed=ui.input(|i| if ctrl_multi {i.modifiers.ctrl && !i.modifiers.alt} else {i.modifiers.alt && !i.modifiers.ctrl});
+        let link_pressed=ui.input(|i| if ctrl_multi {i.modifiers.alt && !i.modifiers.ctrl} else {i.modifiers.ctrl && !i.modifiers.alt});
+        let column_mode = self.custom_setting("editor.columnSelection",false);
+        if multi_pressed && ui.input(|i| i.pointer.primary_clicked()) {
             if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
                 if text_rect.contains(pos) {
                     if let Some(tab) = self.tabs.get_mut(self.active_tab) {
@@ -7963,7 +7960,7 @@ impl VSCodeClone {
                 (active_file.as_ref() == Some(path) && *line > 0).then_some(line - 1)
             })
         } else { None };
-        let clicked_editor_link = if self.custom_setting("editor.links", true) && ui.input(|i| i.modifiers.ctrl && i.pointer.primary_clicked()) {
+        let clicked_editor_link = if self.custom_setting("editor.links", true) && link_pressed && ui.input(|i| i.pointer.primary_clicked()) {
             ui.input(|i| i.pointer.interact_pos()).and_then(|pos| {
                 if !text_rect.contains(pos) { return None; }
                 let line = ((pos.y - rect.top() + self.editor_scroll) / editor_line_height()).floor().max(0.0) as usize;
@@ -8242,7 +8239,7 @@ impl VSCodeClone {
                         }
                     }
                 }
-                if self.custom_setting("editor.renderControlCharacters", false) {
+                if self.custom_setting("editor.renderControlCharacters", true) {
                     for (column,ch) in text.chars().enumerate().skip(row_cols.start).take(row_cols.len()) {
                         if ch.is_control() && ch != '\t' && ch != '\n' && ch != '\r' {
                             let x = at_col(column);
@@ -8554,7 +8551,7 @@ impl VSCodeClone {
                 }
                 let mut output = scroll_output.inner;
                 if output.response.changed() { self.last_edit_at = Some(std::time::Instant::now()); tab.preview = false; }
-                if output.response.clicked() && ui.input(|i| i.modifiers.ctrl) && clicked_editor_link.is_none() { self.pending_go_definition = true; }
+                if output.response.clicked() && link_pressed && clicked_editor_link.is_none() { self.pending_go_definition = true; }
 
                 if output.response.clicked() && !ui.input(|i| i.modifiers.ctrl || i.modifiers.alt) {
                     tab.extra_cursors.clear();
@@ -8580,6 +8577,10 @@ impl VSCodeClone {
                             }
                         }
                     }
+                    if focused_group && output.response.changed() && let Some(path)=tab.path.as_ref(){
+                        let (line,col)=line_col_at_char(&tab.content,cursor.primary.index.0);
+                        self.last_edit_location=Some((path.clone(),line,col));
+                    }
                     let [selection_start, selection_end] = cursor.sorted_cursors();
                     if focused_group {
                         self.editor_selection_len = selection_end.index.0.saturating_sub(selection_start.index.0);
@@ -8601,7 +8602,7 @@ impl VSCodeClone {
                         }
                     }
                     let mut primary_after_edit = ccursor.index.0;
-                    if output.response.clicked() && ui.input(|i| i.modifiers.alt) {
+                    if output.response.clicked() && multi_pressed {
                         if primary_after_edit != self.previous_primary_cursor && !tab.extra_cursors.contains(&primary_after_edit) {
                             tab.extra_cursors.push(primary_after_edit);
                             tab.extra_cursors.sort_unstable();
@@ -8693,7 +8694,7 @@ impl VSCodeClone {
                     }
                     self.previous_primary_cursor = primary_after_edit.saturating_add_signed(replicated_primary_shift);
                 }
-                let box_modifiers = ui.input(|i| i.modifiers.shift && i.modifiers.alt);
+                let box_modifiers = column_mode || (multi_pressed && ui.input(|i|i.modifiers.shift));
                 if box_modifiers && ui.input(|i| i.pointer.primary_pressed()) {
                     if let Some(pos) = ui.input(|i| i.pointer.interact_pos()).filter(|pos| text_rect.contains(*pos)) {
                         let row = ((pos.y - rect.top() + self.editor_scroll) / editor_line_height()).floor().max(0.0) as usize;
@@ -8902,7 +8903,7 @@ impl VSCodeClone {
                         let hover_line = visible_editor_lines.get(hover_visual_line).copied().unwrap_or(hover_visual_line);
                         let hover_col=rows.column_at(hover_visual_line,hover_pos.x-text_left);
                         if let Some((word_start, word_end, word)) = word_span_at(&tab.content, hover_line, hover_col) {
-                            if ui.input(|i| i.modifiers.ctrl) && !word.is_empty() && tab.path.as_ref().and_then(|path| path_lsp_language(path)).is_some() {
+                            if link_pressed && !word.is_empty() && tab.path.as_ref().and_then(|path| path_lsp_language(path)).is_some() {
                                 let x1 = text_left + rows.x(hover_visual_line,word_start);
                                 let x2 = text_left + rows.x(hover_visual_line,word_end);
                                 let underline_y = rect.top() + hover_visual_line as f32 * editor_line_height() - self.editor_scroll + editor_line_height() - 5.0;
@@ -9131,7 +9132,7 @@ impl VSCodeClone {
                     tab.cursor_col = self.smart_home_target;
                     self.smart_home_pending = false;
                 }
-                if self.select_next_occurrence_pending {
+                if self.select_next_occurrence_pending || self.select_previous_occurrence_pending {
                     if self.editor_selection_len > 0 {
                         let byte_at = |chars: usize| tab.content.char_indices().nth(chars).map(|(index, _)| index).unwrap_or(tab.content.len());
                         let start_byte = byte_at(self.editor_selection_start);
@@ -9141,8 +9142,14 @@ impl VSCodeClone {
                             let len_chars = needle.chars().count();
                             let used: Vec<usize> = tab.extra_selections.iter().map(|(start, _)| *start).chain(std::iter::once(self.editor_selection_start)).collect();
                             let matches: Vec<usize> = tab.content.match_indices(needle).map(|(byte, _)| byte).collect();
-                            let found = matches.iter().copied().find(|byte| *byte > start_byte && !used.contains(&tab.content[..*byte].chars().count()))
-                                .or_else(|| matches.iter().copied().find(|byte| !used.contains(&tab.content[..*byte].chars().count())));
+                            let unused=|byte:&usize| !used.contains(&tab.content[..*byte].chars().count());
+                            let found = if self.select_previous_occurrence_pending {
+                                matches.iter().rev().copied().find(|byte| *byte < start_byte && unused(byte))
+                                    .or_else(||matches.iter().rev().copied().find(unused))
+                            }else{
+                                matches.iter().copied().find(|byte| *byte > start_byte && unused(byte))
+                                    .or_else(|| matches.iter().copied().find(unused))
+                            };
                             if let Some(found_byte) = found {
                                 let start_char = tab.content[..found_byte].chars().count();
                                 if start_char != self.editor_selection_start {
@@ -9157,6 +9164,7 @@ impl VSCodeClone {
                         }
                     }
                     self.select_next_occurrence_pending = false;
+                    self.select_previous_occurrence_pending = false;
                 }
                 if self.select_all_occurrences_pending {
                     if self.editor_selection_len > 0 {
@@ -10884,7 +10892,7 @@ impl VSCodeClone {
         }
         let chevron_rect = Rect::from_center_size(Pos2::new(rect.right() - 53.0, rect.top() + 19.0), Vec2::splat(24.0));
         if Self::draw_icon_button(ui, chevron_rect, icons::CHEVRON_UP, "panel-maximize", false) {
-            self.panel_height = if self.panel_height > 240.0 { 170.0 } else { 320.0 };
+            self.panel_maximized = !self.panel_maximized;
         }
         let close_rect = Rect::from_center_size(Pos2::new(rect.right() - 23.0, rect.top() + 19.0), Vec2::splat(24.0));
         if Self::draw_icon_button(ui, close_rect, icons::CLOSE, "panel-close", false) {
@@ -11460,314 +11468,6 @@ impl VSCodeClone {
             self.discovered_ports.push((port, format!("http://localhost:{port}"), proc_name));
         }
         self.discovered_ports.sort_by_key(|(p, _, _)| *p);
-    }
-
-    fn draw_menu_overlay(&mut self, ui: &mut Ui, root: Rect) {
-        let Some(menu) = self.open_menu else { return; };
-        let overflow: Vec<_> = titlebar::MENUS.iter().skip(self.visible_menu_count).map(|&name| (name, "")).collect();
-        let menus: &[(&str, &str)] = match menu {
-            "..." => &overflow,
-            "Help" => &[("Welcome", ""), ("Keyboard Shortcuts", "Ctrl+K Ctrl+S"), ("-", ""), ("About", "")],
-            "File" => &[("New Text File", "Ctrl+N"), ("New File...", ""), ("New Window", "Ctrl+Shift+N"), ("New Window with Profile", ">"), ("Open File...", "Ctrl+O"), ("Open Folder...", "Ctrl+K Ctrl+O"), ("Open Workspace from File...", ""), ("Open Recent", ">"), ("-", ""), ("Add Folder to Workspace...", ""), ("Save Workspace As...", ""), ("Duplicate Workspace", ""), ("-", ""), ("Save", "Ctrl+S"), ("Save As...", "Ctrl+Shift+S"), ("Save All", ""), ("-", ""), ("Share", ">"), ("Auto Save", ""), ("Preferences", ">"), ("-", ""), ("Revert File", ""), ("Close Editor", "Ctrl+W"), ("Close Folder", "Ctrl+K F"), ("Close Window", "Alt+F4"), ("-", ""), ("Exit", "Ctrl+Q")],
-            "Edit" => &[("Undo", "Ctrl+Z"), ("Redo", "Ctrl+Y"), ("-", ""), ("Cut", "Ctrl+X"), ("Copy", "Ctrl+C"), ("Paste", "Ctrl+V"), ("-", ""), ("Find", "Ctrl+F"), ("Replace", "Ctrl+H"), ("-", ""), ("Find in Files", "Ctrl+Shift+F"), ("Replace in Files", "Ctrl+Shift+H"), ("-", ""), ("Toggle Line Comment", "Ctrl+/"), ("Toggle Block Comment", "Ctrl+Shift+A"), ("Emmet: Expand Abbreviation", "Tab")],
-            "Selection" => &[("Select All", "Ctrl+A"), ("Expand Selection", "Shift+Alt+RightArrow"), ("Shrink Selection", "Shift+Alt+LeftArrow"), ("-", ""), ("Copy Line Up", "Ctrl+Shift+Alt+UpArrow"), ("Copy Line Down", "Ctrl+Shift+Alt+DownArrow"), ("Move Line Up", "Alt+UpArrow"), ("Move Line Down", "Alt+DownArrow"), ("Duplicate Selection", ""), ("-", ""), ("Add Cursor Above", "Shift+Alt+UpArrow"), ("Add Cursor Below", "Shift+Alt+DownArrow"), ("Add Cursors to Line Ends", "Shift+Alt+I"), ("Add Next Occurrence", "Ctrl+D"), ("Add Previous Occurrence", ""), ("Select All Occurrences", "Ctrl+Shift+L"), ("-", ""), ("Switch to Ctrl+Click for Multi-Cursor", ""), ("Column Selection Mode", "")],
-            "View" => &[("Command Palette...", "Ctrl+Shift+P"), ("Open View...", ""), ("Appearance", ">"), ("Editor Layout", ">"), ("-", ""), ("Explorer", "Ctrl+Shift+E"), ("Search", "Ctrl+Shift+F"), ("Source Control", "Ctrl+Shift+G"), ("Run", "Ctrl+Shift+D"), ("Extensions", "Ctrl+Shift+X"), ("-", ""), ("Chat", "Ctrl+Alt+I"), ("Browser", ""), ("-", ""), ("Problems", "Ctrl+Shift+M"), ("Output", "Ctrl+Shift+U"), ("Debug Console", "Ctrl+Shift+Y"), ("Terminal", "Ctrl+`"), ("-", ""), ("Word Wrap", "Alt+Z")],
-            "Go" => &[("Back", "Alt+LeftArrow"), ("Forward", "Alt+RightArrow"), ("Last Edit Location", "Ctrl+K Ctrl+Q"), ("-", ""), ("Switch Editor", ">"), ("Switch Group", ">"), ("-", ""), ("Go to File...", "Ctrl+P"), ("Go to Symbol in Workspace...", "Ctrl+T"), ("-", ""), ("Go to Symbol in Editor...", "Ctrl+Shift+O"), ("Go to Definition", "F12"), ("Go to Declaration", ""), ("Go to Type Definition", ""), ("Go to Implementations", ""), ("Go to References", "Shift+F12"), ("-", ""), ("Go to Line/Column...", "Ctrl+G"), ("Go to Bracket", "Ctrl+Shift+\\"), ("-", ""), ("Next Problem", "F8"), ("Previous Problem", "Shift+F8"), ("-", ""), ("Next Change", ""), ("Previous Change", "")],
-            "Run" => &[("Start Debugging", "F5"), ("Run Without Debugging", "Ctrl+F5"), ("Stop Debugging", "Shift+F5"), ("Restart Debugging", "Ctrl+Shift+F5"), ("-", ""), ("Open Configurations", ""), ("Add Configuration...", ""), ("-", ""), ("Step Over", "F10"), ("Step Into", "F11"), ("Step Out", "Shift+F11"), ("Continue", "F5"), ("-", ""), ("Toggle Breakpoint", "F9"), ("New Breakpoint", ">"), ("-", ""), ("Enable All Breakpoints", ""), ("Disable All Breakpoints", ""), ("Remove All Breakpoints", ""), ("-", ""), ("Install Additional Debuggers...", "")],
-            "gear" => &[("Profiles", ">"), ("Settings", "Ctrl+,"), ("Extensions", "Ctrl+Shift+X"), ("Keyboard Shortcuts", "Ctrl+K Ctrl+S"), ("-", ""), ("Settings Sync is On", ""), ("Check for Updates...", "")],
-            "Terminal" => &[("New Terminal", "Ctrl+Shift+`"), ("Run Build Task...", "Ctrl+Shift+B"), ("Toggle Panel", "Ctrl+J")],
-            _ => &[("Command Palette...", "Ctrl+Shift+P"), ("Settings", ""), ("About", "")],
-        };
-        let x = if menu == "gear" {
-            if self.str_setting("workbench.sideBar.location", "left") == "right" { root.right()-258.0 } else { root.left()+6.0 }
-        } else { self.menu_anchor };
-        let y = if menu == "gear" { root.bottom() - 172.0 } else { root.top() + TITLE_H };
-        let width = 250.0;
-        let height = menus.iter().map(|(label, _)| if *label == "-" { 11.0 } else { 23.0 }).sum::<f32>() + 12.0;
-        let rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(width, height));
-        let p = ui.painter().clone();
-        p.rect_filled(rect, CornerRadius::same(4), PANEL_ALT());
-        p.rect_stroke(rect, CornerRadius::same(4), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
-        let mut clicked_action = None;
-        let mut submenu_host: Option<(&str, Rect)> = None;
-        let actionable: usize = menus.iter().filter(|(label, _)| *label != "-").count();
-        let mut activated = false;
-        ui.input(|input| {
-            if input.key_pressed(Key::ArrowDown) { self.menu_selected = (self.menu_selected + 1) % actionable.max(1); }
-            if input.key_pressed(Key::ArrowUp) { self.menu_selected = (self.menu_selected + actionable.max(1) - 1) % actionable.max(1); }
-            if input.key_pressed(Key::Enter) { activated = true; }
-        });
-        let mut action_index = 0usize;
-        let mut item_y = rect.top() + 6.0;
-        for (label, keys) in menus.iter() {
-            let row_h = if *label == "-" { 11.0 } else { 23.0 };
-            let rr = Rect::from_min_size(Pos2::new(rect.left() + 5.0, item_y), Vec2::new(width - 10.0, row_h));
-            item_y += row_h;
-            if *label == "-" {
-                p.line_segment([Pos2::new(rr.left() + 10.0, rr.center().y), Pos2::new(rr.right() - 10.0, rr.center().y)], Stroke::new(1.0, BORDER()));
-                continue;
-            }
-            let response = Self::hover_response(ui, rr, &format!("menu-item-{label}"));
-            Self::paint_hover(ui, &response, rr, 3, 0x16);
-            let this_index = action_index;
-            action_index += 1;
-            if this_index == self.menu_selected {
-                p.rect_filled(rr, CornerRadius::same(3), Color32::from_white_alpha(0x16));
-                if activated { clicked_action = Some((*label).to_string()); activated = false; }
-            }
-            let auto_save_on = *label == "Auto Save" && self.auto_save;
-            if auto_save_on { p.text(rr.left_center() + Vec2::new(2.0, 0.0), Align2::LEFT_CENTER, icons::CHECK.to_string(), font(10.0), FG()); }
-            let disabled = match *label {
-                "Save" | "Save As..." | "Revert File" | "Close Editor" => self.tabs.is_empty(),
-                "Save All" => !self.tabs.iter().any(|tab| !tab.welcome && tab.content != tab.saved),
-                _ => false,
-            };
-            p.text(rr.left_center() + Vec2::new(12.0, 0.0), Align2::LEFT_CENTER, *label, font(11.5), if disabled { FG_DIM() } else { FG() });
-            if disabled && response.clicked() { clicked_action = None; continue; }
-            if *keys == ">" {
-                p.text(rr.right_center() + Vec2::new(-12.0, 0.0), Align2::RIGHT_CENTER, icons::CHEVRON_RIGHT.to_string(), font(10.0), FG_DIM());
-                let sub_item_count: usize = match *label {
-                    "Open Recent" => 2 + self.recent_files.len().min(8),
-                    "Preferences" => 8, "Appearance" => 13, "Editor Layout" => 7,
-                    "Switch Editor" | "Switch Group" | "Share" | "New Window with Profile" => 1,
-                    "New Breakpoint" => 4, _ => 0,
-                };
-                if sub_item_count > 0 {
-                    let sep_count: usize = match *label { "Open Recent" => 1, "Preferences" => 2, "Appearance" => 2, "Editor Layout" => 2, _ => 0 };
-                    let sub_h = (sub_item_count - sep_count) as f32 * 23.0 + sep_count as f32 * 11.0 + 12.0;
-                    let sub_rect_test = Rect::from_min_size(Pos2::new(rect.right() - 2.0, rr.top() - 6.0), Vec2::new(230.0, sub_h));
-                    let in_flyout = ui.input(|i| i.pointer.interact_pos().is_some_and(|pp| sub_rect_test.contains(pp)));
-                    if response.hovered() || in_flyout { submenu_host = Some((*label, rr)); }
-                }
-            }
-            else if !keys.is_empty() { p.text(rr.right_center() + Vec2::new(-12.0, 0.0), Align2::RIGHT_CENTER, *keys, font(10.5), FG_DIM()); }
-            if response.clicked() && *keys != ">" { clicked_action = Some((*label).to_string()); }
-        }
-        if let Some((submenu_label, host_row)) = submenu_host {
-            let items: Vec<String> = match submenu_label {
-                "Open Recent" => {
-                    let mut out = vec!["Reopen Closed Editor".to_string(), "-".to_string()];
-                    for path in self.recent_files.iter().take(8) {
-                        out.push(path.file_name().unwrap_or_default().to_string_lossy().to_string());
-                    }
-                    out
-                }
-                "Preferences" => ["Settings", "Keyboard Shortcuts", "User Snippets", "-", "Color Theme", "File Icon Theme", "-", "Settings Sync"].iter().map(|s| s.to_string()).collect(),
-                "Appearance" => ["Customize Layout...", "Toggle Full Screen", "Toggle Zen Mode", "-", "Toggle Menu Bar", "Toggle Primary Side Bar", "Toggle Secondary Side Bar", "Toggle Panel", "Toggle Status Bar", "-", "Zoom In", "Zoom Out", "Reset Zoom"].iter().map(|s| s.to_string()).collect(),
-                "Editor Layout" => ["Split Editor Right", "Split Editor Down", "-", "Single Editor", "Two Columns", "-", "Close Editor Group"].iter().map(|s| s.to_string()).collect(),
-                "Switch Editor" | "Switch Group" => vec!["Editor Group 1".to_string()],
-                "New Breakpoint" => ["Line Breakpoint", "Conditional Breakpoint", "Logpoint", "Function Breakpoint"].iter().map(|s| s.to_string()).collect(),
-                "Share" => vec!["Copy Link".to_string()],
-                "New Window with Profile" => vec!["Default".to_string()],
-                _ => Vec::new(),
-            };
-            if !items.is_empty() {
-                let sub_w = 230.0;
-                let sub_h = items.iter().map(|i| if i == "-" { 11.0 } else { 23.0 }).sum::<f32>() + 12.0;
-                let sub_rect = Rect::from_min_size(Pos2::new(rect.right() - 2.0, host_row.top() - 6.0), Vec2::new(sub_w, sub_h));
-                p.rect_filled(sub_rect, CornerRadius::same(4), PANEL_ALT());
-                p.rect_stroke(sub_rect, CornerRadius::same(4), Stroke::new(1.0, BORDER()), StrokeKind::Inside);
-                let mut sy = sub_rect.top() + 6.0;
-                for item in &items {
-                    let row_h = if item == "-" { 11.0 } else { 23.0 };
-                    let sr = Rect::from_min_size(Pos2::new(sub_rect.left() + 5.0, sy), Vec2::new(sub_w - 10.0, row_h));
-                    sy += row_h;
-                    if item == "-" {
-                        p.line_segment([Pos2::new(sr.left() + 10.0, sr.center().y), Pos2::new(sr.right() - 10.0, sr.center().y)], Stroke::new(1.0, BORDER()));
-                        continue;
-                    }
-                    let sub_response = Self::hover_response(ui, sr, &format!("submenu-item-{submenu_label}-{item}"));
-                    Self::paint_hover(ui, &sub_response, sr, 3, 0x16);
-                    p.text(sr.left_center() + Vec2::new(12.0, 0.0), Align2::LEFT_CENTER, item, font(11.5), FG());
-                    if sub_response.clicked() { clicked_action = Some(item.clone()); }
-                }
-            }
-        }
-        if let Some(action) = clicked_action {
-            if menu == "..." {
-                self.open_menu = titlebar::MENUS.iter().copied().find(|item| *item == action);
-                self.menu_selected = 0;
-                self.mark_popup_open(ui.ctx());
-                return;
-            }
-            match action.as_str() {
-                "Save" => self.save_active(),
-                "Save All" => self.save_all(),
-                "Save As..." => self.open_save_as_picker(),
-                "Command Palette..." => self.show_picker(">"),
-                "Toggle Side Bar" => self.sidebar_visible = !self.sidebar_visible,
-                "Explorer" => { self.activity = Activity::Explorer; self.sidebar_visible = true; }
-                "Search" => self.show_search(false),
-                "Source Control" => { self.activity = Activity::SourceControl; self.sidebar_visible = true; }
-                "Run" => { self.activity = Activity::Run; self.sidebar_visible = true; }
-                "Extensions" => { self.activity = Activity::Extensions; self.sidebar_visible = true; }
-                "Open View..." | "Browser" => { }
-                "Problems" => { self.panel_visible = true; self.bottom_tab = 0; }
-                "Output" => { self.panel_visible = true; self.bottom_tab = 1; }
-                "Debug Console" => { self.panel_visible = true; self.bottom_tab = 2; }
-                "Terminal" => { self.panel_visible = true; self.bottom_tab = 3; }
-                "Toggle Panel" => self.panel_visible = !self.panel_visible,
-                "Close Editor" => { let ix = self.active_tab; self.close_tab(ix); }
-                "Reopen Closed Editor" => {
-                    if let Some(path) = self.closed_files.pop().filter(|path| path.is_file()) { self.open_file(path); }
-                }
-                "Auto Save" => {
-                    self.auto_save = !self.auto_save;
-                    self.auto_save_mode = if self.auto_save { "afterDelay" } else { "off" }.to_string();
-                    self.save_user_settings();
-                }
-                "Revert File" => {
-                    if let Some(tab) = self.tabs.get_mut(self.active_tab) { tab.content = tab.saved.clone(); }
-                }
-                "Exit" | "Close Window" => ui.ctx().send_viewport_cmd(ViewportCommand::Close),
-                "Search" => self.show_search(false),
-                "Find" => { self.begin_find(false); }
-                "Find in Files" => self.show_search(false),
-                "Replace in Files" => self.show_search(true),
-                "Toggle Block Comment" => self.toggle_block_comment(),
-                "Emmet: Expand Abbreviation" => self.expand_emmet_abbreviation(),
-                "References: Show Call Hierarchy" => self.open_hierarchy("call"),
-                "References: Show Type Hierarchy" => self.open_hierarchy("type"),
-                "Tasks: Run Build Task" | "Tasks: Run Task" => self.run_vscode_tasks_json(),
-                "Testing: Focus on Test Explorer View" => { self.activity = Activity::Testing; self.sidebar_visible = true; self.discover_workspace_tests(); }
-                "Testing: Run All Tests" => { self.activity = Activity::Testing; self.sidebar_visible = true; self.run_discovered_tests(None); }
-                "Git: Checkout to..." | "Git: Create Branch..." => self.open_git_branch_picker(),
-                "Git: Stash" => {
-                    let ok = std::process::Command::new("git").args(["stash", "push"]).current_dir(&self.workspace).status().is_ok_and(|s| s.success());
-                    self.notify(if ok { "Stashed working changes" } else { "Git stash failed" });
-                    self.refresh_files();
-                }
-                "Git: Pop Stash" => {
-                    let ok = std::process::Command::new("git").args(["stash", "pop"]).current_dir(&self.workspace).status().is_ok_and(|s| s.success());
-                    self.notify(if ok { "Popped latest stash" } else { "Git stash pop failed" });
-                    self.refresh_files();
-                }
-                "Settings Sync: Turn On..." | "Settings Sync: Sync Now" => self.run_settings_sync_push(),
-                "Settings Sync: Pull from Cloud" => self.run_settings_sync_pull(),
-                "Remote-SSH: Connect to Host..." => { self.load_ssh_hosts(); self.remote_menu_open = true; }
-                "Editor Inline Chat: Start" => { self.inline_chat_open = true; self.inline_chat_input.clear(); }
-                "Profiles" | "Profiles: Switch Profile..." | "Profiles: Create Profile..." | "New Window with Profile" => {
-                    self.load_profiles_list();
-                    self.profile_picker_open = true;
-                    self.profile_new_name.clear();
-                }
-                "Settings Sync is On" => self.run_settings_sync_push(),
-                "Add Folder to Workspace..." => self.add_folder_to_workspace(),
-                "Save Workspace As..." => self.save_workspace_as(),
-                "Open Workspace from File..." => self.open_workspace_file(),
-                "Merge Editor: Open 3-Way Merge Editor" => { self.merge_editor_open = true; }
-                "Terminal: Select Default Profile" | "Terminal: Create New Terminal (With Profile)" => { self.terminal_profile_menu = true; }
-                "Developer: Toggle Screencast Mode" => {
-                    self.screencast_mode = !self.screencast_mode;
-                    self.notify(if self.screencast_mode { "Screencast Mode enabled" } else { "Screencast Mode disabled" });
-                }
-                "Snippets: Configure User Snippets" => self.open_user_snippets_file(),
-                "Replace" => { self.begin_find(true); }
-                "Undo" | "Redo" => self.step_history(action=="Redo"),
-                "Extensions" => { self.activity = Activity::Extensions; self.sidebar_visible = true; }
-                "New Text File" => self.new_untitled(),
-                "New Window" => {
-                    if let Ok(exe) = std::env::current_exe() { let _ = crate::quiet_command(exe).spawn(); }
-                }
-                "Open File..." => self.open_file_picker(),
-                "Open Folder..." => self.open_folder_picker(),
-                "Open Recent..." => self.show_recent(),
-                "New File..." => self.show_new_file(),
-                "Settings" => self.open_settings(),
-                "About" => self.about_open = true,
-                "Keyboard Shortcuts" => self.open_keybindings(),
-                "Chat" => self.chat_visible = !self.chat_visible,
-                "Terminal" => { self.panel_visible = true; self.bottom_tab = 3; }
-                "New Terminal" => { self.panel_visible = true; self.bottom_tab = 3; self.create_terminal(); }
-                "Welcome" => self.show_welcome(),
-                "Word Wrap" => self.toggle_word_wrap(),
-                "Minimap" => { self.minimap_enabled = !self.minimap_enabled; self.save_user_settings(); }
-                "Split Editor" => self.split_active_editor(),
-                "Zoom In" => { self.zoom_level = (self.zoom_level + 1).clamp(-4, 8); self.save_user_settings(); }
-                "Zoom Out" => { self.zoom_level = (self.zoom_level - 1).clamp(-4, 8); self.save_user_settings(); }
-                "Reset Zoom" => { self.zoom_level = 0; self.save_user_settings(); }
-                "Toggle Full Screen" => ui.ctx().send_viewport_cmd(ViewportCommand::Fullscreen(!ui.input(|i| i.viewport().fullscreen.unwrap_or(false)))),
-                "Copy Line Down" => self.copy_active_line(1),
-                "Copy Line Up" => self.copy_active_line(-1),
-                "Move Line Down" => self.move_active_line(1),
-                "Move Line Up" => self.move_active_line(-1),
-                "Toggle Line Comment" => self.toggle_active_line_comment(),
-                "Select All" => self.select_all_pending = true,
-                "Expand Selection" => self.expand_selection_pending = true,
-                "Shrink Selection" => self.shrink_selection_pending = true,
-                "Add Cursor Above" => self.add_cursor_direction(-1),
-                "Add Cursor Below" => self.add_cursor_direction(1),
-                "Select All Occurrences" => self.select_all_occurrences_pending = true,
-                "Duplicate Selection" => self.duplicate_selection_or_line(),
-                "Add Next Occurrence" => { if self.editor_selection_len > 0 { self.select_next_occurrence_pending = true; } }
-                "Add Previous Occurrence" | "Switch to Ctrl+Click for Multi-Cursor" | "Column Selection Mode" => { }
-                "Add Cursors to Line Ends" => self.add_cursors_to_line_ends(),
-                "Copy" => self.editor_copy_selection(false),
-                "Cut" => self.editor_copy_selection(true),
-                "Paste" => self.editor_paste(),
-                "Back" => self.navigate_history(-1),
-                "Forward" => self.navigate_history(1),
-                "Go to File..." => self.show_picker(""),
-                "Go to Symbol in Editor..." => self.show_picker("@"),
-                "Go to Symbol in Workspace..." => self.show_picker("#"),
-                "Go to Definition" => self.go_to_definition(),
-                "Go to References" => self.find_references(),
-                "Go to Declaration" | "Go to Type Definition" | "Go to Implementations" => self.go_to_definition(),
-                "Go to Line/Column..." => self.show_picker(":"),
-                "Go to Bracket" => self.go_to_bracket(),
-                "Next Problem" => self.go_to_problem_marker(false),
-                "Previous Problem" => self.go_to_problem_marker(true),
-                "Last Edit Location" | "Switch Editor" | "Switch Group" | "Next Change" | "Previous Change" => { }
-                "Start Debugging" => self.start_debugging(),
-                "Run Without Debugging" => self.run_without_debugging(),
-                "Run Build Task..." => self.run_build_task(),
-                "Step Over" => self.debug_control("next"),
-                "Step Into" => self.debug_control("step"),
-                "Step Out" => self.debug_control("finish"),
-                "Restart Debugging" => self.debug_control("restart"),
-                "Run to Cursor" => self.run_to_cursor(),
-                "Stop Debugging" => self.debug_control("quit"),
-                "Continue" => self.debug_control("continue"),
-                "Open Configurations" | "Add Configuration..." => { let launch = self.workspace.join(".vscode").join("launch.json"); if launch.is_file() { self.open_file(launch); } }
-                "Enable All Breakpoints" => self.disabled_breakpoints.clear(),
-                "Disable All Breakpoints" => { let all: Vec<(PathBuf, Vec<usize>)> = self.breakpoints.iter().map(|(p, lines)| (p.clone(), lines.iter().copied().collect())).collect(); for (p, lines) in all { self.disabled_breakpoints.insert(p, lines.into_iter().collect()); } }
-                "Remove All Breakpoints" => { self.breakpoints.clear(); self.disabled_breakpoints.clear(); }
-                "New Breakpoint" | "Install Additional Debuggers..." => { }
-                "Toggle Breakpoint" => self.toggle_breakpoint(),
-                "Settings" => self.open_settings(),
-                "Keyboard Shortcuts" => self.open_keybindings(),
-                "Color Theme" => self.show_themes(),
-                "User Snippets" | "File Icon Theme" | "Settings Sync" | "Copy Link" | "Default" | "Editor Group 1" => { }
-                "Toggle Zen Mode" => self.zen_mode = !self.zen_mode,
-                "Toggle Menu Bar" => self.apply_layout_action(customize::LayoutAction::Menu, ui.ctx()),
-                "Customize Layout..." => self.toggle_layout_picker(ui.ctx()),
-                "Toggle Secondary Side Bar" => self.chat_visible = !self.chat_visible,
-                "Toggle Primary Side Bar" => self.sidebar_visible = !self.sidebar_visible,
-                "Toggle Status Bar" => self.apply_layout_action(customize::LayoutAction::Status, ui.ctx()),
-                "Zoom In" => { self.zoom_level += 1; }
-                "Zoom Out" => { self.zoom_level -= 1; }
-                "Reset Zoom" => { self.zoom_level = 0; }
-                "Split Editor Right" => { self.editor_split_horizontal = false; self.split_active_editor(); }
-                "Split Editor Down" => { self.editor_split_horizontal = true; self.split_active_editor(); }
-                "Single Editor" => self.editor_split = false,
-                "Two Columns" => {self.editor_split_horizontal = false; if !self.editor_split { self.split_active_editor(); }}
-                "Close Editor Group" => self.close_editor_group(),
-                "Reopen Closed Editor" => { if let Some(path) = self.closed_files.pop().filter(|path| path.is_file()) { self.open_file(path); } }
-                "Line Breakpoint" => self.toggle_breakpoint(),
-                "Conditional Breakpoint" | "Logpoint" | "Function Breakpoint" => self.toggle_breakpoint(),
-                other => {
-                    if let Some(path) = self.recent_files.iter().find(|path| path.file_name().unwrap_or_default().to_string_lossy() == other).cloned() {
-                        self.open_file(path);
-                    }
-                }
-            }
-            self.open_menu = None;
-        }
-        if ui.input(|i| i.pointer.any_click()) && !self.popup_opening_this_frame(ui.ctx()) {
-            if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
-                if !rect.contains(pos) && !self.popup_opening_this_frame(ui.ctx()) { self.open_menu = None; }
-            }
-        }
     }
 
     fn request_code_actions(&mut self) {
@@ -14555,7 +14255,7 @@ impl eframe::App for VSCodeClone {
         let focus_right = self.editor_split && self.focused_editor_group == 1;
         if focus_right { self.swap_editor_groups(); }
         self.record_editor_frame(false);
-        let typing=ctx.input(|i| i.events.iter().any(|e|matches!(e,egui::Event::Text(_) | egui::Event::Key {key:Key::Backspace | Key::Delete,pressed:true,..})));
+        let typing=ctx.input(|i| i.events.iter().any(|e|matches!(e,egui::Event::Text(_) | egui::Event::Key {key:Key::Backspace | Key::Delete | Key::Enter,pressed:true,..})));
         self.poll_chat(ctx);
         if self.settings.is_open() {
             self.settings_keys(ctx);
@@ -14564,7 +14264,12 @@ impl eframe::App for VSCodeClone {
         } else if self.layout_picker.is_some() {
             self.layout_keys(ctx);
         } else {
-            if !self.command_palette && !self.trust_dialog_open && self.confirm_close.is_none() && self.tab_menu.is_none() && self.editor_context_menu.is_none() && self.breadcrumb_file_menu.is_none() && !self.search_keys(ctx) && !self.chat_keys(ctx) && !self.find_keys(ctx) && !self.explorer_keys(ctx) {self.handle_keys(ctx);}
+            if self.open_menu.is_some() {
+                self.menu_keys(ctx);
+            } else if !self.command_palette && !self.trust_dialog_open && self.confirm_close.is_none() && self.tab_menu.is_none()
+                && self.editor_context_menu.is_none() && self.breadcrumb_file_menu.is_none()
+                && !self.search_keys(ctx) && !self.chat_keys(ctx) && !self.find_keys(ctx)
+                && !self.menu_keys(ctx) && !self.explorer_keys(ctx) {self.handle_keys(ctx);}
         }
         self.poll_terminal();
         self.poll_lsp();

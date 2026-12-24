@@ -2,12 +2,7 @@
 //! include caret moves, so a split editor or an edit from Find can otherwise
 //! jump over a change. Store UTF-8 deltas with character-based cursor ranges.
 use super::*;
-use std::{
-    cell::RefCell,
-    collections::VecDeque,
-    rc::Rc,
-    time::{Duration, Instant},
-};
+use std::{cell::RefCell, collections::VecDeque, rc::Rc, time::Instant};
 
 const MAX_CHANGES: usize = 1000;
 const MAX_BYTES: usize = 32 * 1024 * 1024;
@@ -43,12 +38,44 @@ impl Change {
         while !new.is_char_boundary(prefix) || !old.text.is_char_boundary(prefix) {
             prefix -= 1;
         }
+        // At a repeated character adjacent insertions are ambiguous. Anchor
+        // the delta to the previous selection when its surrounding text is
+        // unchanged. Otherwise a typed word can split into several undos.
+        let (left, right) = (
+            old.selection.0.min(old.selection.1),
+            old.selection.0.max(old.selection.1),
+        );
+        let mut selection_suffix = None;
+        if left <= prefix && right <= a.len() {
+            let before = old
+                .text
+                .char_indices()
+                .nth(left)
+                .map(|(i, _)| i)
+                .unwrap_or(a.len());
+            let end = if left == right {
+                before
+            } else {
+                old.text
+                    .char_indices()
+                    .nth(right)
+                    .map(|(i, _)| i)
+                    .unwrap_or(a.len())
+            };
+            if before <= prefix && b.len() >= before + (a.len() - end) && b.ends_with(&a[end..]) {
+                prefix = before;
+                selection_suffix = Some(a.len() - end);
+            }
+        }
         let mut suffix = a[prefix..]
             .iter()
             .rev()
             .zip(b[prefix..].iter().rev())
             .take_while(|(x, y)| x == y)
             .count();
+        if let Some(end) = selection_suffix {
+            suffix = end;
+        }
         while !new.is_char_boundary(b.len() - suffix)
             || !old.text.is_char_boundary(a.len() - suffix)
         {
@@ -64,10 +91,7 @@ impl Change {
     }
 
     fn extend(&mut self, next: &Change) -> bool {
-        if self.after != next.before
-            || self.after.1 != next.after.1
-            || next.inserted.contains('\n')
-            || next.removed.contains('\n')
+        if self.after != next.before || self.after.1 != next.after.1 || next.inserted.contains('\n')
         {
             return false;
         }
@@ -75,6 +99,15 @@ impl Change {
             && self.offset + self.inserted.len() == next.offset
             && !self.inserted.is_empty()
         {
+            // The first space starts a new word group. A run of spaces
+            // forms an independent group, as does pressing Enter and
+            // typing on the newly created line.
+            let spaces = self.inserted.bytes().all(|b| b == b' ');
+            if (next.inserted.starts_with(' ') && !spaces)
+                || (spaces && self.inserted.len() > 1 && !next.inserted.starts_with(' '))
+            {
+                return false;
+            }
             self.inserted.push_str(&next.inserted);
         } else if next.inserted.is_empty()
             && self.inserted.is_empty()
@@ -99,7 +132,7 @@ struct Log {
     past: VecDeque<Change>,
     future: Vec<Change>,
     bytes: usize,
-    typing: Option<Instant>,
+    typing: bool,
 }
 
 impl Log {
@@ -115,20 +148,16 @@ impl Log {
         let cursor = selection.unwrap_or(latest.selection);
         if latest.text == text && latest.format == format {
             if latest.selection != cursor {
-                self.typing = None;
+                self.typing = false;
             }
             latest.selection = cursor;
             return;
         }
         let change = Change::between(latest, text, cursor, format);
-        let can_group = typing
-            && self
-                .typing
-                .is_some_and(|t| t.elapsed() < Duration::from_millis(950));
+        let can_group = typing && self.typing;
         self.bytes += change.size();
         self.future.clear();
-        self.typing = (typing && !change.inserted.contains('\n') && !change.removed.contains('\n'))
-            .then(Instant::now);
+        self.typing = typing;
         if !(can_group
             && self
                 .past
@@ -169,7 +198,7 @@ impl Log {
         }
         snapshot.text.replace_range(range, insert);
         (snapshot.selection, snapshot.format) = after;
-        self.typing = None;
+        self.typing = false;
         if redo {
             self.bytes += change.size();
             self.past.push_back(change);
@@ -205,7 +234,7 @@ impl EditorTab {
 
     pub(super) fn finish_edit(&self) {
         self.record_edit(self.selection_request, false);
-        self.history.0.borrow_mut().typing = None;
+        self.history.0.borrow_mut().typing = false;
     }
 
     fn undo_edit(&mut self, redo: bool) -> bool {
@@ -304,6 +333,41 @@ mod tests {
         tab.finish_edit();
         assert!(!tab.undo_edit(true));
     }
+    #[test]
+    fn typing_words_and_replacing_multiple_lines_follow_editor_groups() {
+        for (text, expected) in [
+            ("Replaced", "initial\nwords\n"),
+            ("One Two Three", "One Two"),
+            ("one  two", "one  "),
+            ("one\ntwo", "one"),
+            ("a.b", "initial\nwords\n"),
+        ] {
+            let mut tab = EditorTab::untitled(1);
+            tab.content = "initial\nwords\n".into();
+            tab.record_edit(Some((0, tab.content.chars().count())), false);
+            tab.content.clear();
+            for (i, c) in text.chars().enumerate() {
+                tab.content.push(c);
+                tab.record_edit(Some((i + 1, i + 1)), true);
+            }
+            assert!(tab.undo_edit(false));
+            assert_eq!(tab.content, expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn typing_next_to_repeated_characters_uses_the_real_cursor() {
+        let mut tab = EditorTab::untitled(1);
+        tab.content = "abc".to_string();
+        tab.record_edit(Some((0, 0)), false);
+        for (i, c) in "abc".chars().enumerate() {
+            tab.content.insert(i, c);
+            tab.record_edit(Some((i + 1, i + 1)), true);
+        }
+        tab.undo_edit(false);
+        assert_eq!(tab.content, "abc");
+    }
+
     #[test]
     fn consecutive_typing_is_one_step_until_the_caret_moves() {
         let mut tab = EditorTab::untitled(1);

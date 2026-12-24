@@ -670,7 +670,7 @@ impl Search {
                             FG_DIM(),
                         )
                     } else {
-                        file_icon(&name)
+                        app.workbench_file_icon(&name)
                     };
                     p.text(
                         Pos2::new(x + 40., y),

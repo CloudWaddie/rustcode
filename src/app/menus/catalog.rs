@@ -47,7 +47,7 @@ impl VSCodeClone {
         let any_dirty = self
             .tabs
             .iter()
-            .chain(&self.right_tabs)
+            .chain(self.grid.other_tabs())
             .any(EditorTab::dirty);
         let has_editor = active.is_some();
         let open = !self.scope.is_empty() || self.scope.multi();
@@ -437,29 +437,36 @@ impl VSCodeClone {
         let active = self.tabs.get(self.active_tab);
         let can_copy = active
             .is_some_and(|tab| tab.path.is_some() && !tab.dirty() && tab.diff_original.is_none());
-        let col = self.editor_split && !self.editor_split_horizontal;
-        let row = self.editor_split && self.editor_split_horizontal;
-        let first = self.focused_editor_group == 0;
+        use groups::Direction::*;
+        let neighbor = |d| self.grid.neighbor(d).is_some();
         match name {
             "Editor Layout" => vec![
-                cmd("Split &Up", "split-up", "Ctrl+K Ctrl+\\"),
+                cmd("Split &Up", "split-editor-up", "Ctrl+K Ctrl+\\"),
                 cmd("Split &Down", "split-editor-down", ""),
-                cmd("Split &Left", "split-left", ""),
+                cmd("Split &Left", "split-editor-left", ""),
                 cmd("Split &Right", "split-editor-right", ""),
                 sep(),
-                cmd("Split in Group", "split-editor", "Ctrl+K Ctrl+Shift+\\"),
+                cmd(
+                    if active.is_some_and(|t| t.pair.is_some()) {
+                        "Join in Group"
+                    } else {
+                        "Split in Group"
+                    },
+                    "pair-toggle",
+                    "Ctrl+K Ctrl+Shift+\\",
+                ),
                 sep(),
                 cmd("Move Editor into New Window", "move-window", "").when(can_copy),
                 cmd("Copy Editor into New Window", "copy-window", "Ctrl+K O").when(can_copy),
                 sep(),
-                cmd("&Single", "join-groups", ""),
+                cmd("&Single", "single", ""),
                 cmd("Two &Columns", "columns", ""),
-                cmd("Three Columns", "three-columns", "").when(false),
+                cmd("Three Columns", "three-columns", ""),
                 cmd("Two &Rows", "rows", ""),
-                cmd("Three Rows", "three-rows", "").when(false),
-                cmd("Grid (2x2)", "grid", "").when(false),
-                cmd("Two Rows Right", "rows-right", "").when(false),
-                cmd("Two Columns Bottom", "columns-bottom", "").when(false),
+                cmd("Three Rows", "three-rows", ""),
+                cmd("Grid (2x2)", "grid", ""),
+                cmd("Two Rows Right", "rows-right", ""),
+                cmd("Two Columns Bottom", "columns-bottom", ""),
                 sep(),
                 cmd("&Flip Layout", "toggle-editor-layout", "Shift+Alt+0"),
             ],
@@ -487,17 +494,24 @@ impl VSCodeClone {
             "Switch Group" => vec![
                 cmd("Group &1", "group-one", "Ctrl+1"),
                 cmd("Group &2", "group-two", "Ctrl+2"),
-                cmd("Group &3", "group-three", "Ctrl+3").when(false),
-                cmd("Group &4", "group-four", "Ctrl+4").when(false),
-                cmd("Group &5", "group-five", "Ctrl+5").when(false),
+                cmd("Group &3", "group-three", "Ctrl+3").when(self.grid.len() >= 2),
+                cmd("Group &4", "group-four", "Ctrl+4").when(self.grid.len() >= 3),
+                cmd("Group &5", "group-five", "Ctrl+5").when(self.grid.len() >= 4),
                 sep(),
-                cmd("&Next Group", "other-group", "").when(self.editor_split),
-                cmd("&Previous Group", "other-group", "").when(self.editor_split),
+                cmd("&Next Group", "next-group", "").when(self.grid.split()),
+                cmd("&Previous Group", "previous-group", "").when(self.grid.split()),
                 sep(),
-                cmd("Group &Left", "group-one", "Ctrl+K Ctrl+LeftArrow").when(col && !first),
-                cmd("Group &Right", "group-two", "Ctrl+K Ctrl+RightArrow").when(col && first),
-                cmd("Group &Above", "group-one", "Ctrl+K Ctrl+UpArrow").when(row && !first),
-                cmd("Group &Below", "group-two", "Ctrl+K Ctrl+DownArrow").when(row && first),
+                cmd("Group &Left", "focus-group-left", "Ctrl+K Ctrl+LeftArrow")
+                    .when(neighbor(Left)),
+                cmd(
+                    "Group &Right",
+                    "focus-group-right",
+                    "Ctrl+K Ctrl+RightArrow",
+                )
+                .when(neighbor(Right)),
+                cmd("Group &Above", "focus-group-up", "Ctrl+K Ctrl+UpArrow").when(neighbor(Up)),
+                cmd("Group &Below", "focus-group-down", "Ctrl+K Ctrl+DownArrow")
+                    .when(neighbor(Down)),
             ],
             "Help" => vec![
                 cmd("&Welcome", "welcome", ""),

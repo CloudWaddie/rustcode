@@ -150,35 +150,6 @@ impl VSCodeClone {
                     ui.ctx(),
                 );
             }
-            "group-one" | "group-two" | "other-group" => {
-                if !self.editor_split && id == "group-two" {
-                    self.split_active_editor();
-                }
-                self.focused_editor_group = match id {
-                    "group-one" => 0,
-                    "group-two" => 1,
-                    _ => 1 - self.focused_editor_group,
-                };
-                self.editor_focus_request = true;
-                self.terminal_focused = false;
-            }
-            "columns" | "rows" => {
-                if !self.editor_split {
-                    self.split_active_editor();
-                }
-                self.editor_split_horizontal = id == "rows";
-                self.editor_split_ratio = 0.5;
-            }
-            "split-up" | "split-left" => {
-                self.split_active_editor();
-                self.editor_split_horizontal = id == "split-up";
-                if !self.groups_swapped {
-                    self.swap_editor_groups();
-                    self.groups_swapped = false;
-                    self.group_locked.swap(0, 1);
-                }
-                self.focused_editor_group = 0;
-            }
             "next-editor" | "previous-editor" | "next-used" | "previous-used" | "next-in-group"
             | "previous-in-group" => self.walk_tabs(id),
             "next-problem" | "previous-problem" => {
@@ -254,11 +225,17 @@ impl VSCodeClone {
         }
     }
 
-    fn walk_tabs(&mut self, id: &str) {
+    pub(in crate::app) fn walk_tabs(&mut self, id: &str) {
+        let next = id.starts_with("next");
         if self.tabs.is_empty() {
+            if id.ends_with("-editor")
+                && let Some(other) = self.grid.cycle(next, true)
+            {
+                self.focus_group(other);
+                self.select_tab(if next { 0 } else { self.tabs.len() - 1 });
+            }
             return;
         }
-        let next = id.starts_with("next");
         let boundary = if next {
             self.active_tab + 1 == self.tabs.len()
         } else {
@@ -276,13 +253,11 @@ impl VSCodeClone {
                 entries.into_iter().next()
             }
             .unwrap_or(self.active_tab)
-        } else if self.editor_split
-            && boundary
+        } else if boundary
             && id.ends_with("-editor")
-            && !self.right_tabs.is_empty()
+            && let Some(other) = self.grid.cycle(next, true)
         {
-            self.swap_editor_groups();
-            self.focused_editor_group = self.groups_swapped as usize;
+            self.focus_group(other);
             if next { 0 } else { self.tabs.len() - 1 }
         } else if next {
             (self.active_tab + 1) % self.tabs.len()

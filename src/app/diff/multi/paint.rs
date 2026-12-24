@@ -255,7 +255,7 @@ impl VSCodeClone {
                 let buffer = if !entry.index() {
                     self.tabs
                         .iter()
-                        .chain(&self.right_tabs)
+                        .chain(self.grid.other_tabs())
                         .find(|t| t.path.as_ref() == Some(&entry.path) && t.editable() && t.dirty())
                         .map(|t| t.content.clone())
                 } else {

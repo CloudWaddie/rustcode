@@ -275,7 +275,7 @@ impl VSCodeClone {
             Context::Attached(id) => self
                 .tabs
                 .iter()
-                .chain(&self.right_tabs)
+                .chain(self.grid.other_tabs())
                 .find(|t| t.view_id == id),
             Context::Current => self.tabs.get(self.active_tab),
         };

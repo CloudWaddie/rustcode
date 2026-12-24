@@ -163,7 +163,7 @@ pub(super) fn trash(path: &Path) -> io::Result<()> {
 
 impl VSCodeClone {
     fn update_moved_paths(&mut self, from: &Path, to: &Path) {
-        for tab in self.tabs.iter_mut().chain(&mut self.right_tabs) {
+        for tab in self.tabs.iter_mut().chain(self.grid.other_tabs_mut()) {
             if let Some(path) = tab.path.as_mut().filter(|p| p.starts_with(from)) {
                 relocate(path, from, to);
                 if tab.diff_original.is_none() {
@@ -298,7 +298,7 @@ impl VSCodeClone {
             if self
                 .tabs
                 .iter()
-                .chain(&self.right_tabs)
+                .chain(self.grid.other_tabs())
                 .any(|t| t.dirty() && t.path.as_ref().is_some_and(|p| p.starts_with(&path)))
             {
                 self.notify("Save or close unsaved changes before deleting this item.");
@@ -308,10 +308,9 @@ impl VSCodeClone {
                 self.notify(format!("Could not move to Trash. {e}"));
                 return;
             }
-            for group in 0..=usize::from(self.editor_split) {
-                if group == 1 {
-                    self.swap_editor_groups();
-                }
+            let original = self.grid.loaded;
+            for group in 0..self.grid.len() {
+                self.mount(group);
                 for index in (0..self.tabs.len()).rev() {
                     if self.tabs[index]
                         .path
@@ -321,10 +320,8 @@ impl VSCodeClone {
                         self.remove_tab(index);
                     }
                 }
-                if group == 1 {
-                    self.swap_editor_groups();
-                }
             }
+            self.mount(original);
             self.expanded.retain(|p| !p.starts_with(&path));
             self.explorer.selected = None;
             self.refresh_files();

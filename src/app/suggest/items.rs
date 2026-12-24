@@ -51,7 +51,7 @@ pub(super) fn words(app: &VSCodeClone, tab: &EditorTab, ignore: Range<usize>) ->
         return words;
     }
     let mut budget = 8 * 1024 * 1024usize;
-    for other in app.tabs.iter().chain(&app.right_tabs) {
+    for other in app.tabs.iter().chain(app.grid.other_tabs()) {
         if other.view_id == tab.view_id
             || other.same_document(tab)
             || !other.editable()

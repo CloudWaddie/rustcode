@@ -75,7 +75,9 @@ impl EditorTab {
 
     pub(super) fn update_copy(&self, other: &mut Self) {
         if self.content != other.content {
+            other.adjust_view(&self.content);
             other.content.clone_from(&self.content);
+            other.update_pair();
         }
         if self.saved != other.saved {
             other.saved.clone_from(&self.saved);
@@ -214,7 +216,7 @@ impl VSCodeClone {
             else {
                 return false;
             };
-            if self.tabs.iter().chain(self.right_tabs.iter()).any(|other| {
+            if self.tabs.iter().chain(self.grid.other_tabs()).any(|other| {
                 other.path.as_ref() == Some(&path) && !tab.same_document(other) && other.dirty()
             }) {
                 self.notify("A different editor has unsaved changes to this file.");
@@ -249,7 +251,7 @@ impl VSCodeClone {
         for other in before_tabs
             .iter_mut()
             .chain(after_tabs)
-            .chain(&mut self.right_tabs)
+            .chain(self.grid.other_tabs_mut())
         {
             if original.is_none() && other.path.is_none() && old_title == other.title {
                 other.path = tab.path.clone();
@@ -289,23 +291,24 @@ impl VSCodeClone {
         self.save_dirty(false);
     }
 
-    pub(super) fn save_dirty(&mut self, automatic: bool) {
-        for group in 0..=usize::from(self.editor_split) {
-            if group == 1 {
-                self.swap_editor_groups();
-            }
-            for index in 0..self.tabs.len() {
-                if self.tabs[index].dirty()
-                    && self.tabs[index].editable()
-                    && (!automatic || self.tabs[index].path.is_some())
-                {
-                    self.save_document(index, false, automatic);
-                }
-            }
-            if group == 1 {
-                self.swap_editor_groups();
+    pub(super) fn save_group_documents(&mut self, automatic: bool) {
+        for index in 0..self.tabs.len() {
+            if self.tabs[index].dirty()
+                && self.tabs[index].editable()
+                && (!automatic || self.tabs[index].path.is_some())
+            {
+                self.save_document(index, false, automatic);
             }
         }
+    }
+
+    pub(super) fn save_dirty(&mut self, automatic: bool) {
+        let original = self.grid.loaded;
+        for group in 0..self.grid.len() {
+            self.mount(group);
+            self.save_group_documents(automatic);
+        }
+        self.mount(original);
         if automatic {
             self.last_edit_at = None;
         }

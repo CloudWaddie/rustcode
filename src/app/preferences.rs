@@ -536,7 +536,7 @@ impl VSCodeClone {
         self.patch_preferences(workspace, &edits, &removed)?;
         self.apply_preferences();
         if key == "editor.wordWrap" {
-            for tab in self.tabs.iter_mut().chain(&mut self.right_tabs) {
+            for tab in self.tabs.iter_mut().chain(self.grid.other_tabs_mut()) {
                 tab.viewport.wrap = None;
             }
         }
@@ -586,7 +586,7 @@ impl VSCodeClone {
         if self
             .tabs
             .iter()
-            .chain(&self.right_tabs)
+            .chain(self.grid.other_tabs())
             .any(|tab| tab.path.as_ref() == Some(&file) && tab.dirty())
         {
             return Err(format!(
@@ -622,7 +622,7 @@ impl VSCodeClone {
                 for tab in self
                     .tabs
                     .iter_mut()
-                    .chain(&mut self.right_tabs)
+                    .chain(self.grid.other_tabs_mut())
                     .filter(|t| t.path.as_ref() == Some(&file))
                 {
                     tab.refresh_if_clean(modified);

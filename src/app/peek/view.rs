@@ -354,7 +354,7 @@ impl VSCodeClone {
                 let buffer = self
                     .tabs
                     .iter()
-                    .chain(&self.right_tabs)
+                    .chain(self.grid.other_tabs())
                     .find(|tab| tab.editable() && tab.path.as_ref() == Some(&loc.path));
                 state.preview.load(loc, buffer);
                 let tokens = self

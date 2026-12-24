@@ -336,7 +336,7 @@ impl VSCodeClone {
             if self
                 .tabs
                 .iter()
-                .chain(&self.right_tabs)
+                .chain(self.grid.other_tabs())
                 .any(|t| t.path.as_ref() == Some(&entry.path) && t.dirty())
             {
                 self.notify("Save or revert unsaved changes in the editor first.");
@@ -350,7 +350,7 @@ impl VSCodeClone {
             && self
                 .tabs
                 .iter()
-                .chain(&self.right_tabs)
+                .chain(self.grid.other_tabs())
                 .any(|t| t.path.as_ref() == Some(&root.join(".gitignore")) && t.dirty())
         {
             self.notify("Save your pending .gitignore edits first.");

@@ -73,7 +73,7 @@ pub(super) struct LayoutSizes<'a> {
     pub panel: f32,
     pub alignment: &'a str,
     pub gap: f32,
-    pub split_columns: bool,
+    pub editor_min_width: f32,
 }
 
 impl LayoutSizes<'_> {
@@ -160,13 +160,13 @@ impl LayoutSizes<'_> {
             panel,
             alignment,
             gap,
-            split_columns,
+            editor_min_width,
         } = self;
         let total = rect.width().max(0.0);
         let activity_width = if activity { ACTIVITY_W.min(total) } else { 0.0 };
         let usable = (total - activity_width).max(0.0);
-        let min_editor = if split_columns {
-            2.0 * 170.0
+        let min_editor = if editor_min_width > 220. {
+            editor_min_width
         } else if panel > 0.5 && alignment == "center" {
             296.0
         } else {
@@ -391,7 +391,7 @@ impl VSCodeClone {
             panel: self.panel_height * panel_t,
             alignment: &self.str_setting("workbench.panel.alignment", "center"),
             gap: if compact { 0.0 } else { FLOATING_PANEL_MARGIN },
-            split_columns: self.editor_split && !self.editor_split_horizontal,
+            editor_min_width: self.grid.min_width(),
         }
         .docked(
             rect,
@@ -577,7 +577,7 @@ mod tests {
             panel: 0.0,
             alignment: "center",
             gap: 4.0,
-            split_columns: false,
+            editor_min_width: 220.,
         }
     }
     #[test]

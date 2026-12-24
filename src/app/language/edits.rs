@@ -213,7 +213,7 @@ impl Prepared {
 }
 
 enum Target {
-    Existing { right: bool, index: usize },
+    Existing { group: usize, index: usize },
     Closed(Box<EditorTab>),
 }
 struct Staged {
@@ -250,22 +250,18 @@ impl VSCodeClone {
                         .as_ref()
                         .is_some_and(|p| p == &requested || p == &path)
             };
-            let target = if let Some(index) = self.tabs.iter().position(find) {
-                Target::Existing {
-                    right: false,
-                    index,
-                }
-            } else if let Some(index) = self.right_tabs.iter().position(find) {
-                Target::Existing { right: true, index }
-            } else {
-                Target::Closed(Box::new(EditorTab::file(path)))
-            };
+            let target = std::iter::once(self.grid.loaded)
+                .chain(0..self.grid.len())
+                .find_map(|group| {
+                    self.group(group)
+                        .0
+                        .iter()
+                        .position(find)
+                        .map(|index| Target::Existing { group, index })
+                })
+                .unwrap_or_else(|| Target::Closed(Box::new(EditorTab::file(path))));
             let tab = match &target {
-                Target::Existing {
-                    right: false,
-                    index,
-                } => &self.tabs[*index],
-                Target::Existing { right: true, index } => &self.right_tabs[*index],
+                Target::Existing { group, index } => &self.group(*group).0[*index],
                 Target::Closed(tab) => tab.as_ref(),
             };
             if !tab.editable() || tab.disk_fingerprint.is_none() {
@@ -302,19 +298,20 @@ impl VSCodeClone {
         }
         let count = staged.len();
         let mut group = Vec::with_capacity(count);
+        let original = self.grid.loaded;
         for Staged { target, edit } in staged {
-            let (right, index) = match target {
-                Target::Existing { right, index } => (right, index),
+            let index = match target {
+                Target::Existing { group, index } => {
+                    self.mount(group);
+                    index
+                }
                 Target::Closed(tab) => {
+                    self.mount(original);
                     self.tabs.push(*tab);
-                    (false, self.tabs.len() - 1)
+                    self.tabs.len() - 1
                 }
             };
-            let (tabs, others) = if right {
-                (&mut self.right_tabs, &mut self.tabs)
-            } else {
-                (&mut self.tabs, &mut self.right_tabs)
-            };
+            let (tabs, others) = (&mut self.tabs, self.grid.other_tabs_mut());
             let (before, rest) = tabs.split_at_mut(index);
             let (tab, after) = rest.split_first_mut().expect("validated workspace edit");
             edit.apply(tab);
@@ -325,6 +322,7 @@ impl VSCodeClone {
                 }
             }
         }
+        self.mount(original);
         if count > 1 {
             history::group_edits(&group);
             self.notify(format!("Applied changes to {count} files."));

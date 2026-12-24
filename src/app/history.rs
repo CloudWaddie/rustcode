@@ -455,7 +455,7 @@ impl VSCodeClone {
             let Some(peer) = self
                 .tabs
                 .iter()
-                .chain(&self.right_tabs)
+                .chain(self.grid.other_tabs())
                 .find(|p| p.editable() && p.history.same(&history))
             else {
                 return;
@@ -471,7 +471,7 @@ impl VSCodeClone {
             let mut views = self
                 .tabs
                 .iter_mut()
-                .chain(&mut self.right_tabs)
+                .chain(self.grid.other_tabs_mut())
                 .filter(|p| p.editable() && p.history.same(&history));
             if let Some(peer) = views.next()
                 && peer.undo_edit(redo)

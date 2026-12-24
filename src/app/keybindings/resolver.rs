@@ -16,6 +16,7 @@ pub(super) fn stroke(mods: egui::Modifiers, key: Key) -> String {
     }
     // Key::symbol_or_name uses a typographic minus and arrow glyphs.
     let token = match key {
+        Key::Pipe if mods.shift => "\\",
         Key::Quote => "'",
         Key::Minus => "-",
         Key::Plus => "plus",
@@ -87,6 +88,41 @@ enum Resolve {
     Run(String),
 }
 
+fn text_for_key(key: &str, text: &str) -> bool {
+    let base = key.rsplit('+').next().unwrap_or_default();
+    if base.eq_ignore_ascii_case(text) || base == "space" && text == " " {
+        return true;
+    }
+    // winit reports a physical digit key and a separate, shifted text event.
+    // The latter must follow a handled Alt+Shift+number shortcut into the filter.
+    key.split('+').any(|k| k == "shift")
+        && text
+            == match base {
+                "0" => ")",
+                "1" => "!",
+                "2" => "@",
+                "3" => "#",
+                "4" => "$",
+                "5" => "%",
+                "6" => "^",
+                "7" => "&",
+                "8" => "*",
+                "9" => "(",
+                "\\" => "|",
+                "/" => "?",
+                "[" => "{",
+                "]" => "}",
+                "," => "<",
+                "." => ">",
+                "-" => "_",
+                "=" => "+",
+                ";" => ":",
+                "'" => "\"",
+                "\u{60}" => "~",
+                _ => return false,
+            }
+}
+
 fn decide(
     combination: &str,
     user: &[Row],
@@ -126,6 +162,7 @@ fn decide(
         // Most single-stroke defaults are handled in the workbench and editor
         // to preserve focus-sensitive behavior (terminal, snippets and IME).
         if chord
+            || groups::COMMANDS.iter().any(|entry| entry.0 == r.id)
             || matches!(
                 r.id.as_str(),
                 "editor.action.addCursorsToLineEnds"
@@ -273,11 +310,7 @@ impl VSCodeClone {
             // Consume only the text paired with this physical key. A frame
             // can also contain the first character typed into the next view.
             if let Some(egui::Event::Text(s)) = events.get(index + 1)
-                && (key
-                    .rsplit('+')
-                    .next()
-                    .is_some_and(|k| k.eq_ignore_ascii_case(s))
-                    || key == "space" && s == " ")
+                && text_for_key(&key, s)
             {
                 ignored.insert(index + 1);
             }
@@ -323,6 +356,9 @@ impl VSCodeClone {
 }
 
 pub(in crate::app) fn palette_action(command: &str) -> Option<&'static str> {
+    if let Some(entry) = groups::COMMANDS.iter().find(|entry| entry.0 == command) {
+        return Some(entry.2);
+    }
     Some(match command {
         "workbench.action.compareEditor.nextChange" => "diff-next",
         "workbench.action.compareEditor.previousChange" => "diff-prev",
@@ -344,7 +380,6 @@ pub(in crate::app) fn palette_action(command: &str) -> Option<&'static str> {
         "workbench.action.openWalkthrough" => "welcome",
         "workbench.action.files.copyPathOfActiveFile" => "copy-path",
         "copyRelativeFilePath" => "relative-path",
-        "workbench.action.splitEditorDown" => "split-editor-down",
         "workbench.action.tasks.runTask" => "run-task",
         "workbench.action.chat.open" => "focus-chat",
         "workbench.action.reloadWindow" => "reload",
@@ -401,6 +436,18 @@ mod tests {
                 assert_eq!(stroke(mods, key), k);
             }
         }
+    }
+    #[test]
+    fn shifted_layout_shortcuts_consume_their_printable_character() {
+        assert!(text_for_key("shift+alt+0", ")"));
+        assert!(text_for_key("shift+alt+2", "@"));
+        assert!(text_for_key("ctrl+shift+\\", "|"));
+        assert!(!text_for_key("shift+alt+0", "x"));
+        assert!(!text_for_key("ctrl+0", ")"));
+        assert_eq!(
+            decide("shift+alt+0", &[], &[], |_| true, false),
+            Resolve::Run("workbench.action.toggleEditorGroupLayout".into())
+        );
     }
     #[test]
     fn chord_prefix_and_modifiers() {

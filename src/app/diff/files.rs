@@ -62,7 +62,7 @@ impl VSCodeClone {
         if let Some(open) = self
             .tabs
             .iter()
-            .chain(&self.right_tabs)
+            .chain(self.grid.other_tabs())
             .find(|t| t.path.as_deref() == Some(path) && t.editable())
         {
             open.update_copy(&mut tab);

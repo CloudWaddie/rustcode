@@ -241,6 +241,17 @@ impl VSCodeClone {
             (icons::ELLIPSIS, "More Actions…", "more"),
             (icons::SPLIT_HORIZONTAL, "Split Editor (Ctrl+\\)", "split"),
         ];
+        if self.grid.split() && self.grid.loaded != self.focused_editor_group {
+            toolbar.truncate(1);
+        }
+        if self.tabs[self.active_tab].pair.is_some()
+            && self.grid.loaded == self.focused_editor_group
+        {
+            toolbar.push(('\u{ebb6}', "Join Editor in Group", "pair"));
+        }
+        if self.grid.locked(self.grid.loaded) {
+            toolbar.push((icons::LOCK, "Unlock Group", "unlock"));
+        }
         let diff = self.diff_actions();
         if !diff.is_empty() {
             toolbar.extend(diff);
@@ -342,6 +353,9 @@ impl VSCodeClone {
             let index = slot.index;
             let tr = slot.rect.translate(Vec2::new(offset, 0.));
             let hit = tr.intersect(port);
+            if hit.is_positive() {
+                self.grid.drag.tabs.push((self.grid.loaded, index, hit));
+            }
             let tab = &self.tabs[index];
             let id = ui.scope_id().with(("tab", tab.view_id));
             if !hit.is_positive() && !ui.ctx().is_being_dragged(id) {
@@ -477,7 +491,14 @@ impl VSCodeClone {
                     .input(|i| i.pointer.interact_pos())
                     .map(|pos| (index, pos));
             }
-            if (response.dragged() || response.drag_stopped()) && slots.len() > 1 {
+            let dragging = response.dragged() || response.drag_stopped();
+            if dragging {
+                self.grid.drag.source = Some(groups::Source::Tab(tab.view_id));
+            }
+            if dragging
+                && slots.len() > 1
+                && ui.input(|i| i.pointer.latest_pos().is_some_and(|p| bar.contains(p)))
+            {
                 if let Some(pos) = ui.input(|i| i.pointer.latest_pos()) {
                     let local = pos.x - offset;
                     let target = slots
@@ -566,6 +587,8 @@ impl VSCodeClone {
                 match action {
                     "more" => self.open_tab_menu(ui.ctx(), self.active_tab, r.right_bottom(), true),
                     "split" => self.split_active_editor(),
+                    "pair" => self.pair_action("pair-join"),
+                    "unlock" => self.grid.toggle_lock(self.grid.loaded),
                     "preview" => self.toggle_markdown_preview(false),
                     "side" => self.toggle_markdown_preview(true),
                     name if name.starts_with("multi-") => self.multi_diff_action(name),
@@ -814,7 +837,12 @@ impl VSCodeClone {
         let size = (rect.height() - 140.)
             .min(rect.width() - 60.)
             .clamp(0., 255.);
-        let hints = rect.width() >= 232. && rect.height() >= 140.;
+        let hints = !self.grid.split() && rect.width() >= 232. && rect.height() >= 140.;
+        let size = if self.grid.split() {
+            (rect.width() * 0.5).min(rect.height() * 0.5).min(256.)
+        } else {
+            size
+        };
         if size >= 72. {
             let center = center - Vec2::new(0., if hints { 54. } else { 0. });
             let dark = EDITOR_BG().r() < 130;
@@ -822,6 +850,11 @@ impl VSCodeClone {
                 mix(EDITOR_BG(), Color32::BLACK, 0.36)
             } else {
                 mix(EDITOR_BG(), Color32::BLACK, 0.065)
+            };
+            let logo = if dark && self.grid.split() {
+                mix(EDITOR_BG(), Color32::BLACK, 0.21)
+            } else {
+                logo
             };
             if self.watermark_texture.is_none() {
                 if let Ok(icon) = image::load_from_memory(include_bytes!("../../assets/code.png")) {

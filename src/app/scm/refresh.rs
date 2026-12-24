@@ -101,7 +101,7 @@ impl VSCodeClone {
                     }
                     self.scm.repos = scan.repos;
                     self.scm.bases = scan.bases;
-                    for tab in self.tabs.iter_mut().chain(&mut self.right_tabs) {
+                    for tab in self.tabs.iter_mut().chain(self.grid.other_tabs_mut()) {
                         if let Some(path) = tab.path.as_ref()
                             && let Some(index) = self.scm.bases.get(path)
                         {
@@ -135,12 +135,7 @@ impl VSCodeClone {
                 }
             }
         }
-        let tabs = [
-            self.tabs.get(self.active_tab),
-            self.right_tabs.get(self.right_active_tab),
-        ];
-        let focused = tabs[usize::from(self.editor_split && self.focused_editor_group == 1)]
-            .and_then(|t| t.path.as_ref());
+        let focused=self.tabs.get(self.active_tab).and_then(|t|t.path.as_ref());
         if self.scm.last_focused.as_ref() != focused {
             if let Some(path) = focused
                 && let Some(repo) = self.scm.for_file(path)
@@ -150,7 +145,7 @@ impl VSCodeClone {
             self.scm.last_focused = focused.cloned();
         }
         let mut paths = Vec::new();
-        for tab in tabs.into_iter().flatten().filter(|t| t.editable()) {
+        for tab in self.tabs.get(self.active_tab).into_iter().chain(self.grid.other_active()).filter(|t| t.editable()) {
             let Some(path) = tab.path.as_ref() else {
                 continue;
             };
@@ -219,7 +214,7 @@ impl VSCodeClone {
             let comparisons = self
                 .tabs
                 .iter()
-                .chain(&self.right_tabs)
+                .chain(self.grid.other_tabs())
                 .filter_map(|t| Some((t.path.clone()?, t.tracked_comparison()?)))
                 .collect();
             let folders = self

@@ -45,7 +45,7 @@ impl VSCodeClone {
         let Some(tab) = self.tabs.get(index) else {
             return;
         };
-        self.focused_editor_group = self.groups_swapped as usize;
+        self.focused_editor_group = self.grid.loaded;
         self.tab_menu = Some(TabMenu {
             view: tab.view_id,
             at,
@@ -68,7 +68,7 @@ impl VSCodeClone {
         let markdown = Self::syntax_extension_for(tab) == "md";
         let pinned = tab.pinned;
         let saved = self.tabs.iter().any(|t| !t.dirty() && !t.pinned);
-        let group = self.groups_swapped as usize;
+        let group = self.grid.loaded;
         let open_labels: Vec<_> = if menu.kind == Kind::Opened {
             self.tabs
                 .iter()
@@ -189,7 +189,7 @@ impl VSCodeClone {
                     ),
                     LINE,
                     (
-                        if self.group_locked[group] {
+                        if self.grid.locked(group) {
                             "✓ Lock Group"
                         } else {
                             "Lock Group"
@@ -238,16 +238,54 @@ impl VSCodeClone {
             Kind::Split => (
                 "split-options",
                 vec![
-                    ("Split Right", "split-right", "Ctrl+\\", true),
-                    ("Split Down", "split-down", "", true),
+                    ("Split Up", "split-editor-up", "Ctrl+K Ctrl+\\", true),
+                    ("Split Down", "split-editor-down", "", true),
+                    ("Split Left", "split-editor-left", "", true),
+                    ("Split Right", "split-editor-right", "", true),
+                    LINE,
+                    (
+                        if tab.pair.is_some() {
+                            "Join in Group"
+                        } else {
+                            "Split in Group"
+                        },
+                        "pair-toggle",
+                        "Ctrl+K Ctrl+Shift+\\",
+                        tab.editable() && !tab.comparison(),
+                    ),
                     LINE,
                     (
                         "Move into Group to the Side",
                         "move",
                         "",
-                        self.tabs.len() > 1 || self.editor_split,
+                        self.tabs.len() > 1 || self.grid.split(),
                     ),
-                    ("Copy into Group to the Side", "split-right", "", true),
+                    ("Copy into Group to the Side", "copy-side", "", true),
+                    LINE,
+                    (
+                        "Move into First Group",
+                        "move-editor-first",
+                        "Shift+Alt+1",
+                        self.grid.loaded > 0,
+                    ),
+                    (
+                        "Move into Last Group",
+                        "move-editor-last",
+                        "",
+                        self.grid.loaded + 1 < self.grid.len(),
+                    ),
+                    (
+                        "Move into Next Group",
+                        "move-editor-next",
+                        "",
+                        self.tabs.len() > 1 || self.grid.split(),
+                    ),
+                    (
+                        "Move into Previous Group",
+                        "move-editor-previous",
+                        "",
+                        self.grid.loaded > 0,
+                    ),
                 ],
             ),
             Kind::Reopen => {
@@ -342,24 +380,42 @@ impl VSCodeClone {
                 self.custom_settings
                     .insert("workbench.editor.enablePreview".into(), preview);
                 if !preview {
-                    for t in self.tabs.iter_mut().chain(&mut self.right_tabs) {
+                    for t in self.tabs.iter_mut().chain(self.grid.other_tabs_mut()) {
                         t.preview = false;
                     }
                 }
                 self.save_user_settings();
             }
-            "lock" => self.group_locked[group] = !self.group_locked[group],
+            "lock" => self.grid.toggle_lock(group),
             "configure" => {
                 self.open_settings();
                 self.settings.query = "workbench.editor".into();
             }
-            "split-right" | "split-down" | "move" => {
+            "split-right" | "move" | "copy-side" => {
                 self.select_tab(index);
-                self.editor_split_horizontal = action == "split-down";
-                self.split_active_editor();
-                if action == "move" {
-                    self.remove_tab(index);
-                }
+                let down = self.side_direction() == groups::Direction::Down;
+                let id = match action {
+                    "move" => {
+                        if down {
+                            "move-editor-down"
+                        } else {
+                            "move-editor-right"
+                        }
+                    }
+                    "copy-side" => {
+                        if down {
+                            "copy-editor-down"
+                        } else {
+                            "copy-editor-right"
+                        }
+                    }
+                    _ => "split-editor-right",
+                };
+                self.run_group_action(id);
+            }
+            id if groups::COMMANDS.iter().any(|g| g.2 == id) => {
+                self.select_tab(index);
+                self.run_group_action(id);
             }
             "text" => {
                 self.tabs[index].markdown_mode = tabs::MarkdownMode::Source;

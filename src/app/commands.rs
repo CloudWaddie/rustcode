@@ -350,7 +350,6 @@ pub(super) const COMMANDS: &[(&str, &str, &str)] = &[
         "source-control",
         "Ctrl+Shift+G",
     ),
-    ("View: Join All Editor Groups", "join-groups", ""),
     ("View: Keep Editor", "keep-open", "Ctrl+K Enter"),
     ("View: Navigate Back", "navigate-back", "Alt+←"),
     ("View: Navigate Forward", "navigate-forward", "Alt+→"),
@@ -360,17 +359,10 @@ pub(super) const COMMANDS: &[(&str, &str, &str)] = &[
     ("View: Reset View Locations", "reset-layout", ""),
     ("View: Reset Zoom", "zoom-reset", ""),
     ("View: Split Editor", "split-editor", "Ctrl+\\"),
-    ("View: Split Editor Down", "split-editor-down", ""),
-    ("View: Split Editor Right", "split-editor-right", ""),
     ("View: Toggle Activity Bar Visibility", "activity-bar", ""),
     ("View: Toggle Breadcrumbs", "breadcrumbs", ""),
     ("View: Toggle Centered Layout", "toggle-centered", ""),
     ("View: Toggle Chat", "chat", ""),
-    (
-        "View: Toggle Editor Group Layout",
-        "toggle-editor-layout",
-        "",
-    ),
     ("View: Toggle Full Screen", "fullscreen", "F11"),
     (
         "View: Toggle Locked Scrolling Across Editors",
@@ -452,7 +444,7 @@ impl VSCodeClone {
             "go-workspace-symbol" => self.show_picker("#"),
             "recent" => self.show_recent(),
             "workspace-json" => self.open_settings_json(true),
-            "join-groups" => self.editor_split = false,
+            id if groups::COMMANDS.iter().any(|c| c.2==id)=>self.run_group_action(id),
             "terminal-toggle" => self.toggle_terminal_panel(ui.ctx()),
             "breadcrumbs" => {
                 let key = "breadcrumbs.enabled";
@@ -476,7 +468,7 @@ impl VSCodeClone {
                 self.close_queue = self
                     .tabs
                     .iter()
-                    .chain(&self.right_tabs)
+                    .chain(self.grid.other_tabs())
                     .filter(|t| !t.pinned && !t.dirty())
                     .map(|t| t.view_id)
                     .collect();
@@ -696,27 +688,6 @@ impl VSCodeClone {
                     "Locked Scrolling Across Editors: Enabled"
                 } else {
                     "Locked Scrolling Across Editors: Disabled"
-                });
-            }
-            "split-editor-down" => {
-                self.split_active_editor();
-                self.editor_split_horizontal = true;
-                self.notify("Split Editor Down");
-            }
-            "split-editor-right" => {
-                self.split_active_editor();
-                self.editor_split_horizontal = false;
-                self.notify("Split Editor Right");
-            }
-            "toggle-editor-layout" => {
-                if !self.editor_split {
-                    self.split_active_editor();
-                }
-                self.editor_split_horizontal = !self.editor_split_horizontal;
-                self.notify(if self.editor_split_horizontal {
-                    "Editor Group Layout: Horizontal (Top/Bottom)"
-                } else {
-                    "Editor Group Layout: Vertical (Side-by-Side)"
                 });
             }
             "show-logs" => {

@@ -9,6 +9,7 @@ pub(super) struct State {
     pub offset: Vec2,
     pub wrap: Option<bool>,
     pub width: f32,
+    pub selection: Option<(usize, usize)>,
     pub last_cursor: Option<(usize, usize)>,
     pub seeking: bool,
     pub restoring_scroll: bool,

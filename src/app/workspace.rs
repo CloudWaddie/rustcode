@@ -224,7 +224,7 @@ impl WaitFor {
         }
     }
     fn pending(&self, app: &VSCodeClone) -> bool {
-        let mut tabs = app.tabs.iter().chain(&app.right_tabs);
+        let mut tabs = app.tabs.iter().chain(app.grid.other_tabs());
         match self {
             Self::Workspace(id) => *id == app.scope.id(),
             Self::Files(paths) => tabs.any(|t| {
@@ -304,10 +304,7 @@ impl VSCodeClone {
         self.command_palette = false;
         self.open_menu = None;
         self.explorer.focused = false;
-        let right = self.editor_split && self.focused_editor_group == 1 && request.diff.is_none();
-        if right {
-            self.swap_editor_groups();
-        }
+        self.mount(self.focused_editor_group);
         let mut first = None;
         for file in &request.files {
             self.open_here(file.path.clone(), false);
@@ -320,11 +317,7 @@ impl VSCodeClone {
             self.select_tab(index);
             self.editor_cursor_restore = true;
         }
-        if right {
-            self.swap_editor_groups();
-        }
         if let Some([left, right]) = &request.diff {
-            self.focused_editor_group = 0;
             self.compare_files(left, right, None)?;
         }
         Ok(())
@@ -376,7 +369,7 @@ impl VSCodeClone {
             && self
                 .tabs
                 .iter()
-                .chain(&self.right_tabs)
+                .chain(self.grid.other_tabs())
                 .any(EditorTab::dirty)
         {
             return Err(
@@ -389,13 +382,13 @@ impl VSCodeClone {
             for tab in self
                 .tabs
                 .iter()
-                .chain(&self.right_tabs)
+                .chain(self.grid.other_tabs())
                 .filter(|t| !t.welcome)
             {
                 if let Some(old) = new
                     .tabs
                     .iter_mut()
-                    .chain(&mut new.right_tabs)
+                    .chain(new.grid.other_tabs_mut())
                     .find(|old| old.same_document(tab))
                 {
                     if old.dirty() && tab.dirty() && tab.content != old.content {
@@ -433,7 +426,7 @@ impl VSCodeClone {
                 || self
                     .tabs
                     .iter()
-                    .chain(&self.right_tabs)
+                    .chain(self.grid.other_tabs())
                     .any(|t| t.path.is_some()))
     }
     pub(super) fn add_folder_to_workspace(&mut self) {
@@ -495,7 +488,7 @@ impl VSCodeClone {
     }
     fn write_workspace(&self, target: &Path) -> Result<(), String> {
         let base = target.parent().ok_or("Missing destination directory.")?;
-        if self.tabs.iter().chain(&self.right_tabs).any(|t| {
+        if self.tabs.iter().chain(self.grid.other_tabs()).any(|t| {
             t.dirty()
                 && t.path
                     .as_deref()

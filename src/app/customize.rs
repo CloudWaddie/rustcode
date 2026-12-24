@@ -234,7 +234,8 @@ impl VSCodeClone {
         self.panel_maximized = false;
         self.string_settings
             .insert("workbench.panel.defaultLocation".into(), "bottom".into());
-        self.editor_split_ratio = 0.5;
+        self.grid.tree.even();
+        self.grid.maximized=false;
         if self.zen_mode {
             self.toggle_zen_mode();
         }

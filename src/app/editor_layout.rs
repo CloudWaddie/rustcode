@@ -14,11 +14,13 @@ impl EditorLayout {
     fn measure(rect: Rect, enabled: bool, left: bool, numbers: bool, digits: usize) -> Self {
         let scrollbar = 14.0_f32.min(rect.width() * 0.12);
         let ruler = Rect::from_min_max(Pos2::new(rect.right() - scrollbar, rect.top()), rect.max);
-        let map = if enabled && rect.width() >= 300. {
-            (rect.width() * 0.15).round().min(82.)
-        } else {
-            0.
-        };
+        // One minimap pixel per displayed column and an eight pixel
+        // decoration gutter. Recompute alongside the text width in splits.
+        let gutter_width=if numbers{70.+digits.saturating_sub(3) as f32*8.}else{43.};
+        let available=rect.width()-scrollbar-gutter_width-8.;
+        let map=if enabled && available>=64. {
+            8.+(available/(editor_font_size()*0.602+1.)).ceil().min(120.)
+        }else{0.};
         let map_x = if left {
             rect.left()
         } else {
@@ -27,11 +29,6 @@ impl EditorLayout {
         let minimap =
             Rect::from_min_size(Pos2::new(map_x, rect.top()), Vec2::new(map, rect.height()));
         let x = if left { minimap.right() } else { rect.left() };
-        let gutter_width = if numbers {
-            70. + digits.saturating_sub(3) as f32 * 8.
-        } else {
-            43.
-        };
         let gutter = Rect::from_min_size(
             Pos2::new(x, rect.top()),
             Vec2::new(gutter_width.min(rect.width() * 0.43), rect.height()),
@@ -446,7 +443,7 @@ mod tests {
                         + layout.minimap.width()
                         + layout.ruler.width();
                     assert!((sum - width).abs() < 0.01);
-                    if width < 300. || !enabled {
+                    if width < 160. || !enabled {
                         assert_eq!(layout.minimap.width(), 0.);
                     }
                 }

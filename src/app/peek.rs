@@ -185,7 +185,7 @@ impl VSCodeClone {
             .get(self.active_tab)
             .into_iter()
             .chain(&self.tabs)
-            .chain(&self.right_tabs)
+            .chain(self.grid.other_tabs())
             .filter(|t| t.editable())
         {
             if let Some(path) = &tab.path
@@ -315,11 +315,7 @@ impl VSCodeClone {
         if !select {
             return;
         }
-        let tab = if self.focused_editor_group != self.groups_swapped as usize {
-            self.right_tabs.get_mut(self.right_active_tab)
-        } else {
-            self.tabs.get_mut(self.active_tab)
-        };
+        let tab=self.tabs.get_mut(self.active_tab);
         if let Some(tab) = tab.filter(|t| t.path.as_ref() == Some(&location.path)) {
             let start = byte_index_at_utf16(&tab.content, location.line, location.col);
             let end = byte_index_at_utf16(&tab.content, location.line, location.end);

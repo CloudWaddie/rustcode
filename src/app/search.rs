@@ -274,7 +274,7 @@ impl Search {
             for tab in app
                 .tabs
                 .iter()
-                .chain(&app.right_tabs)
+                .chain(app.grid.other_tabs())
                 .filter(|t| t.editable())
             {
                 if let Some(path) = tab
@@ -337,12 +337,7 @@ impl Search {
             self.invalidate();
             return;
         }
-        let side = side || app.redirect_to_unlocked_group(&file.path);
-        if side {
-            app.editor_split = true;
-            app.swap_editor_groups();
-            app.focused_editor_group = app.groups_swapped as usize;
-        }
+        app.focus_destination(&file.path,side);
         app.open_here(file.path.clone(), !keep);
         if let Some(tab) = app.tabs.get_mut(app.active_tab) {
             if documents::fingerprint(tab.content.as_bytes()) == file.content {
@@ -369,9 +364,6 @@ impl Search {
                 self.invalidate();
                 app.notify("File changed. Refreshing search results.");
             }
-        }
-        if side {
-            app.swap_editor_groups();
         }
     }
 

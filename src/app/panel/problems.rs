@@ -84,7 +84,7 @@ impl VSCodeClone {
         let active = self.tabs.get(self.active_tab);
         for tab in active
             .into_iter()
-            .chain(self.tabs.iter().chain(&self.right_tabs))
+            .chain(self.tabs.iter().chain(self.grid.other_tabs()))
             .filter(|t| t.editable())
         {
             let file = tab.path.as_deref().unwrap_or_else(|| Path::new(&tab.title));
@@ -176,17 +176,10 @@ impl VSCodeClone {
     fn open_issue(&mut self, issue: &Issue) {
         let address = picker::Address::new(issue.line as i64 + 1, issue.column as i64 + 1);
         if let Some(view) = issue.untitled {
-            let side = self.right_tabs.iter().any(|t| t.view_id == view);
-            if side {
-                self.swap_editor_groups();
-                self.focused_editor_group = self.groups_swapped as usize;
-            }
+            if let Some(index)=self.group_of_view(view) {self.focus_group(index);}
             if let Some(i) = self.tabs.iter().position(|t| t.view_id == view) {
                 self.select_tab(i);
                 self.goto_address(address);
-            }
-            if side {
-                self.swap_editor_groups();
             }
         } else {
             self.open_at(issue.file.clone(), Some(address), false);

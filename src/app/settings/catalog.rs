@@ -407,6 +407,24 @@ pub(super) const ITEMS: &[Item] = &[
     ),
     (
         "Workbench",
+        "workbench.editor.splitInGroupLayout",
+        "Workbench: Editor: Split In Group Layout",
+        "Controls whether split editors in a group appear side by side, one above the other, or adapt to the available space.",
+    ),
+    (
+        "Workbench",
+        "workbench.editor.openSideBySideDirection",
+        "Workbench: Editor: Open Side By Side Direction",
+        "Controls the default direction for opening editors side by side or splitting the current editor.",
+    ),
+    (
+        "Workbench",
+        "workbench.editor.closeEmptyGroups",
+        "Workbench: Editor: Close Empty Groups",
+        "Close an editor group when its last editor closes.",
+    ),
+    (
+        "Workbench",
         "workbench.editor.showTabs",
         "Workbench: Editor: Show Tabs",
         "Controls whether opened editors should show as tabs (multiple, single, none).",
@@ -804,7 +822,10 @@ pub(super) fn subgroup(id: &str) -> &'static str {
         | "editor.parameterHints.enabled"
         | "editor.hover.enabled" => "Suggestions",
         "workbench.colorTheme" => "Appearance",
-        "workbench.editor.showTabs"
+        "workbench.editor.splitInGroupLayout"
+        | "workbench.editor.openSideBySideDirection"
+        | "workbench.editor.closeEmptyGroups"
+        | "workbench.editor.showTabs"
         | "workbench.editor.enablePreview"
         | "workbench.editor.useModal" => "Editor Management",
         "breadcrumbs.enabled" => "Breadcrumbs",
@@ -903,6 +924,9 @@ pub(super) fn kind(id: &str) -> Kind {
         "editor.autoIndent" => Select(&["full", "none", "keep", "brackets", "advanced"]),
         "workbench.sideBar.location" => Select(&["left", "right"]),
         "workbench.activityBar.location" => Select(&["default", "hidden"]),
+        "workbench.editor.splitInGroupLayout" => Select(&["horizontal", "vertical", "auto"]),
+        "workbench.editor.openSideBySideDirection" => Select(&["right", "down"]),
+        "workbench.editor.closeEmptyGroups" => Toggle(true),
         "workbench.editor.showTabs" => Select(&["multiple", "single", "none"]),
         "workbench.editor.useModal" => Select(&["some", "none"]),
         "workbench.startupEditor" => Select(&["welcomePage", "none", "newUntitledFile"]),

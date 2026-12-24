@@ -67,7 +67,13 @@ fn system_rows() -> &'static [Row] {
     ROWS.get_or_init(|| {
         registry::DEFAULTS
             .iter()
-            .map(|&(id, title, key)| {
+            .copied()
+            .chain(
+                groups::COMMANDS
+                    .iter()
+                    .map(|&(id, title, _, key)| (id, title, key)),
+            )
+            .map(|(id, title, key)| {
                 let when = match id {
                     "workbench.action.toggleSidebarVisibility" => "!layoutMode",
                     "workbench.action.terminal.focusNext"
@@ -101,7 +107,7 @@ fn system_rows() -> &'static [Row] {
                 Row {
                     id: id.into(),
                     title: title.into(),
-                    key: key.into(),
+                    key: normalize(key),
                     when: when.into(),
                     source: Source::System,
                     modified: false,
@@ -116,6 +122,9 @@ fn system_rows() -> &'static [Row] {
 pub(super) fn command_id(action: &str, title: &str) -> String {
     if let Some(id) = action.strip_prefix("extension-command:") {
         return id.into();
+    }
+    if let Some(entry) = groups::COMMANDS.iter().find(|entry| entry.2 == action) {
+        return entry.0.into();
     }
     match action {
         "sidebar" => "workbench.action.toggleSidebarVisibility",
@@ -442,7 +451,7 @@ impl VSCodeClone {
         if self
             .tabs
             .iter()
-            .chain(&self.right_tabs)
+            .chain(self.grid.other_tabs())
             .any(|t| t.path.as_ref() == Some(&file) && t.dirty())
         {
             return Err("Save your edits to keybindings.json first.".into());
@@ -458,7 +467,7 @@ impl VSCodeClone {
             for tab in self
                 .tabs
                 .iter_mut()
-                .chain(&mut self.right_tabs)
+                .chain(self.grid.other_tabs_mut())
                 .filter(|t| t.path.as_ref() == Some(&file))
             {
                 tab.refresh_if_clean(modified);

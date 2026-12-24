@@ -1,6 +1,19 @@
-//! Group operations refer to the focused view. Storage is returned to
-//! left/right order at the end of each frame for persistence and file watching.
+//! Editor groups own independent view state while sharing document content.
 use super::*;
+mod anchors;
+mod catalog;
+mod tree;
+pub(super) use catalog::COMMANDS;
+mod actions;
+mod drag;
+mod grid;
+pub(super) use drag::Source;
+mod pair;
+mod view;
+pub(super) use grid::Grid;
+pub(super) use pair::Pair;
+pub(super) use tree::Direction;
+use tree::Tree;
 
 fn merge_views(into: &mut Vec<EditorTab>, from: Vec<EditorTab>) {
     for mut tab in from {
@@ -21,104 +34,25 @@ fn merge_views(into: &mut Vec<EditorTab>, from: Vec<EditorTab>) {
 }
 
 impl VSCodeClone {
-    pub(super) fn split_active_editor(&mut self) {
-        let Some(mut copy) = self.tabs.get(self.active_tab).cloned() else {
-            return;
-        };
-        copy.view_id = session::new_editor_id();
-        copy.pinned = false;
-        copy.preview = false;
-        copy.restore_position = true;
-        self.editor_split = true;
-        if let Some(existing) = self.right_tabs.iter().position(|t| t.same_view_kind(&copy)) {
-            self.right_active_tab = existing;
-            copy.update_copy(&mut self.right_tabs[existing]);
-        } else {
-            self.right_tabs.push(copy);
-            self.right_active_tab = self.right_tabs.len() - 1;
-        }
-        self.right_editor_scroll_target = Some(self.editor_scroll);
-        self.right_editor_scroll = self.editor_scroll;
-        self.focused_editor_group = usize::from(!self.groups_swapped);
-        self.editor_focus_request = true;
-        self.terminal_focused = false;
-    }
-
-    pub(super) fn open_to_side(&mut self, path: PathBuf) {
-        self.editor_split = true;
-        self.swap_editor_groups();
-        self.focused_editor_group = self.groups_swapped as usize;
-        self.open_file(path);
-        self.swap_editor_groups();
-    }
-
     pub(super) fn sync_split_editor_documents(&mut self) {
-        debug_assert!(!self.groups_swapped);
-        let (source, index, others) = if self.focused_editor_group == 1 {
-            (&mut self.right_tabs, self.right_active_tab, &mut self.tabs)
-        } else {
-            (&mut self.tabs, self.active_tab, &mut self.right_tabs)
-        };
-        // A comparison and a plain editor can share the modified buffer
-        // even within the same group. Only the active view owns input.
-        if let Some((tab, right)) = source.split_at_mut_checked(index).and_then(|(left, tail)| {
+        self.mount(self.focused_editor_group);
+        let (source, index) = (&mut self.tabs, self.active_tab);
+        if let Some((tab, peers)) = source.split_at_mut_checked(index).and_then(|(left, tail)| {
             let (tab, rest) = tail.split_first_mut()?;
             Some((tab, left.iter_mut().chain(rest)))
         }) {
-            for peer in right.chain(others.iter_mut()) {
+            tab.update_pair();
+            for peer in peers.chain(self.grid.other_tabs_mut()) {
                 if tab.same_document(peer) {
                     tab.update_copy(peer);
                 }
             }
         }
-        if self.editor_split {
-            if self.scroll_locked {
-                if self.focused_editor_group == 1 {
-                    if (self.editor_scroll - self.right_editor_scroll).abs() > 0.5 {
-                        self.editor_scroll_target = Some(self.right_editor_scroll);
-                    }
-                } else if (self.right_editor_scroll - self.editor_scroll).abs() > 0.5 {
-                    self.right_editor_scroll_target = Some(self.editor_scroll);
-                }
-            }
+        if self.scroll_locked {
+            self.grid.align_scroll(self.editor_scroll);
         }
-        if self.editor_split && self.tabs.is_empty() && !self.right_tabs.is_empty() {
-            self.swap_editor_groups();
-            self.groups_swapped = false;
-            self.group_locked.swap(0, 1);
-            self.focused_editor_group = 0;
-            self.editor_focus_request = true;
-        }
-        if self.editor_split && self.right_tabs.is_empty() {
-            self.editor_split = false;
-            self.editor_focus_request = true;
-        }
-        if !self.editor_split {
-            self.group_locked[1] = false;
-            if !self.right_tabs.is_empty() {
-                let active = if self.focused_editor_group == 1 {
-                    self.right_tabs.get(self.right_active_tab)
-                } else {
-                    self.tabs.get(self.active_tab)
-                }
-                .map(|t| (t.view_id, t.path.clone()));
-                merge_views(&mut self.tabs, std::mem::take(&mut self.right_tabs));
-                self.active_tab = active
-                    .and_then(|(view, path)| {
-                        self.tabs
-                            .iter()
-                            .position(|t| t.view_id == view || (path.is_some() && t.path == path))
-                    })
-                    .unwrap_or(0);
-                self.tab_mru.clear();
-                self.select_tab(self.active_tab);
-            }
-            self.focused_editor_group = 0;
-            self.right_active_tab = 0;
-            self.right_tab_mru.clear();
-            self.right_editor_scroll = 0.;
-            self.right_editor_scroll_target = None;
-        }
+        self.prune_groups();
+        self.grid.remember(self.focused_editor_group);
     }
 
     pub(super) fn close_other_tabs(&mut self) {
@@ -136,7 +70,7 @@ impl VSCodeClone {
         self.close_queue = self
             .tabs
             .iter()
-            .chain(&self.right_tabs)
+            .chain(self.grid.other_tabs())
             .filter(|t| !t.pinned)
             .map(|t| t.view_id)
             .collect();
@@ -144,6 +78,7 @@ impl VSCodeClone {
     }
 
     pub(super) fn close_editor_group(&mut self) {
+        self.grid.close_empty();
         self.close_queue = self.tabs.iter().map(|t| t.view_id).collect();
         self.continue_closing();
     }
@@ -164,24 +99,19 @@ impl VSCodeClone {
             let Some(id) = self.close_queue.pop() else {
                 break;
             };
-            let swap = self.right_tabs.iter().any(|t| t.view_id == id);
-            if swap {
-                self.swap_editor_groups();
+            if let Some(group) = self.group_of_view(id) {
+                self.focus_group(group);
             }
             if let Some(index) = self.tabs.iter().position(|t| t.view_id == id) {
                 self.close_tab(index);
-            }
-            if swap {
-                self.swap_editor_groups();
             }
         }
     }
 
     pub(super) fn draw_confirm_close(&mut self, ui: &mut Ui, root: Rect) {
         let Some(id) = self.confirm_close else { return };
-        let swap = self.right_tabs.iter().any(|t| t.view_id == id);
-        if swap {
-            self.swap_editor_groups();
+        if let Some(group) = self.group_of_view(id) {
+            self.focus_group(group);
         }
         let mut proceed = false;
         if let Some(index) = self.tabs.iter().position(|t| t.view_id == id) {
@@ -245,9 +175,6 @@ impl VSCodeClone {
         } else {
             self.confirm_close = None;
             proceed = true;
-        }
-        if swap {
-            self.swap_editor_groups();
         }
         if proceed {
             self.continue_closing();

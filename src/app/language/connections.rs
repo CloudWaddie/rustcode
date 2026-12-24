@@ -181,7 +181,7 @@ impl VSCodeClone {
             .get(self.active_tab)
             .into_iter()
             .chain(&self.tabs)
-            .chain(&self.right_tabs)
+            .chain(self.grid.other_tabs())
             .filter(|t| t.editable())
         {
             let Some(path) = tab.path.as_deref() else {

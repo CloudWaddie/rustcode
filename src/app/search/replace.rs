@@ -177,14 +177,17 @@ impl Transaction {
             };
             let is_doc =
                 |tab: &&mut EditorTab| tab.path.as_ref() == Some(&file.path) && tab.editable();
-            let left = app.tabs.iter_mut().find(is_doc);
-            let right = app.right_tabs.iter_mut().find(is_doc);
-            let (mut open, other) = if left.is_some() {
-                (left, right)
-            } else {
-                (right, None)
-            };
-            let outcome = if matches!((&open,&other),(Some(a),Some(b)) if a.content!=b.content) {
+            let mut views = app
+                .tabs
+                .iter_mut()
+                .chain(app.grid.other_tabs_mut())
+                .filter(is_doc);
+            let mut open = views.next();
+            let conflict = open
+                .as_ref()
+                .is_some_and(|tab| views.any(|other| other.content != tab.content));
+            drop(views);
+            let outcome = if conflict {
                 Err(changed())
             } else {
                 self.apply(options, file, only, open.as_deref_mut())
@@ -196,7 +199,7 @@ impl Transaction {
                     self.written += 1;
                     if let Some(tab) = open {
                         let edited = tab.clone();
-                        for other in app.tabs.iter_mut().chain(&mut app.right_tabs) {
+                        for other in app.tabs.iter_mut().chain(app.grid.other_tabs_mut()) {
                             if edited.view_id != other.view_id && edited.same_document(other) {
                                 edited.update_copy(other);
                             }

@@ -454,6 +454,7 @@ impl VSCodeClone {
         for &(label, action, keys) in commands::COMMANDS {
             add(label, action, keys);
         }
+        for &(_,label,action,keys) in groups::COMMANDS {add(label,action,keys);}
         for info in &self.extension_host.infos {
             if self.extension_installed.get(&info.id) == Some(&false) {
                 continue;
@@ -483,7 +484,7 @@ impl VSCodeClone {
         let files = active.into_iter().chain(self.recent_files.iter()).chain(
             self.tabs
                 .iter()
-                .chain(&self.right_tabs)
+                .chain(self.grid.other_tabs())
                 .filter_map(|t| t.path.as_ref()),
         );
         if only_recent {
@@ -613,7 +614,7 @@ impl VSCodeClone {
                 let drafts: HashMap<_, _> = self
                     .tabs
                     .iter()
-                    .chain(&self.right_tabs)
+                    .chain(self.grid.other_tabs())
                     .filter(|tab| tab.editable() && tab.dirty())
                     .filter_map(|tab| Some((tab.path.clone()?, tab.content.clone())))
                     .collect();
@@ -762,7 +763,7 @@ impl VSCodeClone {
             let symbols = if let Some(tab) = self
                 .tabs
                 .iter()
-                .chain(&self.right_tabs)
+                .chain(self.grid.other_tabs())
                 .find(|t| t.path.as_ref() == Some(&path) && t.editable())
             {
                 fallback_symbols(&tab.content, Some(&path), None)
@@ -995,18 +996,10 @@ impl VSCodeClone {
     }
 
     pub(super) fn open_at(&mut self, path: PathBuf, at: Option<Address>, side: bool) {
-        let side = side || self.redirect_to_unlocked_group(&path);
-        if side {
-            self.editor_split = true;
-            self.swap_editor_groups();
-            self.focused_editor_group = self.groups_swapped as usize;
-        }
+        self.focus_destination(&path,side);
         self.open_here(path, false);
         if let Some(address) = at {
             self.goto_address(address);
-        }
-        if side {
-            self.swap_editor_groups();
         }
     }
     pub(super) fn draw_command_palette(&mut self, ui: &mut Ui, root: Rect) {

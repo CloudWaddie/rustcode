@@ -108,6 +108,7 @@ impl EditorTab {
             "foldedLines":self.folded_lines,"pinned":self.pinned,"preview":self.replaceable(),
             "unsavedContent": self.dirty().then_some(self.content.as_str()),
             "diskFingerprint": self.disk_fingerprint,
+            "editorPair":self.pair.as_ref().map(|pair|pair.save()),
             "markdownMode": match self.markdown_mode {tabs::MarkdownMode::Preview=>"preview",tabs::MarkdownMode::Side=>"side",_=>"source"},
         }))
     }
@@ -237,6 +238,7 @@ impl EditorTab {
             tab.viewport.restoring_scroll = true;
         }
         tab.restore_position = true;
+        tab.pair = groups::Pair::load(&tab, &entry["editorPair"]);
         Some(tab)
     }
 }

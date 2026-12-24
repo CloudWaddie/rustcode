@@ -569,16 +569,6 @@ pub(super) const DEFAULTS: &[(&str, &str, &str)] = &[
         "",
     ),
     (
-        "workbench.action.focusFirstEditorGroup",
-        "View: Focus First Editor Group",
-        "ctrl+1",
-    ),
-    (
-        "workbench.action.focusSecondEditorGroup",
-        "View: Focus Second Editor Group",
-        "ctrl+2",
-    ),
-    (
         "workbench.action.keepEditor",
         "View: Keep Editor",
         "ctrl+k enter",
@@ -633,11 +623,6 @@ pub(super) const DEFAULTS: &[(&str, &str, &str)] = &[
         "workbench.action.splitEditor",
         "View: Split Editor",
         "ctrl+\\",
-    ),
-    (
-        "workbench.action.splitEditorDown",
-        "View: Split Editor Down",
-        "",
     ),
     (
         "workbench.action.toggleActivityBarVisibility",

@@ -926,7 +926,7 @@ impl VSCodeClone {
         if self
             .tabs
             .iter()
-            .chain(&self.right_tabs)
+            .chain(self.grid.other_tabs())
             .any(|t| t.path.is_some() || t.editable())
         {
             if prompt(
@@ -1060,7 +1060,10 @@ impl VSCodeClone {
                 continue;
             }
             let selected = self.explorer.selected.as_ref() == Some(&row.path);
-            let response = ui.interact(bounds, ui.scope_id().with(&row.path), Sense::click());
+            let response = ui.interact(bounds, ui.scope_id().with(&row.path), if row.is_dir{Sense::click()}else{Sense::click_and_drag()});
+            if !row.is_dir && (response.dragged()||response.drag_stopped()) {
+                self.grid.drag.source=Some(groups::Source::Files(vec![row.path.clone()]));
+            }
             if selected {
                 let active = self.explorer.focused;
                 let fill = if BG() == THEME_2026_DARK.bg {

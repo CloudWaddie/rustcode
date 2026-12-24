@@ -14,6 +14,7 @@ let started = false;
 let paused = false;
 let stepping = false;
 let stopAtEntry = false;
+let disconnectTimer;
 let frames = [];
 const commands = new Map();
 const scripts = new Map();
@@ -43,6 +44,19 @@ function localFile(url) {
     if (!url || !url.startsWith('file:')) return null;
     try { return fileURLToPath(url); } catch { return null; }
 }
+// The runtime writes the shutdown notice to stderr independently of the
+// inspector transport. Drain the final resume/step reply before disconnecting.
+function drainAndClose() {
+    if (!disconnectTimer) {
+        disconnectTimer = setTimeout(() => socket?.close(), 1000);
+        disconnectTimer.unref();
+    }
+    if (commands.size === 0 && !paused) {
+        clearTimeout(disconnectTimer);
+        disconnectTimer = undefined;
+        socket?.close();
+    }
+}
 function onMessage({ data }) {
     const { id, method, params, error, result } = JSON.parse(data);
     if (id) {
@@ -51,6 +65,7 @@ function onMessage({ data }) {
             commands.delete(id);
             if (error) command.reject(new Error(error.message));
             else command.resolve(result);
+            if (disconnectTimer) drainAndClose();
         }
         return;
     }
@@ -84,12 +99,15 @@ function onMessage({ data }) {
         references.clear();
         if (paused) event('continued', { threadId: 1, allThreadsContinued: true });
         paused = false;
+        if (disconnectTimer) drainAndClose();
     }
 }
 async function connect(url) {
     socket = new WebSocket(url);
     socket.onmessage = onMessage;
     socket.onclose = () => {
+        clearTimeout(disconnectTimer);
+        disconnectTimer = undefined;
         for (const c of commands.values()) c.reject(new Error('Inspector session ended.'));
         commands.clear();
     };
@@ -132,7 +150,7 @@ async function launch(args) {
                     connected = true;
                     connect(match[1]).then(ok, fail);
                 } else if (line.startsWith('Waiting for the debugger to disconnect')) {
-                    socket?.close();
+                    drainAndClose();
                 } else if (!line.startsWith('For help, see: https://nodejs.org') && !line.startsWith('Debugger attached.')) {
                     output('stderr', line + '\n');
                 }

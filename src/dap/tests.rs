@@ -120,6 +120,8 @@ sum({a:20,b:22});
     let trace = d.query("stackTrace", json!({"threadId":1}));
     assert_eq!(trace["stackFrames"][0]["line"], 4);
     d.query("continue", json!({"threadId":1}));
+    d.event("continued");
+    assert_eq!(d.event("exited")["exitCode"], 0);
     d.event("terminated");
     let output = d
         .queue

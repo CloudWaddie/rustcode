@@ -298,7 +298,11 @@ impl VSCodeClone {
     }
 
     pub(in crate::app) fn insert_template(&mut self, template: &str, from_prefix: Option<&str>) {
-        let Some(tab) = self.tabs.get(self.active_tab).filter(|tab| tab.editable()) else {
+        let Some(tab) = self
+            .tabs
+            .get(self.active_tab)
+            .filter(|tab| tab.text_editable())
+        else {
             return;
         };
         let (start, end) = if self.editor_selection_len > 0 && from_prefix.is_none() {

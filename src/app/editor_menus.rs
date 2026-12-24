@@ -453,6 +453,10 @@ impl VSCodeClone {
             self.editor_context_menu = None;
             return;
         };
+        if tab.markdown_mode != tabs::MarkdownMode::Source {
+            self.markdown_menu(ui, root, pos);
+            return;
+        }
         if tab.image.is_some() {
             self.image_menu(ui, root, pos);
             return;

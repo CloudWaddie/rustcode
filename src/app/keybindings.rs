@@ -127,6 +127,18 @@ pub(super) fn command_id(action: &str, title: &str) -> String {
         return entry.0.into();
     }
     match action {
+        "md-front" => "_markdown.openFrontMatterSettings",
+        "markdown-preview" => "markdown.showPreview",
+        "md-side" => "markdown.showPreviewToSide",
+        "md-locked" => "markdown.showLockedPreviewToSide",
+        "md-source" => "markdown.showSource",
+        "md-toggle" => "markdown.togglePreview",
+        "md-refresh" => "markdown.preview.refresh",
+        "md-lock" => "markdown.preview.toggleLock",
+        "image-zoom-in" => "imagePreview.zoomIn",
+        "image-zoom-out" => "imagePreview.zoomOut",
+        "image-select-zoom" => "imagePreview.selectZoomLevel",
+        "reopen-editor" => "workbench.action.reopenWithEditor",
         "sidebar" => "workbench.action.toggleSidebarVisibility",
         "chat" => "workbench.action.toggleAuxiliaryBar",
         "new" => "workbench.action.files.newUntitledFile",

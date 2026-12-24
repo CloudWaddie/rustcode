@@ -51,6 +51,19 @@ impl EditorTab {
             && self.webview_html.is_none()
     }
 
+    /// Saving/recovery still belongs to the document when a non-text view
+    /// is active. Only a text editor should accept typing and edit commands.
+    pub(super) fn text_editable(&self) -> bool {
+        self.editable()
+            && self.markdown_mode == tabs::MarkdownMode::Source
+            && self.image.is_none()
+            && !self.trust_ui
+            && !self
+                .path
+                .as_ref()
+                .is_some_and(|p| p.extension().is_some_and(|ext| ext == "ipynb"))
+    }
+
     pub(super) fn same_document(&self, other: &Self) -> bool {
         if (self.diff_original.is_some() && self.read_only)
             || (other.diff_original.is_some() && other.read_only)
@@ -68,7 +81,11 @@ impl EditorTab {
     pub(super) fn same_view_kind(&self, other: &Self) -> bool {
         match (&self.diff_original, &other.diff_original) {
             (Some(a), Some(b)) => a.same_source(b) && self.path == other.path,
-            (None, None) => self.same_document(other),
+            (None, None) => {
+                self.same_document(other)
+                    && (self.markdown_mode == tabs::MarkdownMode::Side)
+                        == (other.markdown_mode == tabs::MarkdownMode::Side)
+            }
             _ => false,
         }
     }

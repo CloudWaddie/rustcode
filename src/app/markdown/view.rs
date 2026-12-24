@@ -1,0 +1,355 @@
+use super::*;
+use controls::{browser_scroll, context_menu};
+use layout::{Plan, fragments};
+
+fn paint(
+    p: &egui::Painter,
+    origin: Pos2,
+    plan: &Plan,
+    md: &State,
+    hover: Option<&str>,
+    find: Option<&find::Find>,
+) {
+    let area = p.clip_rect().translate(-origin.to_vec2());
+    for b in plan.boxes.iter().filter(|b| area.intersects(b.rect)) {
+        let rect = b.rect.translate(origin.to_vec2());
+        p.rect_filled(rect, b.radius, b.fill);
+        if b.border != Color32::TRANSPARENT {
+            p.rect_stroke(
+                rect,
+                b.radius,
+                Stroke::new(1., b.border),
+                StrokeKind::Inside,
+            );
+        }
+    }
+    if let Some(line) = md.mark {
+        let top = plan.top(line as f32);
+        let bottom = plan.top((line + 1) as f32);
+        let rect = Rect::from_min_size(
+            origin + Vec2::new(30., top),
+            Vec2::new(3., (bottom - top).max(16.)),
+        );
+        p.rect_filled(rect, 0, FG_DIM());
+    }
+    for pic in plan.images.iter().filter(|pic| area.intersects(pic.rect)) {
+        if let Some(asset) = md.assets.get(&pic.path) {
+            asset
+                .asset
+                .paint(p, pic.rect.translate(origin.to_vec2()), false);
+        }
+    }
+    let selection = md.selection.map(|(a, b)| a.min(b)..a.max(b));
+    for text in &plan.text {
+        let rect = text.galley.rect.translate(text.pos.to_vec2());
+        if !rect.intersects(area) {
+            continue;
+        }
+        let pos = origin + text.pos.to_vec2();
+        let end = text.start + text.galley.job.text.chars().count();
+        let highlight = |range: &std::ops::Range<usize>, color| {
+            if range.start >= end || range.end <= text.start {
+                return;
+            }
+            fragments(
+                &text.galley,
+                range.start.saturating_sub(text.start)..range.end - text.start,
+                |r| {
+                    p.rect_filled(r.translate(pos.to_vec2()), 1, color);
+                },
+            );
+        };
+        if let Some(find) = find {
+            for (hit, current) in find.preview_hits(text.start, end) {
+                highlight(
+                    hit,
+                    if current {
+                        Color32::from_rgb(255, 151, 50)
+                    } else {
+                        Color32::from_rgb(255, 233, 94)
+                    },
+                );
+            }
+        }
+        if let Some(selection) = &selection {
+            highlight(selection, SELECTION());
+        }
+        p.galley(pos, text.galley.clone(), FG());
+    }
+    if let Some(href) = hover {
+        for link in plan
+            .links
+            .iter()
+            .filter(|l| l.url == href && area.intersects(l.rect))
+        {
+            let rect = link.rect.translate(origin.to_vec2());
+            let bottom = rect.bottom() - 4.;
+            p.line_segment(
+                [
+                    Pos2::new(rect.left(), bottom),
+                    Pos2::new(rect.right(), bottom),
+                ],
+                Stroke::new(1., LINK()),
+            );
+        }
+    }
+}
+
+impl State {
+    fn scroll_input(&mut self, ui: &mut Ui, focus: bool, port: Rect, limit: f32) {
+        if ui.rect_contains_pointer(port) {
+            self.scroll -= ui.input(|i| i.smooth_scroll_delta.y) * 1.5;
+        }
+        if focus {
+            ui.input(|i| {
+                let page = port.height() * 0.9;
+                if i.key_pressed(Key::ArrowUp) {
+                    self.scroll -= 40.;
+                }
+                if i.key_pressed(Key::ArrowDown) {
+                    self.scroll += 40.;
+                }
+                if i.key_pressed(Key::PageUp) {
+                    self.scroll -= page;
+                }
+                if i.key_pressed(Key::PageDown) {
+                    self.scroll += page;
+                }
+                if i.key_pressed(Key::Space) && !i.modifiers.command {
+                    self.scroll += if i.modifiers.shift { -page } else { page };
+                }
+                if i.key_pressed(Key::Home) {
+                    self.scroll = 0.;
+                }
+                if i.key_pressed(Key::End) {
+                    self.scroll = limit;
+                }
+                if i.key_pressed(Key::Escape) {
+                    self.selection = None;
+                }
+                if i.key_pressed(Key::A) && i.modifiers.command {
+                    self.selection = self.cache.as_ref().map(|p| (0, p.len()));
+                }
+            });
+            if ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy))) {
+                self.copy(ui.ctx());
+            }
+        }
+        self.scroll = self.scroll.clamp(0., limit);
+    }
+}
+
+impl VSCodeClone {
+    pub(in crate::app) fn draw_markdown_preview(&mut self, ui: &mut Ui, rect: Rect) {
+        let options = Options {
+            size: self
+                .num_setting("markdown.preview.fontSize", 14.)
+                .clamp(8., 72.),
+            height: self
+                .num_setting("markdown.preview.lineHeight", 1.6)
+                .clamp(1., 4.),
+            breaks: self.custom_setting("markdown.preview.breaks", false),
+            linkify: self.custom_setting("markdown.preview.linkify", true),
+            typographer: self.custom_setting("markdown.preview.typographer", false),
+            front: self.str_setting("markdown.preview.frontMatter", "table"),
+            ppp: ui.ctx().pixels_per_point(),
+            palette: current_palette(),
+        };
+        let double_click =
+            self.custom_setting("markdown.preview.doubleClickToSwitchToEditor", false);
+        let active = self.grid.loaded == self.focused_editor_group;
+        let available = active
+            && !self.command_palette
+            && self.editor_context_menu.is_none()
+            && !self.terminal_focused
+            && !self.explorer.focused
+            && !self.find.visible;
+        let Some(tab) = self.tabs.get_mut(self.active_tab) else {
+            return;
+        };
+        let root = tab
+            .path
+            .as_deref()
+            .and_then(|p| self.scope.root(p))
+            .map(Path::to_owned)
+            .or_else(|| {
+                tab.path
+                    .is_none()
+                    .then(|| self.scope.folders.first().map(|f| f.path.clone()))
+                    .flatten()
+            });
+        let base = links::Base {
+            file: tab.path.clone(),
+            root,
+        };
+        let plan = tab
+            .md
+            .prepare(ui.painter(), &tab.content, base, options, rect.size());
+        let id = ui.scope_id().with(("markdown", tab.view_id));
+        let mut port = rect;
+        if plan.height > rect.height() {
+            port.max.x -= browser_scroll::WIDTH;
+        }
+        if !port.is_positive() {
+            return;
+        }
+        let resp = ui.interact(port, id, Sense::click_and_drag());
+        if active {
+            self.editor_focused = false;
+        }
+        if resp.clicked() || resp.drag_started() || (available && self.editor_focus_request) {
+            resp.request_focus();
+            self.editor_focus_request = false;
+        }
+        let find = if active && self.find.visible {
+            self.prepare_find();
+            Some(&self.find)
+        } else {
+            None
+        };
+        let tab = &mut self.tabs[self.active_tab];
+        let md = &mut tab.md;
+        let previous = md.scroll;
+        let limit = (plan.height - port.height()).max(0.);
+        md.scroll_input(ui, available && resp.has_focus(), port, limit);
+        browser_scroll::bar(
+            ui,
+            id.with("scroll"),
+            port,
+            plan.height,
+            &mut md.scroll,
+            true,
+        );
+        if previous != md.scroll {
+            md.source_update = Some(plan.line(md.scroll));
+        }
+        let origin = port.min - Vec2::new(0., md.scroll.round());
+        let point = |pos: Pos2| pos - origin.to_vec2();
+        let pointer = resp.hover_pos().map(point);
+        let hover = pointer.and_then(|pos| plan.links.iter().find(|hit| hit.rect.contains(pos)));
+        if let Some(link) = hover {
+            resp.clone()
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(if link.tip.is_empty() {
+                    &link.url
+                } else {
+                    &link.tip
+                });
+        } else if pointer.is_some_and(|pos| {
+            plan.text
+                .iter()
+                .any(|t| t.galley.rect.translate(t.pos.to_vec2()).contains(pos))
+        }) {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+        }
+        if resp.drag_started()
+            && let Some(pos) = ui.input(|i| i.pointer.press_origin())
+        {
+            let at = plan.position(point(pos));
+            md.selection = Some((at, at));
+        }
+        if resp.dragged()
+            && let Some((a, _)) = md.selection
+            && let Some(pos) = resp.interact_pointer_pos()
+        {
+            md.selection = Some((a, plan.position(point(pos))));
+            let speed = pos.y - pos.y.clamp(port.top(), port.bottom());
+            if speed != 0. {
+                md.scroll = (md.scroll + speed.clamp(-22., 22.)).clamp(0., limit);
+                md.source_update = Some(plan.line(md.scroll));
+                ui.ctx().request_repaint();
+            }
+        }
+        let mut target = None;
+        let mut reveal = None;
+        if resp.clicked() {
+            md.selection = None;
+            if let Some(link) = hover {
+                target = Some(link.url.clone());
+            } else if resp.double_clicked()
+                && let Some(pos) = pointer
+            {
+                if double_click {
+                    reveal = Some(plan.line(pos.y).floor() as usize);
+                } else {
+                    let chars = plan.position(pos);
+                    let (line, col) = line_col_at_char(&plan.plain, chars);
+                    if let Some((start, end, _)) = word_span_at(&plan.plain, line, col) {
+                        let first = chars.saturating_sub(col);
+                        md.selection = Some((first + start, first + end));
+                    }
+                }
+            }
+        }
+        let p = ui.painter().with_clip_rect(ui.clip_rect().intersect(port));
+        paint(
+            &p,
+            origin,
+            &plan,
+            md,
+            hover.map(|hit| hit.url.as_str()),
+            find,
+        );
+        if resp.secondary_clicked() {
+            md.menu_link = hover.map(|h| h.url.clone());
+            self.editor_context_menu = resp.interact_pointer_pos();
+            self.mark_popup_open(ui.ctx());
+        }
+        if active && self.find.visible {
+            self.draw_preview_find(ui, rect);
+        }
+        if let Some(url) = target {
+            self.markdown_link(ui.ctx(), &url);
+        } else if let Some(line) = reveal {
+            self.markdown_reveal(Some(line));
+        }
+    }
+
+    pub(in crate::app) fn markdown_menu(&mut self, ui: &mut Ui, root: Rect, pos: Pos2) {
+        let md = &self.tabs[self.active_tab].md;
+        let mut actions = Vec::new();
+        if md.menu_link.is_some() {
+            actions.push(("Open Link", "open", "", true));
+            actions.push(("Copy Link", "copy-link", "", true));
+            actions.push(("", "sep", "", false));
+        }
+        actions.push((
+            "Copy",
+            "copy",
+            "Ctrl+C",
+            md.selection.is_some_and(|(a, b)| a != b),
+        ));
+        actions.push(("Select All", "all", "Ctrl+A", true));
+        actions.push(("", "sep", "", false));
+        actions.push(("Open Source", "source", "Ctrl+Shift+V", true));
+        let Some(action) = context_menu(
+            ui,
+            root,
+            pos,
+            "markdown-menu",
+            &actions,
+            self.popup_opening_this_frame(ui.ctx()),
+        ) else {
+            return;
+        };
+        self.editor_context_menu = None;
+        self.editor_focus_request = true;
+        let md = &mut self.tabs[self.active_tab].md;
+        match action {
+            "copy" => md.copy(ui.ctx()),
+            "copy-link" => {
+                if let Some(url) = md.menu_link.take() {
+                    ui.ctx().copy_text(url);
+                }
+            }
+            "open" => {
+                if let Some(url) = md.menu_link.take() {
+                    self.markdown_link(ui.ctx(), &url);
+                }
+            }
+            "all" => md.selection = md.cache.as_ref().map(|p| (0, p.len())),
+            "source" => self.markdown_reveal(None),
+            _ => {}
+        }
+    }
+}

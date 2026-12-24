@@ -29,6 +29,21 @@ pub(super) enum MarkdownMode {
     Side,
 }
 
+impl EditorTab {
+    pub(super) fn display_title(&self) -> std::borrow::Cow<'_, str> {
+        if self.markdown_mode == MarkdownMode::Side {
+            let prefix = if self.md.locked {
+                "[Preview]"
+            } else {
+                "Preview"
+            };
+            format!("{prefix} {}", self.title).into()
+        } else {
+            self.title.as_str().into()
+        }
+    }
+}
+
 struct TabSlot {
     index: usize,
     rect: Rect,
@@ -108,30 +123,10 @@ pub(super) fn moved_index(index: usize, from: usize, to: usize) -> usize {
 }
 
 impl VSCodeClone {
-    pub(super) fn toggle_markdown_preview(&mut self, side: bool) {
-        let Some(tab) = self.tabs.get_mut(self.active_tab) else {
-            return;
-        };
-        if Self::syntax_extension_for(tab) != "md" {
-            return;
-        }
-        let desired = if side {
-            MarkdownMode::Side
-        } else {
-            MarkdownMode::Preview
-        };
-        tab.markdown_mode = if tab.markdown_mode == desired {
-            MarkdownMode::Source
-        } else {
-            desired
-        };
-        self.editor_focus_request = tab.markdown_mode != MarkdownMode::Preview;
-    }
-
     fn markdown_full(&self) -> bool {
         self.tabs
             .get(self.active_tab)
-            .is_some_and(|t| t.markdown_mode == MarkdownMode::Preview)
+            .is_some_and(|t| t.markdown_mode != MarkdownMode::Source)
     }
 
     pub(super) fn select_tab(&mut self, index: usize) {
@@ -241,9 +236,6 @@ impl VSCodeClone {
             (icons::ELLIPSIS, "More Actions…", "more"),
             (icons::SPLIT_HORIZONTAL, "Split Editor (Ctrl+\\)", "split"),
         ];
-        if self.grid.split() && self.grid.loaded != self.focused_editor_group {
-            toolbar.truncate(1);
-        }
         if self.tabs[self.active_tab].pair.is_some()
             && self.grid.loaded == self.focused_editor_group
         {
@@ -272,6 +264,9 @@ impl VSCodeClone {
                     "side",
                 ),
             ]);
+        }
+        if self.grid.split() && self.grid.loaded != self.focused_editor_group {
+            toolbar.truncate(1);
         }
         let actions = if bar.width() < 92.
             || self.str_setting("workbench.editor.editorActionsLocation", "default") == "hidden"
@@ -314,9 +309,10 @@ impl VSCodeClone {
             } else {
                 text_width(&p, &description, font(11.)).ceil() + 6.
             };
-            let width = (text_width(&p, &tab.title, font(13.)).ceil() + 60. + extra + detail)
-                .clamp(84., 285.)
-                .min(port.width());
+            let width =
+                (text_width(&p, &tab.display_title(), font(13.)).ceil() + 60. + extra + detail)
+                    .clamp(84., 285.)
+                    .min(port.width());
             let bounds = Rect::from_min_size(Pos2::new(x, bar.top()), Vec2::new(width, TAB_H));
             if active {
                 selected = (x, x + width);
@@ -410,6 +406,8 @@ impl VSCodeClone {
                     ('\u{ec23}', FG(), font(16.))
                 } else if tab.trust_ui {
                     (icons::SHIELD, FG_DIM(), font(16.))
+                } else if tab.markdown_mode != MarkdownMode::Source {
+                    (icons::PREVIEW, FG(), font(16.))
                 } else if tab.settings_ui {
                     (icons::SETTINGS_GEAR, FG_DIM(), font(16.))
                 } else if tab.keybindings_ui {
@@ -445,20 +443,20 @@ impl VSCodeClone {
             styled_label(
                 &painter,
                 title,
-                &tab.title,
+                &tab.display_title(),
                 font(13.),
                 fg,
                 tab.replaceable(),
             );
             if !slot.description.is_empty() {
                 let mut detail = title;
-                detail.min.x += text_width(&p, &tab.title, font(13.)).ceil() + 6.;
+                detail.min.x += text_width(&p, &tab.display_title(), font(13.)).ceil() + 6.;
                 detail.min.y += 2.;
                 if detail.is_positive() {
                     label(&painter, detail, &slot.description, font(11.), FG_DIM());
                 }
             }
-            if tab.dirty() && !close_response.hovered() {
+            if tab.dirty() && tab.markdown_mode != MarkdownMode::Side && !close_response.hovered() {
                 painter.circle_filled(close_rect.center(), 4., fg);
             } else if tab.pinned || active || response.hovered() || close_response.hovered() {
                 if close_response.hovered() {
@@ -741,6 +739,8 @@ impl VSCodeClone {
         let open_siblings = file.clicked().then(|| (fh.left_bottom(), tab.path.clone()));
         x += file_w;
         if !tab.comparison()
+            && tab.markdown_mode == MarkdownMode::Source
+            && tab.image.is_none()
             && self.str_setting("breadcrumbs.symbolPath", "on") != "off"
             && x + 28. < port.right()
         {

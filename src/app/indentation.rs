@@ -124,7 +124,11 @@ impl VSCodeClone {
 
     pub(super) fn convert_indentation(&mut self, to_spaces: bool) {
         let (size, _) = self.indentation();
-        let Some(tab) = self.tabs.get_mut(self.active_tab).filter(|t| t.editable()) else {
+        let Some(tab) = self
+            .tabs
+            .get_mut(self.active_tab)
+            .filter(|t| t.text_editable())
+        else {
             return;
         };
         let old = tab.content.split('\n').nth(tab.cursor_line).unwrap_or("");
@@ -146,7 +150,11 @@ impl VSCodeClone {
     }
 
     pub(super) fn trim_trailing_whitespace(&mut self) {
-        if let Some(tab) = self.tabs.get_mut(self.active_tab).filter(|t| t.editable()) {
+        if let Some(tab) = self
+            .tabs
+            .get_mut(self.active_tab)
+            .filter(|t| t.text_editable())
+        {
             tab.content = tab
                 .content
                 .split('\n')

@@ -484,6 +484,13 @@ impl VSCodeClone {
     }
 
     pub(super) fn step_history(&mut self, redo: bool) {
+        if !self
+            .tabs
+            .get(self.active_tab)
+            .is_some_and(EditorTab::text_editable)
+        {
+            return;
+        }
         self.step_linked_documents(redo);
         if let Some(tab) = self.tabs.get_mut(self.active_tab).filter(|t| t.editable()) {
             if tab.undo_edit(redo) {

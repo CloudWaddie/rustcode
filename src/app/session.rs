@@ -110,6 +110,7 @@ impl EditorTab {
             "diskFingerprint": self.disk_fingerprint,
             "editorPair":self.pair.as_ref().map(|pair|pair.save()),
             "imagePreview":self.image.as_ref().map(media::ImageView::session),
+            "markdownScroll":self.md.scroll,"markdownLocked":self.md.locked,
             "markdownMode": match self.markdown_mode {tabs::MarkdownMode::Preview=>"preview",tabs::MarkdownMode::Side=>"side",_=>"source"},
         }))
     }
@@ -200,6 +201,15 @@ impl EditorTab {
             .get("language")
             .and_then(Value::as_str)
             .map(String::from);
+        tab.md.scroll = entry
+            .get("markdownScroll")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.)
+            .max(0.) as f32;
+        tab.md.locked = entry
+            .get("markdownLocked")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         tab.markdown_mode = match entry.get("markdownMode").and_then(Value::as_str) {
             Some("preview") => tabs::MarkdownMode::Preview,
             Some("side") => tabs::MarkdownMode::Side,

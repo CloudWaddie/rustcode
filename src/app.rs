@@ -10,6 +10,7 @@ mod indentation;
 mod encoding;
 mod matching;
 mod media;
+mod markdown;
 mod multicursor;
 mod find;
 mod syntax;
@@ -958,6 +959,7 @@ struct EditorTab {
     pinned: bool,
     preview: bool,
     markdown_mode: tabs::MarkdownMode,
+    md: markdown::State,
     language_override: Option<String>,
     detected_indent: indentation::Detection,
     indent_override: Option<(usize, bool)>,
@@ -1000,6 +1002,7 @@ impl EditorTab {
             pinned: false,
             preview: true,
             markdown_mode: tabs::MarkdownMode::Source,
+            md: markdown::State::default(),
             language_override: None,
             detected_indent: indentation::Detection::Unknown,
             indent_override: None,
@@ -1062,6 +1065,7 @@ impl EditorTab {
             pinned: false,
             preview: true,
             markdown_mode: tabs::MarkdownMode::Source,
+            md: markdown::State::default(),
             language_override: None,
             detected_indent,
             indent_override: None,
@@ -1104,6 +1108,7 @@ impl EditorTab {
             pinned: false,
             preview: false,
             markdown_mode: tabs::MarkdownMode::Source,
+            md: markdown::State::default(),
             language_override: None,
             detected_indent: indentation::Detection::Unknown,
             indent_override: None,
@@ -1146,6 +1151,7 @@ impl EditorTab {
             pinned: false,
             preview: false,
             markdown_mode: tabs::MarkdownMode::Source,
+            md: markdown::State::default(),
             language_override: None,
             detected_indent: indentation::Detection::Unknown,
             indent_override: None,
@@ -1188,6 +1194,7 @@ impl EditorTab {
             pinned: false,
             preview: false,
             markdown_mode: tabs::MarkdownMode::Source,
+            md: markdown::State::default(),
             language_override: None,
             detected_indent: indentation::Detection::Unknown,
             indent_override: None,
@@ -2576,7 +2583,7 @@ impl VSCodeClone {
 
     fn sync_extension_editor_state(&mut self) {
         if !self.workspace_trusted || !self.extension_host.running() {return;}
-        let Some(tab) = self.tabs.get(self.active_tab).filter(|t|t.editable()) else { return; };
+        let Some(tab) = self.tabs.get(self.active_tab).filter(|t|t.text_editable()) else { return; };
         let Some(path) = tab.path.clone().filter(|p|self.scope.root(p).is_some()) else { return; };
         if tab.content.len() > 2 * 1024 * 1024 { return; }
         use std::hash::{Hash, Hasher};
@@ -2787,7 +2794,7 @@ impl VSCodeClone {
         self.recent_files.truncate(20);
         self.editor_focus_request = true;
         self.editor_cursor_restore = true;
-        if let Some(index) = self.tabs.iter().position(|t| t.path.as_ref() == Some(&path) && t.diff_original.is_none()) {
+        if let Some(index) = self.tabs.iter().position(|t| t.path.as_ref() == Some(&path) && t.diff_original.is_none() && t.markdown_mode!=tabs::MarkdownMode::Side) {
             self.active_tab = index;
             if !preview { self.tabs[index].preview = false; }
             self.record_tab_mru();
@@ -2796,6 +2803,10 @@ impl VSCodeClone {
         let mut new_tab = if let Some(other)=self.grid.other_tabs().find(|other|other.path.as_ref()==Some(&path) && other.diff_original.is_none()) {
             let mut copy=other.clone();
             copy.view_id=session::new_editor_id();
+            if copy.markdown_mode==tabs::MarkdownMode::Side {
+                copy.markdown_mode=tabs::MarkdownMode::Source;
+                copy.md=markdown::State::default();
+            }
             copy.restore_position=true;
             copy.pinned=false;
             copy
@@ -2810,7 +2821,7 @@ impl VSCodeClone {
             file
         };
         if let Some(other)=self.tabs.iter().chain(self.grid.other_tabs())
-            .find(|t|t.diff_original.is_some() && t.same_document(&new_tab)){
+            .find(|t|(t.diff_original.is_some() || t.markdown_mode==tabs::MarkdownMode::Side) && t.same_document(&new_tab)){
             other.update_copy(&mut new_tab);
         }
         new_tab.preview = preview && !new_tab.dirty();
@@ -3142,7 +3153,7 @@ impl VSCodeClone {
 
     fn transform_selection_case(&mut self, uppercase: bool) {
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-            if tab.read_only { return; }
+            if !tab.text_editable() { return; }
             let mut chars: Vec<char> = tab.content.chars().collect();
             let (start, end) = if self.editor_selection_len > 0 {
                 (self.editor_selection_start.min(chars.len()), self.editor_selection_end.min(chars.len()))
@@ -3160,7 +3171,7 @@ impl VSCodeClone {
 
     fn join_lines_at_cursor(&mut self) {
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-            if tab.read_only { return; }
+            if !tab.text_editable() { return; }
             let mut lines: Vec<String> = tab.content.lines().map(str::to_string).collect();
             if tab.cursor_line + 1 >= lines.len() { return; }
             let next = lines.remove(tab.cursor_line + 1);
@@ -3171,7 +3182,7 @@ impl VSCodeClone {
 
     fn duplicate_selection_or_line(&mut self) {
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-            if tab.read_only { return; }
+            if !tab.text_editable() { return; }
             if self.editor_selection_len > 0 {
                 let mut chars: Vec<char> = tab.content.chars().collect();
                 let start = self.editor_selection_start.min(chars.len());
@@ -3193,7 +3204,7 @@ impl VSCodeClone {
 
     fn sort_lines(&mut self, ascending: bool) {
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-            if tab.read_only { return; }
+            if !tab.text_editable() { return; }
             let mut lines: Vec<String> = tab.content.lines().map(str::to_string).collect();
             lines.sort_by(|a, b| if ascending { a.cmp(b) } else { b.cmp(a) });
             tab.content = lines.join("\n");
@@ -3278,7 +3289,7 @@ impl VSCodeClone {
             for (event_index, event) in events.iter().enumerate() {
                 if let egui::Event::Key { key: Key::Tab, pressed: true, repeat: false, modifiers, .. } = event {
                     if modifiers.ctrl || modifiers.alt || modifiers.command { continue; }
-                    let Some(tab)=self.tabs.get(self.active_tab).filter(|t|t.editable()) else {break;};
+                    let Some(tab)=self.tabs.get(self.active_tab).filter(|t|t.text_editable()) else {break;};
                     let (first,last)=(self.editor_selection_start,self.editor_selection_end);
                     let multiline=first!=last && line_col_at_char(&tab.content,first).0!=line_col_at_char(&tab.content,last).0;
                     if modifiers.shift || multiline {
@@ -3301,7 +3312,7 @@ impl VSCodeClone {
                 if let egui::Event::Key { key: Key::Home, pressed: true, repeat: false, modifiers, .. } = event {
                     if modifiers.is_none() {
                         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-                            if !tab.read_only && !tab.welcome && !tab.settings_ui && !tab.keybindings_ui {
+                            if tab.text_editable() {
                                 let line = tab.content.lines().nth(tab.cursor_line).unwrap_or("");
                                 let first = line.chars().take_while(|ch| ch.is_whitespace() && *ch != '\n').count();
                                 self.smart_home_target = if tab.cursor_col == first { 0 } else { first };
@@ -4593,7 +4604,7 @@ impl VSCodeClone {
         let tab=self.tabs.get(self.active_tab);
         let settings_tab = tab.is_some_and(|t| t.settings_ui);
         let keybindings_tab = tab.is_some_and(|t| t.keybindings_ui);
-        let breadcrumbs = tab.is_some_and(|t|!t.welcome && !t.settings_ui && !t.keybindings_ui && t.path.is_some())
+        let breadcrumbs = tab.is_some_and(|t|t.markdown_mode!=tabs::MarkdownMode::Side && !t.welcome && !t.settings_ui && !t.keybindings_ui && t.path.is_some())
             && self.custom_setting("breadcrumbs.enabled",true);
         let crumb_rect = Rect::from_min_size(Pos2::new(rect.left()+1.,rect.top()+tab_h),
             Vec2::new(rect.width()-2.,if breadcrumbs{CRUMB_H}else{0.}));
@@ -4629,16 +4640,8 @@ impl VSCodeClone {
             self.draw_keybindings_editor(ui, editor_body);
         } else {
             let mode=self.tabs.get(self.active_tab).map(|t|t.markdown_mode).unwrap_or_default();
-            if mode==tabs::MarkdownMode::Preview || (mode==tabs::MarkdownMode::Side && editor_body.width()<240.) {
+            if mode!=tabs::MarkdownMode::Source {
                 self.draw_markdown_preview(ui,editor_body);
-            } else if mode==tabs::MarkdownMode::Side {
-                let half = editor_body.width() * 0.5;
-                let left = Rect::from_min_max(editor_body.min, Pos2::new(editor_body.left() + half, editor_body.bottom()));
-                let right = Rect::from_min_max(Pos2::new(editor_body.left() + half, editor_body.top()), editor_body.max);
-                source_rect=Some(left);
-                self.draw_code_editor(ui, left,None);
-                vline(&p, editor_body, right.left(), BORDER());
-                self.draw_markdown_preview(ui, right);
             } else if self.tabs.get(self.active_tab).is_some_and(|t|t.pair.is_some()) {
                 self.draw_pair(ui,editor_body);
             } else if self.tabs.get(self.active_tab).is_some_and(|tab| Self::syntax_extension_for(tab) == "diff" && editor_body.width() > 430.0 && self.custom_setting("diffEditor.renderSideBySide", true)) {
@@ -4737,116 +4740,6 @@ impl VSCodeClone {
             }));
             self.notify(format!("Webview action sent: {cmd}"));
         }
-    }
-
-    fn paint_markdown_inline(p: &egui::Painter, pos: Pos2, text: &str, size: f32) {
-        let mut x = pos.x;
-        for (text, bold_text, italic_text, code, url, strike) in markdown_inline_segments(text) {
-            let font = if code { mono(size - 0.5) } else if bold_text { bold(size) } else if italic_text { italic(size) } else { font(size) };
-            let color = if code { Color32::from_rgb(0xa5, 0xd6, 0xff) } else if url.is_some() { LINK() } else { EDITOR_FG() };
-            let width = p.layout_no_wrap(text.clone(), font.clone(), color).size().x;
-            if code {
-                p.rect_filled(Rect::from_min_size(Pos2::new(x - 1.0, pos.y - size * 0.63), Vec2::new(width + 3.0, size + 5.0)), CornerRadius::same(2), Color32::from_rgb(0x1b, 0x1c, 0x1d));
-            }
-            p.text(Pos2::new(x, pos.y), Align2::LEFT_CENTER, text.clone(), font, color);
-            if strike {
-                p.line_segment([Pos2::new(x, pos.y), Pos2::new(x + width, pos.y)], Stroke::new(1.0, EDITOR_FG()));
-            }
-            if let Some(link) = url {
-                let segment_rect = Rect::from_min_size(Pos2::new(x, pos.y - size * 0.6), Vec2::new(width, size + 4.0));
-                p.line_segment([Pos2::new(x, pos.y + size * 0.55), Pos2::new(x + width, pos.y + size * 0.55)], Stroke::new(0.8, LINK()));
-                let clicked = p.ctx().input(|input| input.pointer.primary_clicked() && input.pointer.interact_pos().is_some_and(|pointer| segment_rect.contains(pointer)));
-                if clicked {
-                    #[cfg(windows)]
-                    let _ = crate::quiet_command("cmd").args(["/C", "start", "", &link]).spawn();
-                    #[cfg(target_os = "macos")]
-                    let _ = crate::quiet_command("open").arg(&link).spawn();
-                    #[cfg(all(unix, not(target_os = "macos")))]
-                    let _ = crate::quiet_command("xdg-open").arg(&link).spawn();
-                }
-            }
-            x += width;
-        }
-    }
-
-    fn draw_markdown_preview(&mut self, ui: &mut Ui, rect: Rect) {
-        let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
-        p.rect_filled(rect, CornerRadius::ZERO, EDITOR_BG());
-        let Some(tab) = self.tabs.get(self.active_tab) else { return; };
-        let mut y = rect.top() + 22.0 - self.editor_scroll;
-        let x = rect.left() + 34.0;
-        let mut in_code = false;
-        let mut paragraph = String::new();
-        let mut flush_paragraph = |p: &egui::Painter, paragraph: &mut String, y: &mut f32| {
-            if paragraph.trim().is_empty() { return; }
-            let max_chars = ((rect.width() - 74.0) / 6.4).max(20.0) as usize;
-            for part in wrap_text(paragraph.trim(), max_chars) {
-                if *y > rect.bottom() - 20.0 { break; }
-                Self::paint_markdown_inline(&p, Pos2::new(x, *y), &part, 12.0);
-                *y += 18.0;
-            }
-            paragraph.clear();
-            *y += 3.0;
-        };
-        for line in tab.content.lines() {
-            if y > rect.bottom() - 20.0 { break; }
-            let trimmed = line.trim_start();
-            if trimmed.starts_with("```") {
-                flush_paragraph(&p, &mut paragraph, &mut y);
-                in_code = !in_code;
-                y += 4.0;
-                continue;
-            }
-            if in_code {
-                let code_rect = Rect::from_min_size(Pos2::new(x - 7.0, y - 9.0), Vec2::new(rect.width() - 68.0, 20.0));
-                p.rect_filled(code_rect, CornerRadius::same(3), Color32::from_rgb(0x1b,0x1c,0x1d));
-                p.text(Pos2::new(x, y), Align2::LEFT_CENTER, line, mono(11.0), Color32::from_rgb(0xa5,0xd6,0xff));
-                y += 20.0;
-                continue;
-            }
-            if trimmed.is_empty() {
-                flush_paragraph(&p, &mut paragraph, &mut y);
-                y += 8.0;
-            } else if let Some(text) = trimmed.strip_prefix("# ") {
-                flush_paragraph(&p, &mut paragraph, &mut y);
-                Self::paint_markdown_inline(&p, Pos2::new(x, y + 3.0), text, 19.0);
-                y += 32.0;
-                p.line_segment([Pos2::new(x, y - 6.0), Pos2::new(rect.right() - 35.0, y - 6.0)], Stroke::new(1.0, BORDER()));
-                y += 4.0;
-            } else if let Some(text) = trimmed.strip_prefix("## ") {
-                flush_paragraph(&p, &mut paragraph, &mut y);
-                Self::paint_markdown_inline(&p, Pos2::new(x, y + 2.0), text, 15.5);
-                y += 27.0;
-            } else if let Some(text) = trimmed.strip_prefix("### ") {
-                flush_paragraph(&p, &mut paragraph, &mut y);
-                Self::paint_markdown_inline(&p, Pos2::new(x, y + 1.0), text, 13.5);
-                y += 24.0;
-            } else if trimmed.starts_with('>') {
-                flush_paragraph(&p, &mut paragraph, &mut y);
-                p.line_segment([Pos2::new(x - 10.0, y - 9.0), Pos2::new(x - 10.0, y + 9.0)], Stroke::new(2.0, ACCENT()));
-                Self::paint_markdown_inline(&p, Pos2::new(x, y), trimmed.trim_start_matches('>').trim(), 12.0);
-                y += 22.0;
-            } else if trimmed.starts_with("- ") || trimmed.starts_with("* ") {
-                flush_paragraph(&p, &mut paragraph, &mut y);
-                p.circle_filled(Pos2::new(x + 4.0, y), 2.0, FG_DIM());
-                Self::paint_markdown_inline(&p, Pos2::new(x + 14.0, y), &trimmed[2..], 12.0);
-                y += 20.0;
-            } else if trimmed.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false) && trimmed.contains(". ") {
-                flush_paragraph(&p, &mut paragraph, &mut y);
-                let split = trimmed.find(". ").unwrap();
-                p.text(Pos2::new(x, y), Align2::LEFT_CENTER, &trimmed[..split + 1], font(12.0), FG_DIM());
-                Self::paint_markdown_inline(&p, Pos2::new(x + 24.0, y), &trimmed[split + 2..], 12.0);
-                y += 20.0;
-            } else if trimmed.starts_with("---") {
-                flush_paragraph(&p, &mut paragraph, &mut y);
-                p.line_segment([Pos2::new(x, y), Pos2::new(rect.right() - 35.0, y)], Stroke::new(1.0, BORDER()));
-                y += 18.0;
-            } else {
-                if !paragraph.is_empty() { paragraph.push(' '); }
-                paragraph.push_str(trimmed);
-            }
-        }
-        flush_paragraph(&p, &mut paragraph, &mut y);
     }
 
     fn draw_side_by_side_diff(&mut self, ui: &mut Ui, rect: Rect) {
@@ -4959,6 +4852,7 @@ impl VSCodeClone {
         let (cursor_line,cursor_col)=(tab.cursor_line,tab.cursor_col);
         tab.viewport.first=rows.first.clone();
         tab.viewport.lines=rows.lines.clone();
+        tab.apply_source_seek();
         let (cursor_visual_line,cursor_x)=rows.cursor(cursor_line,cursor_col);
         if (tab.restore_position || tab.selection_request.is_some()) && cursor_visual_line!=cursor_line && self.editor_scroll_target.is_some() {
             self.editor_scroll_target=Some(cursor_visual_line.saturating_sub(6) as f32*editor_line_height());
@@ -6320,14 +6214,16 @@ impl VSCodeClone {
         }
         let Some(path)=tab.path.as_deref() else {return String::new();};
         let name=path.file_name().and_then(|s|s.to_str()).unwrap_or_default();
+        if path_lsp_language(path)==Some("markdown") {return "md".into();}
         if name.ends_with(".code-snippets") || matches!(name, "tsconfig.json" | "jsconfig.json" | "keybindings.json" | "settings.json" | "launch.json" | "tasks.json" | "extensions.json") {
             return "jsonc".into();
         }
-        path.extension().map(|ext|ext.to_string_lossy().to_ascii_lowercase()).unwrap_or_default()
+        let ext = path.extension().map(|ext|ext.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+        if ext=="markdown" { "md".into() } else { ext }
     }
 
     fn open_symbol_rename(&mut self) {
-        let Some(tab) = self.tabs.get(self.active_tab).filter(|t|t.editable()) else { return; };
+        let Some(tab) = self.tabs.get(self.active_tab).filter(|t|t.text_editable()) else { return; };
         self.suggest.close();
         let word = word_at(&tab.content, tab.cursor_line, tab.cursor_col);
         if word.is_empty() { return; }
@@ -8127,93 +8023,6 @@ fn aligned_diff_rows(text: &str) -> Vec<(Option<usize>, String, Option<usize>, S
     rows
 }
 
-fn markdown_inline_segments(text: &str) -> Vec<(String, bool, bool, bool, Option<String>, bool)> {
-    let mut segments = Vec::new();
-    let mut rest = text;
-    while !rest.is_empty() {
-        let mut consumed = false;
-        if let Some(after_open) = rest.strip_prefix('[') {
-            if let Some(close) = after_open.find("](") {
-                let label = &after_open[..close];
-                let tail = &after_open[close + 2..];
-                if let Some(url_end) = tail.find(')') {
-                    let url = &tail[..url_end];
-                    if !label.is_empty() && (url.starts_with("http://") || url.starts_with("https://")) {
-                        segments.push((label.to_string(), false, false, false, Some(url.to_string()), false));
-                        rest = &tail[url_end + 1..];
-                        consumed = true;
-                    }
-                }
-            }
-        }
-        if !consumed {
-            for marker in ["**", "`", "*", "~~"] {
-                if let Some(after_open) = rest.strip_prefix(marker) {
-                    if let Some(end) = after_open.find(marker) {
-                        if end > 0 {
-                            let content = &after_open[..end];
-                            segments.push((content.to_string(), marker == "**", marker == "*", marker == "`", None, marker == "~~"));
-                            rest = &after_open[end + marker.len()..];
-                            consumed = true;
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-        if consumed { continue; }
-        if matches!(rest.chars().next(), Some('*' | '`' | '[' | '~')) {
-            let ch_len = rest.chars().next().unwrap().len_utf8();
-            segments.push((rest[..ch_len].to_string(), false, false, false, None, false));
-            rest = &rest[ch_len..];
-            continue;
-        }
-        let next_special = rest.char_indices().find(|(_, ch)| matches!(ch, '*' | '`' | '[' | '~')).map(|(index, _)| index).unwrap_or(rest.len());
-        let end = if next_special == 0 { rest.len() } else { next_special };
-        if end == 0 { break; }
-        segments.push((rest[..end].to_string(), false, false, false, None, false));
-        rest = &rest[end..];
-    }
-    segments
-}
-
-fn markdown_plain(text: &str) -> String {
-    let mut out = String::new();
-    let mut chars = text.chars().peekable();
-    while let Some(ch) = chars.next() {
-        match ch {
-            '[' => {
-                let mut label = String::new();
-                let mut closed = false;
-                for c in chars.by_ref() {
-                    if c == ']' { closed = true; break; }
-                    label.push(c);
-                }
-                if closed {
-                    if chars.peek() == Some(&'(') {
-                        let mut depth = 0;
-                        for c in chars.by_ref() {
-                            if c == '(' { depth += 1; }
-                            if c == ')' {
-                                depth -= 1;
-                                if depth == 0 { break; }
-                            }
-                        }
-                    }
-                    out.push_str(&label);
-                } else {
-                    out.push('[');
-                    out.push_str(&label);
-                }
-            }
-            '*' | '_' | '`' => {}
-            '\\' => { if let Some(c) = chars.next() { out.push(c); } }
-            _ => out.push(ch),
-        }
-    }
-    out
-}
-
 fn wrap_text(text: &str, width: usize) -> Vec<String> {
     let mut lines = Vec::new();
     let mut current = String::new();
@@ -8767,6 +8576,7 @@ impl eframe::App for VSCodeClone {
         self.record_editor_frame(typing);
         self.move_breakpoints();
         self.sync_split_editor_documents();
+        self.synchronize_markdown(ctx);
         self.sync_extension_editor_state();
         if self.last_file_watch.elapsed() > std::time::Duration::from_millis(1500) {
             self.refresh_trust();

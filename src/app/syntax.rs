@@ -514,6 +514,26 @@ fn render(
     (p.output, tree)
 }
 
+pub(super) fn preview_job(text: &str, extension: &str, size: f32, height: f32) -> LayoutJob {
+    let palette = if EDITOR_BG().r() > 140 {
+        THEME_LIGHT_PLUS
+    } else {
+        THEME_DARK_PLUS
+    };
+    render(
+        text,
+        extension,
+        &Style {
+            palette,
+            font: mono(size),
+            height,
+            colorize: false,
+        },
+        None,
+    )
+    .0
+    .job
+}
 pub(super) fn highlight_job(text: &str, extension: &str) -> LayoutJob {
     render(
         text,

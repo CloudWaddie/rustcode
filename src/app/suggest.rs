@@ -75,7 +75,7 @@ impl Session {
     fn applies_to(&self, tab: &EditorTab) -> bool {
         self.view == tab.view_id
             && tab.path == self.path
-            && tab.editable()
+            && tab.text_editable()
             && self.position == (tab.cursor_line, tab.cursor_col)
             && tab.content.get(self.token.clone()) == Some(self.original.as_str())
     }
@@ -137,7 +137,7 @@ impl State {
 
 impl VSCodeClone {
     pub(super) fn suggest_keys(&mut self, ctx: &egui::Context) {
-        let Some(tab) = self.tabs.get(self.active_tab).filter(|t| t.editable()) else {
+        let Some(tab) = self.tabs.get(self.active_tab).filter(|t| t.text_editable()) else {
             self.suggest.close();
             self.snippet_tabstops.clear();
             return;
@@ -459,9 +459,10 @@ impl VSCodeClone {
             || self.settings.is_open()
             || self.open_menu.is_some()
             || self.editor_selection_len != 0
-            || !self.tabs.get(self.active_tab).is_some_and(|t| {
-                t.editable() && !t.multi.active()
-            })
+            || !self
+                .tabs
+                .get(self.active_tab)
+                .is_some_and(|t| t.text_editable() && !t.multi.active())
         {
             self.suggest.close();
             return;

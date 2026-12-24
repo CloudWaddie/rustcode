@@ -209,7 +209,11 @@ impl VSCodeClone {
     pub(super) fn pick_occurrence(&mut self, pick: Pick) {
         let sep = self.str_setting("editor.wordSeparators", SEPARATORS);
         let limit = self.selection_limit();
-        let Some(tab) = self.tabs.get_mut(self.active_tab).filter(|t| t.editable()) else {
+        let Some(tab) = self
+            .tabs
+            .get_mut(self.active_tab)
+            .filter(|t| t.text_editable())
+        else {
             return;
         };
         let mut spans = tab.selections(self.editor_selection_start, self.editor_selection_end);
@@ -250,7 +254,11 @@ impl VSCodeClone {
     pub(super) fn add_cursor_direction(&mut self, direction: isize) {
         let (tab_size, _) = self.indentation();
         let limit = self.selection_limit();
-        let Some(tab) = self.tabs.get_mut(self.active_tab).filter(|t| t.editable()) else {
+        let Some(tab) = self
+            .tabs
+            .get_mut(self.active_tab)
+            .filter(|t| t.text_editable())
+        else {
             return;
         };
         let mut spans = tab.selections(self.editor_selection_start, self.editor_selection_end);
@@ -309,7 +317,11 @@ impl VSCodeClone {
     pub(super) fn add_cursors_to_top_bottom(&mut self, bottom: bool) {
         let (tab_size, _) = self.indentation();
         let limit = self.selection_limit();
-        let Some(tab) = self.tabs.get_mut(self.active_tab).filter(|t| t.editable()) else {
+        let Some(tab) = self
+            .tabs
+            .get_mut(self.active_tab)
+            .filter(|t| t.text_editable())
+        else {
             return;
         };
         let mut spans = tab.selections(self.editor_selection_start, self.editor_selection_end);
@@ -336,7 +348,11 @@ impl VSCodeClone {
 
     pub(super) fn add_cursors_to_line_ends(&mut self) {
         let limit = self.selection_limit();
-        let Some(tab) = self.tabs.get_mut(self.active_tab).filter(|t| t.editable()) else {
+        let Some(tab) = self
+            .tabs
+            .get_mut(self.active_tab)
+            .filter(|t| t.text_editable())
+        else {
             return;
         };
         let old = tab.selections(self.editor_selection_start, self.editor_selection_end);

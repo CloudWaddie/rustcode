@@ -1,7 +1,7 @@
 //! Quick Open and the Command Palette share a text input, result viewport and
 //! keyboard navigation. Results keep native paths, independent of display text.
 use super::*;
-mod document;
+pub(super) mod document;
 use controls::{focus_border, keycaps, label, popup, scrollbar, text_width};
 pub(super) use document::{DocumentPicker, language_id, language_label};
 use std::sync::{
@@ -468,6 +468,19 @@ impl VSCodeClone {
             out.push(item);
         };
         for &(label, action, keys) in commands::COMMANDS {
+            if action.starts_with("md-") || action == "markdown-preview" {
+                let Some(tab) = self.tabs.get(self.active_tab) else {
+                    continue;
+                };
+                if !match action {
+                    "md-side" | "md-locked" | "markdown-preview" => tab.markdown_source(),
+                    "md-source" | "md-refresh" => tab.markdown_mode != tabs::MarkdownMode::Source,
+                    "md-lock" => tab.markdown_mode == tabs::MarkdownMode::Side,
+                    _ => tab.markdown_source() || tab.markdown_mode != tabs::MarkdownMode::Source,
+                } {
+                    continue;
+                }
+            }
             if action.starts_with("image-")
                 && !self
                     .tabs

@@ -500,7 +500,7 @@ impl VSCodeClone {
         let Some(tab) = self
             .tabs
             .get(self.active_tab)
-            .filter(|t| t.editable() && !t.multi.active())
+            .filter(|t| t.text_editable() && !t.multi.active())
         else {
             return;
         };

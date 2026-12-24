@@ -83,7 +83,7 @@ impl VSCodeClone {
         let sep = self.str_setting("editor.wordSeparators", SEPARATORS);
         let empty_line = self.custom_setting("editor.emptySelectionClipboard", true);
         let spread = self.str_setting("editor.multiCursorPaste", "spread") != "full";
-        let Some(tab) = self.tabs.get(self.active_tab).filter(|t| t.editable()) else {
+        let Some(tab) = self.tabs.get(self.active_tab).filter(|t| t.text_editable()) else {
             return;
         };
         let rules = Rules::for_document(self, tab);

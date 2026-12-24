@@ -201,7 +201,7 @@ impl VSCodeClone {
             ("cursorBeforeGhostText", ghost),
             ("suggestWidgetVisible", self.suggest.visible()),
             ("inDebugMode", self.debug_active),
-            ("editorReadonly", tab.is_none_or(|t| !t.editable())),
+            ("editorReadonly", tab.is_none_or(|t| !t.text_editable())),
             ("editorHasSelection", self.editor_selection_len > 0),
             ("isWorkspaceTrusted", self.workspace_trusted),
             ("isLinux", cfg!(target_os = "linux")),
@@ -334,7 +334,7 @@ impl VSCodeClone {
         let Some(tab) = self
             .tabs
             .get_mut(self.active_tab)
-            .filter(|t| t.editable() && t.cursor_line == line && t.cursor_col == col)
+            .filter(|t| t.text_editable() && t.cursor_line == line && t.cursor_col == col)
         else {
             return;
         };
@@ -403,7 +403,16 @@ pub(in crate::app) fn palette_action(command: &str) -> Option<&'static str> {
         "workbench.action.reloadWindow" => "reload",
         "editor.action.goToTypeDefinition" => "go-type-definition",
         "editor.action.addCursorsToLineEnds" => "add-cursors-line-ends",
-        "markdown.showPreview" => "markdown-preview",
+        "markdown.showPreview" | "markdown.reopenAsPreview" => "markdown-preview",
+        "_markdown.openFrontMatterSettings" => "md-front",
+        "markdown.showLockedPreviewToSide" => "md-locked",
+        "markdown.showSource" | "markdown.reopenAsSource" => "md-source",
+        "markdown.togglePreview" => "md-toggle",
+        "markdown.preview.refresh" => "md-refresh",
+        "markdown.preview.toggleLock" => "md-lock",
+        "imagePreview.zoomIn" => "image-zoom-in",
+        "imagePreview.zoomOut" => "image-zoom-out",
+        "imagePreview.selectZoomLevel" => "image-select-zoom",
         "markdown.showPreviewToSide" => "md-side",
         "git.clone" => "git-clone",
         "git.commit" => "git-commit",

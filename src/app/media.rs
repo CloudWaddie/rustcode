@@ -3,7 +3,11 @@
 use super::*;
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::{Arc, OnceLock, Weak, mpsc};
+use std::sync::{
+    Arc, OnceLock, Weak,
+    atomic::{AtomicUsize, Ordering},
+    mpsc,
+};
 use std::time::{Duration, Instant};
 
 mod decode;
@@ -37,11 +41,35 @@ pub(super) fn supported(path: &Path) -> bool {
     )
 }
 
+/// The size limit on an individual decode is insufficient for a document
+/// referencing dozens of large pictures. Account for all its animation frames
+/// until the last copy of a decoded resource goes away.
+#[derive(Clone, Default)]
+pub(super) struct ImageBudget(Arc<AtomicUsize>);
+struct Reservation(ImageBudget, usize);
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        self.0.0.fetch_sub(self.1, Ordering::Relaxed);
+    }
+}
+impl ImageBudget {
+    const PIXELS: usize = 48 * 1024 * 1024;
+    fn reserve(&self, pixels: usize) -> Result<Reservation, String> {
+        self.0
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+                current.checked_add(pixels).filter(|n| *n <= Self::PIXELS)
+            })
+            .map_err(|_| "Too many large images in this preview.".to_owned())?;
+        Ok(Reservation(self.clone(), pixels))
+    }
+}
+
 type ResultSlot = OnceLock<Result<Decoded, String>>;
 struct Request {
     path: PathBuf,
     source: Option<String>,
     output: Weak<ResultSlot>,
+    budget: Option<ImageBudget>,
 }
 fn worker() -> &'static mpsc::Sender<Request> {
     static QUEUE: OnceLock<mpsc::Sender<Request>> = OnceLock::new();
@@ -57,7 +85,14 @@ fn worker() -> &'static mpsc::Sender<Request> {
                     let decoded = std::panic::catch_unwind(|| {
                         decode::load(&request.path, request.source.as_deref())
                     })
-                    .unwrap_or_else(|_| Err("Cannot decode this image.".into()));
+                    .unwrap_or_else(|_| Err("Cannot decode this image.".into()))
+                    .and_then(|mut image| {
+                        if let Some(budget) = request.budget {
+                            let pixels = image.frames.iter().map(|f| f.pixels.pixels().len()).sum();
+                            image.reservation = Some(budget.reserve(pixels)?);
+                        }
+                        Ok(image)
+                    });
                     if let Some(out) = request.output.upgrade() {
                         let _ = out.set(decoded);
                     }
@@ -86,11 +121,18 @@ pub(super) struct Asset {
 }
 impl Asset {
     pub(super) fn open(path: &Path, source: Option<&str>) -> Self {
+        Self::queue(path, source, None)
+    }
+    pub(super) fn embedded(path: &Path, budget: &ImageBudget) -> Self {
+        Self::queue(path, None, Some(budget.clone()))
+    }
+    fn queue(path: &Path, source: Option<&str>, budget: Option<ImageBudget>) -> Self {
         let loaded = Arc::new(OnceLock::new());
         let request = Request {
             path: path.to_owned(),
             source: source.map(str::to_owned),
             output: Arc::downgrade(&loaded),
+            budget,
         };
         if worker().send(request).is_err() {
             let _ = loaded.set(Err("Image decoder unavailable.".into()));
@@ -394,4 +436,16 @@ mod view_tests {
         assert!(tab.dirty());
         assert_eq!(tab.saved, "<svg/>");
     }
+}
+
+#[test]
+fn embedded_animation_budget_returns_space_when_an_image_closes() {
+    let budget = ImageBudget::default();
+    let held = budget.reserve(ImageBudget::PIXELS - 1).unwrap();
+    assert!(budget.clone().reserve(2).is_err());
+    let one = budget.reserve(1).unwrap();
+    drop(held);
+    assert!(budget.reserve(ImageBudget::PIXELS).is_err());
+    drop(one);
+    assert!(budget.reserve(ImageBudget::PIXELS).is_ok());
 }

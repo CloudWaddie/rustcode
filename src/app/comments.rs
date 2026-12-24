@@ -199,7 +199,11 @@ impl VSCodeClone {
         let (tab_size, _) = self.indentation();
         let spaces = self.custom_setting("editor.comments.insertSpace", true);
         let ignore = self.custom_setting("editor.comments.ignoreEmptyLines", true);
-        let Some(tab) = self.tabs.get_mut(self.active_tab).filter(|t| t.editable()) else {
+        let Some(tab) = self
+            .tabs
+            .get_mut(self.active_tab)
+            .filter(|t| t.text_editable())
+        else {
             return;
         };
         let ext = Self::syntax_extension_for(tab);

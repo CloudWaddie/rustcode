@@ -20,6 +20,7 @@ pub(super) struct Frame {
 pub(super) struct Decoded {
     pub frames: Vec<Frame>,
     pub loops: Option<u32>,
+    pub(super) reservation: Option<Reservation>,
 }
 
 impl Decoded {
@@ -49,6 +50,7 @@ impl Decoded {
                 end: 0,
             }],
             loops: Some(1),
+            reservation: None,
         }
     }
 }
@@ -115,7 +117,11 @@ fn animation<'a>(decoder: impl AnimationDecoder<'a>, size: (u32, u32)) -> Result
     if frames.is_empty() {
         return Err("Empty animation.".into());
     }
-    Ok(Decoded { frames, loops })
+    Ok(Decoded {
+        frames,
+        loops,
+        reservation: None,
+    })
 }
 
 fn svg(data: &[u8]) -> Result<Decoded> {

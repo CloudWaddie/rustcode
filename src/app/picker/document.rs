@@ -14,6 +14,7 @@ pub(in crate::app) enum DocumentPicker {
     ReopenWith,
     Snippets,
     ImageZoom,
+    FrontMatter,
     ReopenEditor,
 }
 use DocumentPicker::*;
@@ -22,6 +23,7 @@ use DocumentPicker::*;
 pub(super) enum Action {
     Open(DocumentPicker),
     Zoom(u32),
+    FrontMatter(&'static str),
     Editor(bool),
     SetTabSize(usize, bool),
     Eol(bool),
@@ -40,6 +42,7 @@ impl DocumentPicker {
     pub(super) fn hint(self) -> &'static str {
         match self {
             ImageZoom => "Select zoom level",
+            FrontMatter => "Select how to show front matter in Markdown previews",
             ReopenEditor => "Select editor for this file",
             Language => "Select Language Mode",
             Snippets => "Select a snippet",
@@ -53,7 +56,7 @@ impl DocumentPicker {
     }
 }
 
-pub(super) fn extension(id: &str) -> &str {
+pub(in crate::app) fn extension(id: &str) -> &str {
     match id {
         "rust" => "rs",
         "javascript" => "js",
@@ -139,6 +142,22 @@ impl VSCodeClone {
             }
         };
         match mode {
+            FrontMatter => {
+                let current = self.str_setting("markdown.preview.frontMatter", "table");
+                for (key, label) in [
+                    ("table", "Table"),
+                    ("codeBlock", "Code Block"),
+                    ("hide", "Hide"),
+                ] {
+                    row(
+                        label,
+                        if current == key { "Current" } else { "" },
+                        "",
+                        Action::FrontMatter(key),
+                        current == key,
+                    );
+                }
+            }
             ImageZoom => {
                 for level in [1000, 500, 200, 100, 50, 20, 0] {
                     let label = if level == 0 {
@@ -352,6 +371,16 @@ impl VSCodeClone {
             return;
         };
         match action {
+            Action::FrontMatter(choice) => {
+                if let Err(error) = self.update_setting(
+                    false,
+                    None,
+                    "markdown.preview.frontMatter",
+                    Some(serde_json::json!(choice)),
+                ) {
+                    self.notify(error);
+                }
+            }
             Action::Zoom(level) => self.image_zoom(level),
             Action::Editor(preview) => {
                 if tab.can_show_image() {

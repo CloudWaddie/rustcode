@@ -35,6 +35,7 @@ pub(super) struct Find {
     cached: Option<(Query, u64, Option<Range<usize>>)>,
     error: String,
     show_unknown: bool,
+    preview: bool,
 }
 
 fn byte_at(text: &str, index: usize) -> usize {
@@ -45,17 +46,25 @@ fn byte_at(text: &str, index: usize) -> usize {
 impl Find {
     fn refresh(&mut self, text: &str) -> bool {
         let hash = documents::fingerprint(text.as_bytes());
-        if self.cached.as_ref().is_some_and(|(query, old, scope)| {
-            query == &self.query && *old == hash && scope == &self.scope
+        let query = if self.preview {
+            Query {
+                text: self.query.text.clone(),
+                ..Default::default()
+            }
+        } else {
+            self.query.clone()
+        };
+        if self.cached.as_ref().is_some_and(|(cached, old, scope)| {
+            cached == &query && *old == hash && scope == &self.scope
         }) {
             return false;
         }
         self.hits.clear();
         self.current = 0;
         self.error.clear();
-        self.cached = Some((self.query.clone(), hash, self.scope.clone()));
+        self.cached = Some((query.clone(), hash, self.scope.clone()));
         self.show_unknown = false;
-        let pattern = match self.query.compile() {
+        let pattern = match query.compile() {
             Ok(pattern) => pattern,
             Err(err) => {
                 self.error = err;
@@ -88,6 +97,19 @@ impl Find {
         true
     }
 
+    pub(super) fn preview_hits(
+        &self,
+        start: usize,
+        end: usize,
+    ) -> impl Iterator<Item = (&Range<usize>, bool)> {
+        let first = self.hits.partition_point(|h| h.chars.end <= start);
+        self.hits
+            .iter()
+            .enumerate()
+            .skip(first)
+            .take_while(move |(_, h)| h.chars.start < end)
+            .map(|(i, h)| (&h.chars, i == self.current))
+    }
     pub(super) fn belongs_to(&self, view: u64) -> bool {
         self.visible && self.owner == view
     }
@@ -163,6 +185,19 @@ impl VSCodeClone {
         else {
             return;
         };
+        if tab.markdown_mode != tabs::MarkdownMode::Source {
+            self.find.owner = tab.view_id;
+            self.find.visible = true;
+            self.find.replacing = false;
+            self.find.selected = None;
+            self.find.scope = None;
+            self.find.initial_selection = None;
+            self.find.anchor = 0;
+            self.find.cached = None;
+            self.find.focus = Some(false);
+            self.editor_focus_request = false;
+            return;
+        }
         let opening = !self.find.belongs_to(tab.view_id);
         let selection = self.selected_editor_text();
         if self.find.owner != tab.view_id {
@@ -237,7 +272,14 @@ impl VSCodeClone {
             self.find.scope = None;
             self.find.anchor = byte_index_at(&tab.content, tab.cursor_line, tab.cursor_col);
         }
-        if self.find.refresh(&tab.content) && self.find.focus.is_some() {
+        self.find.preview = tab.markdown_mode != tabs::MarkdownMode::Source;
+        let text = if self.find.preview {
+            self.find.replacing = false;
+            tab.md.search_text()
+        } else {
+            &tab.content
+        };
+        if self.find.refresh(text) && self.find.focus.is_some() {
             self.select_find_hit();
         }
     }
@@ -254,6 +296,11 @@ impl VSCodeClone {
             return;
         };
         self.find.show_unknown = false;
+        if tab.markdown_mode != tabs::MarkdownMode::Source {
+            tab.md.find_hit(hit.chars.start);
+            self.find.selected = None;
+            return;
+        }
         let line = hit.start.0;
         self.find.selected = Some((hit.chars.start, hit.chars.end));
         tab.selection_request = self.find.selected;
@@ -349,11 +396,11 @@ impl VSCodeClone {
         let Ok(pattern) = self.find.query.compile() else {
             return;
         };
-        let Some(tab) = self
-            .tabs
-            .get_mut(self.active_tab)
-            .filter(|t| t.editable() && self.find.belongs_to(t.view_id))
-        else {
+        let Some(tab) = self.tabs.get_mut(self.active_tab).filter(|t| {
+            t.editable()
+                && t.markdown_mode == tabs::MarkdownMode::Source
+                && self.find.belongs_to(t.view_id)
+        }) else {
             return;
         };
         let range = if all {
@@ -398,6 +445,13 @@ impl VSCodeClone {
     }
 
     fn find_select_all(&mut self, ctx: &egui::Context) {
+        if self
+            .tabs
+            .get(self.active_tab)
+            .is_some_and(|t| t.markdown_mode != tabs::MarkdownMode::Source)
+        {
+            return;
+        }
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
             if let Some(first) = self.find.hits.first() {
                 tab.selection_request = Some((first.chars.start, first.chars.end));
@@ -434,7 +488,7 @@ impl VSCodeClone {
             self.jump_to_find_match(if mods.shift { -1 } else { 1 });
             return true;
         }
-        if mods.alt {
+        if mods.alt && !self.find.preview {
             let mut toggle = true;
             if key(Key::C) {
                 self.find.query.case_sensitive ^= true;
@@ -512,6 +566,71 @@ impl VSCodeClone {
     }
 }
 impl VSCodeClone {
+    pub(super) fn draw_preview_find(&mut self, ui: &mut Ui, editor: Rect) {
+        if editor.width() < 74. {
+            return;
+        }
+        let right = editor.right() - 28.;
+        let width = (right - editor.left()).min(263.);
+        let bar = Rect::from_min_size(
+            Pos2::new(right - width, editor.top()),
+            Vec2::new(width, 35.),
+        );
+        let border = CornerRadius {
+            nw: 0,
+            ne: 0,
+            sw: 4,
+            se: 4,
+        };
+        ui.interact(bar, field_id(false).with("bar"), Sense::click_and_drag());
+        ui.painter().rect_filled(bar, border, PANEL_ALT());
+        ui.painter()
+            .rect_stroke(bar, border, Stroke::new(1., BORDER()), StrokeKind::Inside);
+        let arrows = width > 120.;
+        let input = Rect::from_min_size(
+            bar.min + Vec2::splat(5.),
+            Vec2::new((width - if arrows { 79. } else { 35. }).max(20.), 25.),
+        );
+        let focus = self.find.focus.take().is_some();
+        if search_field(
+            ui,
+            input,
+            &mut self.find.query.text,
+            field_id(false),
+            "Find",
+            5.,
+            focus,
+            "",
+        ) {
+            self.find.anchor = 0;
+            self.prepare_find();
+            self.select_find_hit();
+            ui.ctx().request_repaint();
+        }
+        let center = bar.right_center() - Vec2::X * 15.;
+        if button(ui, center, icons::CLOSE, "Close (Escape)", false, true) {
+            self.close_find(ui.ctx());
+            return;
+        }
+        if arrows {
+            for (dir, dx, glyph, title) in [
+                (-1, 45., icons::ARROW_UP, "Previous Match (Shift+Enter)"),
+                (1, 22., icons::ARROW_DOWN, "Next Match (Enter)"),
+            ] {
+                if button(
+                    ui,
+                    center - Vec2::X * dx,
+                    glyph,
+                    title,
+                    false,
+                    !self.find.hits.is_empty(),
+                ) {
+                    self.jump_to_find_match(dir);
+                    ui.memory_mut(|m| m.request_focus(field_id(false)));
+                }
+            }
+        }
+    }
     pub(super) fn draw_find_widget(&mut self, ui: &mut Ui, editor: Rect) {
         if editor.width() < 75. {
             return;
@@ -543,7 +662,7 @@ impl VSCodeClone {
         let editable = self
             .tabs
             .get(self.active_tab)
-            .is_some_and(EditorTab::editable);
+            .is_some_and(|t| t.editable() && t.markdown_mode == tabs::MarkdownMode::Source);
         let y = pos.y + 16.5;
         let show_count = width >= 306.;
         let show_arrows = width >= 158.;

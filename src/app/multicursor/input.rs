@@ -93,6 +93,10 @@ impl VSCodeClone {
         let Some(tab) = self.tabs.get(self.active_tab) else {
             return;
         };
+        if tab.markdown_mode != tabs::MarkdownMode::Source {
+            tab.md.copy(ctx);
+            return;
+        }
         let spans = tab.selections(self.editor_selection_start, self.editor_selection_end);
         let Some(text) = edit::clipboard(
             &Index::new(&tab.content),
@@ -105,7 +109,7 @@ impl VSCodeClone {
         // behavior. An ordinary external clipboard ending in LF stays literal.
         self.line_clipboard = (spans.len() == 1 && spans[0].0 == spans[0].1).then(|| text.clone());
         ctx.copy_text(text);
-        if cut && tab.editable() {
+        if cut && tab.text_editable() {
             self.edit_selections(Input::Cut);
         }
         self.editor_focus_request = true;
@@ -116,7 +120,7 @@ impl VSCodeClone {
     }
 
     fn multi_event(&mut self, ctx: &egui::Context, e: &egui::Event) -> bool {
-        let Some(tab) = self.tabs.get(self.active_tab).filter(|t| t.editable()) else {
+        let Some(tab) = self.tabs.get(self.active_tab).filter(|t| t.text_editable()) else {
             return false;
         };
         let active = tab.multi.active();

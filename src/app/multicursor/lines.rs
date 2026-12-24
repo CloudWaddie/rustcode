@@ -417,7 +417,11 @@ impl VSCodeClone {
         let gap = self.custom_setting("editor.comments.insertSpace", true);
         let ignore = self.custom_setting("editor.comments.ignoreEmptyLines", true);
         let auto = self.str_setting("editor.autoIndent", "full");
-        let Some(tab) = self.tabs.get_mut(self.active_tab).filter(|t| t.editable()) else {
+        let Some(tab) = self
+            .tabs
+            .get_mut(self.active_tab)
+            .filter(|t| t.text_editable())
+        else {
             return;
         };
         let spans = tab.selections(self.editor_selection_start, self.editor_selection_end);
@@ -499,7 +503,11 @@ impl VSCodeClone {
 
     pub(in crate::app) fn block_selections(&mut self) {
         let spaces = self.custom_setting("editor.comments.insertSpace", true);
-        let Some(tab) = self.tabs.get_mut(self.active_tab).filter(|t| t.editable()) else {
+        let Some(tab) = self
+            .tabs
+            .get_mut(self.active_tab)
+            .filter(|t| t.text_editable())
+        else {
             return;
         };
         let spans = tab.selections(self.editor_selection_start, self.editor_selection_end);
